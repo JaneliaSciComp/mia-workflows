@@ -1,7 +1,8 @@
 # MIA: one copy of each catalog record in the ledger — Spec
 
-**Status:** v0.1 · 2026-11-26 · draft, not approved. The direction (store each record body once and keep every
-synced ref) is the user's decision; what is marked *call* is the author's. No plan yet.
+**Status:** v0.2 · 2026-11-26 · draft, not approved. The direction (store each record body once and keep every
+synced ref) and the way an existing ledger is converted (by the operator, with the services down, never by a
+start) are the user's decisions; what is marked *call* is the author's. No plan yet.
 
 ## 1. Intent
 
@@ -28,8 +29,8 @@ On a ledger of 552 MB with 31 synced refs (2026-11-26):
 
 - The 68,153 rows hold 2,296 distinct bodies: in 31 syncs no record changed and none left the catalog.
 - Every other table together is 24 MB and grows with the datasets worked on, not with time.
-- The "after" column is from running §6.4 and §6.5 on a copy of that ledger: 4.4 s to migrate, 0.8 s to
-  reclaim the space, and all 31 refs read back byte for byte.
+- The "after" column is from running the conversion of §6.4 and §6.5 on a copy of that ledger: 4.4 s to
+  convert, 0.8 s to reclaim the space, and all 31 refs read back byte for byte.
 - Reads on the migrated copy: all records of a ref 10 ms, one record of a ref 0.4 ms.
 
 ## 3. Goals, non-goals, anti-goals
@@ -38,7 +39,8 @@ On a ledger of 552 MB with 31 synced refs (2026-11-26):
   only for a record that is new or changed.
 - **Goal:** every synced ref stays readable from the ledger. No reader, route, activity or page changes what it
   asks for or what it gets.
-- **Goal:** an existing ledger is converted when buffer-api opens it, with no step by hand, and the file shrinks.
+- **Goal:** an existing ledger is converted by one command that the operator runs with the services down, and
+  the file shrinks. Starting the services converts nothing.
 - **Non-goal:** deleting old refs. With bodies stored once a ref costs 0.54 MB, and deleting refs has costs of
   its own (§5, approaches 2 and 3).
 - **Non-goal:** the snapshots of the catalog on the work root (one directory per ref, about 14 MB each, never
@@ -58,11 +60,15 @@ On a ledger of 552 MB with 31 synced refs (2026-11-26):
 - A ref re-synced after its rows were removed is stamped as the newest, and the page takes the newest as the
   catalog in use. While every ref is kept this cannot happen.
 - A restart of buffer-api must lose nothing.
+- `mia up` and `mia restart` do not change the shape of stored data (user, 2026-11-26): the conversion is a step
+  of its own between `mia down` and `mia up`.
+- `mia release <tag>` runs every service's `check` from the new checkout and stops before anything is touched
+  when one fails.
 
 ## 5. Approaches
 
 1. **Store each body once, keyed by a hash of its text; `records` keeps ref, id, path and the hash** (chosen).
-   No reader changes and no rule decides what may be deleted. Costs a table conversion at open.
+   No reader changes and no rule decides what may be deleted. Costs one conversion of the table, with the services down.
 2. Keep only the newest few refs. Six lines, and the ledger lands near 40 MB. But stored buffers name refs
    weeks old, a page open across a sync names the previous one, the designer's plan cannot sync a missing ref,
    and a re-sync makes an old ref the newest. The number kept only changes how often those happen.
@@ -117,31 +123,49 @@ change.
 
 ### 6.4 Converting an existing ledger
 
-`Ledger.__init__` runs the schema as now. `CREATE TABLE IF NOT EXISTS` leaves a `records` table that still has
-a `data` column as it is, so right after the schema the ledger checks for that column (`PRAGMA table_info`) and,
-when it is there, converts in one transaction:
+A ledger whose `records` table still has a `data` column is in the old shape (`PRAGMA table_info`). Three
+things look at that, and only the first changes the file.
 
-1. fill `record_bodies` from the distinct bodies of `records`;
-2. rename `records` aside, create `records` in its new shape, copy ref, id, path and the hash of each body into
-   it, drop the table set aside.
+**The command.** `mia-buffers ledger migrate` (run as `mia exec mia-buffers ledger migrate`, with the
+deployment's config like `catalog sync`) works on the ledger file itself, not through buffer-api:
 
-The hash is computed by a function registered on the connection for this, the same function §6.2 uses. A
-failure rolls the transaction back and the open fails, as any failed open does: the file is as it was. A ledger
-that has no `data` column is not touched, so every later open skips the conversion.
+1. it refuses when buffer-api answers at `service.url`, saying to run `mia down` first (*call*: buffer-api is
+   the only process that keeps the ledger open, so its answer is the test);
+2. in one exclusive transaction it fills `record_bodies` from the distinct bodies of `records`, renames
+   `records` aside, creates `records` in its new shape, copies ref, id, path and the hash of each body into it,
+   and drops the table set aside. The hash is computed by a function registered on the connection for this, the
+   same function §6.2 uses;
+3. it gives the space back (§6.5);
+4. it prints what it did: refs, rows and bodies, and the file's size before and after.
+
+A failure in step 2 rolls the transaction back and the file is as it was. A ledger already in the new shape
+skips step 2, so the command can be run again, and a run that was stopped after step 2 is finished by the next.
+The command makes no copy of the ledger: the operator does, before running it (§8).
+
+**buffer-api's start.** `Ledger.__init__` refuses a ledger in the old shape before it runs the schema or writes
+anything, with a message that names the command: `stop the services and run: mia-buffers ledger migrate`. So a
+start on an unconverted ledger fails at once and leaves the file untouched; nothing serves from it and nothing
+converts it.
+
+**The check.** `mia-buffers check` gains one line, `ledger`: ok when the file is in the new shape or is not
+there yet, BAD with the same message otherwise (*call*). It opens the file read-only. With it, `mia release
+<tag>` on an installation that has not converted stops at its check step, before `current` is flipped and
+before anything restarts, instead of leaving the installation down with a buffer-api that will not start.
 
 ### 6.5 Giving the space back
 
 Dropping the old table leaves its pages free inside the file; SQLite reuses them but never shrinks the file by
-itself. At open, after the conversion, a ledger whose free pages are more than half of all its pages is
-vacuumed (`PRAGMA freelist_count`, `PRAGMA page_count`, then `VACUUM` and a WAL checkpoint).
+itself. The command, after the conversion or after finding none to do, vacuums a ledger whose free pages are
+more than half of all its pages (`PRAGMA freelist_count`, `PRAGMA page_count`, then `VACUUM` and a WAL
+checkpoint).
 
-- The rule looks at the file, not at whether the conversion just ran (*call*): a start that was stopped between
-  the conversion and the vacuum is finished by the next start, and a ledger emptied by anything else gets the
-  same treatment.
-- It runs before the service answers and before the backup thread starts, so no other connection is open.
+- The rule looks at the file, not at whether the conversion just ran (*call*): a run that was stopped between
+  the conversion and the vacuum is finished by running the command again.
 - `VACUUM` writes the new file beside the old one: it needs free local disk of the ledger's size after
   shrinking, 57 MB here.
-- A failed vacuum is logged and buffer-api starts: the space is not a matter of correctness.
+- A failed vacuum is reported and the command exits non-zero, but the ledger is converted and buffer-api starts
+  on it: the space is not a matter of correctness.
+- buffer-api never vacuums.
 
 ## 7. What does not change
 
@@ -150,44 +174,75 @@ vacuumed (`PRAGMA freelist_count`, `PRAGMA page_count`, then `VACUUM` and a WAL 
 - The page: it reads the same catalogs and the same rows.
 - Plan digests and artifact ids: a body reads back as the text that was stored.
 - The timed backup: it copies whatever the file holds, and each copy is now a tenth of the size.
-- A ledger restored from a backup taken before this change is converted when it is opened.
+- A ledger restored from a backup taken before this change is refused at start like any other in the old shape,
+  and converted by the same command.
 
 ## 8. Rollout and the way back
 
-- No order with the harness or the workers: only buffer-api opens the file, and what it serves is unchanged.
-- Each installation converts its own ledger at the first start of buffer-api on the new code. That start takes
-  about five seconds longer on a ledger of this size.
-- Before that start, copy the ledger file aside. The timed backups also hold the old shape for a day.
-- After it: the file is under 100 MB, `GET /catalogs` lists the same refs with the same counts as before, the
-  Datasets list opens, and a designer plan against a stored buffer's ref answers.
-- **Way back.** The code before this change cannot read a converted ledger (`records` has no `data`). Either
-  restore the copy taken before the start, which loses what the ledger was told since; or, with buffer-api
-  stopped, drop `records` and `record_bodies` and empty `catalogs`, start the old code, and sync again the newest
-  ref and each ref a stored buffer names. The second way loses nothing: the records are a copy of the catalog
-  repo.
+No order with the harness: only buffer-api opens the file, and what it serves is unchanged. The conversion is
+done once per installation, by the operator, with every service down. Temporal keeps running, as in any
+`mia down`; workers hand their activities back and take them up again after `mia up`. Rounds need not be paused.
+
+**An installation that runs from a working checkout:**
+
+1. `mia down`.
+2. Put the new code in the checkout.
+3. Copy the ledger aside: `cp <local_root>/service/buffers.sqlite <somewhere safe>`.
+4. `mia exec mia-buffers ledger migrate`. On a ledger of 552 MB this took about five seconds.
+5. `mia up`.
+
+**An installation that runs from releases:**
+
+1. `mia release <tag>`. It clones and installs `releases/<tag>`, then stops at the check with the `ledger` line
+   BAD. Nothing is flipped or restarted; the services keep running on the old code.
+2. `mia down`.
+3. Copy the ledger aside, as above.
+4. From `releases/<tag>`, its own `mia exec mia-buffers ledger migrate`: the command comes with the new code.
+5. `mia release <tag>` again. The check passes, `current` is flipped and the restart brings everything up on
+   the new code.
+
+Between steps 4 and 5 the ledger is in the new shape and `current` is still the old code, which cannot read it:
+nothing is started from the old `current` in between.
+
+**After either:** the file is under 100 MB; `GET /catalogs` lists the same refs with the same counts as before;
+the Datasets list opens; a designer plan against a stored buffer's ref answers; and the checks that follow any
+restart hold (the same running workflows per namespace, no unexpected jobs).
+
+**Way back.** The code before this change cannot read a converted ledger (`records` has no `data`). Either
+restore the copy taken in step 3, which loses what the ledger was told since; or, with the services down, drop
+`records` and `record_bodies` and empty `catalogs`, start the old code, and sync again the newest ref and each
+ref a stored buffer names. The second way loses nothing: the records are a copy of the catalog repo.
 
 ## 9. Tests
 
-In `tests/test_buffers_ledger.py`, and nothing beyond the tests that cover the change:
+Nothing beyond the tests that cover the change. In `tests/test_buffers_ledger.py`:
 
 - two refs with the same records store each body once and read back equal; a record that differs in one ref
   stores two bodies;
 - a ref put a second time with other records reads back only the new ones and leaves no body that no row names
   (the existing `test_records_replace_per_ref_and_catalogs_list`, extended);
-- a file written with the old `records` table, holding two refs that share one record and differ in another,
-  opened by `Ledger`: both refs read back what was stored, key order included; `records` has no `data` column;
-  the file is smaller; a second open changes nothing.
+- `Ledger` on a file written with the old `records` table raises with the command's name, and the file's bytes
+  are what they were;
+- the conversion on such a file, holding two refs that share one record and differ in another: `Ledger` then
+  opens it; both refs read back what was stored, key order included; `records` has no `data` column; the file
+  is smaller; a second run changes nothing.
+
+In `tests/test_buffers_cli.py`:
+
+- `ledger migrate` refuses, and leaves the file as it was, while buffer-api answers;
+- the `ledger` line of `check` is BAD on an old-shape file and ok on a converted one and on none.
 
 The records tests of `tests/test_buffers_api.py` run unchanged.
 
 ## 10. Docs
 
-`docs/development.md`, The registry: the line on the catalog says that the ledger holds the records of each
-synced commit with each distinct record stored once.
+- `docs/development.md`, The registry: the line on the catalog says that the ledger holds the records of each
+  synced commit with each distinct record stored once.
+- `docs/deployment.md`: a runbook, "converting the ledger", with the two sequences of §8 and the way back.
 
 ## 11. Open
 
-1. Whether `mia up` waits long enough for a buffer-api whose first start takes ten seconds. Not checked; the
-   plan checks it before the rollout.
+1. Step 4 of the release sequence runs `mia exec` from a release that is not `current`. `mia release` does the
+   same for its checks, so it is expected to work; the plan tries it on the dev installation before any other.
 2. The work root keeps a snapshot directory per synced ref and nothing removes them. Left alone here; it is the
    same growth, about 14 MB a day, on a shared disk.
