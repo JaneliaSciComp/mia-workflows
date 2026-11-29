@@ -170,15 +170,16 @@ sync then adds about 0.5 MB. The command works on the ledger file, so it runs wi
 while buffer-api answers.
 
 1. The installation runs code that has the command (a release or a checkout that includes it), started as usual.
-2. `mia down` (Temporal keeps running; rounds need not be paused).
-3. Copy the ledger aside: `cp <local_root>/service/buffers.sqlite <somewhere safe>`.
+2. `mia down` (rounds need not be paused: each workflow goes on after step 5).
+3. Copy the ledger aside, with the `-wal` and `-shm` files beside it (a `-wal` file holds writes that are not in
+   the main file yet): `cp -p <local_root>/service/buffers.sqlite* <an empty directory>`.
 4. `mia exec mia-buffers ledger migrate`. It prints `converted`, the refs, rows and bodies, and the file's size
    before and after. Run again, it finds nothing to convert.
 5. `mia up`, then the checks that follow any restart. `GET /catalogs` lists the same commits with the same
    counts as before.
 
-Code from before the command cannot read a converted ledger. To go back to it, restore the copy of step 3 (what
-the ledger was told since is lost), or, with the services down, drop `records` and `record_bodies` and empty
+Code from before the command cannot read a converted ledger. To go back to it, put the files of step 3 back in place
+of the ledger (what the ledger was told since is lost), or, with the services down, drop `records` and `record_bodies` and empty
 `catalogs`, start that code, and `catalog sync` the newest commit and each commit a stored buffer names: the
 records are a copy of the catalog repo, so nothing is lost.
 
