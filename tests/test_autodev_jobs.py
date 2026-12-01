@@ -12,7 +12,7 @@ from mia_core import jobrecord
 
 
 def _jobs(tmp_path, fake):
-    return CsubJobs("dep", tmp_path / "ids", client_factory=lambda: fake)
+    return CsubJobs("dep", tmp_path / "ids", client_factory=lambda: fake, poll_s=0)
 
 
 async def test_submit_once_per_key(tmp_path):

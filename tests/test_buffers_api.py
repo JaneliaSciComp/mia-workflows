@@ -262,7 +262,7 @@ def test_concurrent_next_gives_unique_seqs(tmp_path):
 
 def test_over_http(tmp_path):
     server = make_server(BufferService(Ledger(tmp_path / "l.sqlite"), token="t"), "127.0.0.1", 0)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     base = f"http://127.0.0.1:{server.server_address[1]}"
     try:
         auth = {"Authorization": "Bearer t"}
@@ -537,7 +537,7 @@ def test_job_record_route_serves_the_file_as_it_is_and_nothing_outside_the_recor
     assert BufferService(Ledger(tmp_path / "l2.sqlite")).handle("GET", f"/jobs/{where}", {}, b"")[0] == 503
 
     server = make_server(s, "127.0.0.1", 0)  # over a socket the gzip goes out untouched and a client inflates it
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     try:
         with httpx.stream("GET", f"http://127.0.0.1:{server.server_address[1]}/jobs/{where}") as answer:
             assert answer.headers["content-encoding"] == "gzip" and b"".join(answer.iter_raw()) == path.read_bytes()
@@ -916,7 +916,7 @@ def test_root_serves_the_page_and_ui_files(tmp_path):
     assert call(svc(tmp_path), "GET", "/")[0] == 404  # no ui_dir: no page
 
     server = make_server(s, "127.0.0.1", 0)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     base = f"http://127.0.0.1:{server.server_address[1]}"
     try:
         page = httpx.get(f"{base}/")
@@ -1457,7 +1457,7 @@ def test_adopting_needs_the_token_and_reading_does_not(tmp_path):
 
 def test_stream_over_http_and_a_reader_that_leaves(tmp_path):
     server = make_server(BufferService(Ledger(tmp_path / "l.sqlite")), "127.0.0.1", 0)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     url = f"http://127.0.0.1:{server.server_address[1]}"
     try:
         with httpx.stream("GET", url + "/stream", timeout=5) as response:
@@ -1661,10 +1661,11 @@ def _dataset_at(s, stage, sets=None, record="rec-a"):
     return number
 
 
-@pytest.mark.parametrize("stage", ["failed", "blocked", "needs-human", "cancelled", "review"])
-def test_a_resume_is_taken_where_a_round_stopped_and_sent_as_restart_with_its_own_kind(tmp_path, stage):
+def test_a_resume_is_taken_where_a_round_stopped_and_sent_as_restart_with_its_own_kind(tmp_path):
+    """One stage that takes a resume and one that refuses it, through the route; which stages take it is the stage
+    table's (`test_every_dataset_stage_has_a_rule`)."""
     s, gateway = _acting(tmp_path)
-    number = _dataset_at(s, stage)
+    number = _dataset_at(s, "failed")
     assert {"go", "resume"} <= set(call(s, "GET", "/subjects/dataset/rec-a")[1]["actions"])
     asked = {"action": "resume", "key": "click-2", "actor": "prep:9", "root": "o/buffers#9"}
     status, action, _ = act(s, "/datasets/rec-a/actions", asked, AUTH)  # a worker's: it names who is charged
@@ -1675,10 +1676,9 @@ def test_a_resume_is_taken_where_a_round_stopped_and_sent_as_restart_with_its_ow
     assert s.ledger.timeline("dataset", number)[-1]["body"] == "**Action:** `resume` by `prep:9`"
 
 
-@pytest.mark.parametrize("stage", ["done", "debugging", "matching", "testing", "merging"])
-def test_a_resume_is_refused_where_nothing_is_left_or_a_round_works(tmp_path, stage):
+def test_a_resume_is_refused_where_a_round_works(tmp_path):
     s, gateway = _acting(tmp_path)
-    _dataset_at(s, stage)
+    _dataset_at(s, "matching")
     assert "resume" not in call(s, "GET", "/subjects/dataset/rec-a")[1]["actions"]
     status, refused, _ = act(s, "/datasets/rec-a/actions", {"action": "resume", "key": "click-2"})
     assert status == 409 and "not `resume`" in refused["error"] and len(gateway.sent) == 1
@@ -2368,25 +2368,24 @@ def test_an_edit_that_is_not_a_spec_or_is_stale_changes_nothing(tmp_path):
     assert call(s, "GET", f"/timeline/buffer/{saved['number']}")[1]["entries"] == []
 
 
-@pytest.mark.parametrize("stage", ["planning", "plan-review", "sourcing", "staged", "ready", "idle"])
-def test_an_edit_is_refused_while_a_round_is_open_or_the_buffer_serves(tmp_path, stage):
+def test_an_edit_is_refused_while_a_round_is_open(tmp_path):
+    """One stage that refuses an edit and one that takes it after a round, through the route; which stages take it
+    is the stage table's (`test_every_buffer_and_prep_stage_has_a_rule`)."""
     s, _gateway = _acting(tmp_path)
     saved = act(s, "/specs", {"spec": SPEC_TEXT})[1]["subject"]
-    _stage(s, "buffer", saved["number"], stage)
+    _stage(s, "buffer", saved["number"], "sourcing")
     status, out, _ = act(s, SPEC_ACTIONS, {"action": "edit", "spec": SPEC_TEXT + "# x\n"})
-    assert status == 409 and f"is at `{stage}`" in out["error"]
+    assert status == 409 and "is at `sourcing`" in out["error"]
     assert call(s, "GET", f"/subjects/buffer/{quote(SPEC_NAME, safe='')}")[1]["data"]["spec"] == SPEC_TEXT
 
 
-@pytest.mark.parametrize("stage", ["new", "retired", "needs-human", "cancelled"])
-def test_an_edit_is_taken_wherever_a_buffer_rests(tmp_path, stage):
+def test_an_edit_is_taken_where_a_buffer_rests_after_a_round(tmp_path):
     s, _gateway = _acting(tmp_path)
     saved = act(s, "/specs", {"spec": SPEC_TEXT})[1]["subject"]
-    if stage != "new":
-        _stage(s, "buffer", saved["number"], stage)
+    _stage(s, "buffer", saved["number"], "cancelled")
     assert act(s, SPEC_ACTIONS, {"action": "edit", "spec": SPEC_TEXT + "# x\n"})[0] == 202
     subject = call(s, "GET", f"/subjects/buffer/{quote(SPEC_NAME, safe='')}")[1]
-    assert (subject["stage"], subject["data"]["spec"]) == (stage, SPEC_TEXT + "# x\n")
+    assert (subject["stage"], subject["data"]["spec"]) == ("cancelled", SPEC_TEXT + "# x\n")
 
 
 def test_the_buffers_list_names_the_version_being_served(tmp_path):

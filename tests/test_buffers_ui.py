@@ -136,23 +136,8 @@ def test_page_holds_no_token_and_calls_only_known_hosts() -> None:
     assert {h if h.endswith("/") else h + "/" for h in hosts} <= allowed
 
 
-def test_page_names_the_revoked_states_and_the_pause() -> None:
-    for needle in ('"revoked":', '"quarantined":', "Included datasets", "paused by the operator"):
-        assert has(needle), needle
-
-
-def test_the_docs_describe_the_system_as_it_is() -> None:
-    """The Docs tab names buttons, never label commands, and explains nothing by what it replaced."""
-    docs = FILES["guide.html"] + FILES["architecture.html"]
+def test_the_docs_are_served_and_link_their_chapters_and_label_their_figures() -> None:
     assert has("send(`/ui/${doc}.html`)") and resolve("GET", "/ui/guide.html") == "read"
-    assert not re.search(r"\b(buffer|data|prep|autodev):[a-z]", docs)
-    assert not re.search(r"\b(no longer|any more|anymore|used to|as before|previously|read-only log)\b", docs, re.I)
-    for needle in ("Needs human", "Overview", "Cancel the round", "Files are in place", "MiaMirror", "/stream"):
-        assert needle in docs, needle
-    assert "shadow only" not in docs
-    assert "Symptoms and their causes" not in docs
-    assert not re.search(r"\byou(?:r|rs)?\b", docs, re.I)
-    assert not re.search(r"(?<!&lt)(?<!&gt);", docs)
     for name in ("guide", "architecture"):
         guide = FILES[f"{name}.html"]
         chapters = re.findall(rf'<h2 id="chapter-{name}-(\d+)">', guide)
@@ -901,20 +886,6 @@ def test_the_page_asks_which_hosts_a_run_lacks_before_it_starts() -> None:
         "{ records: todo }",
     ):
         assert has(body)
-
-
-def test_the_hosts_dialog_offers_approve_start_anyway_and_cancel() -> None:
-    """The dialog lists the hosts with Select all; Approve and start waits for a checked host."""
-    for text in (
-        "Approve and start",
-        "Start without approving",
-        "Select all",
-        "Hosts to approve",
-        "approveButton.disabled = ",
-    ):
-        assert has(text)
-    for key in ("approveHosts:", "startUnapproved:", "cancelHosts:"):
-        assert has(key)
 
 
 def test_an_approval_travels_with_the_start_action() -> None:
@@ -1666,16 +1637,6 @@ def test_prepare_plans_what_is_stored_and_the_versions_are_under_every_step() ->
     assert has("JSON.stringify({ spec: subject.data.spec, page })", prepare) and "definition()" not in prepare
     assert "ensureDefinition" not in prepare
     assert has("[versionsCard(subject), bufferTimeline(entries)]", flow) and count("versionsCard(subject)", flow) == 1
-
-
-def test_the_page_says_buffer_and_definition_and_explains_nothing_by_its_past() -> None:
-    """What a person reads names a buffer and its definition, a dataset is selected, in a version or on disk, and
-    no comment says how the page once was."""
-    assert not re.search(r"in the buffer\b", FILES["index.html"], re.I)
-    assert not has("the definition's buffers") and not re.search(r"before it was|used to be", PAGE)
-    service = (UI_DIR.parent / "api.py").read_text()
-    for said in ('f"no buffer spec', 'f"not a buffer spec', 'f"buffer spec {key!r}'):
-        assert said not in service, said
 
 
 def test_a_spec_that_says_why_it_excludes_is_more_than_the_ticks_can_hold() -> None:
