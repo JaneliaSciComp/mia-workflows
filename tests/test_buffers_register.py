@@ -166,7 +166,7 @@ def test_buffer_config_from_plan(spec_2d):  # noqa: F811
 @pytest.fixture
 def server(tmp_path):
     srv = make_server(BufferService(Ledger(tmp_path / "l.sqlite")), "127.0.0.1", 0)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     yield f"http://127.0.0.1:{srv.server_address[1]}"
     srv.shutdown()
 
@@ -200,7 +200,7 @@ def token_server(tmp_path):
     on the URL it yields (`token_server.gateway.sent`)."""
     stand_in = SentActions()
     srv = make_server(BufferService(Ledger(tmp_path / "l.sqlite"), token="t", dispatcher=stand_in), "127.0.0.1", 0)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     url = ServerUrl(f"http://127.0.0.1:{srv.server_address[1]}")
     url.gateway = stand_in
     yield url

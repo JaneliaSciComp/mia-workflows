@@ -44,7 +44,7 @@ def buffer_server(tmp_path, monkeypatch):
     monkeypatch.setattr(client_module, "tensorize", fake_tensorize)
     monkeypatch.setattr(client_module, "torch", None)
     srv = make_server(BufferService(Ledger(tmp_path / "l.sqlite")), "127.0.0.1", 0)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     base = f"http://127.0.0.1:{srv.server_address[1]}"
     cfg = {**CFG, "tensorizer_params": {"normalize": "percentile", "scope": "volume"}}
     assert httpx.put(f"{base}/buffers/b", json=cfg).status_code == 200

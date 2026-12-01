@@ -1158,7 +1158,7 @@ def keeper_server(acts, tmp_path):
         staged_root=paths.staged_root,
     )
     srv = make_server(service, "127.0.0.1", 0)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     acts.registry = Registry(f"http://127.0.0.1:{srv.server_address[1]}", "t")
     yield acts.registry
     acts.registry.close()

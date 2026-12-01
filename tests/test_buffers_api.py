@@ -262,7 +262,7 @@ def test_concurrent_next_gives_unique_seqs(tmp_path):
 
 def test_over_http(tmp_path):
     server = make_server(BufferService(Ledger(tmp_path / "l.sqlite"), token="t"), "127.0.0.1", 0)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     base = f"http://127.0.0.1:{server.server_address[1]}"
     try:
         auth = {"Authorization": "Bearer t"}
@@ -537,7 +537,7 @@ def test_job_record_route_serves_the_file_as_it_is_and_nothing_outside_the_recor
     assert BufferService(Ledger(tmp_path / "l2.sqlite")).handle("GET", f"/jobs/{where}", {}, b"")[0] == 503
 
     server = make_server(s, "127.0.0.1", 0)  # over a socket the gzip goes out untouched and a client inflates it
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     try:
         with httpx.stream("GET", f"http://127.0.0.1:{server.server_address[1]}/jobs/{where}") as answer:
             assert answer.headers["content-encoding"] == "gzip" and b"".join(answer.iter_raw()) == path.read_bytes()
@@ -916,7 +916,7 @@ def test_root_serves_the_page_and_ui_files(tmp_path):
     assert call(svc(tmp_path), "GET", "/")[0] == 404  # no ui_dir: no page
 
     server = make_server(s, "127.0.0.1", 0)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     base = f"http://127.0.0.1:{server.server_address[1]}"
     try:
         page = httpx.get(f"{base}/")
@@ -1457,7 +1457,7 @@ def test_adopting_needs_the_token_and_reading_does_not(tmp_path):
 
 def test_stream_over_http_and_a_reader_that_leaves(tmp_path):
     server = make_server(BufferService(Ledger(tmp_path / "l.sqlite")), "127.0.0.1", 0)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     url = f"http://127.0.0.1:{server.server_address[1]}"
     try:
         with httpx.stream("GET", url + "/stream", timeout=5) as response:
