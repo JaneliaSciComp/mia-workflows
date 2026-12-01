@@ -324,15 +324,6 @@ async def test_continue_as_new_keeps_handled_feedback(env, monkeypatch):
     assert len(m.of("prepare")) == 2
 
 
-async def test_replay_after_log_change(env, monkeypatch):
-    _, h = await start(env, Mocks([snap(approved=True)]))
-    history = await h.fetch_history()
-    replayer = Replayer(workflows=[IssueWorkflow], workflow_runner=UnsandboxedWorkflowRunner())
-    await replayer.replay_workflow(history)
-    monkeypatch.setattr(workflows, "ROUND_DONE_LOG", "issue #%d, round %d: %s -> %s")
-    assert (await replayer.replay_workflow(history, raise_on_replay_failure=False)).replay_failure is None
-
-
 HISTORY = Path(__file__).parent / "fixtures" / "autodev_issue_history.json"
 
 

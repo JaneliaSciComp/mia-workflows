@@ -57,6 +57,18 @@ async def env():
     await e.shutdown()
 
 
+@pytest.fixture
+async def recorder():
+    """The server a replay test records its history on, started only when MIA_DATA_RECORD_HISTORY asks for a
+    recording: replaying a recorded history needs none."""
+    if not os.environ.get("MIA_DATA_RECORD_HISTORY"):
+        yield None
+        return
+    e = await WorkflowEnvironment.start_time_skipping()
+    yield e
+    await e.shutdown()
+
+
 def ev(kind, eid, at="2026-01-01T00:00:00Z", actor="alice"):
     return LabelEvent(kind, eid, actor, at)
 
@@ -2120,13 +2132,13 @@ def _scrub(obj):
     return [_scrub(v) for v in obj] if isinstance(obj, list) else obj
 
 
-async def test_replay_dataset_history(env):
+async def test_replay_dataset_history(recorder):
     """A recorded match/test/review/approve/crop run must replay on today's MiaDataDataset. This fails when a change
     to workflow code alters the commands it issues, which breaks in-flight runs; guard an intended change with
     workflow.patched() and re-record: MIA_DATA_RECORD_HISTORY=1 pixi run pytest tests/test_mia_workflows.py -k replay"""
     if os.environ.get("MIA_DATA_RECORD_HISTORY"):
         m = Mocks()
-        async with started(env, m) as h:
+        async with started(recorder, m) as h:
             await approve_review(h, m)
             await idle(h, m, "done")
             HISTORY.parent.mkdir(exist_ok=True)
@@ -2135,26 +2147,26 @@ async def test_replay_dataset_history(env):
     await Replayer(workflows=[MiaDataDataset]).replay_workflow(history)
 
 
-async def test_replay_develop_history(env):
+async def test_replay_develop_history(recorder):
     """The develop path's recorded run (test_develop_happy_path), as test_replay_dataset_history; same switch."""
     if os.environ.get("MIA_DATA_RECORD_HISTORY"):
         m = Mocks(outcome="needs_snippet", trees={H1: "T", MC: "T"})
-        async with started(env, m) as h:
+        async with started(recorder, m) as h:
             await happy(h, m)
             DEVELOP_HISTORY.write_text(json.dumps(_scrub((await h.fetch_history()).to_json_dict()), indent=1) + "\n")
     history = WorkflowHistory.from_json("mia-develop", DEVELOP_HISTORY.read_text())
     await Replayer(workflows=[MiaDataDataset]).replay_workflow(history)
 
 
-async def test_replay_dataset_history_c(env):
+async def test_replay_dataset_history_c(recorder):
     """The match → done run under the `c-raw-lock` patch (smoke waits once for the raw lock), as
     test_replay_dataset_history. Re-record this one alone, so the older fixtures keep the unpatched path:
     MIA_DATA_RECORD_HISTORY=1 pixi run pytest tests/test_mia_workflows.py -k replay_dataset_history_c"""
     if os.environ.get("MIA_DATA_RECORD_HISTORY"):
         m = Mocks(lock_busy=1)
-        async with started(env, m) as h:
+        async with started(recorder, m) as h:
             await until(lambda: m.of("take_lock"))
-            await env.sleep(timedelta(minutes=3))
+            await recorder.sleep(timedelta(minutes=3))
             await approve_review(h, m)
             await idle(h, m, "done")
             LOCK_HISTORY.write_text(json.dumps(_scrub((await h.fetch_history()).to_json_dict()), indent=1) + "\n")
@@ -2162,18 +2174,18 @@ async def test_replay_dataset_history_c(env):
     await Replayer(workflows=[MiaDataDataset]).replay_workflow(history)
 
 
-async def test_replay_dataset_history_j(env):
+async def test_replay_dataset_history_j(recorder):
     """A run under the `judge-decides` patch: the crop judge sends a matched set back, the developer answers that
     nothing needs changing, and the set is saved; then a person rejects the saved set, which is revoked and reworked.
     Re-record this one alone, so the older fixtures keep their paths:
     MIA_DATA_RECORD_HISTORY=1 pixi run pytest tests/test_mia_workflows.py -k replay_dataset_history_j"""
     if os.environ.get("MIA_DATA_RECORD_HISTORY"):
         m = Mocks(crop_judge="active", judge_result=DOUBTED, look=AutodevLook(None, False, False, ""))
-        async with started(env, m) as h:
+        async with started(recorder, m) as h:
             await idle(h, m, "developing")
             held = (await h.query(MiaDataDataset.status)).held
             m.look = answered(None, held.request)
-            await env.sleep(LOOK)
+            await recorder.sleep(LOOK)
             await idle(h, m, "done")
             m.look = AutodevLook(None, True, False, "")
             saved = (await h.query(MiaDataDataset.status)).saved
@@ -2185,13 +2197,13 @@ async def test_replay_dataset_history_j(env):
     await Replayer(workflows=[MiaDataDataset]).replay_workflow(history)
 
 
-async def test_replay_dataset_history_b(env):
+async def test_replay_dataset_history_b(recorder):
     """The match → done run under the `stage-write-awaited` patch (every stage write is awaited), as
     test_replay_dataset_history. Re-record this one alone, so the older fixtures keep their paths:
     MIA_DATA_RECORD_HISTORY=1 pixi run pytest tests/test_mia_workflows.py -k replay_dataset_history_b"""
     if os.environ.get("MIA_DATA_RECORD_HISTORY"):
         m = Mocks()
-        async with started(env, m) as h:
+        async with started(recorder, m) as h:
             await approve_review(h, m)
             await idle(h, m, "done")
             AWAITED_HISTORY.write_text(json.dumps(_scrub((await h.fetch_history()).to_json_dict()), indent=1) + "\n")
@@ -2199,13 +2211,13 @@ async def test_replay_dataset_history_b(env):
     await Replayer(workflows=[MiaDataDataset]).replay_workflow(history)
 
 
-async def test_replay_dataset_history_r(env):
+async def test_replay_dataset_history_r(recorder):
     """The match → done run under the `stage-results` patch (each stage pass writes a start and a result), as
     test_replay_dataset_history. Re-record this one alone, so the older fixtures keep their paths:
     MIA_DATA_RECORD_HISTORY=1 pixi run pytest tests/test_mia_workflows.py -k replay_dataset_history_r"""
     if os.environ.get("MIA_DATA_RECORD_HISTORY"):
         m = Mocks()
-        async with started(env, m) as h:
+        async with started(recorder, m) as h:
             await approve_review(h, m)
             await idle(h, m, "done")
             RESULTS_HISTORY.write_text(json.dumps(_scrub((await h.fetch_history()).to_json_dict()), indent=1) + "\n")
@@ -2213,13 +2225,13 @@ async def test_replay_dataset_history_r(env):
     await Replayer(workflows=[MiaDataDataset]).replay_workflow(history)
 
 
-async def test_replay_dataset_history_v(env):
+async def test_replay_dataset_history_v(recorder):
     """The match → done run under the `verdict-first` patch (an approve that comes while the shadow judge looks is
     acted on, and the judge ends beside the round), as test_replay_dataset_history. Re-record this one alone:
     MIA_DATA_RECORD_HISTORY=1 pixi run pytest tests/test_mia_workflows.py -k replay_dataset_history_v"""
     if os.environ.get("MIA_DATA_RECORD_HISTORY"):
         m = Mocks(crop_judge="shadow", gate=asyncio.Event(), gate_on="judge")
-        async with started(env, m) as h:
+        async with started(recorder, m) as h:
             await until(lambda: any("judge" in call[1] for call in m.of("await")))
             fin = (await h.query(MiaDataDataset.status)).tests[-1].finished_at
             await h.signal(MiaDataDataset.approve, ev("approve", "12", shift(fin, 1)))
@@ -2387,12 +2399,12 @@ async def test_run_again_after_its_snippet_pr_was_closed_asks_for_a_new_snippet(
     assert m.of("open_snippet_issue") == [("i7-e11", None), ("i7-e12", None)]
 
 
-async def test_replay_dataset_history_cancel(env):
+async def test_replay_dataset_history_cancel(recorder):
     """A round cancelled while its match job ran, as test_replay_dataset_history. Re-record this one alone:
     MIA_DATA_RECORD_HISTORY=1 pixi run pytest tests/test_mia_workflows.py -k replay_dataset_history_cancel"""
     if os.environ.get("MIA_DATA_RECORD_HISTORY"):
         m = Mocks(gate=asyncio.Event(), gate_on="match")
-        async with started(env, m) as h:
+        async with started(recorder, m) as h:
             await cancelled_mid_match(h, m)
             CANCEL_HISTORY.write_text(json.dumps(_scrub((await h.fetch_history()).to_json_dict()), indent=1) + "\n")
     history = WorkflowHistory.from_json("mia-cancelled", CANCEL_HISTORY.read_text())
@@ -2705,6 +2717,7 @@ async def test_an_active_judges_authorized_approve_saves_the_set_with_no_person(
     m = Mocks(crop_judge="active", judge_result=GRANTED)
     async with started(env, m) as h:
         await idle(h, m, "done")
+        assert (await h.query(MiaDataDataset.status)).saved.test.approved_by == "judge"  # the saved set says so
     names = m.names()
     assert names.index("read_judge") < names.index("publish_crops") and "assess" not in names  # no person's verdict
     assert m.of("read_judge")[0][4] == "active"
@@ -2729,13 +2742,6 @@ async def test_the_saved_set_is_kept_with_the_dataset_across_rounds(env):
         kept = dataclasses.replace(saved, passes={"matching": 1, "testing": 1, "review": 1})
         assert state.round_id == "i7-e13" and state.saved == kept
         assert state.tests[-1].test_id != saved.test.test_id or state.round_id != saved.round_id
-
-
-async def test_a_set_the_judge_approved_says_so(env):
-    m = Mocks(crop_judge="active", judge_result=GRANTED)
-    async with started(env, m) as h:
-        await idle(h, m, "done")
-        assert (await h.query(MiaDataDataset.status)).saved.test.approved_by == "judge"
 
 
 @pytest.mark.parametrize(
@@ -2795,7 +2801,8 @@ async def test_an_active_judge_that_finds_a_suspect_crop_sends_a_matched_set_to_
     assert shared[0] == "i7-e11" and "judge" in shared[1] and shared[2:] == (100, held.set_id)
     assert m.names().index("open_snippet_issue") < m.names().index("share_evidence")
     assert "assess" not in m.names() and "publish_crops" not in m.names()  # no person, and nothing saved
-    assert "Sent back by the crop judge" in next(r for r in m.of("result") if r[0] == "review")[1]
+    sent_back = next(r for r in m.of("result") if r[0] == "review")[1]
+    assert "Sent back by the crop judge" in sent_back and f"`{held.set_id}`" in sent_back  # the entry names its set
 
 
 async def test_an_active_judge_sends_a_pr_heads_set_back_once_and_then_leaves_it_to_a_person(env):
@@ -2997,7 +3004,8 @@ async def test_rejecting_a_saved_set_revokes_it_and_starts_the_rework(env):
     assert "the masks are shifted by one pixel" in asked[3]["what_fails"]
     assert state.round_id == "i7-e31" and state.saved is None
     assert (held.set_id, held.sent_back_by, held.round_id) == (saved.set_id, "alice", "i7-e11")
-    assert any("revoked" in a[0] and "alice" in a[0] for a in m.of("comment"))
+    # the entry names the set and who acted
+    assert any("revoked" in a[0] and "alice" in a[0] and f"`{saved.set_id}`" in a[0] for a in m.of("comment"))
 
 
 async def test_a_reject_that_names_another_set_than_the_saved_one_is_refused(env):
@@ -3103,16 +3111,6 @@ async def test_an_old_answer_never_approves_a_set_held_from_an_earlier_round(env
         state = await h.query(MiaDataDataset.status)
     assert "publish_crops" not in m.names() and not m.of("assess")
     assert state.held.set_id == held.set_id and state.held.request == ""
-
-
-def test_the_entries_of_a_send_back_and_a_rework_name_their_set():
-    """Review finding (spec §6): each entry names the set and who acted."""
-    import inspect
-
-    source = inspect.getsource(MiaDataDataset)
-    for line in ("Sent back by the crop judge", "the saved crops are revoked"):
-        start = source.index(line)
-        assert "set_id}" in source[start - 200 : start + 400], line
 
 
 async def test_max_reworks_zero_never_sends_back(env):

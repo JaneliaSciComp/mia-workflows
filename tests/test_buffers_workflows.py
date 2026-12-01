@@ -79,6 +79,18 @@ async def env():
     await e.shutdown()
 
 
+@pytest.fixture
+async def recorder():
+    """The server a replay test records its history on, started only when MIA_BUFFERS_RECORD_HISTORY asks for a
+    recording: replaying a recorded history needs none."""
+    if not os.environ.get("MIA_BUFFERS_RECORD_HISTORY"):
+        yield None
+        return
+    e = await WorkflowEnvironment.start_time_skipping()
+    yield e
+    await e.shutdown()
+
+
 def ev(kind, eid, at="2026-01-01T00:00:00Z"):
     return LabelEvent(kind, eid, "alice", at)
 
@@ -740,14 +752,6 @@ async def test_go_stages_then_waits_at_staged_and_approve_serves(env):
     assert m.of("staged_summary") == [("i7-e11",)] * 2 and not m.of("refuse_label")  # the board, then the board again
 
 
-async def test_plan_label_waits_twice(env):
-    m = Mocks(plan=ONLY_U937)
-    async with started(env, m, first=ev("plan", "11"), signal="plan") as h:
-        await approve(h, m)
-        await ready(h, m)
-    assert m.stages == ["planning", "plan-review", "sourcing", "staged", "ready"] and not m.of("refuse_label")
-
-
 async def test_partial_approve_sets_the_floor_and_a_rebuild_respects_it(env):
     """A short group is shown at the gate; the approve accepts it and records the fraction as the floor, so a later
     degraded rebuild of the other group is judged against what was accepted, not ready.min_fraction."""
@@ -912,7 +916,8 @@ async def test_each_pass_result_is_carried_by_the_stage_write_that_ends_it(env):
     async with started(env, m) as h:
         await approve(h, m)
         await ready(h, m)
-    assert m.stages == ["planning", "plan-review", "sourcing", "staged", "ready"]
+    # a round started with `plan` waits twice, at the plan and at the staged gate, and refuses nothing on the way
+    assert m.stages == ["planning", "plan-review", "sourcing", "staged", "ready"] and not m.of("refuse_label")
     planned, reviewed, sourced, staged = m.of("result")
     assert [(r[0], r[2]) for r in m.of("result")] == [
         ("planning", "plan-review"),
@@ -998,13 +1003,13 @@ def _scrub(obj):
     return [_scrub(v) for v in obj] if isinstance(obj, list) else obj
 
 
-async def test_replay_buffer_history(env):
+async def test_replay_buffer_history(recorder):
     """The recorded go → plan → approve → sourcing → ready run (with a manual drop) must replay on today's
     MiaBuffer. Re-record after an intended change guarded by workflow.patched():
     MIA_BUFFERS_RECORD_HISTORY=1 pytest tests/test_buffers_workflows.py -k replay"""
     if os.environ.get("MIA_BUFFERS_RECORD_HISTORY"):
         m = Mocks()
-        async with started(env, m) as h:
+        async with started(recorder, m) as h:
             await approve(h, m)
             await until(lambda: m.of("comment_drop"))
             await h.signal(MiaBuffer.dropped, "bcss")
@@ -1014,16 +1019,16 @@ async def test_replay_buffer_history(env):
     await Replayer(workflows=[MiaBuffer]).replay_workflow(history)
 
 
-async def test_replay_buffer_history_c(env):
+async def test_replay_buffer_history_c(recorder):
     """The go → ready run under the `c-cache` patch: u937 waits once for its raw lock and stages online,
     bcss is dropped by hand; as test_replay_buffer_history. Re-record this one alone, so the older fixture keeps
     the unpatched path: MIA_BUFFERS_RECORD_HISTORY=1 pixi run pytest tests/test_buffers_workflows.py -k replay_buffer_history_c"""
     if os.environ.get("MIA_BUFFERS_RECORD_HISTORY"):
         m = Mocks(locks={"u937": [HELD, LockTaken(True)]})
-        async with started(env, m) as h:
+        async with started(recorder, m) as h:
             await approve(h, m)
             await waits_on_lock(h, "u937")
-            await env.sleep(timedelta(minutes=3))
+            await recorder.sleep(timedelta(minutes=3))
             await until(lambda: m.of("comment_drop"), m=m)
             await h.signal(MiaBuffer.dropped, "bcss")
             await ready(h, m)
@@ -1032,26 +1037,26 @@ async def test_replay_buffer_history_c(env):
     await Replayer(workflows=[MiaBuffer]).replay_workflow(history)
 
 
-async def test_replay_buffer_history_k(env):
+async def test_replay_buffer_history_k(recorder):
     """The staged gate (spec §15): a `go` round stages u937, stops at `staged`, and the approve serves it. Re-record
     this one alone: MIA_BUFFERS_RECORD_HISTORY=1 pixi run pytest tests/test_buffers_workflows.py -k replay_buffer_history_k"""
     if os.environ.get("MIA_BUFFERS_RECORD_HISTORY"):
         m = Mocks(plan=ONLY_U937)
-        async with started(env, m, signal="go") as h:
+        async with started(recorder, m, signal="go") as h:
             await ready(h, m)
             GATE_HISTORY.write_text(json.dumps(_scrub((await h.fetch_history()).to_json_dict()), indent=1) + "\n")
     history = WorkflowHistory.from_json("buffers-staged-gate", GATE_HISTORY.read_text())
     await Replayer(workflows=[MiaBuffer]).replay_workflow(history)
 
 
-async def test_replay_buffer_history_r(env):
+async def test_replay_buffer_history_r(recorder):
     """A run under the `stage-results` patch (each stage pass writes a start and a result): a `go` round
     stages u937 and is approved to `ready`, the buffer goes idle, and a new go writes the idle pass's result before
     its own round stages again. Re-record this one alone, so the older fixtures keep their paths:
     MIA_BUFFERS_RECORD_HISTORY=1 pixi run pytest tests/test_buffers_workflows.py -k replay_buffer_history_r"""
     if os.environ.get("MIA_BUFFERS_RECORD_HISTORY"):
         m = Mocks(plan=ONLY_U937)
-        async with started(env, m, signal="go") as h:
+        async with started(recorder, m, signal="go") as h:
             await ready(h, m)
             await h.signal(MiaBuffer.idle, args=[None, "i7-e11"])  # as the keeper sends it
             await idle(h, m, "idle")
@@ -1076,13 +1081,13 @@ def two_sources() -> Mocks:
     )
 
 
-async def test_replay_buffer_history_m(env):
+async def test_replay_buffer_history_m(recorder):
     """A run under the `m-sources` patch (stage slots by source): two datasets of one host are staged one after
     the other beside a third of another host. Re-record this one alone, so the older fixtures keep their paths:
     MIA_BUFFERS_RECORD_HISTORY=1 pixi run pytest tests/test_buffers_workflows.py -k replay_buffer_history_m"""
     if os.environ.get("MIA_BUFFERS_RECORD_HISTORY"):
         m = two_sources()
-        async with started(env, m) as h:
+        async with started(recorder, m) as h:
             await approve(h, m)
             await until(lambda: len(m.of("submit")) == 2, m=m)
             m.gate.set()
@@ -1804,17 +1809,17 @@ async def test_ticker_stops_with_the_round(env):
     assert len(timers) >= 2 and ticker_timers_pending(events) == []
 
 
-async def test_replay_buffer_history_d(env):
+async def test_replay_buffer_history_d(recorder):
     """The run under `d-lifecycle` and `d-tick`: the plan auto-approves, u937 waits one tick for its raw lock, the
     buffer goes ready, idle, back to ready and is retired; as test_replay_buffer_history. Re-record this one alone:
     MIA_BUFFERS_RECORD_HISTORY=1 pixi run pytest tests/test_buffers_workflows.py -k "replay_buffer_history_d and not rebuild"
     """
     if os.environ.get("MIA_BUFFERS_RECORD_HISTORY"):
         m = Mocks(plan=replace(ONLY_U937, auto_approve=True), locks={"u937": [HELD, LockTaken(True)]})
-        async with started(env, m, signal="go") as h:  # a go round with auto_approve stops at no gate
+        async with started(recorder, m, signal="go") as h:  # a go round with auto_approve stops at no gate
             await until(lambda: m.of("take_lock"), m=m)
             await waits_on_lock(h, "u937")
-            await env.sleep(timedelta(minutes=3))
+            await recorder.sleep(timedelta(minutes=3))
             await idle(h, m, "ready")
             await h.signal(MiaBuffer.idle, args=[None, "i7-e11"])  # as the keeper sends it
             await idle(h, m, "idle")
@@ -1986,14 +1991,14 @@ async def test_a_lifecycle_label_while_sourcing_is_refused_at_once(env):
     ]
 
 
-async def test_replay_buffer_history_d_rebuild(env):
+async def test_replay_buffer_history_d_rebuild(recorder):
     """The degraded path under `d-lifecycle` and `d-tick`: ready, the keeper finds u937's pyramid gone, it is still
     missing when asked again under the raw lock, so it is staged again with a job of its own and the buffer stays
     ready; as test_replay_buffer_history. Re-record this one alone:
     MIA_BUFFERS_RECORD_HISTORY=1 pixi run pytest tests/test_buffers_workflows.py -k replay_buffer_history_d_rebuild"""
     if os.environ.get("MIA_BUFFERS_RECORD_HISTORY"):
         m = Mocks(plan=ONLY_U937, missing=[["u937"]])
-        async with started(env, m) as h:
+        async with started(recorder, m) as h:
             await approve(h, m)
             await ready(h, m)
             await h.signal(MiaBuffer.degraded, DegradedSignal(["u937"], "pyramid missing: u937/v0.zarr", "i7-e11"))
@@ -2329,27 +2334,27 @@ async def test_buffer_fails_an_unprepared_record_instead_of_waiting(env):
     assert any(a[0] == f"`b` failed: {NOT_PREPARED}" for a in m.of("comment"))
 
 
-async def test_replay_prep_history(env):
+async def test_replay_prep_history(recorder):
     """The recorded prep:go → requested → polls → done run must replay on today's MiaPrep. Re-record this one alone:
     MIA_BUFFERS_RECORD_HISTORY=1 pixi run pytest tests/test_buffers_workflows.py -k replay_prep_history"""
     if os.environ.get("MIA_BUFFERS_RECORD_HISTORY"):
         m = prep_round()
-        async with prep_started(env, m) as h:
-            await polled(env, m, 2)
+        async with prep_started(recorder, m) as h:
+            await polled(recorder, m, 2)
             await prep_settled(h, m, "done")
             PREP_HISTORY.write_text(json.dumps(_scrub((await h.fetch_history()).to_json_dict()), indent=1) + "\n")
     history = WorkflowHistory.from_json("prep-recorded", PREP_HISTORY.read_text())
     await Replayer(workflows=[workflows.MiaPrep]).replay_workflow(history)
 
 
-async def test_replay_prep_history_r(env):
+async def test_replay_prep_history_r(recorder):
     """The prep:go → requested → polls → done run under the `stage-results` patch, as test_replay_prep_history.
     Re-record this one alone, so the older fixtures keep their paths:
     MIA_BUFFERS_RECORD_HISTORY=1 pixi run pytest tests/test_buffers_workflows.py -k replay_prep_history_r"""
     if os.environ.get("MIA_BUFFERS_RECORD_HISTORY"):
         m = prep_round()
-        async with prep_started(env, m) as h:
-            await polled(env, m, 2)
+        async with prep_started(recorder, m) as h:
+            await polled(recorder, m, 2)
             await prep_settled(h, m, "done")
             history = (await h.fetch_history()).to_json_dict()
             PREP_RESULTS_HISTORY.write_text(json.dumps(_scrub(history), indent=1) + "\n")
@@ -2357,13 +2362,13 @@ async def test_replay_prep_history_r(env):
     await Replayer(workflows=[workflows.MiaPrep]).replay_workflow(history)
 
 
-async def test_replay_buffer_history_e(env):
+async def test_replay_buffer_history_e(recorder):
     """The run under `e-prep`: b has no binding and fails at once, a alone makes the buffer ready; as
     test_replay_buffer_history. Re-record this one alone:
     MIA_BUFFERS_RECORD_HISTORY=1 pixi run pytest tests/test_buffers_workflows.py -k replay_buffer_history_e"""
     if os.environ.get("MIA_BUFFERS_RECORD_HISTORY"):
         m = Mocks(plan=ONE_GROUP, unbound={"b"})
-        async with started(env, m) as h:
+        async with started(recorder, m) as h:
             await approve(h, m)
             await ready(h, m)
             PREP_E_HISTORY.write_text(json.dumps(_scrub((await h.fetch_history()).to_json_dict()), indent=1) + "\n")
@@ -2685,12 +2690,12 @@ async def test_cancel_while_a_stage_job_is_being_submitted_kills_the_job_that_wa
     assert names.index("kill_job") < names.index("release_lock")  # the lock outlives the job, never the reverse
 
 
-async def test_replay_buffer_history_cancel(env):
+async def test_replay_buffer_history_cancel(recorder):
     """A go round cancelled while a stage job ran and a dataset waited for its files. Re-record this one alone:
     MIA_BUFFERS_RECORD_HISTORY=1 pixi run pytest tests/test_buffers_workflows.py -k replay_buffer_history_cancel"""
     if os.environ.get("MIA_BUFFERS_RECORD_HISTORY"):
         m = Mocks(gate=asyncio.Event(), gate_on="stage-u937")
-        async with started(env, m, signal="go") as h:
+        async with started(recorder, m, signal="go") as h:
             await cancelled_while_sourcing(h, m)
             CANCEL_HISTORY.write_text(json.dumps(_scrub((await h.fetch_history()).to_json_dict()), indent=1) + "\n")
     history = WorkflowHistory.from_json("buffers-cancelled", CANCEL_HISTORY.read_text())
@@ -2906,13 +2911,13 @@ async def test_a_redelivered_retire_is_dropped(env):
     assert m.of("retire_buffer") == [("i7-e11",)] and m.stages[-2:] == ["ready", "idle"]
 
 
-async def test_replay_buffer_history_retire(env):
+async def test_replay_buffer_history_retire(recorder):
     """A go round retired while a stage job ran and a dataset waited for its files, then a retire of the retired
     buffer. Re-record this one alone:
     MIA_BUFFERS_RECORD_HISTORY=1 pixi run pytest tests/test_buffers_workflows.py -k replay_buffer_history_retire"""
     if os.environ.get("MIA_BUFFERS_RECORD_HISTORY"):
         m = Mocks(gate=asyncio.Event(), gate_on="stage-u937", live=["i7-e5"])
-        async with started(env, m, signal="go") as h:
+        async with started(recorder, m, signal="go") as h:
             await retired_while_sourcing(h, m)
             await h.signal(MiaBuffer.retire, ev("retire", "14"))
             await until(lambda: m.of("refuse_label"), m=m)
@@ -2949,12 +2954,12 @@ async def test_cancelling_a_request_cancels_the_dataset_rounds_it_started_and_a_
     assert m.stages[:3] == ["requested", "cancelled", "requested"]
 
 
-async def test_replay_prep_history_cancel(env):
+async def test_replay_prep_history_cancel(recorder):
     """A request cancelled mid-round. Re-record this one alone:
     MIA_BUFFERS_RECORD_HISTORY=1 pixi run pytest tests/test_buffers_workflows.py -k replay_prep_history_cancel"""
     if os.environ.get("MIA_BUFFERS_RECORD_HISTORY"):
         m = PrepMocks(records=["a", "b"], slow=("b",))
-        async with prep_started(env, m) as h:
+        async with prep_started(recorder, m) as h:
             await prep_cancelled(h, m)
             history = (await h.fetch_history()).to_json_dict()
             PREP_CANCEL_HISTORY.write_text(json.dumps(_scrub(history), indent=1) + "\n")
