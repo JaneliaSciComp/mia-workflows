@@ -128,7 +128,7 @@ def test_catalog_snapshot_archives_datasets_at_ref(tmp_path):
         sorted(p.name for p in (snap / "datasets" / "em").iterdir()) == ["a.yaml"] and not (snap / "README.md").exists()
     )
     assert not (snap / "datasets" / "em" / "a.yaml").stat().st_mode & stat.S_IWUSR
-    assert catalog_snapshot(cfg, run_git("rev-parse", "HEAD", cwd=src)) / "datasets" / "em" / "b.yaml"
+    assert (catalog_snapshot(cfg, run_git("rev-parse", "HEAD", cwd=src)) / "datasets" / "em" / "b.yaml").is_file()
 
 
 def test_job_key_is_valid_and_distinct():
