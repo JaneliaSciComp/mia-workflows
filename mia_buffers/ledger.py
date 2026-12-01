@@ -134,7 +134,7 @@ def body_hash(text: str) -> str:
 
 
 def _holds_bodies(db: sqlite3.Connection) -> bool:
-    """Whether `records` holds a body in every row (a ledger `convert_records` has not converted)."""
+    """Whether `records` holds a body in every row: a ledger `convert_records` converts and `Ledger` refuses."""
     return "data" in {row[1] for row in db.execute("PRAGMA table_info(records)")}
 
 
@@ -214,11 +214,14 @@ class Ledger:
         # ponytail: whole-buffer cache; per-volume rows if a buffer ever holds thousands of volumes
         self._volumes: dict[str, list[Volume]] = {}
         self._db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+        if _holds_bodies(self._db):  # refused before anything is written: a put would store a hash as a body
+            self._db.close()
+            raise RuntimeError(
+                f"the ledger {path} holds a body in every row of `records`: with the services down, "
+                "run `mia exec mia-buffers ledger migrate`"
+            )
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.executescript(SCHEMA)
-        # a ledger `convert_records` has not converted keeps a body in every row of `records`, and is read and
-        # written that way: opening a ledger never changes the shape of what it holds
-        self._whole_records = _holds_bodies(self._db)
         # a case stored as `needs-person` ended with the repair agent giving up
         self._db.execute("UPDATE cases SET state = 'gave-up' WHERE state = 'needs-person'")
 
@@ -574,22 +577,19 @@ class Ledger:
         rows = [(ref, record.get("id"), path, json.dumps(record)) for path, record in records]
         with self._transaction() as db:
             replaced = db.execute("DELETE FROM records WHERE ref = ?", (ref,)).rowcount
-            if not self._whole_records:
-                bodies = {body_hash(text): text for *_, text in rows}
-                db.executemany("INSERT OR IGNORE INTO record_bodies VALUES (?, ?)", list(bodies.items()))
-                rows = [(ref, record_id, path, body_hash(text)) for _, record_id, path, text in rows]
-            db.executemany("INSERT INTO records VALUES (?, ?, ?, ?)", rows)
+            bodies = {body_hash(text): text for *_, text in rows}
+            db.executemany("INSERT OR IGNORE INTO record_bodies VALUES (?, ?)", list(bodies.items()))
+            db.executemany(
+                "INSERT INTO records VALUES (?, ?, ?, ?)",
+                [(ref, record_id, path, body_hash(text)) for _, record_id, path, text in rows],
+            )
             db.execute("INSERT OR REPLACE INTO catalogs VALUES (?, ?, ?)", (ref, time.time(), len(records)))
-            if replaced and not self._whole_records:
+            if replaced:
                 db.execute("DELETE FROM record_bodies WHERE hash NOT IN (SELECT hash FROM records)")
         return len(records)
 
-    @property
-    def _records_of(self) -> str:
-        """The SELECT of (path, body) over a ref's records: takes the ref, and is extended with AND or ORDER BY."""
-        if self._whole_records:
-            return "SELECT r.path, r.data FROM records r WHERE r.ref = ?"
-        return "SELECT r.path, b.data FROM records r JOIN record_bodies b ON b.hash = r.hash WHERE r.ref = ?"
+    # (path, body) over a ref's records: takes the ref, and is extended with AND or ORDER BY
+    _records_of = "SELECT r.path, b.data FROM records r JOIN record_bodies b ON b.hash = r.hash WHERE r.ref = ?"
 
     def records(self, ref: str) -> list[tuple[str, dict]]:
         with self._lock:

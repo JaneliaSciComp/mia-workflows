@@ -144,15 +144,13 @@ def test_a_record_body_is_stored_once_however_many_refs_hold_it(tmp_path):
     assert _count(tmp_path / "l.sqlite", "records") == 4 and _count(tmp_path / "l.sqlite", "record_bodies") == 3
 
 
-def test_a_ledger_not_converted_reads_and_writes_as_it_is(tmp_path):
+def test_a_ledger_not_converted_is_refused_and_left_as_it_is(tmp_path):
     path = tmp_path / "l.sqlite"
     _whole_ledger(path, {"a" * 40: [("datasets/x.yaml", {"id": "x"})]})
-    led = Ledger(path)
-    assert led.records("a" * 40) == [("datasets/x.yaml", {"id": "x"})]
-    assert led.put_records("b" * 40, [("datasets/y.yaml", {"id": "y"})]) == 1
-    assert led.record("b" * 40, "y") == ("datasets/y.yaml", {"id": "y"}) and led.latest_catalog() == "b" * 40
-    led.close()
-    assert "data" in _columns(path, "records") and _count(path, "record_bodies") == 0  # opening converted nothing
+    before = path.read_bytes()
+    with pytest.raises(RuntimeError, match="ledger migrate"):
+        Ledger(path)
+    assert path.read_bytes() == before and not list(tmp_path.glob("l.sqlite-*"))  # nothing written beside it either
 
 
 def test_convert_records_keeps_every_ref_and_shrinks_the_file(tmp_path):
@@ -190,7 +188,7 @@ def test_convert_records_that_fails_leaves_the_file_as_it_was(tmp_path, monkeypa
     with pytest.raises(sqlite3.OperationalError):
         ledger.convert_records(path)
     monkeypatch.undo()
-    assert "data" in _columns(path, "records") and Ledger(path).records("a" * 40) == [("datasets/x.yaml", {"id": "x"})]
+    assert "data" in _columns(path, "records") and _count(path, "records") == 1
 
 
 def test_dataset_rows_merge(tmp_path):
