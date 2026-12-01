@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from mia_core.jobrecord import RECORDS_DIR, address, write_finished, write_submitted
+from mia_core.jobrecord import RECORDS_DIR, address, usage_of, write_finished, write_submitted
 from mia_core.locks import LockLost
 from mia_core.transfers import TRANSFERS_DIR, TRANSFERS_ENV
 from mia_core.untrusted import read_untrusted as read_untrusted
@@ -33,6 +33,7 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 JOB_KEY_RE = re.compile(r"[A-Za-z0-9._-]{1,120}")
+REASON_CHARS = 200  # LSF's reason for ending a job is one line; this much of it is kept
 
 
 @dataclass
@@ -199,17 +200,22 @@ class CsubJobs:
         if state == "UNKNOWN" and file_code is not None:  # LSF forgot the job, but the script ran to the end
             state = "DONE" if file_code == 0 else "EXIT"
         exit_code = status.exit_code if status and status.exit_code is not None else file_code
+        said = getattr(status, "exit_reason", None)  # LSF's own line when LSF ended the job (csub passes it on)
+        exit_reason = said[:REASON_CHARS] if isinstance(said, str) else ""
         ended = {
             "state": state,
             "exit_code": exit_code,
+            "exit_reason": exit_reason or None,
             "exec_host": getattr(status, "exec_host", None),
             "queue": getattr(status, "queue", None),
         }
-        rows = await asyncio.to_thread(write_finished, self.work_root, workspace, job_id=job_id, outcome=ended)
+        rows = await asyncio.to_thread(
+            write_finished, self.work_root, workspace, job_id=job_id, outcome=ended, usage=usage_of(status)
+        )
         where = address(self.work_root, workspace) if self.work_root else None
         if rows and where and self.transfers_sink:
             try:
                 await asyncio.to_thread(self.transfers_sink, where, rows, self.session)
             except Exception:  # best effort: a delivery never fails a wait
                 log.warning("transfers of %s were not delivered", where, exc_info=True)
-        return JobOutcome(job_id, state, exit_code)
+        return JobOutcome(job_id, state, exit_code, exit_reason=exit_reason)

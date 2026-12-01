@@ -1158,7 +1158,9 @@ class Activities:
         fetched = await asyncio.to_thread(_bytes_fetched, workspace)
         cost = (await asyncio.to_thread(read_claude_json, Path(workspace)))[1]
         known = cost is not None and math.isfinite(cost) and cost >= 0  # the job's own file: a real cost or nothing
-        return JobDone(outcome.job_id, outcome.state, outcome.exit_code, fetched, cost if known else None)
+        return JobDone(
+            outcome.job_id, outcome.state, outcome.exit_code, fetched, cost if known else None, outcome.exit_reason
+        )
 
     @activity.defn(name="kill_job")
     async def kill_job(self, job_id: str) -> None:

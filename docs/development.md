@@ -293,8 +293,9 @@ writes plain stage entries until its next pass starts.
 
 **Every job leaves a record.** `CsubJobs`, given the service's `work_root`, writes
 `<work_root>/_jobs/<workspace relative to work_root>.json.gz` (`mia_core/jobrecord.py`): at submit the request
-(`env` as names only) and csub's answer; when the wait sees the job end, the outcome, what LSF says it used
-(`bjobs`, left out when LSF has forgotten the job), the last 64 kB of stdout and stderr, and for an agent job
+(`env` as names only) and csub's answer; when the wait sees the job end, the outcome (with LSF's own reason
+when LSF ended the job, `exit_reason`), what LSF says it used (both from csub's last status of the job, left
+out when csub has none), the last 64 kB of stdout and stderr, and for an agent job
 (`JobSpec.transcript_file`) its prompt and its conversation: text, thinking and tool calls, no tool output,
 credentials scrubbed. The agent commands print `--output-format stream-json --verbose` to `claude.jsonl`, and
 `keep_result` copies the stream's last line, the result object, to the file the result is read from. Writing a

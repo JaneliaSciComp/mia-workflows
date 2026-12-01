@@ -1169,7 +1169,7 @@ class Activities:
             outcome = await self.jobs.wait(job_id, workspace, heartbeat)
         except LockLost as error:  # the runner killed the job; the round fails for good rather than retrying the wait
             raise ApplicationError(str(error), type="LockLost", non_retryable=True) from error
-        return JobDone(outcome.job_id, outcome.state, outcome.exit_code)
+        return JobDone(outcome.job_id, outcome.state, outcome.exit_code, exit_reason=outcome.exit_reason)
 
     @activity.defn(name="read_stage")
     @mia_permanent_errors
