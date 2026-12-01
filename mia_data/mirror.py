@@ -50,7 +50,7 @@ READ_ONLY_MARKER = "<!-- mia: read-only log -->"  # on the one comment that tell
 
 def dataset_page(cfg: Config) -> Callable[[dict], str]:
     """A dataset subject -> the URL of its page."""
-    base = cfg.service.url.rstrip("/") if cfg.service else ""
+    base = cfg.service.page_url if cfg.service else ""
     return lambda subject: f"{base}/#datasets/{quote(subject['key'], safe='')}"
 
 

@@ -754,7 +754,7 @@ class Sweep:
         if needs:
             said += f" What it takes: {needs[0]['text']}"
         data["plan"][1:] = plan + needs  # after this step: what the diagnosis asks for replaces whatever was left
-        link = f" [Its job]({job_link(self.cfg.service.url, record)})." if record else ""
+        link = f" [Its job]({job_link(self.cfg.service.page_url, record)})." if record else ""
         await self._say(case, said + link, f"diagnosis {len(data['steps'])}")
         return f"{kept['cause']}: {kept['diagnosis'][:300]}"
 

@@ -31,8 +31,14 @@ class TemporalCfg(BaseModel):
 
 
 class ServiceCfg(BaseModel):
-    url: str  # buffer-api base URL, reachable from the worker
+    url: str  # buffer-api base URL, reachable from the worker; buffer-api listens on its host and port
+    public_url: str | None = None  # where a person opens the page, e.g. https behind a proxy; unset: `url`
     token_file: Path | None = None  # the worker token the service checks; comes out expanded and absolute
+
+    @property
+    def page_url(self) -> str:
+        """The page's address as a person opens it, with no trailing slash: every link to the page starts with it."""
+        return (self.public_url or self.url).rstrip("/")
 
     @field_validator("token_file")
     @classmethod
