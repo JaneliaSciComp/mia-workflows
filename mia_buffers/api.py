@@ -2833,7 +2833,7 @@ def page_meta(cfg: Config) -> dict:
         "buffers_repo": github.buffers_repo,
         "datasets_repo": github.datasets_repo,
         "catalog_repo": github.catalog_repo,
-        "service_url": cfg.service.url,
+        "service_url": cfg.service.page_url,
         "datasets_workflow_url": f"{ui_url.rstrip('/')}/namespaces/mia-data/workflows/{workflow_prefix}"
         if ui_url
         else None,

@@ -594,7 +594,7 @@ class Activities:
         return SourcingLimits(
             cfg.sourcing.parallel,
             cfg.limits.job_walltime_min,
-            cfg.service.url,
+            cfg.service.page_url,
             poll_minutes=cfg.temporal.poll_minutes,
             max_tick_minutes=MAX_POLL_MINUTES,
             per_source=cfg.sourcing.per_source,
@@ -665,7 +665,7 @@ class Activities:
         for workspace in workspaces:
             where = address(self.cfg.paths.work_root, workspace)
             if where and record_path(self.cfg.paths.work_root, where).is_file():
-                links[Path(workspace).name] = job_link(self.cfg.service.url, where)
+                links[Path(workspace).name] = job_link(self.cfg.service.page_url, where)
         return render_jobs(links)
 
     async def _result(self, kind: str, issue: int, state: BufferState | PrepState) -> None:
@@ -921,7 +921,7 @@ class Activities:
     async def comment_prep(self, issue: int, round_id: str, outcomes: list[PrepOutcome]) -> None:
         """Write, once per round, what was done for each requested record, with a link to its dataset's page
         (a dataset's number is not an issue number, so it is never written as `<repo>#<n>`; spec §4.1)."""
-        base = self.cfg.service.url.rstrip("/")
+        base = self.cfg.service.page_url
         lines = ["| record | outcome | page |", "|---|---|---|"]
         for entry in outcomes:
             outcome = f"{entry.outcome}: {entry.note}" if entry.note else entry.outcome

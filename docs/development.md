@@ -568,7 +568,10 @@ mirrored issues, `storage_root` is mia-data's, `raw_root` defaults to mia-data's
 either pipeline's reader took whole is cached once for both). `mia up mia-buffers` starts the broker (on the generated csub policy, below), buffer-api (`mia-buffers
 serve` on the host, bound to the host and port of `service.url`, log `mia logs mia-buffers api`) and the sandboxed
 worker, which may reach that host through the sandbox proxy. `service.url` must name the host (not `localhost`: the
-sandbox bypasses its proxy for loopback names, and inside it they point at the sandbox's own empty loopback). By hand:
+sandbox bypasses its proxy for loopback names, and inside it they point at the sandbox's own empty loopback). Where a
+proxy serves the page under another address (https on 443), `service.public_url` names it: every link to the page
+(timeline entries, the mirrored issues, a job's record) and the URL a consumer is shown start with it, while buffer-api
+listens on `service.url` and the workers call it there. By hand:
 `mia-buffers init-labels`, `mia-buffers serve`, `mia-buffers worker`, `mia-buffers schedule apply`.
 
 **Hosts.** Every broker `mia up` starts runs `csub-broker --policy <csub.policy_dir>/broker.toml`, a file

@@ -141,6 +141,14 @@ def test_service_token_file_is_absolute(tmp_path):
     assert shared.token_file == Path.home() / ".config/mia/service-token"
 
 
+def test_links_to_the_page_start_with_the_public_url_when_one_is_set():
+    from mia_core.config import ServiceCfg
+
+    assert ServiceCfg(url="http://svc.example.org:8765/").page_url == "http://svc.example.org:8765"
+    behind_proxy = ServiceCfg(url="http://svc.example.org:8765", public_url="https://svc.example.org/")
+    assert (behind_proxy.url, behind_proxy.page_url) == ("http://svc.example.org:8765", "https://svc.example.org")
+
+
 def test_service_url_needs_an_explicit_port():
     from pydantic import ValidationError
 

@@ -34,13 +34,14 @@ class HostCheck:
     storage_root: Path
     rounds_dir: Path  # <state_dir>/rounds, where a buffer round writes plan.json
     writable: tuple[Path, ...] = ()  # this service's worker-writable roots, for placement_problem
-    own_hosts: tuple[str, ...] = ()  # the hosts of service.url, temporal.address and temporal.ui_url: never approved
+    own_hosts: tuple[str, ...] = ()  # the hosts of the service's and Temporal's URLs: never approved
 
     @classmethod
     def from_config(cls, cfg: Config) -> HostCheck:
         paths = cfg.paths
         roots = (paths.state_dir, paths.work_root, paths.storage_root, paths.raw_root, paths.staged_root)
-        urls = [cfg.service.url, f"//{cfg.temporal.address}", *([cfg.temporal.ui_url] if cfg.temporal.ui_url else [])]
+        service, temporal = cfg.service, cfg.temporal
+        urls = [service.url, service.public_url, f"//{temporal.address}", temporal.ui_url]
         return cls(
             base_policy=cfg.csub.base_policy,
             policy_dir=cfg.csub.policy_dir,
@@ -48,7 +49,7 @@ class HostCheck:
             storage_root=paths.storage_root,
             rounds_dir=paths.state_dir / "rounds",
             writable=(*roots, *([paths.local_root] if paths.local_root else [])),
-            own_hosts=tuple(sorted({host.rstrip(".") for url in urls if (host := urlsplit(url).hostname)})),
+            own_hosts=tuple(sorted({host.rstrip(".") for url in urls if url and (host := urlsplit(url).hostname)})),
         )
 
     def _never_approved(self, host: str) -> str | None:

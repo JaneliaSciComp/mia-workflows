@@ -119,11 +119,12 @@ def test_check_refuses_an_ip_literal_and_the_deployments_own_hosts_though_needed
 def test_from_config_names_the_deployments_own_hosts(tmp_path):
     cfg = make_cfg(
         tmp_path,
-        service={"url": "https://Buffer-API.internal.example:8443"},
+        service={"url": "https://Buffer-API.internal.example:8443", "public_url": "https://buffers.example/"},
         temporal={"address": "temporal.internal.example:7233", "ui_url": "https://temporal-ui.internal.example/"},
     )
     assert HostCheck.from_config(cfg).own_hosts == (
         "buffer-api.internal.example",
+        "buffers.example",
         "temporal-ui.internal.example",
         "temporal.internal.example",
     )

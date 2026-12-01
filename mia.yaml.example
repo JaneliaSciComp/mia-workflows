@@ -123,6 +123,8 @@ csub:
 # dataset's, buffer's and request's timeline to its GitHub issue.
 service:
   url: http://host.example.org:8765
+  # public_url: https://host.example.org   # where people open the page when a proxy serves it; every link to the
+  #                                        # page and the consumer's URL use it. buffer-api still listens on `url`.
   token_file: ~/.config/mia/service-token
 
 # Per disk root: how much the shared caches may hold. The buffers worker's keeper evicts free assets (unreferenced,
