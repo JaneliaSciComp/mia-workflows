@@ -411,7 +411,7 @@ def test_buffer_config_carries_recipe_plan_hash_and_lifecycle(spec_2d):  # noqa:
     recipe = recipe_for(spec_2d, tensorizer="muvit-2d", harness_commit="a" * 40, env_digest="d")
     cfg = buffer_config(plan, spec_2d, tensorizer="muvit-2d", recipe=recipe, plan_hash="ph")
     assert recipe["params"] == cfg["tensorizer_params"] and cfg["recipe"] == recipe and cfg["plan_hash"] == "ph"
-    assert (cfg["idle_hours"], cfg["retire_after_days"], cfg["auto_approve"]) == (72, 14, False)
+    assert (cfg["idle_hours"], cfg["retire_after_days"], cfg["auto_approve"]) == (72, 365, False)
     assert cfg["max_empty_fraction"] == 0.05
     strict = spec_with(spec_2d, **{"health.max_empty_fraction": 0.2})
     again = buffer_config(plan, strict, tensorizer="muvit-2d", recipe=recipe, plan_hash="ph")

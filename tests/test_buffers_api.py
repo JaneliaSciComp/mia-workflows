@@ -887,7 +887,7 @@ def test_buffer_config_takes_the_lifecycle_fields(tmp_path):
     assert {key: config[key] for key in lifecycle} == {**lifecycle, "retire_after_days": 2.0}
     assert call(s, "PUT", "/buffers/d", payload=CFG)[0] == 200
     defaults = call(s, "GET", "/buffers/d/status")[1]["config"]
-    assert (defaults["idle_hours"], defaults["retire_after_days"], defaults["auto_approve"]) == (72, 14, False)
+    assert (defaults["idle_hours"], defaults["retire_after_days"], defaults["auto_approve"]) == (72, 365, False)
 
 
 # --- the page's routes: static files, meta, usage, the keeper's last pass ----------------------------------

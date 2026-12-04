@@ -1603,7 +1603,7 @@ async def test_idle_keep_and_retire(env):
     assert m.stages == ["planning", "plan-review", "sourcing", "staged", "ready", "idle", "ready", "retired"]
     assert m.of("retire_buffer") == [("i7-e11",)] and state.retired and state.stage == "retired"
     idle_detail = m.of("set_stage")[5][1]  # planning, plan-review, sourcing, staged, ready, idle
-    assert idle_detail.startswith("No consumer for 72 hours: idle.") and "14 days of idleness" in idle_detail
+    assert idle_detail.startswith("No consumer for 72 hours: idle.") and "365 days of idleness" in idle_detail
     # idle is a pass: the keep is its result, carried by the write that returns the buffer to `ready`
     assert m.of("result")[-1] == ("idle", "Kept by alice.", "ready", []) and "kept" not in [
         c[0] for c in m.of("comment")
