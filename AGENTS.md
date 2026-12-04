@@ -203,6 +203,16 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   `broker.toml` is not the base policy file.
 - **Output of sandboxed jobs is untrusted.** Read it with `read_untrusted`, reduce it to a small typed result,
   `neutralize` it before posting to GitHub.
+- **A harness change reaches prod through dev's fork.** Dev's `github.snippets_repo` is a fork of prod's
+  mia-snippets, and dev's harness checkout is a clone of the fork. A branch for the harness, or for a snippet
+  written by hand, starts from the prod repo's `main` and is merged into the fork's `main` by a pull request
+  there; pulled into dev's harness checkout, a dev round pins it and tests it. Only then is the same branch
+  opened as a pull request against the prod repo, merged, and pulled into prod's harness checkout, before any
+  release of this repository that needs it. Both merges are merge commits, never squashes, so the same commit
+  is on both sides, and the prod repo's `main` is merged into the fork's `main` after each. The fork's `main`
+  also holds the snippets dev's autodev wrote, so it is never sent to the prod repo whole. This repository has
+  no fork: a branch is run from dev's checkout, merged to `main` by a pull request, tagged and released
+  (`docs/deployment.md`, Releases).
 
 ## Style
 
