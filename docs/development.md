@@ -722,28 +722,31 @@ No job of a round downloads a record, or one of its files, ahead of its reads: a
 record's size upstream decides nothing (the plan row keeps it as `bytes`, for the page to show). A record of
 terabytes whose planned crops touch a few hundred megabytes costs those megabytes.
 
-**One record, from its plan row to its volumes** (`_source_cached` and `_source_locked` in
-`mia_buffers/workflows.py`):
+**One record, from its plan row to its volumes** (`_source_cached`, `_source_slot_first` and `_stage_held` in
+`mia_buffers/workflows.py`). A dataset holds nothing while it waits: no stage slot behind a lock or a full cache,
+no lock behind a slot.
 
 1. **Binding.** `read_binding` copies the prepared binding into the round and names the hosts its job gets: the
    hosts of the binding's urls and what a person approved for the dataset. A pyramid already saved under the same
    artifact id is registered as it is: no job, no lock, nothing read from the source. A record whose files no
    job may reach waits here for a person to place them (below).
-2. **Lock.** The worker takes `locks/raw/<record>` and holds it until the volumes are registered.
-3. **Quota wait.** While the raw cache is over `quota.raw_bytes` the dataset is `blocked`, with its lock released
-   and no stage slot held. The check is about what the cache holds now; the record is charged nothing.
-4. **Stage slot.** One of `sourcing.parallel` in all, and one of `sourcing.per_source` on each host the binding's
+2. **Quota wait.** While the raw cache is over `quota.raw_bytes` the dataset is `blocked`, with no stage slot and
+   no lock held. The check is about what the cache holds now; the record is charged nothing.
+3. **Stage slot.** One of `sourcing.parallel` in all, and one of `sourcing.per_source` on each host the binding's
    files are on (`BindingInfo.sources`, the hosts of its URLs), so one archive is asked by few jobs at a time
    while the datasets of other archives go on (`StageSlots` in `mia_buffers/workflows.py`). A job that stages
-   dropped files reads the cache alone and counts against no source. A dataset that had to wait for its slot is
-   checked against the quota once more, and goes back to waiting without the slot when the cache filled
-   meanwhile.
+   dropped files reads the cache alone and counts against no source.
+4. **Lock.** With the slot in hand the worker tries `locks/raw/<record>` once. A lock another owner holds gives
+   the slot back: the dataset is `waiting-lock` until its next try. Once taken, the lock is held until the
+   volumes are registered, and the binding is read again: a pyramid the other owner saved meanwhile is registered
+   as it is. A dataset that had to wait for its slot or its lock is checked against the quota once more, and
+   gives both back to wait when the cache filled meanwhile.
 5. **Stage job.** `harness stage`, then `harness check-stage`, with the binding's hosts and the record's raw cache
    read-write. The job opens the binding's arrays and reads the planned regions; each read goes where its reader
    sends it (the table below).
 6. **Report.** `read_stage` saves the pyramid by rename, writes the raw row from the cache as the job left it, and
    the job's reservation is settled with the `bytes_fetched` of its `stage.json`.
-7. **Register**, then release the lock.
+7. **Register**, then release the lock and the slot.
 
 **What a read transfers.** The dataset's reader snippet decides, file by file, through the harness's `IO`
 (`harness/src/mia_harness/io.py` in mia-snippets); mia-data's crop jobs read the same way.
@@ -785,28 +788,27 @@ filling a record's cache by hand: no workflow runs it.
 
 ## The cache
 
-**The raw lock.** No job writes a record's raw cache unless its worker holds `<local_root>/locks/raw/<record>`, a
-file with `{owner, taken_at, heartbeat_at, ttl_s}` (TTL 900 s). Every `await_job` poll heartbeats it; a stale file
-is renamed aside as `<key>.stale-<time>`. A wait whose heartbeat finds the lock gone (`mia_core.locks.LockLost`)
-kills its job (`csub kill`) and fails the round; a stale lease is never evidence that its writer stopped. mia-data
-takes it around trusted crop jobs (owner `mia-data <round> crop`); mia-buffers from before the
-quota wait through the stage (owner `mia-buffers <round> <record>`), released while the dataset is blocked on quota and
-re-taken after; the keeper takes it (owner `keeper`) before evicting a record's assets and skips a held record.
-Snapshot extraction uses `snapshot/<sha>`. `GET /locks` lists the holders. A worker waiting for a lock (or for
-quota) polls after `poll_minutes`, doubling each try up to 30 minutes. A re-take that had to wait for another
-owner re-reads the binding before going on. Hand-run harness commands bypass all of this: run
-them only on records no round is touching. `assets sync` on a host other than the workers' sees none of their
-locks, so there it refuses to run without `--dry-run`.
+**The raw lock.** No job writes a record's raw cache unless its worker holds `<local_root>/locks/raw/<record>`, a file
+with `{owner, taken_at, heartbeat_at, ttl_s}` (TTL 900 s). Every `await_job` poll heartbeats it; a stale file is renamed
+aside as `<key>.stale-<time>`. A wait whose heartbeat finds the lock gone (`mia_core.locks.LockLost`) kills its job
+(`csub kill`) and fails the round; a stale lease is never evidence that its writer stopped. mia-data takes it around
+trusted crop jobs (owner `mia-data <round> crop`); mia-buffers once the record's stage slot is its own, through the
+stage and the registration (owner `mia-buffers <round> <record>`), so a dataset that waits for a slot or for quota holds
+no lock; the keeper takes it (owner `keeper`) before evicting a record's assets and skips a held record. Snapshot
+extraction uses `snapshot/<sha>`. `GET /locks` lists the holders. A worker waiting for a lock (or for quota) polls after
+`poll_minutes`, doubling each try up to 30 minutes. A buffer round that finds the lock held gives its stage slot back
+until its next try. Hand-run harness commands bypass all of this: run them only on records no round is touching. `assets
+sync` on a host other than the workers' sees none of their locks, so there it refuses to run without `--dry-run`.
 
-**The quota wait.** Before its stage slot a dataset waits while the raw cache is over `quota.raw_bytes`
-(`check_quota`: the registry's total, nothing charged for the record, nothing written on its row), holding no
-slot and with its lock released; once it has waited for a slot the quota is asked again, and over means back to
-waiting without the slot. A record whose files a person dropped has no quota wait. The quota is where staging
-waits and the keeper evicts, not a ceiling: a stage job writes the raw cache only when a reader takes a file
-whole, at most `limits.job_bytes` of it, and jobs that passed the check together, or mia-data's crop jobs, which
-ask nothing, can take the cache past the quota by that much each. The binding is re-read under the lock: if the
-previous holder built the artifact, it is reused ("staged by <holder> while this buffer waited"). `mia-buffers
-check` verifies the harness checkout has `harness stage`.
+**The quota wait.** Before its stage slot a dataset waits while the raw cache is over `quota.raw_bytes` (`check_quota`:
+the registry's total, nothing charged for the record, nothing written on its row), holding neither a slot nor its
+record's lock; once it has waited for a slot or a lock the quota is asked again with both in hand, and over means back
+to waiting without them. A record whose files a person dropped has no quota wait. The quota is where staging waits and
+the keeper evicts, not a ceiling: a stage job writes the raw cache only when a reader takes a file whole, at most
+`limits.job_bytes` of it, and jobs that passed the check together, or mia-data's crop jobs, which ask nothing, can take
+the cache past the quota by that much each. The binding is re-read under the lock: if the previous holder built the
+artifact, it is reused ("staged by <holder> while this buffer waited"). `mia-buffers check` verifies the harness
+checkout has `harness stage`.
 
 **What a raw cache holds.** `mia_core.assets.cache_missing` says whether a cache holds a binding's urls, which
 `raw_ready` asks before a dropped record is staged again: a plain file counts when `files.json` lists it and its

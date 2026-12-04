@@ -246,6 +246,7 @@ class MiaBuffer:
         self.lifecycle: list[tuple[str, Any, str]] = []  # (idle|keep|retire|degraded, event or signal, buffer)
         self.lifecycle_on = False  # this run takes the d-lifecycle path, decided once at its start
         self.gate_on = False  # this run stages before it asks (staged-gate, spec §15), decided once at its start
+        self.slot_first = False  # this run takes a stage slot before a record's lock (slot-lock), decided once
         self.gate_mark = 0  # at the staged gate: the progress count the board last showed
         self.board: list[asyncio.Task] = []  # fire-and-forget status board writes, awaited before the round goes on
         self.progress = 0  # bumped by every dataset status change; the ticker backs off while it stays put
@@ -338,6 +339,7 @@ class MiaBuffer:
         rounds = 0
         self.lifecycle_on = workflow.patched("d-lifecycle")
         self.gate_on = workflow.patched("staged-gate")
+        self.slot_first = workflow.patched("slot-lock")
         if state.stage == "plan-review":  # rolled over while waiting for an approve
             await self._guard(self._from_review())
         elif self.lifecycle_on and state.stage in ("ready", "idle") and state.buffer_id:  # rolled over serving
@@ -1505,6 +1507,8 @@ class MiaBuffer:
             self._set(dataset, "pending")  # no longer waiting on a human: not dropped at the timeout, nor abandoned
         if binding.staged and not dataset.rebuilds:  # the registry holds this binding's pyramid: reuse it, no lock
             return await self._reuse(dataset, slots, " The pyramid was staged earlier for this binding and reused.")
+        if self.slot_first:
+            return await self._source_slot_first(dataset, slots, binding)
         owner = f"mia-buffers {round_id} {record}"
         lock = ["raw", record, owner]
         # ponytail: between a take and the next await_job poll the lock is not heartbeated (prepare + submit retries
@@ -1554,30 +1558,122 @@ class MiaBuffer:
                     quota = await self._act("check_quota", round_id, record, result_type=QuotaCheck)
                     if not quota.ok:
                         continue
-                self._set(dataset, "staging")
-                rebuild = [dataset.rebuilds] if dataset.rebuilds else []  # a rebuild's own workspace, job, build dir
-                workspace = await self._act(
-                    "prepare_stage", state.issue, round_id, record, *rebuild, seconds=300, result_type=str
-                )
-                job, staged = await self._job(
-                    record,
-                    workspace,
-                    binding.hosts if online else [],
-                    dataset.voxel_size_nm,
-                    cache_writable=online,
-                    lock=["raw", record, owner],
-                    rebuild=dataset.rebuilds,
-                    report=True,
-                )
+                staged = await self._stage_job(dataset, binding, owner, online)
                 if staged is None:
-                    return await self._fail(dataset, f"stage job {job.job_id} ended in state {job.state}")
-                if job.state == "EXIT" and job.exit_code not in (0, None):  # the harness's reasons are in stage.json
-                    errors = "; ".join(staged.errors) or "no errors in stage.json"
-                    return await self._fail(
-                        dataset, f"stage job {job.job_id} exited with code {job.exit_code}: {errors}"
-                    )
+                    return
             break
         await self._register(dataset, staged, "")
+
+    async def _stage_job(
+        self, dataset: DatasetStatus, binding: BindingInfo, owner: str, online: bool
+    ) -> StageResult | None:
+        """Run the record's stage job under its lock, in a stage slot. None: the job failed, and the dataset says
+        why."""
+        state = self.state
+        assert state.round_id
+        round_id, record = state.round_id, dataset.record
+        self._set(dataset, "staging")
+        rebuild = [dataset.rebuilds] if dataset.rebuilds else []  # a rebuild's own workspace, job, build dir
+        workspace = await self._act(
+            "prepare_stage", state.issue, round_id, record, *rebuild, seconds=300, result_type=str
+        )
+        job, staged = await self._job(
+            record,
+            workspace,
+            binding.hosts if online else [],
+            dataset.voxel_size_nm,
+            cache_writable=online,
+            lock=["raw", record, owner],
+            rebuild=dataset.rebuilds,
+            report=True,
+        )
+        if staged is None:
+            await self._fail(dataset, f"stage job {job.job_id} ended in state {job.state}")
+            return None
+        if job.state == "EXIT" and job.exit_code not in (0, None):  # the harness's reasons are in stage.json
+            errors = "; ".join(staged.errors) or "no errors in stage.json"
+            await self._fail(dataset, f"stage job {job.job_id} exited with code {job.exit_code}: {errors}")
+            return None
+        return staged
+
+    async def _source_slot_first(self, dataset: DatasetStatus, slots: StageSlots, binding: BindingInfo) -> None:
+        """`slot-lock`: quota wait → stage slot → the record's raw-cache lock → stage → register → release. The
+        dataset holds nothing while it waits: the lock is tried once with the slot in hand, and a lock another
+        owner holds gives the slot back until the next try. So no slot idles behind a lock, and no lock lapses
+        behind a slot."""
+        state = self.state
+        assert state.round_id
+        record, owner = dataset.record, f"mia-buffers {state.round_id} {dataset.record}"
+        limits = await self._limits()
+        online = not binding.manual  # files a person dropped are read from the cache alone, and add nothing to it
+        sources = binding.sources if online else []  # a job that reads the cache alone crowds no source
+        holder, tries = "", 0
+        late_quota = False  # after a lock wait the quota is asked with the lock in hand: a try costs one activity
+        while True:
+            if online and not late_quota and not await self._quota(dataset, owner, locked=False):
+                return  # dropped
+            waited = slots.busy(sources)
+            async with slots.take(sources):
+                # ponytail: a pyramid another owner staged meanwhile is found only once this dataset's slot comes
+                # up; a binding re-read before the slot wait is the upgrade
+                taken = await self._act("take_lock", "raw", record, owner, limits.lock_ttl_s, result_type=LockTaken)
+                if taken.ok:
+                    self.held.add(owner)
+                    try:
+                        # ponytail: between this take and the job's first await_job poll the lock is not
+                        # heartbeated (prepare, a budget wait and submit retries could outlast lock_ttl_s); a
+                        # heartbeat in submit is the upgrade
+                        if await self._stage_held(dataset, owner, holder, online and (waited or late_quota)):
+                            return
+                    finally:
+                        await self._release(["raw", record, owner])
+                    late_quota = False  # the raw cache filled up while this one waited: wait for room again
+                    continue
+            holder = taken.holder
+            self._set(dataset, "waiting-lock", f"raw cache held by {holder}")
+            await self._poll_wait(limits, tries)  # ponytail: as _lock, a wake-up from the releasing worker
+            tries += 1
+            late_quota = True
+
+    async def _stage_held(self, dataset: DatasetStatus, owner: str, holder: str, ask_quota: bool) -> bool:
+        """With a stage slot and the record's lock in hand: read the binding again (`holder`, the lock's last
+        other owner seen, may have staged it), then register the pyramid on disk or stage one and register it.
+        False: `ask_quota` found the raw cache over its quota, and nothing was done."""
+        state = self.state
+        assert state.round_id and state.buffer_id
+        round_id, record = state.round_id, dataset.record
+        binding = await self._act("read_binding", round_id, record, seconds=300, result_type=BindingInfo)
+        reused = ""
+        if binding.staged and not dataset.rebuilds:
+            built = f" The pyramid was staged by {holder} while this buffer waited and reused." if holder else ""
+            reused = built or " The pyramid was staged earlier for this binding and reused."
+        elif dataset.rebuilds:  # another buffer of this artifact may have rebuilt it while we waited
+            missing = await self._act("missing_records", state.buffer_id, seconds=300, result_type=list[str])
+            if record not in missing:
+                again = f" The pyramid was rebuilt by {holder} while this buffer waited and reused." if holder else ""
+                reused = again or " The pyramid is back on disk and reused."
+        if reused:
+            self._set(dataset, "staging")
+            staged: StageResult | None = await self._act(
+                "read_stage",
+                round_id,
+                record,
+                *([dataset.rebuilds] if dataset.rebuilds else []),
+                seconds=300,
+                result_type=StageResult,
+            )
+        else:
+            online = not binding.manual
+            if not online and dataset.rebuilds:  # dropped files exist nowhere else: gone from the cache, no stage
+                if not await self._act("raw_ready", round_id, record, seconds=300, result_type=bool):
+                    await self._fail(dataset, RAW_GONE)
+                    return True
+            if ask_quota and not (await self._act("check_quota", round_id, record, result_type=QuotaCheck)).ok:
+                return False
+            staged = await self._stage_job(dataset, binding, owner, online)
+        if staged is not None:
+            await self._register(dataset, staged, reused)
+        return True
 
     async def _reuse(self, dataset: DatasetStatus, slots: StageSlots, reused: str) -> None:
         """A pyramid staged from this very binding is on disk: re-read its report and register it, no job."""
@@ -1665,10 +1761,10 @@ class MiaBuffer:
                 raise
             workflow.logger.warning("issue #%d: could not release %s: %s", self.state.issue, lock, error_message(error))
 
-    async def _quota(self, dataset: DatasetStatus, owner: str) -> bool:
-        """Wait while the raw cache is over its quota (`blocked` meanwhile, said once on the timeline), with the
-        record's lock released while blocked and taken again after. False: the dataset was dropped
-        (the round's day limit had fired, so the block dropped it) or abandoned while blocked."""
+    async def _quota(self, dataset: DatasetStatus, owner: str, locked: bool = True) -> bool:
+        """Wait while the raw cache is over its quota (`blocked` meanwhile, said once on the timeline). `locked`:
+        the caller holds the record's lock, which is released while blocked and taken again after. False: the
+        dataset was dropped (the round's day limit had fired, so the block dropped it) or abandoned while blocked."""
         state = self.state
         assert state.round_id
         limits = await self._limits()
@@ -1691,7 +1787,10 @@ class MiaBuffer:
             # ponytail: as _lock, backing off to one try per 30 min; a wake-up from the keeper is the upgrade
             await self._poll_wait(limits, tries)
             tries += 1
-        if owner not in self.held:
+        if not locked:
+            if dataset.status == "blocked":
+                self._set(dataset, "pending")
+        elif owner not in self.held:
             self._set(dataset, "pending")
             await self._retake(dataset, owner)
         return True
