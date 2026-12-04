@@ -175,7 +175,9 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
 - **One writer per raw cache.** No job writes a record's raw cache unless its worker holds
   `<local_root>/locks/raw/<record>` (`mia_core.locks`; TTL 900 s, heartbeat with every `await_job` poll). A wait
   whose heartbeat finds the lock gone kills its job (`csub kill`) and fails the round; a stale lease is never
-  evidence that its writer stopped. Hand-run harness commands bypass it.
+  evidence that its writer stopped. A buffer round's dataset tries the lock once, with its stage slot in hand, and
+  gives the slot back when another owner holds it: it waits for neither while it holds the other
+  (`_source_slot_first` in `mia_buffers/workflows.py`). Hand-run harness commands bypass it.
 - **A buffer reads what its crops touch.** No job of a buffer round downloads a record or a file ahead of its
   reads: the stage job is online and its readers decide (`io.open` by range, `io.fetch` whole), within
   `limits.job_bytes`. `check_quota` looks at what the raw cache holds, never at a record's size upstream, and the

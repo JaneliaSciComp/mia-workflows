@@ -994,6 +994,7 @@ REBUILD_HISTORY = HISTORY.with_name("buffer_history_d_rebuild.json")
 GATE_HISTORY = HISTORY.with_name("buffer_history_k.json")
 RESULTS_HISTORY = HISTORY.with_name("buffer_history_r.json")
 SOURCES_HISTORY = HISTORY.with_name("buffer_history_m.json")
+SLOT_FIRST_HISTORY = HISTORY.with_name("buffer_history_s.json")
 PREP_RESULTS_HISTORY = HISTORY.with_name("prep_history_r.json")
 
 
@@ -1094,6 +1095,24 @@ async def test_replay_buffer_history_m(recorder):
             await ready(h, m)
             SOURCES_HISTORY.write_text(json.dumps(_scrub((await h.fetch_history()).to_json_dict()), indent=1) + "\n")
     history = WorkflowHistory.from_json("buffers-sources", SOURCES_HISTORY.read_text())
+    await Replayer(workflows=[MiaBuffer]).replay_workflow(history)
+
+
+async def test_replay_buffer_history_s(recorder):
+    """A run under the `slot-lock` patch (the stage slot before the record's lock): a `go` round finds u937's raw
+    lock held with its slot in hand, gives the slot back for one tick, then stages it. Re-record this one alone,
+    so the older fixtures keep their paths:
+    MIA_BUFFERS_RECORD_HISTORY=1 pixi run pytest tests/test_buffers_workflows.py -k replay_buffer_history_s"""
+    if os.environ.get("MIA_BUFFERS_RECORD_HISTORY"):
+        m = Mocks(plan=ONLY_U937, locks={"u937": [HELD, LockTaken(True)]})
+        async with started(recorder, m, signal="go") as h:
+            await until(lambda: m.of("take_lock"), m=m)
+            await waits_on_lock(h, "u937")
+            await recorder.sleep(timedelta(minutes=3))
+            await ready(h, m)
+            history = _scrub((await h.fetch_history()).to_json_dict())
+            SLOT_FIRST_HISTORY.write_text(json.dumps(history, indent=1) + "\n")
+    history = WorkflowHistory.from_json("buffers-slot-lock", SLOT_FIRST_HISTORY.read_text())
     await Replayer(workflows=[MiaBuffer]).replay_workflow(history)
 
 
@@ -1261,9 +1280,8 @@ async def test_a_round_stages_online_with_no_fetch(env):
     (servable,) = [c for c in m.of("comment") if c[1].endswith("u937 servable")]
     assert servable[2] == ["/w/i7-e11/stage-u937"]  # the dataset's entry links its job
     assert order(m, "take_lock", "check_quota", "submit", "register_dataset", "release_lock") == [
-        "take_lock",
         "check_quota",  # room: on to the stage slot
-        "take_lock",  # refreshed once the slot is ours
+        "take_lock",  # once the slot is ours
         "submit",
         "register_dataset",
         "release_lock",
@@ -1296,14 +1314,11 @@ async def test_blocked_waits_for_quota_then_stages(env):
     assert said.endswith("It is staged once the keeper frees space or the quota is raised.")
     assert len(m.of("check_quota")) == 4 and len(m.of("submit")) == 1
     assert order(m, "check_quota", "take_lock", "submit", "release_lock") == [
-        "take_lock",
-        "check_quota",  # before the stage slot: a blocked dataset holds none
-        "release_lock",  # released while blocked
+        "check_quota",  # before the stage slot and the lock: a blocked dataset holds neither
         "check_quota",
         "check_quota",
         "check_quota",
-        "take_lock",  # taken again once the cache has room
-        "take_lock",  # refreshed once the stage slot is ours (it was free: the quota is not asked again)
+        "take_lock",  # once the stage slot is ours (it was free: the quota is not asked again)
         "submit",
         "release_lock",
     ]
@@ -1333,15 +1348,13 @@ async def test_a_dataset_that_waited_for_a_stage_slot_is_checked_again_and_waits
         await ready(h, m)
     assert [args[1].record for args in m.of("submit")] == ["first", "second"]
     assert order(m, "take_lock", "check_quota", "release_lock", record="second") == [
-        "take_lock",
         "check_quota",  # room: on to the stage slot, which first holds
-        "take_lock",  # refreshed after the slot wait
+        "take_lock",  # after the slot wait
         "check_quota",  # asked again in the slot: over
-        "check_quota",  # back outside the slot: over, blocked
-        "release_lock",
+        "release_lock",  # the lock and the slot are given back
+        "check_quota",  # outside the slot: over, blocked
         "check_quota",  # room again
-        "take_lock",
-        "take_lock",  # the slot is free this time: no third check
+        "take_lock",  # the slot is free this time: no further check
         "release_lock",
     ]
 
@@ -1390,18 +1403,17 @@ async def test_heaviest_dataset_is_sourced_first(env):
     assert [(d.record, d.weight) for d in state.datasets] == [("light", 0.2), ("heavy", 0.8)]
 
 
-async def test_timeout_drops_a_blocked_dataset_and_releases_its_lock(env):
-    """`blocked` is waiting: the timeout cancels the dataset inside its lock, and the lock is released."""
+async def test_timeout_drops_a_blocked_dataset_that_holds_no_lock(env):
+    """`blocked` is waiting: the timeout cancels the dataset, which never took its record's lock."""
     # a real-time timeout of ~5 s, as test_timeout_lets_a_staging_job_finish_then_announces_ready
     short = PlanResult(True, [], ONLY_U937.pool, 1, levels=[1], patch=64, timeout_days=6e-5)
     m = Mocks(plan=short, quotas={"u937": QuotaCheck(False, over_by=5)})
     async with started(env, m) as h:
         await approve(h, m)
         await idle(h, m, "stopped")
-        await until(lambda: m.of("release_lock"), m=m)
         state = await h.query(MiaBuffer.status)
     assert dataset(state, "u937").status == "dropped" and "still blocked" in dataset(state, "u937").reason
-    assert m.of("release_lock") == [("raw", "u937", OWNER)] and not m.of("submit")
+    assert not m.of("take_lock") and not m.of("release_lock") and not m.of("submit")
 
 
 async def test_a_dataset_blocked_after_the_timeout_is_dropped_too(env):
@@ -1433,12 +1445,11 @@ async def test_a_dataset_blocked_after_the_timeout_is_dropped_too(env):
         "second": ("dropped", "still blocked after 6e-05 days"),
     }
     assert order(m, "take_lock", "check_quota", "release_lock", record="second") == [
-        "take_lock",
         "check_quota",  # room: on to the stage slot, which first holds
-        "take_lock",  # refreshed after the slot wait
+        "take_lock",  # after the slot wait
         "check_quota",  # asked again in the slot: over
-        "check_quota",  # back outside the slot: over, and the day limit has fired
         "release_lock",
+        "check_quota",  # outside the slot: over, and the day limit has fired
     ]
     assert [args[1].record for args in m.of("submit")] == ["first"]
 
@@ -1462,59 +1473,82 @@ async def test_a_blocked_dataset_leaves_its_stage_slot_to_others(env):
     assert [args[1].record for args in m.of("submit")] == ["second", "first"]
 
 
-async def test_a_retake_that_waited_decides_again(env):
-    """Review fix: the lock was taken, then another owner held it at the stage slot's re-take and staged the binding
-    meanwhile: the binding is read again and its pyramid reused, no stage job."""
-    unstaged = BindingInfo(True, "/s/u937.yaml", "bh", ["zenodo.org"])
+async def test_a_dataset_that_waits_for_a_lock_leaves_its_stage_slot_to_others(env):
+    """Another buffer holds `first`'s raw lock and stages the record meanwhile. With one stage slot, `first` gives
+    the slot back while it waits, so `second` is staged; `first` then registers the other buffer's pyramid: the
+    record is staged once."""
+    two = [DatasetPlan("first", "TEM", 0.6, False), DatasetPlan("second", "TEM", 0.4, False)]
+    unstaged = BindingInfo(True, "/s/first.yaml", "bh", ["zenodo.org"])
     m = Mocks(
-        plan=ONLY_U937,
-        locks={"u937": [LockTaken(True), HELD, LockTaken(True)]},
-        bindings={"u937": [unstaged, unstaged, replace(unstaged, staged=True)]},
+        plan=PlanResult(True, [], two, 1, levels=[1], patch=64),
+        locks={"first": [HELD, HELD, LockTaken(True)]},
+        bindings={"first": [unstaged, replace(unstaged, staged=True)]},
+        limits=SourcingLimits(1, 120, "http://svc:8765"),
     )
     async with started(env, m) as h:
         await approve(h, m)
-        await waits_on_lock(h, "u937")
-        await env.sleep(timedelta(minutes=3))
+        await until(lambda: m.of("register_dataset"), m=m)  # second is staged with the only slot
+        assert dataset(await h.query(MiaBuffer.status), "first").status == "waiting-lock"
+        await env.sleep(timedelta(minutes=10))
         await ready(h, m)
-    assert order(m, "take_lock", "read_binding", "read_stage", "release_lock") == [
+        state = await h.query(MiaBuffer.status)
+    assert [args[1].record for args in m.of("submit")] == ["second"]  # first's record was staged by the other buffer
+    assert {d.record: d.status for d in state.datasets} == {"first": "servable", "second": "servable"}
+    assert order(m, "take_lock", "read_binding", "read_stage", "release_lock", record="first") == [
         "read_binding",
+        "take_lock",  # held: the slot goes back
         "take_lock",
-        "read_binding",
-        "take_lock",  # the stage slot's re-take: held by another owner
         "take_lock",
-        "read_binding",  # decided again: staged meanwhile
+        "read_binding",  # with the lock: staged meanwhile
         "read_stage",
         "release_lock",
     ]
-    assert not m.of("submit") and not m.of("prepare_stage")
-    (servable,) = [c[0] for c in m.of("comment") if c[1].endswith("u937 servable")]
+    (servable,) = [c[0] for c in m.of("comment") if c[1].endswith("first servable")]
     assert "staged by mia-buffers i9-e9 rec while this buffer waited" in servable
 
 
-async def test_a_go_while_blocked_stops_the_blocked_dataset(env):
-    """Review fix: a new go abandons a blocked straggler; the cancel lands in the release of its lock, which must
-    end the task (a release that swallowed it would let the task poll on, re-take the lock and stage)."""
-    two = [DatasetPlan("a", "TEM", 0.5, False), DatasetPlan("b", "TEM", 0.5, False)]
-    gate = asyncio.Event()
+async def test_a_dataset_that_waits_for_a_stage_slot_holds_no_lock(env):
+    """With one stage slot, `second` waits behind `first`'s job without its record's lock: nothing lapses, and no
+    other buffer waits on a record nobody is staging. It takes the lock once the slot is its own."""
+    two = [DatasetPlan("first", "TEM", 0.6, False), DatasetPlan("second", "TEM", 0.4, False)]
     m = Mocks(
-        plan=PlanResult(True, [], two, 1, min_fraction=0.5, levels=[1], patch=64),
-        quotas={"b": [QuotaCheck(False, over_by=5), QuotaCheck(True)]},
-        release_gates={"b": gate},
+        plan=PlanResult(True, [], two, 1, levels=[1], patch=64),
+        limits=SourcingLimits(1, 120, "http://svc:8765"),
+        gate=asyncio.Event(),
+        gate_on="stage-first",
+        quota_after={"second": "first"},
     )
     async with started(env, m) as h:
         await approve(h, m)
-        await ready(h, m)  # a servable; b blocked, inside its release
-        await until(lambda: ("release_lock", ("raw", "b", "mia-buffers i7-e11 b")) in m.calls, m=m)
+        await until(lambda: m.of("await") and len(m.of("check_quota")) == 2, m=m)  # second waits for the slot
+        await asyncio.sleep(0.3)  # real time: a take, were there one, is made by now
+        assert [args[1] for args in m.of("take_lock")] == ["first"]
+        m.gate.set()
+        await ready(h, m)
+    assert [args[1] for args in m.of("take_lock")] == ["first", "second"]
+    assert [args[1].record for args in m.of("submit")] == ["first", "second"]
+
+
+async def test_a_go_while_blocked_stops_the_blocked_dataset(env):
+    """A new go abandons a blocked straggler: its task ends, so it neither asks the quota again nor takes the lock
+    and stages once the cache has room."""
+    two = [DatasetPlan("a", "TEM", 0.5, False), DatasetPlan("b", "TEM", 0.5, False)]
+    m = Mocks(
+        plan=PlanResult(True, [], two, 1, min_fraction=0.5, levels=[1], patch=64),
+        quotas={"b": [QuotaCheck(False, over_by=5), QuotaCheck(True)]},
+    )
+    async with started(env, m) as h:
+        await approve(h, m)
+        await ready(h, m)  # a servable; b blocked
+        await waits_on_lock(h, "b", "blocked")
         await h.signal(MiaBuffer.plan, ev("plan", "15"))
         await idle(h, m, "plan-review")
         before = order(m, "check_quota", "take_lock", record="b")
-        gate.set()
         await env.sleep(timedelta(minutes=10))
         await asyncio.sleep(0.5)
         state = await h.query(MiaBuffer.status)
-    assert order(m, "check_quota", "take_lock", record="b") == before
+    assert order(m, "check_quota", "take_lock", record="b") == before == ["check_quota"]
     assert [args[1].record for args in m.of("submit")] == ["a"] and state.round_id == "i7-e15"
-    assert not [c for c in m.of("comment") if c[1] == "dataset i7-e11 b blocked"]  # it never went on to say so
 
 
 async def test_cache_keeper_runs_one_keep_pass(env):
@@ -1849,7 +1883,7 @@ async def test_a_keeper_signal_about_another_buffer_is_ignored(env):
 
 async def test_retire_abandons_a_rebuild_that_waits(env):
     """A rebuild whose raw lock is held elsewhere waits on the ticker; a retire does not wait for it."""
-    m = Mocks(plan=ONLY_U937, locks={"u937": [LockTaken(True), LockTaken(True), HELD]})  # sourcing takes it twice
+    m = Mocks(plan=ONLY_U937, locks={"u937": [LockTaken(True), HELD]})  # sourcing takes it once
     async with started(env, m) as h:
         await approve(h, m)
         await ready(h, m)
@@ -1867,7 +1901,7 @@ async def test_retire_abandons_a_rebuild_that_waits(env):
 
 
 async def test_go_abandons_a_rebuild_that_waits(env):
-    m = Mocks(plan=ONLY_U937, locks={"u937": [LockTaken(True), LockTaken(True), HELD]})  # sourcing takes it twice
+    m = Mocks(plan=ONLY_U937, locks={"u937": [LockTaken(True), HELD]})  # sourcing takes it once
     async with started(env, m) as h:
         await approve(h, m)
         await ready(h, m)
@@ -1902,7 +1936,7 @@ async def test_a_rebuild_another_buffer_finished_while_this_one_waited_is_reused
     the record is no longer missing, so the pyramid is registered as it is: no second stage job."""
     m = Mocks(
         plan=ONLY_U937,
-        locks={"u937": [LockTaken(True), LockTaken(True), HELD, LockTaken(True)]},  # sourcing takes it twice
+        locks={"u937": [LockTaken(True), HELD, LockTaken(True)]},  # sourcing takes it once
         missing=[["u937"], []],  # missing when the keeper says so, back on disk once the lock is ours
     )
     async with started(env, m) as h:
