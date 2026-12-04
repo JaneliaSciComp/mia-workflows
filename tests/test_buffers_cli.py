@@ -235,40 +235,6 @@ def test_catalog_sync_loads_the_snapshot_into_the_registry(tmp_path, monkeypatch
     assert "synced" in capsys.readouterr().out
 
 
-def test_ledger_migrate_refuses_while_buffer_api_answers_and_converts_once_it_is_down(tmp_path, monkeypatch, capsys):
-    import sqlite3
-
-    import httpx
-
-    from mia_buffers.api import ledger_path
-
-    _sync_cfg(tmp_path, monkeypatch)
-    answers = {"up": True}
-
-    def get(url, **kwargs):
-        if not answers["up"]:
-            raise httpx.ConnectError("refused")
-        return SimpleNamespace(status_code=503)  # any answer says the service runs
-
-    monkeypatch.setattr(cli.httpx, "get", get)
-    assert cli.main(["ledger", "migrate"]) == 1 and "no ledger" in capsys.readouterr().err
-    path = ledger_path(cli.load_config())
-    path.parent.mkdir(parents=True)
-    with sqlite3.connect(path) as db:
-        db.execute(
-            "CREATE TABLE records (ref TEXT, id TEXT, path TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (ref, path))"
-        )
-        db.execute("CREATE TABLE catalogs (ref TEXT PRIMARY KEY, synced_at REAL, count INTEGER)")
-        db.execute("INSERT INTO records VALUES ('r', 'x', 'datasets/x.yaml', '{\"id\": \"x\"}')")
-    before = path.read_bytes()
-    assert cli.main(["ledger", "migrate"]) == 1 and path.read_bytes() == before
-    assert "mia down" in capsys.readouterr().err
-    answers["up"] = False
-    assert cli.main(["ledger", "migrate"]) == 0
-    assert json.loads(capsys.readouterr().out)["converted"] is True
-    assert cli.main(["ledger", "migrate"]) == 0 and json.loads(capsys.readouterr().out)["converted"] is False
-
-
 def test_datasets_sync_reports_counts_and_409(tmp_path, monkeypatch, capsys):
     from mia_core.registry import RegistryError
 

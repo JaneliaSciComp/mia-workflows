@@ -115,24 +115,6 @@ def _count(path, table: str) -> int:
         return db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
 
 
-def _columns(path, table: str) -> set[str]:
-    with sqlite3.connect(path) as db:
-        return {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
-
-
-def _whole_ledger(path, refs: dict[str, list[tuple[str, dict]]]) -> None:
-    """A ledger file whose `records` holds a body in every row: what `convert_records` converts."""
-    with sqlite3.connect(path) as db:
-        db.execute(
-            "CREATE TABLE records (ref TEXT, id TEXT, path TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (ref, path))"
-        )
-        db.execute("CREATE TABLE catalogs (ref TEXT PRIMARY KEY, synced_at REAL, count INTEGER)")
-        for at, (ref, records) in enumerate(refs.items()):
-            rows = [(ref, record.get("id"), name, json.dumps(record)) for name, record in records]
-            db.executemany("INSERT INTO records VALUES (?, ?, ?, ?)", rows)
-            db.execute("INSERT INTO catalogs VALUES (?, ?, ?)", (ref, float(at), len(records)))
-
-
 def test_a_record_body_is_stored_once_however_many_refs_hold_it(tmp_path):
     led = Ledger(tmp_path / "l.sqlite")
     same, was, now = {"id": "x", "k": 1}, {"id": "y", "k": 1}, {"id": "y", "k": 2}
@@ -142,53 +124,6 @@ def test_a_record_body_is_stored_once_however_many_refs_hold_it(tmp_path):
     assert led.records("b" * 40) == [("datasets/x.yaml", same), ("datasets/y.yaml", now)]
     assert led.record("a" * 40, "y") == ("datasets/y.yaml", was) and led.record("b" * 40, "nope") is None
     assert _count(tmp_path / "l.sqlite", "records") == 4 and _count(tmp_path / "l.sqlite", "record_bodies") == 3
-
-
-def test_a_ledger_not_converted_is_refused_and_left_as_it_is(tmp_path):
-    path = tmp_path / "l.sqlite"
-    _whole_ledger(path, {"a" * 40: [("datasets/x.yaml", {"id": "x"})]})
-    before = path.read_bytes()
-    with pytest.raises(RuntimeError, match="ledger migrate"):
-        Ledger(path)
-    assert path.read_bytes() == before and not list(tmp_path.glob("l.sqlite-*"))  # nothing written beside it either
-
-
-def test_convert_records_keeps_every_ref_and_shrinks_the_file(tmp_path):
-    from mia_buffers.ledger import convert_records
-
-    path = tmp_path / "l.sqlite"
-    shared = [(f"datasets/{i:03}.yaml", {"z": i, "id": f"r{i}", "a": "x" * 5000}) for i in range(100)]
-    refs = {ref * 40: [*shared, ("datasets/own.yaml", {"id": "own", "of": ref})] for ref in "abcd"}
-    _whole_ledger(path, refs)
-    before = path.stat().st_size
-    assert convert_records(path) == {
-        "converted": True,
-        "refs": 4,
-        "rows": 404,
-        "bodies": 104,
-        "bytes_before": before,
-        "bytes_after": path.stat().st_size,
-    }
-    assert path.stat().st_size < before / 2 and "data" not in _columns(path, "records")
-    led = Ledger(path)
-    assert {ref: led.records(ref) for ref in refs} == refs
-    assert list(led.record("a" * 40, "r7")[1]) == ["z", "id", "a"]  # a body reads back with its keys as stored
-    assert [catalog["count"] for catalog in led.catalogs()] == [101] * 4
-    led.close()
-    again = convert_records(path)  # a second run finds nothing to convert and nothing to give back
-    assert again["converted"] is False and again["bytes_after"] == again["bytes_before"] and again["bodies"] == 104
-
-
-def test_convert_records_that_fails_leaves_the_file_as_it_was(tmp_path, monkeypatch):
-    from mia_buffers import ledger
-
-    path = tmp_path / "l.sqlite"
-    _whole_ledger(path, {"a" * 40: [("datasets/x.yaml", {"id": "x"})]})
-    monkeypatch.setattr(ledger, "RECORDS", "CREATE TABLE nonsense (")
-    with pytest.raises(sqlite3.OperationalError):
-        ledger.convert_records(path)
-    monkeypatch.undo()
-    assert "data" in _columns(path, "records") and _count(path, "records") == 1
 
 
 def test_dataset_rows_merge(tmp_path):

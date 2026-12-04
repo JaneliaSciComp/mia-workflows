@@ -4,6 +4,8 @@
 reason found while building, which the user has not yet seen. The direction (store each record body once and keep every
 synced ref) and the way an existing ledger is converted (by the operator, with the services down, never by a
 start) are the user's decisions; what is marked *call* is the author's. Built without a separate plan.
+Every installation was converted by 2026-12-01. What served only the conversion was then removed (2026-12-04):
+the command and its runbook (§6.4, §8), and the reading and writing of a ledger not yet converted.
 
 ## 1. Intent
 

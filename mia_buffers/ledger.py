@@ -64,12 +64,7 @@ def head_of(subject: dict) -> str | None:
     return head if HEAD_RE.fullmatch(head) else None
 
 
-# a ref's records name their bodies by hash, and a body is stored once however many refs hold it
-RECORDS = """CREATE TABLE IF NOT EXISTS records (ref TEXT, id TEXT, path TEXT NOT NULL, hash TEXT NOT NULL,
-                                    PRIMARY KEY (ref, path)) WITHOUT ROWID"""
-RECORD_BODIES = "CREATE TABLE IF NOT EXISTS record_bodies (hash TEXT PRIMARY KEY, data TEXT NOT NULL)"
-
-SCHEMA = f"""
+SCHEMA = """
 CREATE TABLE IF NOT EXISTS buffers (id TEXT PRIMARY KEY, config TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS volumes (buffer TEXT, id TEXT, data TEXT NOT NULL, PRIMARY KEY (buffer, id));
 CREATE TABLE IF NOT EXISTS consumers (id TEXT PRIMARY KEY, buffer TEXT, info TEXT NOT NULL, last_seen REAL);
@@ -80,8 +75,10 @@ CREATE TABLE IF NOT EXISTS frozen (buffer TEXT, split TEXT, idx INTEGER, descrip
 CREATE TABLE IF NOT EXISTS assets (kind TEXT, key TEXT, data TEXT NOT NULL, updated REAL, PRIMARY KEY (kind, key));
 CREATE TABLE IF NOT EXISTS refs (buffer TEXT, kind TEXT, key TEXT, PRIMARY KEY (buffer, kind, key));
 CREATE TABLE IF NOT EXISTS catalogs (ref TEXT PRIMARY KEY, synced_at REAL, count INTEGER);
-{RECORDS};
-{RECORD_BODIES};
+-- a ref's records name their bodies by hash, and a body is stored once however many refs hold it
+CREATE TABLE IF NOT EXISTS records (ref TEXT, id TEXT, path TEXT NOT NULL, hash TEXT NOT NULL,
+                                    PRIMARY KEY (ref, path)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS record_bodies (hash TEXT PRIMARY KEY, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS datasets (id TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at REAL);
 CREATE TABLE IF NOT EXISTS buffer_datasets (buffer TEXT, record TEXT, status TEXT, reason TEXT, job TEXT,
                                             updated_at REAL, PRIMARY KEY (buffer, record));
@@ -128,59 +125,6 @@ BOARD_COLUMNS = ("record", "status", "reason", "job", "updated_at")
 EVENT_COLUMNS = ("seq", "kind", "at", "issue", "event_id", "detail")
 
 
-def body_hash(text: str) -> str:
-    """The name a record body is stored under: the SHA-256 of its text as stored."""
-    return hashlib.sha256(text.encode()).hexdigest()
-
-
-def _holds_bodies(db: sqlite3.Connection) -> bool:
-    """Whether `records` holds a body in every row: a ledger `convert_records` converts and `Ledger` refuses."""
-    return "data" in {row[1] for row in db.execute("PRAGMA table_info(records)")}
-
-
-def convert_records(path: Path) -> dict:
-    """Move a ledger whose `records` holds a body in every row to one body per distinct record, in one
-    transaction, then give the freed pages back when they are more than half the file. For a ledger that no
-    service has open: it works on the file. A ledger already converted is only looked at for free pages, so a run
-    that stopped before the vacuum is finished by the next. Returns {converted, refs, rows, bodies, bytes_before,
-    bytes_after}."""
-    before = path.stat().st_size
-    db = sqlite3.connect(path, isolation_level=None)
-    try:
-        converted = _holds_bodies(db)
-        if converted:
-            db.create_function("body_hash", 1, body_hash, deterministic=True)
-            db.execute("BEGIN EXCLUSIVE")
-            try:
-                db.execute(RECORD_BODIES)
-                db.execute("INSERT OR IGNORE INTO record_bodies SELECT body_hash(data), data FROM records")
-                db.execute("ALTER TABLE records RENAME TO records_whole")
-                db.execute(RECORDS)
-                db.execute("INSERT INTO records SELECT ref, id, path, body_hash(data) FROM records_whole")
-                db.execute("DROP TABLE records_whole")
-                db.execute("COMMIT")
-            except BaseException:
-                db.execute("ROLLBACK")
-                raise
-        (free,), (pages,) = db.execute("PRAGMA freelist_count").fetchone(), db.execute("PRAGMA page_count").fetchone()
-        if free * 2 > pages:
-            db.execute("VACUUM")
-        db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        (refs,), (rows,), (bodies,) = (
-            db.execute(f"SELECT COUNT(*) FROM {table}").fetchone() for table in ("catalogs", "records", "record_bodies")
-        )
-    finally:
-        db.close()
-    return {
-        "converted": converted,
-        "refs": refs,
-        "rows": rows,
-        "bodies": bodies,
-        "bytes_before": before,
-        "bytes_after": path.stat().st_size,
-    }
-
-
 def _num(value: float) -> str:
     """A cap for a message: 14 not 14.0, 500000000000 not 5e+11."""
     return str(int(value)) if float(value).is_integer() else f"{value:g}"
@@ -214,12 +158,6 @@ class Ledger:
         # ponytail: whole-buffer cache; per-volume rows if a buffer ever holds thousands of volumes
         self._volumes: dict[str, list[Volume]] = {}
         self._db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
-        if _holds_bodies(self._db):  # refused before anything is written: a put would store a hash as a body
-            self._db.close()
-            raise RuntimeError(
-                f"the ledger {path} holds a body in every row of `records`: with the services down, "
-                "run `mia exec mia-buffers ledger migrate`"
-            )
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.executescript(SCHEMA)
         # a case stored as `needs-person` ended with the repair agent giving up
@@ -574,14 +512,14 @@ class Ledger:
     def put_records(self, ref: str, records: list[tuple[str, dict]]) -> int:
         """Replace the ref's records (path, record) and note the sync; returns how many. A body is stored under
         the hash of its text, once; a ref put again takes with it the bodies that no row names any more."""
-        rows = [(ref, record.get("id"), path, json.dumps(record)) for path, record in records]
+        bodies = [json.dumps(record) for _, record in records]
+        hashes = [hashlib.sha256(body.encode()).hexdigest() for body in bodies]
         with self._transaction() as db:
             replaced = db.execute("DELETE FROM records WHERE ref = ?", (ref,)).rowcount
-            bodies = {body_hash(text): text for *_, text in rows}
-            db.executemany("INSERT OR IGNORE INTO record_bodies VALUES (?, ?)", list(bodies.items()))
+            db.executemany("INSERT OR IGNORE INTO record_bodies VALUES (?, ?)", zip(hashes, bodies, strict=True))
             db.executemany(
-                "INSERT INTO records VALUES (?, ?, ?, ?)",
-                [(ref, record_id, path, body_hash(text)) for _, record_id, path, text in rows],
+                "INSERT INTO records (ref, id, path, hash) VALUES (?, ?, ?, ?)",
+                [(ref, record.get("id"), path, name) for (path, record), name in zip(records, hashes, strict=True)],
             )
             db.execute("INSERT OR REPLACE INTO catalogs VALUES (?, ?, ?)", (ref, time.time(), len(records)))
             if replaced:
