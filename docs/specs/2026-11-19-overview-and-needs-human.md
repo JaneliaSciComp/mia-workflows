@@ -3,7 +3,9 @@
 **Status:** v0.4 · v0.3 approved 2026-11-19; what v0.4 adds (§10 calls 11 to 14, from the review of slices 1
 and 2) is the writer's and the user's to change · §2 holds the user's decisions of 2026-11-19; §10 lists the calls
 the writer made, which the user approved with the spec. Plan for slices 1 and 2:
-`docs/plans/2026-11-19-overview-status.md`. Rests on the stage tables and action routes of the webapp-actions
+`docs/plans/2026-11-19-overview-status.md`. Slices 3 to 6 were built on 2026-12-04, in the order 4, 5, 3, 6 and
+with no plan of their own: a request that reads the status (slice 3) needs the judge's look (slice 5) first, or
+it would settle a dataset as needing a human while the judge looks at its set. Rests on the stage tables and action routes of the webapp-actions
 spec, on the shelved-subjects spec, on the cleaner spec (whose actor this spec renames) and on the
 judge-decides spec.
 
