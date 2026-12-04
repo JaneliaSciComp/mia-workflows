@@ -532,11 +532,11 @@ function renderDesigner() {
   );
   // step 2: the rest
   $("kpis").replaceChildren(
-    tile("In progress", num(m.in_progress || 0), "mia-data is preparing them"),
+    tile("In progress", num(m.in_progress || 0), "a preparation round is open for them"),
     tile(
       "Unprepared",
       num(m.unprepared || 0),
-      `${num(m.needs_human || 0)} ${m.needs_human === 1 ? "needs" : "need"} a human`,
+      `${num(m.needs_human || 0)} that fit ${m.needs_human === 1 ? "needs" : "need"} a human`,
     ),
     tile(
       "Size upstream",

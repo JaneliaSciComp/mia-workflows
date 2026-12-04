@@ -2196,8 +2196,8 @@ async def test_prep_round_opens_nudges_and_closes_done(env):
 
 async def test_prep_stopped_on_timeout(env):
     m = PrepMocks(
-        outcomes={"c": PrepOutcome("c", "needs-human", 6)},
-        statuses={"a": "prepared", "b": "in-progress"},
+        outcomes={"c": PrepOutcome("c", "done-unpublished", 6)},
+        statuses={"a": "prepared", "b": "working"},
         days=SHORT_DAYS,
     )  # b never settles: still preparing at the day limit
     async with prep_started(env, m) as h:
@@ -2205,7 +2205,7 @@ async def test_prep_stopped_on_timeout(env):
         state = await h.query(workflows.MiaPrep.status)
     detail = m.of("set_prep_stage")[-1][1]
     assert m.stages == ["requested", "stopped"] and "`b`" in detail and "`c`" in detail and "`a`" not in detail
-    assert "in-progress" in detail and state.settled == {"a": "prepared", "c": "needs-human"}
+    assert "`b` (working)" in detail and state.settled == {"a": "prepared", "c": "needs human"}
     # the write that sets `stopped` carries the pass that ended there, with what it came to
     assert m.of("result") == [("requested", "1 of 3 requested datasets are prepared.", "stopped")]
 
@@ -2224,8 +2224,8 @@ async def test_prep_looks_at_every_dataset_once_more_before_it_rests(env):
     """c stopped at once and a person shelved it while b was still preparing: the request polled b alone, so it
     asks about every record once more before resting and finds nothing left for a human."""
     m = PrepMocks(
-        outcomes={"c": PrepOutcome("c", "needs-human", 6)},
-        statuses={"a": "prepared", "b": ["in-progress", "prepared"], "c": "shelved"},
+        outcomes={"c": PrepOutcome("c", "done-unpublished", 6)},
+        statuses={"a": "prepared", "b": ["working", "prepared"], "c": "shelved"},
     )
     async with prep_started(env, m) as h:
         await polled(env, m, 2)
@@ -2241,7 +2241,7 @@ async def test_a_stopped_request_moves_to_done_when_told_its_datasets_settled(en
     becomes prepared: it stays while any is neither, and is done once each is."""
     m = PrepMocks(
         outcomes={"a": PrepOutcome("a", "prepared"), "b": PrepOutcome("b", "prepared")},
-        statuses={"a": "prepared", "b": "prepared", "c": ["needs-human"] * 4 + ["shelved"]},
+        statuses={"a": "prepared", "b": "prepared", "c": ["needs human"] * 4 + ["shelved"]},
     )
     async with prep_started(env, m) as h:
         await polled(env, m, 1)
@@ -2297,7 +2297,29 @@ async def test_prep_a_failed_nudge_settles_that_record_alone(env):
     assert m.of("prep_status") == [(["a"],), (["a", "b", "c"],), (["a", "b", "c"],)]
     detail = m.of("set_prep_stage")[-1][1]
     assert "`b`, `c`" in detail and "unclear modality" not in detail  # the outcomes table has each one's reason
-    assert "`a`" not in detail and state.settled == {"a": "prepared", "b": "needs-human", "c": "needs-human"}
+    assert "`a`" not in detail and state.settled == {"a": "prepared", "b": "needs human", "c": "needs human"}
+
+
+async def test_prep_follows_a_dataset_until_its_status_says_a_human_is_needed(env):
+    """spec overview §3.4: a dataset the repair agent works on, or whose set the judge looks at, is followed; the
+    request settles it once its status says `needs human`, and one whose round a person ended (its row says
+    `stopped`, its status asks for nobody) is named apart."""
+    m = PrepMocks(
+        statuses={
+            "a": ["working", "in repair", "working", "needs human"],
+            "b": ["in-progress", "stopped"],
+            "c": "prepared",
+        }
+    )
+    async with prep_started(env, m) as h:
+        await polled(env, m, 4)
+        await prep_settled(h, m, "stopped")
+        state = await h.query(workflows.MiaPrep.status)
+    assert m.of("prep_status")[:4] == [(["a", "b", "c"],), (["a", "b"],), (["a"],), (["a"],)]
+    assert state.settled == {"a": "needs human", "b": "stopped", "c": "prepared"}
+    detail = m.of("set_prep_stage")[-1][1]
+    assert "needs a human, the outcomes table or its dataset's page says why: `a`" in detail
+    assert "its round was ended and it is not prepared: `b`" in detail and "`c`" not in detail
 
 
 async def test_prep_cancel_stops_opening_issues(env):
@@ -3014,3 +3036,6 @@ async def test_a_run_that_carries_the_old_stage_word_reads_it_as_stopped(env):
     async with prep_started(env, m, PrepState(8, round_id="p8-e21", stage="needs-human", pins=pins), "recheck") as h:
         await prep_settled(h, m, "done")
         assert (await h.query(workflows.MiaPrep.status)).stage == "done"
+    # what the request held for each dataset is carried too (spec overview §3.4)
+    carried = PrepState(8, stage="needs-human", settled={"a": "needs-human", "b": "shelved"})
+    assert workflows.MiaPrep(carried).state.settled == {"a": "needs human", "b": "shelved"}

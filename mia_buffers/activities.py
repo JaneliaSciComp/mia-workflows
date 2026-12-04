@@ -845,12 +845,12 @@ class Activities:
     @mia_permanent_errors
     async def prep_nudge(self, round_id: str, record: str) -> PrepOutcome:
         """Hand one requested record to mia-data unless the registry says it is prepared or shelved; otherwise
-        nudge_dataset, its result named for the request's entry. A dataset that stopped (`needs-human`) is handed
-        over, and so is a prepared one when the round restarts its datasets (`PrepPins.again`): its row says
-        `in-progress` at once, so the request follows that round instead of settling on what the last one left.
-        A dataset at review that is resumed keeps its row: it waits for a verdict unless its judge still has to
-        look, and the request hears of a dataset that becomes prepared. A dataset whose round is running is
-        left to it."""
+        nudge_dataset, its result named for the request's entry. A dataset whose round ended (its row says
+        `stopped`) is handed over, and so is a prepared one when the round restarts its datasets
+        (`PrepPins.again`): its row says `in-progress` at once, so the request follows that round instead of
+        settling on what the last one left (`_followed_state`). A dataset at review that is resumed keeps its
+        row: it waits for a verdict unless its judge still has to look, and the request hears of a dataset that
+        becomes prepared. A dataset whose round is running is left to it."""
         again = PrepPins(**json.loads((self._round_dir(round_id) / "prep.json").read_text())).again
         try:
             row = await asyncio.to_thread(self.registry.dataset, record)
@@ -863,7 +863,7 @@ class Activities:
             return PrepOutcome(record, str(state), issue if isinstance(issue, int) else None)
         found, created = await self._nudge(round_id, record, again=again)
         kept_at_review = found.stage == "review" and not again
-        if state in ("prepared", "needs-human") and found.nudged and not kept_at_review:
+        if (row or {}).get("state") in ("prepared", "stopped") and found.nudged and not kept_at_review:
             await asyncio.to_thread(self.registry.put_dataset, record, state="in-progress")
         if found.nudged:
             outcome = "opened" if created else "nudged"
@@ -876,7 +876,7 @@ class Activities:
     @activity.defn(name="prep_status")
     @mia_permanent_errors
     async def prep_status(self, records: list[str]) -> dict[str, str]:
-        """Each record's state as a request follows it (`_followed_state`), `unprepared` when it has no row. A
+        """Each record's word as a request follows it (`_followed_state`), `unprepared` when it has no row. A
         registry outage raises."""
         states = {row["id"]: _followed_state(row) for row in await asyncio.to_thread(self.registry.datasets)}
         return {record: states.get(record, "unprepared") for record in records}
@@ -1809,15 +1809,22 @@ class Activities:
         return True
 
 
+FOLLOWED_STATUSES = ("working", "in repair", "needs human")  # the statuses that say who moves a dataset next
+
+
 def _followed_state(row: dict | None) -> str:
-    """A dataset's state as a preparation request follows it: `in-progress` while its round is open, which
-    includes one waiting at review (the round goes on once a person gives the verdict); else the row's state,
-    `unprepared` without one. A shelved dataset reads `shelved` whatever its stage: it settles, a person set it
-    aside, and the request does not wait for it."""
+    """One word for a dataset as a preparation request follows it (spec overview §3.4). What its row says of the
+    data when that settles the question: `prepared`, `shelved` (a person set it aside, whatever its stage),
+    `revoked`, `unprepared` without a row. Else who moves it next, the subject's status buffer-api gives with
+    the row: `working` and `in repair` are followed, `needs human` settles. A dataset whose status says neither
+    reads its row: `stopped` for a round a person ended. A row that says `in-progress` while its stage holds no
+    open round was sent a go that its round has not answered yet (`prep_nudge`), so it reads `in-progress`."""
     row = row or {}
-    if row.get("state") == "shelved":
-        return "shelved"
-    return "in-progress" if round_open(row.get("data_stage")) else row.get("state", "unprepared")
+    state = row.get("state", "unprepared")
+    if state not in ("in-progress", "stopped") or (state == "in-progress" and not round_open(row.get("data_stage"))):
+        return state
+    status = row.get("status")
+    return status if status in FOLLOWED_STATUSES else state
 
 
 def _issue_of(round_id: str) -> int:

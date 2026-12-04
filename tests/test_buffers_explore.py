@@ -63,7 +63,7 @@ def test_mixed_types_in_a_column_do_not_break_the_sort() -> None:
 
 # --- a plan as the designer shows it: one page of its rows and the numbers over all of them
 
-from mia_buffers.explore import PREPARATIONS, decision_of, plan_view  # noqa: E402
+from mia_buffers.explore import PREPARATIONS, decision_of, plan_view, shown_state  # noqa: E402
 from mia_buffers.plan import NO_LABELLED_FIT, NO_LABELS  # noqa: E402
 
 
@@ -86,9 +86,7 @@ PLAN = {
         plan_row("a", positions=10, weight=0.75, bytes=100),
         plan_row("e", admitted=False, rule="record unreadable: boom", fit=None, prepared="unprepared"),
         plan_row("b", positions=5, weight=0.25, bytes=50, modality_group="confocal"),
-        plan_row(
-            "d", fit={"ok": False, "reason": "footprint 4096 px exceeds the 1024 px array"}, prepared="needs-human"
-        ),
+        plan_row("d", fit={"ok": False, "reason": "footprint 4096 px exceeds the 1024 px array"}, prepared="stopped"),
     ],
     "excluded": {"dims 3D not in ['2D']": 4, "license unknown and allow_unknown is false": 2},
     "n_seen": 11,
@@ -224,16 +222,34 @@ def test_the_registry_toggles_narrow_the_rows_and_the_numbers_but_not_the_funnel
     assert [row["id"] for row in plan_view(PLAN, DATASETS, "p256-l1-2", ALL, raw_cached=True)["rows"]] == ["a"]
     assert [row["id"] for row in plan_view(PLAN, DATASETS, "p256-l1-2", ALL, staged_geom=True)["rows"]] == ["a"]
     assert plan_view(PLAN, DATASETS, "p512-l1", ALL, staged_geom=True)["rows"] == []
-    stopped = {**PLAN, "rows": [dict(row, prepared="needs-human") if row["id"] == "c" else row for row in PLAN["rows"]]}
-    assert plan_view(stopped, DATASETS, "p256-l1-2", ALL)["summary"]["needs_human"] == 1
-    hidden = plan_view(stopped, DATASETS, "p256-l1-2", ALL, no_needs_human=True)
-    assert [row["id"] for row in hidden["rows"]] == ["a", "b"] and hidden["summary"]["fitting"] == 2
+    # who has to act is the status the list shows, never the plan's word for the row: of two stopped datasets
+    # the one in repair stays
+    stopped = {**PLAN, "rows": [dict(row, prepared="stopped") if row["id"] == "c" else row for row in PLAN["rows"]]}
+    shown = {**DATASETS, "c": {"state": "needs human"}, "d": {"state": "in repair"}}
+    view = plan_view(stopped, shown, "p256-l1-2", ALL)
+    assert view["summary"]["needs_human"] == 1
+    assert {row["id"]: row["state"] for row in view["rows"]}["c"] == "needs human"
+    hidden = plan_view(stopped, shown, "p256-l1-2", ALL, no_needs_human=True)
+    assert [row["id"] for row in hidden["rows"]] == ["a", "b", "d"] and hidden["summary"]["fitting"] == 2
+
+
+def test_a_list_shows_a_dataset_by_its_facts_and_else_by_its_status() -> None:
+    """spec overview §3.4: `prepared`, `revoked`, `shelved` and `unprepared` are what holds of the data; for
+    every other dataset the list has its subject's status, and its row's word when it has no subject."""
+    for fact in ("prepared", "revoked", "shelved"):
+        assert shown_state({"state": fact, "status": "needs human"}) == fact
+    assert shown_state({}) == "unprepared"
+    assert shown_state({"state": "in-progress", "status": "working"}) == "working"
+    assert shown_state({"state": "in-progress", "status": "needs human"}) == "needs human"  # it waits for a verdict
+    assert shown_state({"state": "stopped", "status": "in repair"}) == "in repair"
+    assert shown_state({"state": "stopped", "status": "done"}) == "done"  # a person ended its round
+    assert shown_state({"state": "stopped"}) == "stopped"
 
 
 def test_a_prepare_step_lists_the_datasets_at_one_point_of_their_preparation() -> None:
     """The three choices share out every row (a stopped, shelved or revoked dataset is unprepared), as the
     summary's three counts do; the choice narrows the rows and leaves the numbers alone."""
-    states = {"a": "prepared", "b": "in-progress", "c": "needs-human", "d": "shelved"}
+    states = {"a": "prepared", "b": "in-progress", "c": "stopped", "d": "shelved"}
     plan = {**PLAN, "rows": [dict(row, prepared=states.get(row["id"], "unprepared")) for row in PLAN["rows"]]}
     listed = {
         choice: [row["id"] for row in plan_view(plan, DATASETS, "p256-l1-2", ALL, preparation=choice)["rows"]]

@@ -98,12 +98,22 @@ REFUSED_ARTIFACT = "staged artifact {artifact} is refused: {why}"
 REVOKE_LABEL = "buffer:revoke"
 NO_REVOKE_LINES = "name the records to revoke: check them on the spec's page"
 PAUSED = "paused by the operator (autonomy.pause); `mia resume`, then run it again"
-# registry states a preparation request stops following (spec §12); a request is done when each record is one of
-# PREP_DONE: prepared, or set aside by a person
-PREP_SETTLED = ("prepared", "shelved", "needs-human")
+# what a preparation request stops following a dataset at (`prep_status`; spec overview §3.4): its row says
+# `prepared` or `shelved`, its status says `needs human`, or its row says `stopped` under a status that asks for
+# nobody (a person ended its round). A request is done when each record is one of PREP_DONE.
+PREP_SETTLED = ("prepared", "shelved", "needs human", "stopped")
 PREP_DONE = ("prepared", "shelved")
-# nudge outcomes that settle a record as needs-human: done but unpublished needs a human run, a failed nudge a look
+# nudge outcomes that settle a record as `needs human`: done with no crops saved needs a human run, a failed
+# nudge a look
 PREP_HUMAN = ("done-unpublished", "unknown")
+
+
+def settled_word(word: str) -> str:
+    """What a request holds for a dataset, as it is called now: a run that began before a dataset's row stopped
+    saying who has to act carries `needs-human`, and so do the results it recorded."""
+    return "needs human" if word == "needs-human" else word
+
+
 NEW_ROUND = "Ended: a new round was started."  # the result of a pass a new round found still open
 
 
@@ -1879,6 +1889,7 @@ class MiaPrep:
     def __init__(self, state: PrepState) -> None:
         self.state = state
         state.stage = stage_word(state.stage)  # a run that began before the rename carries the old word
+        state.settled = {record: settled_word(word) for record, word in state.settled.items()}
         self.go_events: list[LabelEvent] = []
         self.cancel_events: list[LabelEvent] = []
         self.cancelling = False  # a cancel in progress: the round starts no new activity (see _cancel_round)
@@ -2058,7 +2069,7 @@ class MiaPrep:
             return
         records = state.pins.records
         try:
-            found = await self._act("prep_status", records, result_type=dict[str, str])
+            found = await self._prep_status(records)
         except ActivityError as error:  # best effort: the next dataset to settle asks again
             if isinstance(error.cause, CancelledError):
                 raise
@@ -2066,6 +2077,11 @@ class MiaPrep:
         if all(found.get(record) in PREP_DONE for record in records):
             state.settled = {record: found[record] for record in records}
             await self._stage("done", f"{_prep_count(records, found)} {_prep_done(records, found)}")
+
+    async def _prep_status(self, records: list[str]) -> dict[str, str]:
+        """Each record's word as the request follows it (`prep_status`), as it is called now."""
+        found = await self._act("prep_status", records, result_type=dict[str, str])
+        return {record: settled_word(word) for record, word in found.items()}
 
     async def _refuse_cancels(self, reason: str = NO_ROUND) -> None:
         """A cancel with no round in progress: refused."""
@@ -2122,7 +2138,7 @@ class MiaPrep:
             if outcome.outcome in (*PREP_SETTLED, *legacy):
                 state.settled[record] = outcome.outcome
             elif outcome.outcome in PREP_HUMAN:  # mia-data will not get to it without a human
-                state.settled[record] = "needs-human"
+                state.settled[record] = "needs human"
         try:  # best effort: the outcomes stay in the state, and the final stage names the records that need a human
             await self._act("comment_prep", state.issue, state.round_id, state.outcomes)
         except ActivityError as error:
@@ -2136,12 +2152,12 @@ class MiaPrep:
             await workflow.sleep(min(_backoff(poll_minutes, tries), deadline - workflow.now()))
             tries += 1
             await self._refuse_queued()  # ponytail: a busy go waits for the next poll (MAX_POLL_MINUTES at most)
-            last = await self._act("prep_status", unsettled, result_type=dict[str, str])
+            last = await self._prep_status(unsettled)
             state.settled |= {record: value for record, value in last.items() if value in (*PREP_SETTLED, *legacy)}
         stuck = [record for record in pins.records if state.settled.get(record) not in (*PREP_DONE, *legacy)]
         if stuck and workflow.patched("prep-stuck-look"):  # one that settled early may be shelved or prepared since
             try:
-                last = await self._act("prep_status", pins.records, result_type=dict[str, str])
+                last = await self._prep_status(pins.records)
             except ActivityError as error:  # best effort: the request rests, and a recheck asks again
                 if isinstance(error.cause, CancelledError):
                     raise
@@ -2152,11 +2168,13 @@ class MiaPrep:
         self._found(_prep_count(pins.records, state.settled))
         if not stuck:
             return await self._stage("done", _prep_done(pins.records, state.settled))
-        humans = [f"`{record}`" for record in stuck if state.settled.get(record) == "needs-human"]
+        humans = [f"`{record}`" for record in stuck if state.settled.get(record) == "needs human"]
+        ended = [f"`{record}`" for record in stuck if state.settled.get(record) == "stopped"]
         waiting = [f"`{record}` ({last.get(record, 'unprepared')})" for record in stuck if record not in state.settled]
         why = "the outcomes table or its dataset's page says why"
         detail = "; ".join(
             ([f"needs a human, {why}: {', '.join(humans)}"] if humans else [])
+            + ([f"its round was ended and it is not prepared: {', '.join(ended)}"] if ended else [])
             + ([f"not prepared after {pins.timeout_days:g} days: {', '.join(waiting)}"] if waiting else [])
         )
         await self._stage("stopped", detail)

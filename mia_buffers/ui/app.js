@@ -103,7 +103,7 @@ const VIEWS = {
 const REFRESH_MS = 30000; // the Buffers list, a version's page and a buffer's page poll
 let refreshTimer = 0;
 function route() {
-  const [path, filters] = location.hash.slice(1).split("?"); // #datasets?state=in-progress: a list with its filters set
+  const [path, filters] = location.hash.slice(1).split("?"); // #datasets?state=working: a list with its filters set
   const [name, ...rest] = path.split("/");
   const decoded = text => {
     try {

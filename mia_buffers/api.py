@@ -78,7 +78,7 @@ RETRY_AFTER_S = 30
 DEFAULT_SPLIT_SIZE = 256
 MAX_N = 1024  # descriptors per request; consumers are untrusted (§7)
 # no row = unprepared; `revoked`: withdrawn (spec autonomous-gates §6)
-DATASET_STATES = ("in-progress", "prepared", "needs-human", "revoked")
+DATASET_STATES = ("in-progress", "prepared", "stopped", "revoked")
 PEEK_SPLITS = ("train", "val", "test")  # what `GET /buffers/<id>/peek` may be asked for
 PEEK_WAIT_S = 5.0  # how long a peek waits for the one before it; past that it is refused, so no queue builds up
 CROP_PNG_LIMIT = 8 << 20  # a 256x256 PNG is kilobytes; the cap guards a tampered storage folder
@@ -372,6 +372,13 @@ def judge_looks(row: dict) -> bool:
     sets = (row.get("data") or {}).get("sets") or {}
     looked_at = sets.get("judging")
     return row["kind"] == "dataset" and row["stage"] == "review" and bool(looked_at) and looked_at == sets.get("review")
+
+
+def with_status(row: dict, statuses: dict[str, str]) -> dict:
+    """A dataset's row with its subject's `status` (`BufferService._dataset_statuses`), as it is when it has no
+    subject."""
+    status = statuses.get(row["id"])
+    return {**row, "status": status} if status else row
 
 
 def status_of(phase: str, shelved: bool, repair: dict | None, acting: bool, judging: bool = False) -> str:
@@ -1011,6 +1018,8 @@ class BufferService:
             raise HttpError(422, "a dataset is a JSON object")
         if isinstance(fields.get("data_stage"), str):
             fields["data_stage"] = mia_data_config.stage_word(fields["data_stage"])
+        if isinstance(fields.get("state"), str):  # a worker on the code of before the rename says the old word
+            fields["state"] = mia_data_config.row_state(fields["state"], fields.get("data_stage"))
         if "state" in fields and fields["state"] not in DATASET_STATES:
             raise HttpError(422, f"state must be one of {list(DATASET_STATES)}, got {fields['state']!r}")
         row = self.ledger.put_dataset(record, fields)
@@ -1042,7 +1051,7 @@ class BufferService:
         row = self.ledger.dataset(record)
         if row is None:
             raise HttpError(404, f"no dataset row for {record}")
-        return 200, row, {}
+        return 200, with_status(row, self._dataset_statuses(record)), {}
 
     def _refused_hosts(self, record: str, *, query: dict[str, str], body: bytes) -> Response:
         """What is held for the dataset alone: the hosts its jobs were refused, and those a person approved for it
@@ -1072,7 +1081,8 @@ class BufferService:
             raise HttpError(404, "no catalog synced")
         if self._record_rows[0] != ref:  # a ref is a commit: its records are parsed once
             self._record_rows = (ref, [record_row(path, record) for path, record in self.ledger.records(ref)])
-        datasets = {row["id"]: row for row in self.ledger.datasets()}
+        statuses = self._dataset_statuses()
+        datasets = {row["id"]: with_status(row, statuses) for row in self.ledger.datasets()}
         raw = {asset["key"]: asset for asset in self.ledger.assets("raw")}
         staged: dict[str, list[dict]] = {}
         for asset in self.ledger.assets("staged"):
@@ -1221,6 +1231,20 @@ class BufferService:
                 return None
         return {"id": case["id"], "rule": case["rule"], "state": case["state"], "needs": case["data"].get("needs")}
 
+    def _status_of(self, row: dict, holds: dict[tuple[str, int], dict], repairs: Repairs) -> str:
+        """A subject's status (`status_of`) from its row alone, for a caller with many rows."""
+        hold = holds.get((row["kind"], row["number"]))
+        repair = self._repair_of(row, repairs.cases.get((row["kind"], row["number"])))
+        phase = SUBJECT_RULES[row["kind"]][row["stage"]][0]
+        return status_of(phase, hold is not None, repair, repairs.acting, judge_looks(row))
+
+    def _dataset_statuses(self, record: str | None = None) -> dict[str, str]:
+        """Each dataset's status, by record, for every dataset that has a subject (or for `record` alone)."""
+        holds, repairs = self.ledger.shelved(), self._repairs()
+        # ponytail: reads every dataset subject, as `_by_status` does
+        subjects = self.ledger.find_subjects(kind="dataset", key=record)
+        return {row["key"]: self._status_of(row, holds, repairs) for row in subjects}
+
     def _subject_view(
         self, row: dict, holds: dict[tuple[str, int], dict] | None = None, repairs: Repairs | None = None
     ) -> dict:
@@ -1328,10 +1352,7 @@ class BufferService:
         # ponytail: reads every subject; a status column and an index when there are tens of thousands
         for row in self.ledger.find_subjects():
             # the status needs no view: one is built only for a subject this list may hold
-            hold = holds.get((row["kind"], row["number"]))
-            repair = self._repair_of(row, repairs.cases.get((row["kind"], row["number"])))
-            phase = SUBJECT_RULES[row["kind"]][row["stage"]][0]
-            is_now = status_of(phase, hold is not None, repair, repairs.acting, judge_looks(row))
+            is_now = self._status_of(row, holds, repairs)
             counts[row["kind"]][is_now] = counts[row["kind"]].get(is_now, 0) + 1
             if is_now == status or (waits and row["kind"] == "buffer"):  # a buffer may wait for files while working
                 views.append(self._subject_view(row, holds, repairs))
@@ -2327,7 +2348,10 @@ class BufferService:
         return 200, data, {"Content-Type": "application/json", "Content-Encoding": "gzip", "Cache-Control": "no-cache"}
 
     def _list_datasets(self, *, query: dict[str, str], body: bytes) -> Response:
-        return 200, {"datasets": self.ledger.datasets(query.get("state"))}, {}
+        """Every dataset's row, or those whose row reads `state`, each with its subject's `status` when it has
+        a subject: the row says what holds of the data, the status who moves the dataset next."""
+        statuses = self._dataset_statuses()
+        return 200, {"datasets": [with_status(row, statuses) for row in self.ledger.datasets(query.get("state"))]}, {}
 
     def _plan(self, *, query: dict[str, str], body: bytes) -> Response:
         parsed = _parse(PlanBody, body)

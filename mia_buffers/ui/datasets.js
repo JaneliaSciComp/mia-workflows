@@ -36,6 +36,12 @@ import { stageOf } from "./buffers.js";
 // `lacks`: what the catalog record lacks whatever buffer asks for it (an array shape, a voxel size, a data URL)
 const DS_FILTER = { state: "", modality: "", dims: "", licence: "", lacks: "" };
 const CHOSEN = new Set(); // the checked datasets
+// what the state column says of a dataset by its status, for the statuses no pill explains by itself
+const STATUS_TIP = {
+  "working": "A preparation round is working on it. Nothing here waits for a person.",
+  "done": "Its last round was ended by a person, or ended with no crops saved. Restart on its page runs it again.",
+  "not started": "No round has run for it yet.",
+};
 // the catalog the list is read from: its commit (linked into the catalog repo at that commit), how many datasets
 // it holds and when it was synced
 export const catalogLine = (catalog, repo) => {
@@ -68,7 +74,12 @@ export const datasetCols = () => [
     title:
       'Its preparation, then its raw cache\'s state, then "staged" when a pyramid of it exists, then what its catalog record lacks. Hover a pill for what it means.',
     cell: x => {
-      const state = x.state === "shelved" && x.reason ? pill("shelved", "", [{ t: x.reason }]) : statePill(x.state);
+      const state =
+        x.state === "shelved" && x.reason
+          ? pill("shelved", "", [{ t: x.reason }])
+          : STATUS_TIP[x.state]
+            ? pill(x.state, "", [{ b: x.state, t: STATUS_TIP[x.state] }])
+            : statePill(x.state);
       const pills = el("span", { class: "pills" }, state);
       if (x.raw) pills.append(" ", assetPill(x.raw.state));
       if (x.staged) pills.append(" ", pill("staged", "pool"));

@@ -345,14 +345,19 @@ deploy. The autodev bot opens PRs here too; review them like any other.
 
 buffer-api's ledger (`<local_root>/service/buffers.sqlite`) is the registry both pipelines share. It holds:
 
-- one row per **dataset**: state `in-progress`, `needs-human`, `prepared` or `revoked`, with the folder, binding
-  hash and crop count of its saved crops. The state is the word a person reads, and the stage decides it
-  (`mia_data.config.dataset_state`): `in-progress` while a round works by itself, `needs-human` whenever a person
-  has to act (`review`, `failed`, `blocked`, `cancelled`, or a `done` round whose folder has no binding with a matching
-  manifest, with the row's `reason` saying so), `prepared` after a `done` round with its crops saved. A new round
-  on a prepared dataset takes it out of `prepared` until that round ends `done`. Code that asks whether a round
-  is open reads the stage (`round_open`: the keeper before it evicts a raw cache, the list of datasets a
-  request could prepare), never the state; the planner's pool is the `prepared` rows. mia-data writes the row
+- one row per **dataset**: state `in-progress`, `stopped`, `prepared` or `revoked`, with the folder, binding
+  hash and crop count of its saved crops. The state says what holds of the data and nothing more, and the stage
+  decides it (`mia_data.config.dataset_state`): `in-progress` while a round is open (working, or waiting at
+  `review`), `stopped` when a round ended and the dataset is not prepared (`failed`, `blocked`, `cancelled`, or a
+  `done` round whose folder has no binding with a matching manifest, with the row's `reason` saying so),
+  `prepared` after a `done` round with its crops saved. A new round on a prepared dataset takes it out of
+  `prepared` until that round ends `done`. Who has to act is the dataset's status, which buffer-api gives with
+  the row it serves (`status`, for a dataset that has a subject): a preparation request settles on it, and the
+  Datasets list, its filter, a buffer's Datasets and Prepare steps and the counts show `prepared`, `revoked`,
+  `shelved` and `unprepared` as they are and the status for every other dataset (`explore.shown_state`). Code
+  that asks whether a round is open reads the stage (`round_open`: the keeper before it evicts a raw cache, the
+  list of datasets a request could prepare), never the state; the planner's pool is the `prepared` rows. mia-data
+  writes the row
   as its stages change (`mia_core.registry.Registry`); `datasets sync` rebuilds the prepared rows from
   `storage_root` for records whose last round ended `done` or that have none, gives the others the folder's
   facts only, never merges over a `revoked` row and reports it as `revoked_kept`;
@@ -411,7 +416,8 @@ revision, issue, data}`. Three words say how it stands (spec `docs/specs/2026-11
 Its **stage** is where it is in its lifecycle. Its **phase** is what a round does at that stage (`not started`,
 `working`, `waiting` for an answer only a person gives, `stopped`, `done`), read with the actions the stage accepts
 from one table per kind (`STAGE_ACTIONS` in `mia_data/config.py`, `STAGE_ACTIONS` and `PREP_STAGE_ACTIONS` in
-`mia_buffers/config.py`); every worker decision reads the phase and the hold (`mia_buffers.cleaner.standing`). Its
+`mia_buffers/config.py`); every worker decision reads the phase and the hold (`mia_buffers.cleaner.standing`),
+but for a preparation request, which stops following a dataset whose status says a human is needed. Its
 **status** is who moves it next, the one word a person reads and the only thing that says a human is needed:
 `shelved`, `in repair`, `needs human`, `done`, `not started` or `working`. buffer-api computes it for each view
 (`status_of`) from the phase, the hold and `repair`, the repair agent's case about the subject as it stands: a case
@@ -1011,7 +1017,7 @@ and a `go` restarting each. A round that resumes sends a dataset that never ran 
 whose crops wait for a review a `resume`, which keeps what its round has. A round that restarts sends every
 dataset a `go`, a prepared one and one at review too. A dataset that is sent something has its row set to
 `in-progress` at once, so the request follows the round instead of settling on what the last one left; one
-resumed at review keeps its row, since it waits for a verdict unless its judge still has to look. A stopped
+resumed at review keeps its row, a round open there. A stopped
 dataset whose jobs were refused a host that no one approved yet is sent nothing (its note names the hosts,
 which Resume on its page lists to check). Otherwise the dataset's subject says where it stands: one in a round
 is left to it (`in-progress`), one at `done` whose folder has no binding with a matching manifest is
@@ -1019,11 +1025,16 @@ is left to it (`in-progress`), one at `done` whose folder has no binding with a 
 `prep:<number>`, the request's root (who is charged), and the key `<round id>/<record>`, so a retried activity
 sends no second go. The outcome is `opened` for a dataset started for the first time and `nudged` otherwise, and
 `unknown` for a go that failed (its error is the note). One entry lists each record with its outcome. A failed go
-and a `done-unpublished` record settle as `needs-human` at once (a person must act either way); the others are
-followed. The workflow then polls `GET /datasets` on a backoff (`poll_minutes` doubling to 30 minutes). A record
-settles when its row is `prepared` or `needs-human`. The request ends `done` when all records are settled and
-none is `needs-human`. Otherwise it ends `needs-human`, but only once every record has settled or `timeout_days`
-have passed: a `needs-human` record is reported then, not when it turns so.
+and a `done-unpublished` record settle as `needs human` at once (a person must act either way); the others are
+followed. The workflow then polls `GET /datasets` on a backoff (`poll_minutes` doubling to 30 minutes) and reads
+one word for each record (`_followed_state`): what its row says of the data (`prepared`, `shelved`, `revoked`,
+`unprepared`), else its status. A record settles when it is `prepared` or `shelved`, when its status is `needs
+human` (its crops wait for a person's verdict, or its round stopped and nobody is repairing it), or when its
+round was ended by a person (its row says `stopped` and its status asks for nobody). A dataset that is `working`
+or `in repair` is followed, and so is one whose set the crop judge is looking at. A row that says `in-progress`
+before its round wrote a stage is followed too: the go has not been answered yet. The request ends `done` when
+each record is prepared or shelved. Otherwise it ends `stopped`, but only once every record has settled or
+`timeout_days` have passed: a record that needs a human is reported then, not when it turns so.
 
 Workflow id `mia-buffers/<buffers repo>/prep-<number>`, round id `p<number>-e<action id>`. A buffer round hands
 nothing to mia-data: a dataset that was prepared when the plan was made and is not when it is sourced fails with
@@ -1239,7 +1250,8 @@ Each tab is one kind of thing, and each thing has one page:
   stream at most once in ten seconds and is redrawn by each health check; a redraw keeps the sections, leaves a
   table or a case list alone while a fold in it is open, and loads the cases again at most once a minute.
 - **Datasets** reads `/catalog/datasets`: every record of the newest catalog joined with its preparation row, raw
-  download, staged artifacts and buffers; filters by state, modality, dims, licence and what the record lacks
+  download, staged artifacts and buffers. A row's `state` is `prepared`, `revoked`, `shelved` or `unprepared`, and
+  for any other dataset its status (`working`, `in repair`, `needs human`, `done`). It filters by state, modality, dims, licence and what the record lacks
   (`lacks`: `data URL`, `array shape`, `voxel size`, `readable record`, `anything` or `nothing`; `record_row` names them,
   whatever buffer asks, and the row shows each as a pill). Every row has a check (the
   header's checks the page that is showing). While something is checked, a box says how many datasets are

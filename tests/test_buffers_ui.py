@@ -1290,6 +1290,23 @@ def test_the_datasets_list_flags_and_filters_what_a_record_lacks() -> None:
     assert has("m.record_lacks", squeezed(FILES["designer.js"]))
 
 
+def test_the_datasets_list_and_its_counts_say_who_moves_a_dataset_next() -> None:
+    """spec overview §3.4: the state column and Operations' counts have the status of a dataset that is neither
+    prepared, revoked, shelved nor unprepared; the pills of before (`needs-human`, a row's word) are gone."""
+    datasets, operations = squeezed(FILES["datasets.js"]), squeezed(FILES["operations.js"])
+    assert has(
+        'STATUS_TIP[x.state] ? pill(x.state, "", [{ b: x.state, t: STATUS_TIP[x.state] }]) : statePill(x.state)',
+        datasets,
+    )
+    for status in ("working", "done", "not started"):  # `needs human` and `in repair` explain themselves as pills
+        assert has(f'"{status}":', datasets)
+    for status in ("working", "in repair", "needs human"):
+        assert has(f'["{status}",', operations)
+    assert has('href: "#datasets?state=" + encodeURIComponent(state)', operations)
+    assert '"needs-human"' not in FILES["dom.js"] and '"needs-human"' not in FILES["operations.js"]
+    assert has('"needs human", "stopped",', squeezed(FILES["dom.js"]))  # a pill that says so is a warning
+
+
 def test_a_list_of_datasets_shows_its_actions_only_when_something_is_ticked() -> None:
     """With nothing checked a list of datasets says nothing: the header's check takes the page, and no button
     repeats it. With a check, a box of its own colour says how many datasets are selected and offers Resume and
@@ -2138,7 +2155,7 @@ def test_the_lists_of_a_buffers_datasets_are_narrowed_by_their_preparation() -> 
     """Step 2 can leave out the datasets that stopped, beside its other registry toggles. Step 3 lists all that
     fit, or the unprepared, those being prepared or the prepared: toggle buttons, and the server narrows."""
     index, designer, flow = FILES["index.html"], squeezed(FILES["designer.js"]), squeezed(FILES["flow.js"])
-    assert 'id="noNeedsHuman"> hide needs-human' in index
+    assert 'id="noNeedsHuman"> hide needs human' in index
     assert has('for (const id of ["preparedOnly", "noNeedsHuman", "rawCached", "stagedGeom"])', designer)
     assert has("...(C.noNeedsHuman ? { no_needs_human: true } : {})", designer)
     assert has("fit_only: true, ...(preparation ? { preparation } : {})", flow) and not has('"select"', flow)

@@ -458,12 +458,14 @@ async def test_set_stage_reports_the_dataset_state(tmp_path):
     working = {"state": "in-progress", "reason": None, "data_stage": "matching", "issue": 1}
     assert seen[-2] == ("/datasets/rec-1", working)
     assert seen[-1][0] == "/timeline/dataset/1" and seen[-1][1]["stage"] == "matching"  # then the stage itself
-    for stage in ("failed", "review", "cancelled"):  # a person has to act
+    await t.a.set_stage(1, "review", state)  # the round is open while it waits for its verdict
+    assert seen[-2][1]["state"] == "in-progress" and seen[-2][1]["reason"] is None
+    for stage in ("failed", "cancelled"):  # the round ended and nothing is prepared
         await t.a.set_stage(1, stage, state)
-        assert seen[-2][1]["state"] == "needs-human" and seen[-2][1]["reason"] is None
+        assert seen[-2][1]["state"] == "stopped" and seen[-2][1]["reason"] is None
     await t.a.set_stage(1, "done", state)  # done, and the folder holds nothing: not prepared, and the row says why
     unsaved = seen[-2][1]
-    assert unsaved["state"] == "needs-human" and "its crops are not saved" in unsaved["reason"]
+    assert unsaved["state"] == "stopped" and "its crops are not saved" in unsaved["reason"]
     assert "`lm-human-rec-1` holds no binding.yaml with a matching manifest.json" in unsaved["reason"]
     dataset_dir = t.cfg.paths.storage_root / "lm-human-rec-1"  # binding.yaml + a manifest that matches it
     dataset_dir.mkdir(parents=True)
@@ -476,7 +478,7 @@ async def test_set_stage_reports_the_dataset_state(tmp_path):
     assert row["state"] == "prepared" and row["crops"] == 2 and row["binding_hash"] and row["folder"]
     assert "record" not in row and row["issue"] == 1 and row["reason"] is None
     # a new round on the prepared dataset: its state follows the stage again, the folder's facts stay on the row
-    for stage, word in (("matching", "in-progress"), ("review", "needs-human"), ("failed", "needs-human")):
+    for stage, word in (("matching", "in-progress"), ("review", "in-progress"), ("failed", "stopped")):
         await t.a.set_stage(1, stage, state)
         assert seen[-2][1]["state"] == word and seen[-2][1]["crops"] == 2
     written = [path for path, _ in seen].count("/datasets/rec-1")
@@ -509,7 +511,7 @@ async def test_set_stage_of_a_stop_with_an_unclear_record_still_comments(tmp_pat
     await t.a.set_stage(1, "failed", state, "why")
     assert seen[0] == (
         "/datasets/rec-1",
-        {"state": "needs-human", "reason": None, "data_stage": "failed", "issue": 1},
+        {"state": "stopped", "reason": None, "data_stage": "failed", "issue": 1},
     )
     (path, entry) = seen[1]
     assert path == "/timeline/dataset/1" and entry["stage"] == "failed" and "why" in entry["body"]
@@ -982,7 +984,7 @@ async def test_a_folder_another_record_prepared_is_refused(tmp_path):
     await t.a.set_stage(1, "failed", state)  # the other record's publication is not this one's
     assert seen[0] == (
         "/datasets/rec-1",
-        {"state": "needs-human", "reason": None, "data_stage": "failed", "issue": 1},
+        {"state": "stopped", "reason": None, "data_stage": "failed", "issue": 1},
     )
 
 
@@ -1529,7 +1531,7 @@ async def test_kill_job_kills_by_id_and_a_cancelled_dataset_reads_as_stopped(tmp
     await t.a.kill_job("777")
     assert t.csub.killed == ["777"]
     await t.a.admit(1, "99")
-    assert t.a.dataset_fields(1, ROUND, "cancelled")["state"] == "needs-human"  # what follows it stops waiting
+    assert t.a.dataset_fields(1, ROUND, "cancelled")["state"] == "stopped"  # what follows it stops waiting
     await t.a.refuse_label(1, "data:cancel", "there is no round in progress to cancel", "42")  # an action's name
     assert "Ignoring `data:cancel`" in t.ledger.timeline("dataset", 1)[0]["body"]
 

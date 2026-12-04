@@ -297,7 +297,7 @@ class PrepPins:
 @dataclass
 class PrepOutcome:
     """What `prep_nudge` found or did for one record: opened | nudged | in-progress | prepared |
-    needs-human | done-unpublished | unknown; `issue` is its dataset issue in the datasets repo, when looked up."""
+    shelved | done-unpublished | unknown; `issue` is its dataset issue in the datasets repo, when looked up."""
 
     record: str
     outcome: str

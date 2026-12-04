@@ -1747,7 +1747,7 @@ def test_a_first_go_creates_the_dataset_subject_and_starts_its_workflow(tmp_path
 
 def test_a_go_for_a_dataset_with_a_known_issue_keeps_that_issues_number(tmp_path):
     s, gateway = _acting(tmp_path)
-    worker(s, "PUT", "/datasets/rec-b", {"state": "needs-human", "issue": 234})  # labelled once, never adopted
+    worker(s, "PUT", "/datasets/rec-b", {"state": "stopped", "issue": 234})  # labelled once, never adopted
     assert act(s, "/datasets/rec-b/actions", {"action": "go"})[0] == 202
     subject = call(s, "GET", "/subjects/dataset/rec-b")[1]
     assert (subject["number"], subject["issue"]) == (234, 234) and gateway.sent[0][1] == 234
@@ -2298,6 +2298,12 @@ def test_a_stage_written_under_its_old_name_is_stored_under_the_new_one(tmp_path
         assert written["subject"]["stage"] == now and written["entry"]["stage"] == now
         assert call(s, "GET", f"/subjects/{kind}/k{number}")[1]["stage"] == now
     assert call(s, "PUT", "/datasets/rec", payload={"data_stage": "needs-human"})[1]["data_stage"] == "failed"
+    # spec overview §3.4: so does a dataset's row. A worker on the code of before says `needs-human` of a round
+    # that waits at review, which is open, and of one that ended
+    for stage, now in (("review", "in-progress"), ("failed", "stopped"), ("needs-human", "stopped")):
+        row = call(s, "PUT", "/datasets/rec", payload={"state": "needs-human", "data_stage": stage})[1]
+        assert row["state"] == now and call(s, "GET", "/datasets/rec")[1]["state"] == now
+    assert call(s, "PUT", "/datasets/rec", payload={"state": "waiting"})[0] == 422
 
 
 def test_a_dataset_the_judge_is_looking_at_is_working(tmp_path):
@@ -2796,10 +2802,10 @@ def test_catalog_datasets_joins_each_record_with_what_the_registry_knows(tmp_pat
 
 def test_catalog_datasets_lists_a_dataset_whose_record_left_the_catalog(tmp_path):
     s = catalog_service(tmp_path)
-    call(s, "PUT", "/datasets/rec-gone", payload={"state": "needs-human", "issue": 3})
+    call(s, "PUT", "/datasets/rec-gone", payload={"state": "stopped", "issue": 3})
     out = call(s, "GET", "/catalog/datasets", {"q": "rec-gone"})[1]
     assert [(row["id"], row["state"], row["in_catalog"], row["title"]) for row in out["rows"]] == [
-        ("rec-gone", "needs-human", False, "")
+        ("rec-gone", "stopped", False, "")  # it has no subject, so the list has its row's word alone
     ]
     assert call(s, "GET", "/catalog/datasets")[1]["total"] == 7
 
@@ -2848,9 +2854,45 @@ def test_one_dataset_with_everything_known_about_it(tmp_path):
     assert [(r["key"], r["number"]) for r in out["requests"]] == [(request["key"], request["number"])]
     assert out["subject"]["stage"] == "review" and "approve" in out["subject"]["actions"]
     assert call(s, "GET", "/catalog/datasets/no-such-record")[0] == 404
-    call(s, "PUT", "/datasets/rec-gone", payload={"state": "needs-human"})
+    call(s, "PUT", "/datasets/rec-gone", payload={"state": "stopped"})
     gone = call(s, "GET", "/catalog/datasets/rec-gone")[1]
-    assert gone["record"] is None and gone["row"]["in_catalog"] is False and gone["dataset"]["state"] == "needs-human"
+    assert gone["record"] is None and gone["row"]["in_catalog"] is False and gone["dataset"]["state"] == "stopped"
+
+
+def test_the_datasets_list_shows_who_moves_a_dataset_that_is_neither_prepared_nor_revoked(tmp_path):
+    """spec overview §3.4: the row says what holds of the data; the list, its filter and its counts show
+    `prepared`, `revoked`, `shelved` and `unprepared` as they are and for every other dataset its subject's
+    status. The row a worker reads has the status beside its state."""
+    s = catalog_service(tmp_path)
+    stood = {U937: ("done", "prepared"), ONE_CH: ("review", "in-progress"), HEMIBRAIN: ("failed", "stopped")}
+    for number, (record, (stage, state)) in enumerate(stood.items(), 1):
+        call(s, "PUT", f"/subjects/dataset/{number}", payload={"key": record, "stage": stage})
+        call(s, "PUT", f"/datasets/{record}", payload={"state": state, "data_stage": stage, "issue": number})
+    listed = lambda **query: {row["id"]: row["state"] for row in call(s, "GET", "/catalog/datasets", query)[1]["rows"]}  # noqa: E731
+    shown = lambda: {record: listed()[record] for record in stood}  # noqa: E731
+    assert shown() == {U937: "prepared", ONE_CH: "needs human", HEMIBRAIN: "needs human"}
+    assert listed(state="needs human") == {ONE_CH: "needs human", HEMIBRAIN: "needs human"}
+    facets = call(s, "GET", "/catalog/datasets", {"limit": "1"})[1]["facets"]["state"]
+    assert facets == {"needs human": 2, "prepared": 1, "unprepared": 3}
+    rows = {row["id"]: (row["state"], row["status"]) for row in call(s, "GET", "/datasets")[1]["datasets"]}
+    assert rows == {
+        U937: ("prepared", "done"),
+        ONE_CH: ("in-progress", "needs human"),
+        HEMIBRAIN: ("stopped", "needs human"),
+    }
+    assert call(s, "GET", f"/datasets/{HEMIBRAIN}")[1]["status"] == "needs human"
+    # the judge looks at the set under review, and the repair agent works on the round that failed
+    sets = {"sets": {"review": "i2-e1:t1", "judging": "i2-e1:t1"}}
+    call(s, "POST", "/timeline/dataset/2", payload={"data": sets})
+    call(s, "POST", "/cases", payload={"kind": "dataset", "number": 3, "key": HEMIBRAIN, "rule": "diagnosis"})
+    call(s, "PUT", "/cleaner", payload={"mode": "act"})
+    assert shown() == {U937: "prepared", ONE_CH: "working", HEMIBRAIN: "in repair"}
+    assert call(s, "GET", f"/datasets/{HEMIBRAIN}")[1]["status"] == "in repair"
+    # a round a person cancelled asks for nobody; a dataset that is set aside or withdrawn says so
+    call(s, "POST", "/timeline/dataset/3", payload={"stage": "cancelled"})
+    assert shown()[HEMIBRAIN] == "done" and call(s, "GET", f"/datasets/{HEMIBRAIN}")[1]["state"] == "stopped"
+    call(s, "PUT", f"/datasets/{HEMIBRAIN}", payload={"state": "revoked"})
+    assert shown()[HEMIBRAIN] == "revoked"
 
 
 def test_decisions_are_paged_and_name_their_dataset(tmp_path):

@@ -107,18 +107,26 @@ def stage_word(stage: str) -> str:
 
 def round_open(stage: str | None) -> bool:
     """Whether a dataset at `stage` has a round open: working, or waiting for its review. This is what code asks
-    (the keeper before it evicts a raw cache, the planner before it offers a dataset for preparation); a
-    dataset's state is the word a person reads."""
+    (the keeper before it evicts a raw cache, the planner before it offers a dataset for preparation)."""
     return STAGE_ACTIONS.get(stage or "", ("",))[0] in ("working", "waiting")
 
 
 def dataset_state(stage: str, saved: bool) -> str:
-    """The word a person reads for a dataset at `stage`: `in-progress` while a round works by itself, `prepared`
-    once a round ended `done` with its crops saved, `needs-human` whenever a person has to act (a review, a
-    round that failed, is blocked or was cancelled, a `done` round that saved nothing)."""
-    if STAGE_ACTIONS.get(stage, ("",))[0] == "working":
+    """What a dataset's registry row says of the data at `stage`: `in-progress` while a round is open (working,
+    or waiting at `review`), `prepared` once a round ended `done` with its crops saved, `stopped` when a round
+    ended and the dataset is not prepared. It never says who has to act: the subject's status does."""
+    if round_open(stage):
         return "in-progress"
-    return "prepared" if stage == "done" and saved else "needs-human"
+    return "prepared" if stage == "done" and saved else "stopped"
+
+
+def row_state(state: str, stage: str | None) -> str:
+    """A dataset row's `state` as it is called now, `stage` being the row's stage: a worker that runs the code
+    of before the rename still writes `needs-human` for a round that waits at `review` or has ended. It goes
+    with `stage_word`."""
+    if state != "needs-human":
+        return state
+    return "in-progress" if round_open(stage) else "stopped"
 
 
 EXTRA_LABELS = {  # the plain labels `init-labels` creates beside the stage labels

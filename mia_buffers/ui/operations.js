@@ -477,13 +477,16 @@ export async function viewPreparation() {
   if (location.hash !== hash) return;
   counts.replaceChildren(
     ...[
-      ["in-progress", "in progress"],
-      ["needs-human", states["needs-human"] === 1 ? "needs a human" : "need a human"],
+      ["working", "working"],
+      ["in repair", "in repair"],
+      ["needs human", states["needs human"] === 1 ? "needs a human" : "need a human"],
       ["prepared", "prepared"],
       ["revoked", "revoked"],
       ["shelved", "shelved"],
       ["unprepared", "unprepared"],
-    ].map(([state, words]) => el("a", { href: "#datasets?state=" + state }, `${num(states[state] || 0)} ${words}`)),
+    ].map(([state, words]) =>
+      el("a", { href: "#datasets?state=" + encodeURIComponent(state) }, `${num(states[state] || 0)} ${words}`),
+    ),
   );
 }
 // ---- decisions: every assessment (spec autonomous-gates §5, §10) and how the judge agrees with the humans

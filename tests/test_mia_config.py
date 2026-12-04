@@ -136,20 +136,19 @@ def test_every_dataset_stage_has_a_rule():
         assert STAGE_ACTIONS[stage] == ("stopped", frozenset({"go", "resume", "revoke"}))
 
 
-def test_a_datasets_state_is_what_a_person_reads_and_the_stage_decides_it():
-    from mia_data.config import STAGES, dataset_state, round_open
+def test_a_datasets_row_says_what_holds_of_the_data_and_the_stage_decides_it():
+    from mia_data.config import STAGES, dataset_state, round_open, row_state
 
-    for stage in ("matching", "developing", "testing", "merging", "debugging"):  # nothing is asked of a person
+    # a round is open: working, or waiting at review. Who moves it next is the subject's status, never the row
+    for stage in ("matching", "developing", "testing", "review", "merging", "debugging"):
         assert dataset_state(stage, saved=True) == dataset_state(stage, saved=False) == "in-progress"
-    for stage in (
-        "review",
-        "failed",
-        "blocked",
-        "cancelled",
-    ):  # a person has to act, whatever was saved before
-        assert dataset_state(stage, saved=True) == "needs-human"
-    assert dataset_state("done", saved=True) == "prepared" and dataset_state("done", saved=False) == "needs-human"
-    # what code asks instead: is a round open? Review is one (a reject makes its crops again), a stop is not
+    for stage in ("failed", "blocked", "cancelled"):  # the round ended, whatever was saved before
+        assert dataset_state(stage, saved=True) == "stopped"
+    assert dataset_state("done", saved=True) == "prepared" and dataset_state("done", saved=False) == "stopped"
+    # a worker on the code of before the rename writes the old word: the stage says which of the two it is
+    assert row_state("needs-human", "review") == "in-progress" and row_state("needs-human", "failed") == "stopped"
+    assert row_state("needs-human", None) == "stopped" and row_state("prepared", "done") == "prepared"
+    # what code asks: is a round open? Review is one (a reject makes its crops again), a stop is not
     assert [stage for stage in STAGES if round_open(stage)] == [
         "matching",
         "developing",

@@ -163,7 +163,9 @@ class Ledger:
         # a case stored as `needs-person` ended with the repair agent giving up
         self._db.execute("UPDATE cases SET state = 'gave-up' WHERE state = 'needs-person'")
         # a stage and a version's event stored as `needs-human` (spec overview §3.3): a buffer's or a request's
-        # round stopped; a dataset's stop of unrecorded kind counts as a failure. A timeline entry stays as written.
+        # round stopped; a dataset's stop of unrecorded kind counts as a failure. A dataset row whose state is
+        # `needs-human` (spec overview §3.4) has a round open when it waits at `review`, and has stopped otherwise.
+        # A timeline entry stays as written.
         self._db.executescript(
             """
             UPDATE subjects SET stage = 'stopped' WHERE stage = 'needs-human' AND kind IN ('buffer', 'prep');
@@ -171,6 +173,10 @@ class Ledger:
             UPDATE buffer_events SET kind = 'stopped' WHERE kind = 'needs-human';
             UPDATE datasets SET data = json_set(data, '$.data_stage', 'failed')
                 WHERE json_extract(data, '$.data_stage') = 'needs-human';
+            UPDATE datasets SET data = json_set(data, '$.state', 'in-progress')
+                WHERE json_extract(data, '$.state') = 'needs-human' AND json_extract(data, '$.data_stage') = 'review';
+            UPDATE datasets SET data = json_set(data, '$.state', 'stopped')
+                WHERE json_extract(data, '$.state') = 'needs-human';
             """
         )
 

@@ -315,9 +315,10 @@ issue's `data:<stage>` label. Nothing done to the issue reaches the system.
 `set_stage` writes the subject's stage, its timeline entry and the dataset's row (`PUT /datasets/<record>`), and
 the workflow waits for the write: the registry's stage is what buffer-api checks an action against. `prepared`
 means a round that ended `done` with `binding.yaml` plus a `manifest.json` whose binding hash matches it. Until
-then the row says `in-progress` while the round works by itself and `needs-human` whenever a person has to act,
-which includes `review`; a new round on a prepared dataset starts that over. A shelved dataset reads `shelved`
-there, whatever its stored row says. `mia-buffers datasets sync` rebuilds
+then the row says `in-progress` while the round is open, which includes `review`, and `stopped` once it ended
+with nothing saved; a new round on a prepared dataset starts that over. The row never says who has to act: the
+subject's status does, and buffer-api gives it with the row. A shelved dataset reads `shelved` there, whatever
+its stored row says. `mia-buffers datasets sync` rebuilds
 the prepared rows from `storage_root`.
 
 ## Trust boundaries in one paragraph

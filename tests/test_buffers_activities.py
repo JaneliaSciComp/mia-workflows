@@ -21,7 +21,7 @@ from test_buffers_register import token_server, write_stage_json  # noqa: F401  
 
 from autodev.models import JobOutcome
 from mia_buffers import activities as acts_module
-from mia_buffers.activities import Activities, voxel_size_json
+from mia_buffers.activities import Activities, _followed_state, voxel_size_json
 from mia_buffers.drop import cache_key, read_manifest
 from mia_buffers.jobspec import artifact_id
 from mia_buffers.models import (
@@ -44,6 +44,7 @@ from mia_core.jobrecord import write_submitted
 from mia_core.registry import Registry, RegistryError
 from mia_core.untrusted import texts
 from mia_data.catalog import dataset_folder
+from mia_data.config import dataset_state
 from mia_data.jobspec import lock_dir
 from mia_data.models import LockTaken, Reservation
 from mia_data.publish import reindex
@@ -1834,12 +1835,12 @@ async def test_prep_nudge_maps_where_the_dataset_stands(acts, gateway):
 
 async def test_a_request_starts_a_stopped_dataset_without_saying_again(acts, gateway):
     """A dataset that stopped gets a go from any request that names it (2026-11-17: 145 datasets blocked on a
-    budget, and the request filed to run them settled each as needs-human in seconds). Its row says in-progress
+    budget, and the request filed to run them settled each as needing a human in seconds). Its row says in-progress
     so that the request follows the new round; a prepared dataset settles at once."""
     prep_issue(acts, records=[U937, BCSS])
     await acts.prep_admit(8, "21")
-    acts.registry.put_dataset(BCSS, state="needs-human", issue=6)
-    acts.registry.adopt_subject("dataset", 6, BCSS, stage="needs-human")
+    acts.registry.put_dataset(BCSS, state="stopped", data_stage="failed", issue=6)
+    acts.registry.adopt_subject("dataset", 6, BCSS, stage="failed")
     assert await acts.prep_nudge(PREP_ROUND, U937) == PrepOutcome(U937, "prepared")
     assert await acts.prep_nudge(PREP_ROUND, BCSS) == PrepOutcome(BCSS, "nudged", 6)
     assert [(*sent[:3], sent[3].kind) for sent in gateway.sent] == [("dataset", 6, "restart", "resume")]
@@ -1850,15 +1851,17 @@ async def test_a_request_starts_a_stopped_dataset_without_saying_again(acts, gat
 
 
 async def test_a_request_resumes_a_dataset_at_review_and_leaves_its_row_as_it_is(acts, gateway):
-    """spec resume-restart §5: a set at review is kept, and judged if the judge never looked. Its row stays
-    `needs-human`: the request settles it there, and looks again when the dataset is prepared."""
+    """spec resume-restart §5: a set at review is kept, and judged if the judge never looked. Its row stays as
+    it is, a round open at review: the request settles it as needing a human while it waits for a person's
+    verdict, and looks again when the dataset is prepared."""
     prep_issue(acts, records=[U937])
     await acts.prep_admit(8, "21")
-    acts.registry.put_dataset(U937, state="needs-human", issue=5)
+    acts.registry.put_dataset(U937, state="in-progress", data_stage="review", issue=5)
     acts.registry.adopt_subject("dataset", 5, U937, stage="review")
     assert await acts.prep_nudge(PREP_ROUND, U937) == PrepOutcome(U937, "nudged", 5)
     assert [(sent[1], sent[3].kind) for sent in gateway.sent] == [(5, "resume")]
-    assert acts.registry.dataset(U937)["state"] == "needs-human"
+    assert acts.registry.dataset(U937)["state"] == "in-progress"
+    assert await acts.prep_status([U937]) == {U937: "needs human"}
 
 
 async def test_a_request_starts_a_dataset_that_never_ran_with_a_go(acts, gateway):
@@ -1886,7 +1889,7 @@ async def test_a_request_starts_no_stopped_dataset_whose_host_waits_for_approval
     host, so the request says which hosts wait and sends no go."""
     prep_issue(acts, records=[BCSS])
     await acts.prep_admit(8, "21")
-    acts.registry.put_dataset(BCSS, state="needs-human", issue=6)
+    acts.registry.put_dataset(BCSS, state="stopped", data_stage="blocked", issue=6)
     acts.registry.adopt_subject("dataset", 6, BCSS, stage="blocked")
     acts.registry.add_refused_hosts(BCSS, ["s3.example.org"])
     with pytest.raises(ApplicationError, match="hosts no one approved yet: s3.example.org") as refused:
@@ -1914,8 +1917,8 @@ async def test_a_request_that_says_again_starts_prepared_and_stopped_datasets_to
     pins = await acts.prep_admit(8, "21")
     assert pins.again is True
     acts.registry.adopt_subject("dataset", 5, U937, stage="done")
-    acts.registry.put_dataset(BCSS, state="needs-human", issue=6)
-    acts.registry.adopt_subject("dataset", 6, BCSS, stage="needs-human")
+    acts.registry.put_dataset(BCSS, state="stopped", data_stage="failed", issue=6)
+    acts.registry.adopt_subject("dataset", 6, BCSS, stage="failed")
     assert await acts.prep_nudge(PREP_ROUND, U937) == PrepOutcome(U937, "nudged", 5)
     assert await acts.prep_nudge(PREP_ROUND, BCSS) == PrepOutcome(BCSS, "nudged", 6)
     assert [sent[:3] for sent in gateway.sent] == [("dataset", 5, "restart"), ("dataset", 6, "restart")]
@@ -1930,7 +1933,7 @@ async def test_a_request_that_says_again_starts_a_dataset_at_review_over(acts, g
     dataset is left to its review (test_nudge_dataset_in_a_round_or_at_review_is_left_alone)."""
     prep_issue(acts, records=[U937], again=True)
     await acts.prep_admit(8, "21")
-    acts.registry.put_dataset(U937, state="needs-human", issue=5)
+    acts.registry.put_dataset(U937, state="in-progress", data_stage="review", issue=5)
     acts.registry.adopt_subject("dataset", 5, U937, stage="review")
     assert await acts.prep_nudge(PREP_ROUND, U937) == PrepOutcome(U937, "nudged", 5)
     assert [(*sent[:2], sent[3].kind) for sent in gateway.sent] == [("dataset", 5, "go")]
@@ -1950,17 +1953,43 @@ async def test_a_request_leaves_a_shelved_dataset_alone_and_settles_it(acts, gat
 
 
 async def test_prep_status_reads_the_registry(acts):
-    acts.registry.put_dataset(U937, state="needs-human")
     assert await acts.prep_status([U937, BCSS, "never-seen"]) == {
-        U937: "needs-human",
+        U937: "prepared",
         BCSS: "prepared",
         "never-seen": "unprepared",
     }
-    acts.registry.put_dataset(U937, state="needs-human", data_stage="review")  # waits for a verdict: still followed
-    assert await acts.prep_status([U937]) == {U937: "in-progress"}
     acts.registry = Registry("http://127.0.0.1:9", "t")  # nothing listens: the outage raises
     with pytest.raises(RegistryError):
         await acts.prep_status([U937])
+
+
+async def test_a_request_follows_a_dataset_by_who_moves_it_next(acts):
+    """spec overview §3.4: the row says what holds of the data, and a dataset that is neither prepared nor set
+    aside is followed by its subject's status: a round at work, a set the judge looks at and a round in repair
+    are followed, one that needs a human settles. A round a person ended asks for nobody and reads its row's
+    `stopped`."""
+    acts.registry.adopt_subject("dataset", 5, U937, stage="testing")
+
+    async def at(stage: str, data: dict | None = None) -> str:
+        """What the request reads once the dataset's round wrote `stage` with its row, as `set_stage` does."""
+        acts.registry.append_entry("dataset", 5, stage=stage, data=data)
+        acts.registry.put_dataset(U937, state=dataset_state(stage, saved=False), data_stage=stage)
+        return (await acts.prep_status([U937]))[U937]
+
+    assert await at("testing") == "working"
+    looked_at = {"sets": {"review": "i5-e1:t1", "judging": "i5-e1:t1"}}
+    assert await at("review", looked_at) == "working"  # the judge owes its verdict: nobody is asked
+    assert await at("review", {"sets": {"review": "i5-e1:t1", "judging": None}}) == "needs human"
+    assert await at("failed") == "needs human"
+    acts.registry.open_case(kind="dataset", number=5, key=U937, rule="diagnosis", data={"seen": "it failed"})
+    acts.registry.put_cleaner({"mode": "act"})
+    assert await at("failed") == "in repair"
+    assert await at("cancelled") == "stopped"
+    # a go that its round has not answered: the row says in-progress before any stage of the new round is written
+    acts.registry.put_dataset(U937, state="in-progress")
+    assert (await acts.prep_status([U937]))[U937] == "in-progress"
+    assert _followed_state({"state": "stopped"}) == "stopped"  # a dataset with no subject has its row alone
+    assert _followed_state({"state": "revoked", "status": "needs human"}) == "revoked"
 
 
 async def test_set_prep_stage_writes_the_requests_stage_and_one_entry(acts):

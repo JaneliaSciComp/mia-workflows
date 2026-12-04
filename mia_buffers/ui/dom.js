@@ -110,8 +110,7 @@ export const PILL_HELP = {
     "Fits the definition, but no reader exists for the dataset's files yet; prepare it, and a later round will pick it up.",
   // the preparation pipeline's view of a dataset
   "prepared": "An approved binding and verified crops exist: the dataset can be staged and served.",
-  "in-progress":
-    "The preparation pipeline is working on it by itself: nothing here waits for a person. The stage says where it is.",
+  "in-progress": "A preparation round is open for it. The stage says where it is.",
   "unprepared": "Nobody has asked for this dataset to be prepared.",
   // who moves a subject next
   "needs human":
@@ -119,8 +118,6 @@ export const PILL_HELP = {
   "in repair": "It stopped and the repair agent is working on it. Nothing here waits for a person.",
   "cannot start":
     "The dataset's catalog record lacks what a preparation round needs; the lines below say what. No round can be started for it. It can be started once a catalog sync brings a record that has it.",
-  "needs-human":
-    "A person has to act. The stage says what: review (its crops wait for a verdict), failed (a step failed; running it again may pass) or blocked (something has to be decided or changed first). The newest entry of its timeline says why.",
   "revoked":
     "Withdrawn by a person after its crops were saved (Revoke): nothing is selected or reused from it; Restart on its page repairs it.",
   "shelved":
@@ -183,7 +180,7 @@ export const pill = (text, kind, extra) => {
 const GOOD = new Set(["prepared", "ready", "servable", "pool", "cached"]);
 const BAD = new Set([
   "failed",
-  "needs-human",
+  "needs human",
   "stopped",
   "missing",
   "blocked",
