@@ -246,7 +246,6 @@ class MiaBuffer:
         self.lifecycle: list[tuple[str, Any, str]] = []  # (idle|keep|retire|degraded, event or signal, buffer)
         self.lifecycle_on = False  # this run takes the d-lifecycle path, decided once at its start
         self.gate_on = False  # this run stages before it asks (staged-gate, spec §15), decided once at its start
-        self.slot_first = False  # this run takes a stage slot before a record's lock (slot-lock), decided once
         self.gate_mark = 0  # at the staged gate: the progress count the board last showed
         self.board: list[asyncio.Task] = []  # fire-and-forget status board writes, awaited before the round goes on
         self.progress = 0  # bumped by every dataset status change; the ticker backs off while it stays put
@@ -339,7 +338,6 @@ class MiaBuffer:
         rounds = 0
         self.lifecycle_on = workflow.patched("d-lifecycle")
         self.gate_on = workflow.patched("staged-gate")
-        self.slot_first = workflow.patched("slot-lock")
         if state.stage == "plan-review":  # rolled over while waiting for an approve
             await self._guard(self._from_review())
         elif self.lifecycle_on and state.stage in ("ready", "idle") and state.buffer_id:  # rolled over serving
@@ -1507,7 +1505,7 @@ class MiaBuffer:
             self._set(dataset, "pending")  # no longer waiting on a human: not dropped at the timeout, nor abandoned
         if binding.staged and not dataset.rebuilds:  # the registry holds this binding's pyramid: reuse it, no lock
             return await self._reuse(dataset, slots, " The pyramid was staged earlier for this binding and reused.")
-        if self.slot_first:
+        if workflow.patched("slot-lock"):  # one answer per run: a run that sourced without it keeps the order below
             return await self._source_slot_first(dataset, slots, binding)
         owner = f"mia-buffers {round_id} {record}"
         lock = ["raw", record, owner]
