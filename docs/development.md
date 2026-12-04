@@ -915,7 +915,7 @@ nothing and writes no eviction, stale-build or over-quota state.
 **Idle, keep, retire.** The keeper reads `GET /buffers` for each ready or idle buffer of a round (one buffer's
 failure, such as buffer-api refusing its status, is an error entry; the others are still watched). No consumer
 seen and no newer event for `idle.hours` (spec, default 72) signals `idle`: the stage becomes `idle`. `keep`
-returns it to ready. After `retire_after_days` (spec, default 14) of idleness, and only when no consumer was seen
+returns it to ready. After `retire_after_days` (spec, default 365) of idleness, and only when no consumer was seen
 since the idle event, the keeper signals `retire`; the workflow acts on it only while the stage is `idle` (a keep
 since makes it stale), and it is about that one version. Retire calls `DELETE /buffers/<id>/refs`:
 the buffer's refs are released (the keeper may evict the data once the quota asks) and its draws are gzipped to

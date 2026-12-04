@@ -144,7 +144,7 @@ class BufferConfig(_Strict):
     recipe: dict | None = None
     plan_hash: str | None = None
     idle_hours: float = 72
-    retire_after_days: float = 14
+    retire_after_days: float = 365
     auto_approve: bool = False
     max_empty_fraction: float = 0.05  # spec health: the share of empty answers (204) the page flags above
 
