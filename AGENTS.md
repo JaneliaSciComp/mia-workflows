@@ -30,8 +30,9 @@ a round pins its HEAD, so the harness deploys first. Dated specs and plans are u
 - **One pull request goes to `main`.** When `dev` is ready for prod it is opened as a single pull request against
   `main`, merged with a merge commit, tagged and released (`docs/deployment.md`, Releases). `dev` then goes on
   from `main`.
-- **mia-snippets works the same way.** The dev installation's harness checkout is on a `dev` branch, work is
-  appended there, and one pull request takes it to that repository's `main`. The harness deploys first.
+- **mia-snippets has a `dev` branch too.** Its working checkout is on `dev`, which holds the harness work and
+  the snippets written by hand, and one pull request takes `dev` to the prod repository's `main` (below: A
+  harness change reaches prod through dev's fork). The harness deploys first.
 
 ## Before you push
 
@@ -137,9 +138,12 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   A new wait on something outside the round gets the same: a look and a limit.
 - **A new snippet is named after its issue.** `<what-it-reads>-i<K>`, K being the mia-snippets issue its pull
   request is for: one issue has one pull request, which adds one snippet, so no two pull requests can add the
-  same name and a snippet PR cannot conflict with main. `adopt_pr_binding` fails an open PR's head whose
-  snippet is named otherwise, and the developer renames it; a merged snippet keeps the name it has. Nothing
-  reads a name for more than identity: lineage is `supersedes`.
+  same name and a snippet PR cannot conflict with main. An installation whose snippets repo is a fork sets
+  `github.snippet_org`, and its snippets are named `<what-it-reads>-<org>-<K>` (`snippet_suffix`): the fork
+  counts its own issues, and a snippet taken from it into the repo it was forked from meets no name of that
+  repo's. `adopt_pr_binding` fails an open PR's head whose snippet is named otherwise, and the developer renames
+  it; a merged snippet keeps the name it has. Nothing reads a name for more than identity: lineage is
+  `supersedes`.
 - **A person outranks the judge, and a verdict names its set.** An active crop judge approves a set or sends it
   back to the developer (`judge.crops.max_reworks` times since a person last acted). A person's verdict is
   about the set under review, or at `done` a reject of the saved set (`DatasetState.saved`), which revokes it
@@ -220,14 +224,15 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
 - **Output of sandboxed jobs is untrusted.** Read it with `read_untrusted`, reduce it to a small typed result,
   `neutralize` it before posting to GitHub.
 - **A harness change reaches prod through dev's fork.** Dev's `github.snippets_repo` is a fork of prod's
-  mia-snippets, and dev's harness checkout is a clone of the fork. A branch for the harness, or for a snippet
-  written by hand, starts from the prod repo's `main` and is merged into the fork's `main` by a pull request
-  there; pulled into dev's harness checkout, a dev round pins it and tests it. Only then is the same branch
-  opened as a pull request against the prod repo, merged, and pulled into prod's harness checkout, before any
-  release of this repository that needs it. Both merges are merge commits, never squashes, so the same commit
-  is on both sides, and the prod repo's `main` is merged into the fork's `main` after each. The fork's `main`
-  also holds the snippets dev's autodev wrote, so it is never sent to the prod repo whole. This repository has
-  no fork: its work is on `dev`, which dev's checkout is on (Where work goes).
+  mia-snippets, and dev's harness checkout is a clone of the fork. Harness work, and a snippet written by hand,
+  is committed on the branch `dev` of the snippets working checkout, which starts from the prod repo's `main`.
+  To run it, `dev` is merged into the fork's `main` and that is pulled into dev's harness checkout: a dev round
+  pins it and tests it. When it is ready for prod, `dev` is opened as one pull request against the prod repo,
+  merged, and pulled into prod's harness checkout, before any release of this repository that needs it. Merges
+  are merge commits, never squashes, so the same commit is on both sides, and the prod repo's `main` is merged
+  into `dev` and into the fork's `main` after each. The fork's `main` also holds the snippets dev's autodev
+  wrote, so it is never sent to the prod repo whole: one of them goes to prod by being picked onto `dev`. This
+  repository has no fork: its work is on `dev`, which dev's checkout is on (Where work goes).
 
 ## Style
 
