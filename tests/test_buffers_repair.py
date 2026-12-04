@@ -1,8 +1,9 @@
-"""The cleaner's rules against the incidents they come from (spec cleaner §2, §4.3 to §4.5)."""
+"""The repair agent's rules against the incidents they come from (spec cleaner §2, §4.3 to §4.5)."""
 
 from datetime import UTC, datetime
 
-from mia_buffers.cleaner import (
+from mia_buffers.config import RepairCfg
+from mia_buffers.repair import (
     ALL_KINDS,
     SNIPPETS,
     entry_text,
@@ -14,11 +15,10 @@ from mia_buffers.cleaner import (
     sighting,
     standing,
 )
-from mia_buffers.config import CleanerCfg
 from mia_data.jobspec import NoReachableFiles
 
 NOW = 1_800_000_000.0
-CFG = CleanerCfg()
+CFG = RepairCfg()
 QUEUES = {"mia-data": ["dataset"], "mia-buffers": ["buffer", "prep"], "snippets": [SNIPPETS]}
 HEALTHY = {"temporal": True, "queues": {"mia-data": True, "mia-buffers": True, "snippets": True}}
 
@@ -206,7 +206,7 @@ def test_entry_text_and_the_last_person():
         and entry_text(long).endswith("…")
         and len(entry_text(long)) == 601
     )
-    actions = [{"actor": "page", "at": at(300)}, {"actor": "prep:7", "at": at(200)}, {"actor": "cleaner", "at": at(5)}]
+    actions = [{"actor": "page", "at": at(300)}, {"actor": "prep:7", "at": at(200)}, {"actor": "repair", "at": at(5)}]
     assert last_person(actions) == NOW - 200 * 60 and last_person([{"actor": "debugger", "at": at(1)}]) is None
 
 
@@ -311,7 +311,7 @@ def test_what_only_a_person_can_settle_says_so():
 
 def test_a_match_that_was_refused_a_host_waits_for_the_host_not_for_its_record():
     """Incident 2026-11-17: every URL of a record redirected to an S3 host the match agent's job was refused. Its
-    stop began `match blocked:` and quoted the harness, so the cleaner asked for a corrected catalog record."""
+    stop began `match blocked:` and quoted the harness, so the repair agent asked for a corrected catalog record."""
     said = (
         "match blocked: Add the host `s3.example.org` to the hosts this job may reach: all three zips redirect "
         "there. `harness list` failed with `HostNotAllowed: host 's3.example.org' is not allowed`."
@@ -331,7 +331,7 @@ def test_a_reader_whose_job_could_reach_no_file_waits_for_the_host():
 
 
 def test_a_round_its_budget_refused_is_left_to_a_person_and_not_diagnosed():
-    """Incident 2026-11-16: a request for 154 datasets used its budget up after 20, and the cleaner ran its
+    """Incident 2026-11-16: a request for 154 datasets used its budget up after 20, and the repair agent ran its
     diagnosing agent on each of the other 134 to learn what their stop said already."""
     refusal = "root JaneliaSciComp/mia-buffers#27657338: usd 100.00 reserved or spent + 5.00 would exceed max_usd"
     rule, (step,) = stopped(f"root budget: {refusal} 100\n\nThe dataset rests at `data:blocked`.")
@@ -340,7 +340,7 @@ def test_a_round_its_budget_refused_is_left_to_a_person_and_not_diagnosed():
 
 
 def test_left_over_snippet_work_is_named_by_why_it_is_left():
-    from mia_buffers.cleaner import leftover_reason
+    from mia_buffers.repair import leftover_reason
 
     def reason(phase="stopped", stage="blocked", days=1.0, labels=(), newer=False, shelved=None):
         view = {"phase": phase, "shelved": shelved, "stage": stage, "updated": NOW - days * 86400}
@@ -406,7 +406,7 @@ def test_only_remedies_on_the_menu_are_kept_with_the_cases_own_issue_and_pull_re
     request = reduce_outcome(
         {"diagnosis": "d", "remedies": [{"do": "stop"}, {"do": "go"}, {"do": "recheck"}]}, "prep", None
     )
-    # a request is never set going from scratch by the cleaner: a proposed go is a resume of it
+    # a request is never set going from scratch by the repair agent: a proposed go is a resume of it
     assert [step["do"] for step in request["plan"]] == ["stop", "kill_jobs", "resume", "recheck"]
     resumed = reduce_outcome(
         {"diagnosis": "d", "remedies": [{"do": "cancel"}, {"do": "resume", "note": "dropped"}]}, "dataset", None
@@ -416,7 +416,7 @@ def test_only_remedies_on_the_menu_are_kept_with_the_cases_own_issue_and_pull_re
     assert buffer["plan"] == []  # a buffer round takes none
 
 
-def test_a_buffer_spec_is_never_stopped_by_the_cleaner():
+def test_a_buffer_spec_is_never_stopped_by_the_repair_agent():
     from mia_buffers.diagnose import reduce_outcome
 
     evidence = item(kind="buffer", stage="sourcing", task=40)

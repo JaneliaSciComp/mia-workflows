@@ -158,8 +158,8 @@ pins: the PR's example binding is adopted whatever catalog commit it names (the 
 wrote it), and the stored binding names the commits of the round that adopted it. A PR closed or merged by then
 means a new match, and a reader that match asks for gets a new snippets issue: closing a snippet PR is how a person
 has the reader written again. A go that carries advice (the debugger's, and the repair agent's after its diagnosis:
-actor `cleaner-advice`) matches first even while the PR is open, so that its advice is read; the PR is resumed only
-if that match asks for a reader again. The repair agent (actor `cleaner`) sends a `resume`, and a `go` only where
+actor `repair-advice`) matches first even while the PR is open, so that its advice is read; the PR is resumed only
+if that match asks for a reader again. The repair agent (actor `repair`) sends a `resume`, and a `go` only where
 the remedy needs more than the round's pins hold (a changed record, a pull request it closed). Components: autodev
 (its own namespace; the two workflows interact only through GitHub, and autodev takes `/approve` and `/revise` from
 the worker because its login is in autodev's `github.trusted_bots`), mia-snippets CI, the GitHub client.

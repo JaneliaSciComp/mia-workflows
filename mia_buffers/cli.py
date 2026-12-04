@@ -142,7 +142,7 @@ async def cmd_worker(cfg: Config, args: argparse.Namespace | None = None) -> int
 
     from .activities import Activities
     from .mirror import buffer_issue, prep_issue, request_page, spec_page, stage_labels
-    from .workflows import MiaBuffer, MiaCacheKeeper, MiaCleaner, MiaPrep
+    from .workflows import MiaBuffer, MiaCacheKeeper, MiaPrep, MiaRepair
 
     client = await _client(cfg)
     clients = _github_clients(cfg)
@@ -162,7 +162,7 @@ async def cmd_worker(cfg: Config, args: argparse.Namespace | None = None) -> int
     main_worker = Worker(
         client,
         task_queue=cfg.task_queue,
-        workflows=[MiaBuffer, MiaCacheKeeper, MiaCleaner, MiaPrep, MiaMirror],
+        workflows=[MiaBuffer, MiaCacheKeeper, MiaRepair, MiaPrep, MiaMirror],
         activities=activities.all(),
         max_concurrent_activities=8,
         graceful_shutdown_timeout=DRAIN,
@@ -181,7 +181,7 @@ async def cmd_worker(cfg: Config, args: argparse.Namespace | None = None) -> int
     print(
         f"worker up as {bot}: {cfg.temporal.address} ns={cfg.temporal.namespace} queues {cfg.task_queue}, {cfg.await_queue}, {cfg.mirror_queue}"
     )
-    # the code this worker's activities were loaded from: the cleaner says when a restart is owed
+    # the code this worker's activities were loaded from: the repair agent says when a restart is owed
     report = asyncio.create_task(report_worker(activities.registry, cfg.task_queue, log, work_root=cfg.paths.work_root))
     try:
         async with main_worker, await_worker, mirror_passes:
@@ -208,10 +208,36 @@ async def delete_schedule(client: Any, schedule_id: str) -> bool:
     return True
 
 
+async def terminate_runs(client: Any, workflow_type: str, reason: str) -> list[str]:
+    """Terminate every open run of a workflow type in the client's namespace; the ids of those it ended. One that
+    ended by itself meanwhile is not among them."""
+    from temporalio.service import RPCError, RPCStatusCode
+
+    ended = []
+    async for run in client.list_workflows(f'WorkflowType="{workflow_type}" AND ExecutionStatus="Running"'):
+        try:
+            await client.get_workflow_handle(run.id, run_id=run.run_id).terminate(reason=reason)
+        except RPCError as error:
+            if error.status != RPCStatusCode.NOT_FOUND:
+                raise
+            continue
+        ended.append(run.id)
+    return ended
+
+
+UNANSWERED_SCHEDULES = ("poll", "cleaner")  # schedules of workflow types that no worker registers
+UNANSWERED_SWEEP = "MiaCleaner"  # a workflow type no worker registers whose activity, `sweep`, this worker has
+
+
 async def cmd_schedule(cfg: Config, args: argparse.Namespace | None = None) -> int:
-    """Create or update the Temporal schedules of MiaCacheKeeper (every `keeper.minutes`) and MiaCleaner (every
-    `cleaner.minutes`; deleted while `cleaner.mode` is `off`), and delete a `mia-buffers-poll` schedule if one
-    exists: nothing polls GitHub for a command, so no workflow type answers it."""
+    """Create or update the Temporal schedules of MiaCacheKeeper (every `keeper.minutes`) and MiaRepair (every
+    `repair.minutes`; deleted while `repair.mode` is `off`). First it deletes a `<deployment>-poll` and a
+    `<deployment>-cleaner` schedule if one exists: no worker registers the workflow type either starts (nothing
+    polls GitHub for a command, and the repair agent's sweep is `MiaRepair`). Then it terminates every open run
+    of `MiaCleaner`, whose `sweep` activity this worker would carry out beside the sweep of a `MiaRepair` run
+    (spec overview §6); a sweep that is terminated loses nothing, since each step of a case is sent at most once
+    per key and the next sweep reads the cases as they are. Only then is the repair agent's schedule created.
+    Each step can be done again, so a call that was interrupted is finished by the next."""
     from temporalio.client import (
         Schedule,
         ScheduleActionStartWorkflow,
@@ -221,17 +247,20 @@ async def cmd_schedule(cfg: Config, args: argparse.Namespace | None = None) -> i
         ScheduleSpec,
     )
 
-    from .workflows import MiaCacheKeeper, MiaCleaner
+    from .workflows import MiaCacheKeeper, MiaRepair
 
     client = await _client(cfg)
-    if await delete_schedule(client, f"{cfg.deployment}-poll"):
-        print(f"deleted schedule {cfg.deployment}-poll")
+    for name in UNANSWERED_SCHEDULES:
+        if await delete_schedule(client, f"{cfg.deployment}-{name}"):
+            print(f"deleted schedule {cfg.deployment}-{name}")
+    for run_id in await terminate_runs(client, UNANSWERED_SWEEP, "no worker registers this workflow type"):
+        print(f"terminated {run_id}")
     passes: list[tuple[str, Any, int]] = [("keeper", MiaCacheKeeper.run, cfg.keeper.minutes)]
-    if cfg.cleaner.mode == "off":
-        if await delete_schedule(client, f"{cfg.deployment}-cleaner"):
-            print(f"deleted schedule {cfg.deployment}-cleaner")
+    if cfg.repair.mode == "off":
+        if await delete_schedule(client, f"{cfg.deployment}-repair"):
+            print(f"deleted schedule {cfg.deployment}-repair")
     else:
-        passes.append(("cleaner", MiaCleaner.run, cfg.cleaner.minutes))
+        passes.append(("repair", MiaRepair.run, cfg.repair.minutes))
     for name, run, minutes in passes:
         schedule_id = f"{cfg.deployment}-{name}"
         schedule = Schedule(

@@ -272,7 +272,7 @@ svg.ghm{vertical-align:-2px}
 a.gh:hover{color:var(--fg)}
 td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
 td.wrap{white-space:normal;min-width:200px;max-width:520px;overflow-wrap:anywhere}
-/* the cleaner's cases: a short row each (a <details> summary laid out on the header's grid), opening into prose */
+/* the repair agent's cases: a short row each (a <details> summary laid out on the header's grid), opening into prose */
 .cases{border:1px solid var(--ring);border-radius:8px;overflow:hidden}
 .caserow{display:grid;grid-template-columns:minmax(0,2.2fr) minmax(0,1.6fr) 96px 130px 90px;gap:0 14px;align-items:baseline;padding:6px 10px;font-size:12.5px;border-bottom:1px solid var(--grid)}
 .caserow>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

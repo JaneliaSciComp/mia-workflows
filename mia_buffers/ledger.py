@@ -179,6 +179,18 @@ class Ledger:
                 WHERE json_extract(data, '$.state') = 'needs-human';
             """
         )
+        # what the repair agent stored as `cleaner` (spec overview §6): the actor of its actions, the key of each
+        # (a step is sent at most once per key, also one sent before), and its last sweep's report, unless a
+        # later one is there. A timeline entry stays as written.
+        self._db.executescript(
+            """
+            UPDATE actions SET actor = 'repair' WHERE actor = 'cleaner';
+            UPDATE actions SET actor = 'repair-advice' WHERE actor = 'cleaner-advice';
+            UPDATE OR IGNORE actions SET key = 'repair/' || substr(key, 9) WHERE key LIKE 'cleaner/%';
+            UPDATE OR IGNORE kv SET key = 'repair' WHERE key = 'cleaner';
+            DELETE FROM kv WHERE key = 'cleaner';
+            """
+        )
 
     def close(self) -> None:
         with self._lock:
@@ -920,7 +932,7 @@ class Ledger:
         with self._lock:
             return self._actions(self._db, "WHERE kind = ? AND number = ?", (kind, number))
 
-    # --- cases: what the cleaner found stuck, what it did and whether that helped (spec cleaner §4.8) ----
+    # --- cases: what the repair agent found stuck, what it did and whether that helped (spec cleaner §4.8) ----
 
     @staticmethod
     def _cases(db: sqlite3.Connection, where: str, values: tuple) -> list[dict]:

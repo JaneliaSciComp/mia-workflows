@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import ClassVar, Literal
+from typing import Any, ClassVar, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -167,11 +167,11 @@ class SourcingCfg(BaseModel):
     tensorizer: str = "muvit-2d"  # must exist under <harness.dir>/tensorizers/
 
 
-class CleanerCfg(BaseModel):
-    """The cleaner (spec cleaner §4.10): what counts as stuck, how long it waits, and how much it may do."""
+class RepairCfg(BaseModel):
+    """The repair agent (spec cleaner §4.10): what counts as stuck, how long it waits, and how much it may do."""
 
     mode: Literal["off", "report", "act"] = "report"  # report: cases say what would be done; nothing is done
-    minutes: int = Field(default=10, ge=1)  # how often MiaCleaner runs
+    minutes: int = Field(default=10, ge=1)  # how often MiaRepair runs
     quiet_minutes: int = Field(default=30, ge=1)  # a working subject with nothing going on for this long
     stopped_minutes: int = Field(default=30, ge=0)  # a stopped subject is looked at after this long
     retry_hours: float = Field(default=2, gt=0)  # before a stop with a passing cause is run again
@@ -208,9 +208,19 @@ class Config(mia_data_config.Config):
     service: ServiceCfg
     quota: QuotaCfg = QuotaCfg()
     keeper: KeeperCfg = KeeperCfg()
-    cleaner: CleanerCfg = CleanerCfg()
+    repair: RepairCfg = RepairCfg()
     csub: CsubCfg = CsubCfg()
     sourcing: SourcingCfg = SourcingCfg()
+
+    @model_validator(mode="before")
+    @classmethod
+    def _repair_block(cls, data: Any) -> Any:
+        """The repair agent's settings are the block `repair:`. A key no model names is ignored, so settings left
+        under `cleaner:` would run the agent on its defaults (`report` where the file says `act`) without a word:
+        the file is refused."""
+        if isinstance(data, dict) and "cleaner" in data:
+            raise ValueError("the block `cleaner:` is called `repair:`: rename it")
+        return data
 
     def label(self, stage: str) -> str:
         return f"buffer:{stage}"

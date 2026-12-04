@@ -1010,7 +1010,7 @@ class Activities:
 
     async def _advice(self, issue: int, round_id: str) -> str:
         """The advice for this round: the note of the go that started it, when that go is the debugger's or the
-        cleaner's with its diagnosis (ADVISERS). "" for any other round."""
+        repair agent's with its diagnosis (ADVISERS). "" for any other round."""
         if TEST_PR_RE.fullmatch(round_id):
             return ""
         action = await self._action(issue, round_id.split("-e", 1)[1])

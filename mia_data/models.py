@@ -9,10 +9,14 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 DEBUGGER = "debugger"  # the actor of the go that runs a round again after it was debugged
-CLEANER = "cleaner"  # the actor of what the cleaner asks for (spec cleaner §4.7)
-CLEANER_ADVISED = "cleaner-advice"  # the cleaner's go that carries its diagnosis' advice as its note
-ADVISERS = (DEBUGGER, CLEANER_ADVISED)  # whose go matches first, with its note as the match agent's advice
-RERUNNERS = (DEBUGGER, CLEANER, CLEANER_ADVISED)  # who runs a round again for whoever asked for the one before
+REPAIR = "repair"  # the actor of what the repair agent asks for (spec cleaner §4.7)
+REPAIR_ADVISED = "repair-advice"  # the repair agent's go that carries its diagnosis' advice as its note
+# the ids a run may hold for those two actors in what it recorded: it reads each as the same actor
+OLD_REPAIR, OLD_REPAIR_ADVISED = "cleaner", "cleaner-advice"
+# whose go matches first, with its note as the match agent's advice
+ADVISERS = (DEBUGGER, REPAIR_ADVISED, OLD_REPAIR_ADVISED)
+# who runs a round again for whoever asked for the one before
+RERUNNERS = (DEBUGGER, REPAIR, REPAIR_ADVISED, OLD_REPAIR, OLD_REPAIR_ADVISED)
 
 
 @dataclass

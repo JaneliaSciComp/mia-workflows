@@ -1042,12 +1042,12 @@ def test_any_action_that_names_a_revision_is_refused_once_the_subject_moved(tmp_
     s, gateway = _acting(tmp_path)
     number = act(s, "/datasets/rec-a/actions", {"action": "go"})[1]["number"]
     revision = _stage(s, "dataset", number, "matching")
-    stale = {"action": "cancel", "revision": revision - 1, "actor": "cleaner"}
+    stale = {"action": "cancel", "revision": revision - 1, "actor": "repair"}
     status, out, _ = act(s, "/datasets/rec-a/actions", stale, AUTH)
     assert status == 409 and "changed since it was shown" in out["error"]
     assert [sent[2] for sent in gateway.sent] == ["restart"]  # the go alone: no cancel reached the workflow
     sent = act(s, "/datasets/rec-a/actions", {**stale, "revision": revision}, AUTH)
-    assert sent[0] == 202 and sent[1]["actor"] == "cleaner" and gateway.sent[-1][2] == "cancel"
+    assert sent[0] == 202 and sent[1]["actor"] == "repair" and gateway.sent[-1][2] == "cancel"
 
 
 def test_a_dataset_is_stopped_by_the_run_it_names_and_rests_cancelled(tmp_path):
@@ -1106,7 +1106,7 @@ def test_case_routes(tmp_path):
     assert [row["id"] for row in call(s, "GET", "/cases", {"days": "7"})[1]["cases"]] == [left["id"], case["id"]]
     assert [row["id"] for row in call(s, "GET", "/cases", {"state": "resolved"})[1]["cases"]] == [case["id"]]
     assert call(s, "GET", "/cases", {"state": "gone"})[0] == 422
-    # what the cleaner could not resolve is on the subject's row in Needs you
+    # what the repair agent could not resolve is on the subject's row in Needs you
     worker(s, "PUT", "/subjects/dataset/224", {"key": "rec-a"})
     worker(s, "POST", "/timeline/dataset/224", {"stage": "blocked"})
     assert worker(s, "PUT", f"/cases/{left['id']}", {"state": "needs-person"})[0] == 422  # no such ending
@@ -1118,14 +1118,14 @@ def test_case_routes(tmp_path):
 
 def test_a_case_lists_the_records_of_its_rounds_jobs_and_of_its_own(tmp_path):
     """`GET /cases` gives each case the addresses of the job records it is about: those of the round it saw, then
-    those of the cleaner's own jobs for it. A symlink or a name the page could not address is left out."""
+    those of the repair agent's own jobs for it. A symlink or a name the page could not address is left out."""
     work = tmp_path / "work"
     s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t", work_root=work)
     seen = {"kind": "dataset", "number": 223, "key": "rec-a", "rule": "diagnosis", "data": {"round": "i223-e1"}}
     case = worker(s, "POST", "/cases", seen)[1]
     worker(s, "POST", "/cases", {"kind": "snippets", "key": "issue-41", "rule": "left-over snippet work"})
     assert [row["jobs"] for row in call(s, "GET", "/cases")[1]["cases"]] == [[], []]  # no record yet
-    for where in ("issue-223/i223-e1/match-1", "issue-223/i223-e1/crops-1", f"cleaner/case-{case['id']}/diagnose-0"):
+    for where in ("issue-223/i223-e1/match-1", "issue-223/i223-e1/crops-1", f"repair/case-{case['id']}/diagnose-0"):
         path = record_path(work, where)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"record")
@@ -1135,11 +1135,18 @@ def test_a_case_lists_the_records_of_its_rounds_jobs_and_of_its_own(tmp_path):
     record_path(work, "issue-223/i223-e1/.hidden").write_bytes(b"record")
     jobs = {row["key"]: row["jobs"] for row in call(s, "GET", "/cases")[1]["cases"]}
     assert jobs == {
-        "rec-a": ["issue-223/i223-e1/crops-1", "issue-223/i223-e1/match-1", f"cleaner/case-{case['id']}/diagnose-0"],
+        "rec-a": ["issue-223/i223-e1/crops-1", "issue-223/i223-e1/match-1", f"repair/case-{case['id']}/diagnose-0"],
         "issue-41": [],
     }
     for address in jobs["rec-a"]:
         assert s.handle("GET", f"/jobs/{address}", {}, b"")[0] == 200
+    # a case whose diagnosis ran under `cleaner/` has its record there: nothing moves a record
+    earlier = record_path(work, f"cleaner/case-{case['id']}/diagnose-1")
+    earlier.parent.mkdir(parents=True)
+    earlier.write_bytes(b"record")
+    listed = {row["key"]: row["jobs"] for row in call(s, "GET", "/cases")[1]["cases"]}["rec-a"]
+    assert listed[2:] == [f"repair/case-{case['id']}/diagnose-0", f"cleaner/case-{case['id']}/diagnose-1"]
+    assert s.handle("GET", f"/jobs/{listed[3]}", {}, b"")[0] == 200
 
 
 def test_the_snippets_services_job_records_are_served_and_listed_on_the_cases_that_wait_on_its_issues(tmp_path):
@@ -1178,18 +1185,18 @@ def test_the_snippets_services_job_records_are_served_and_listed_on_the_cases_th
     assert only.handle("GET", "/jobs/o__s/issue-49/01a1/round-1", {}, b"")[0] == 404
 
 
-def test_the_cleaners_report_and_the_workers_commits(tmp_path):
+def test_the_repair_agents_report_and_the_workers_commits(tmp_path):
     s, _ = _acting(tmp_path)
-    assert call(s, "GET", "/cleaner")[:2] == (200, b"null")
-    assert call(s, "PUT", "/cleaner", payload={"findings": []})[0] == 401
+    assert call(s, "GET", "/repair")[:2] == (200, b"null")
+    assert call(s, "PUT", "/repair", payload={"findings": []})[0] == 401
     owed, paused = {"id": "restart mia-data", "text": "a restart is owed"}, {"id": "pause", "text": "paused"}
-    stored = worker(s, "PUT", "/cleaner", {"findings": [owed, paused]})[1]
-    assert call(s, "GET", "/cleaner")[1] == stored and isinstance(stored["at"], float)
+    stored = worker(s, "PUT", "/repair", {"findings": [owed, paused]})[1]
+    assert call(s, "GET", "/repair")[1] == stored and isinstance(stored["at"], float)
     assert call(s, "GET", "/workers")[1] == {"workers": {}}
     assert call(s, "PUT", "/workers/mia-data", payload={"commit": "abc"})[0] == 401
     assert worker(s, "PUT", "/workers/mia-data", {"commit": "abc", "code": "d1"})[1]["commit"] == "abc"
     # the worker started on other code after the sweep: the restart the sweep found owed is not shown any more
-    assert call(s, "GET", "/cleaner")[1]["findings"] == [paused]
+    assert call(s, "GET", "/repair")[1]["findings"] == [paused]
     assert worker(s, "PUT", "/workers/mia-buffers", {"commit": None})[0] == 200
     first = call(s, "GET", "/workers")[1]["workers"]["mia-data"]
     again = worker(s, "PUT", "/workers/mia-data", {"commit": "abd", "code": "d1"})[1]  # a commit of docs: same code
@@ -1826,11 +1833,11 @@ def test_a_subjects_status_merges_its_stage_with_the_repair_agents_case(tmp_path
     opened = {"kind": "dataset", "number": 7, "key": "rec-a", "rule": "diagnosis", "data": {"seen": "it stopped"}}
     case = worker(s, "POST", "/cases", opened)[1]
     assert view()["status"] == "needs human"  # no sweep has said the agent acts
-    worker(s, "PUT", "/cleaner", {"mode": "report"})
+    worker(s, "PUT", "/repair", {"mode": "report"})
     assert view()["status"] == "needs human"
-    worker(s, "PUT", "/cleaner", {"mode": "act", "at": time.time() - 3 * 3600, "every_s": 600})
+    worker(s, "PUT", "/repair", {"mode": "act", "at": time.time() - 3 * 3600, "every_s": 600})
     assert view()["status"] == "needs human"  # no sweep has reported for hours: nobody is repairing
-    worker(s, "PUT", "/cleaner", {"mode": "act"})
+    worker(s, "PUT", "/repair", {"mode": "act"})
     assert (view()["status"], view()["repair"]["id"], view()["repair"]["state"]) == ("in repair", case["id"], "open")
     assert [row["status"] for row in call(s, "GET", "/subjects/dataset")[1]["subjects"]] == ["in repair"]
     data = {"needs": "approve the host", "ended_revision": view()["revision"]}
@@ -2885,7 +2892,7 @@ def test_the_datasets_list_shows_who_moves_a_dataset_that_is_neither_prepared_no
     sets = {"sets": {"review": "i2-e1:t1", "judging": "i2-e1:t1"}}
     call(s, "POST", "/timeline/dataset/2", payload={"data": sets})
     call(s, "POST", "/cases", payload={"kind": "dataset", "number": 3, "key": HEMIBRAIN, "rule": "diagnosis"})
-    call(s, "PUT", "/cleaner", payload={"mode": "act"})
+    call(s, "PUT", "/repair", payload={"mode": "act"})
     assert shown() == {U937: "prepared", ONE_CH: "working", HEMIBRAIN: "in repair"}
     assert call(s, "GET", f"/datasets/{HEMIBRAIN}")[1]["status"] == "in repair"
     # a round a person cancelled asks for nobody; a dataset that is set aside or withdrawn says so

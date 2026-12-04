@@ -271,35 +271,81 @@ def test_retire_prints_the_result_and_fails_on_a_registry_error(tmp_path, monkey
     assert len(events) == 1  # no event for a retire that failed
 
 
-def test_schedule_applies_the_keeper_and_the_cleaner_and_deletes_the_old_poll_schedule(tmp_path, monkeypatch, capsys):
+def test_schedule_applies_the_keeper_and_the_repair_agent_after_what_no_worker_answers_is_gone(
+    tmp_path, monkeypatch, capsys
+):
+    """spec overview §6: a `-poll` and a `-cleaner` schedule start workflow types no worker registers, and an open
+    `MiaCleaner` run has a `sweep` activity this worker would carry out beside the repair agent's own. The
+    schedules are deleted and the runs terminated before the repair agent's schedule is created, and a second
+    call finds nothing left to do."""
+    from types import SimpleNamespace
+
+    from temporalio.service import RPCError, RPCStatusCode
+
     _sync_cfg(tmp_path, monkeypatch)
-    applied, deleted = [], []
+    did = []
+    schedules = {"mia-buffers-poll", "mia-buffers-cleaner"}
+    open_runs = {"mia-buffers-cleaner-run-1": "r1", "mia-buffers-cleaner-run-2": "r2"}
+
+    class Handle:
+        def __init__(self, workflow_id, run_id):
+            self.workflow_id, self.run_id = workflow_id, run_id
+
+        async def terminate(self, reason):
+            if self.workflow_id.endswith("-2"):  # it ended by itself between the listing and the call
+                del open_runs[self.workflow_id]
+                raise RPCError("workflow execution already completed", RPCStatusCode.NOT_FOUND, b"")
+            assert open_runs.pop(self.workflow_id) == self.run_id and "no worker registers" in reason
+            did.append(("terminate", self.workflow_id))
+
+    class Client:
+        async def list_workflows(self, query):
+            assert query == 'WorkflowType="MiaCleaner" AND ExecutionStatus="Running"'
+            for workflow_id, run_id in list(open_runs.items()):
+                yield SimpleNamespace(id=workflow_id, run_id=run_id)
+
+        def get_workflow_handle(self, workflow_id, run_id):
+            return Handle(workflow_id, run_id)
 
     async def fake_client(cfg_):
-        return None
+        return Client()
 
     async def fake_apply(client, schedule_id, schedule):
-        applied.append((schedule_id, schedule.spec.intervals[0].every, schedule.policy.overlap.name))
+        did.append(
+            ("apply", schedule_id, schedule.spec.intervals[0].every.total_seconds(), schedule.policy.overlap.name)
+        )
         return "created"
 
     async def fake_delete(client, schedule_id):
-        deleted.append(schedule_id)
+        if schedule_id not in schedules:
+            return False
+        schedules.remove(schedule_id)
+        did.append(("delete", schedule_id))
         return True
 
     monkeypatch.setattr(cli, "_client", fake_client)
     monkeypatch.setattr(cli, "apply_schedule", fake_apply)
     monkeypatch.setattr(cli, "delete_schedule", fake_delete)
     assert cli.main(["schedule", "apply"]) == 0
-    assert [(name, every.total_seconds(), overlap) for name, every, overlap in applied] == [
-        ("mia-buffers-keeper", 1800.0, "SKIP"),
-        ("mia-buffers-cleaner", 600.0, "SKIP"),  # the default mode is `report`; `off` deletes it
+    applied = [
+        ("apply", "mia-buffers-keeper", 1800.0, "SKIP"),
+        ("apply", "mia-buffers-repair", 600.0, "SKIP"),  # the default mode is `report`; `off` deletes it
     ]
-    assert deleted == ["mia-buffers-poll"]  # nothing polls GitHub for a command: a poll schedule must not linger
+    assert did == [
+        ("delete", "mia-buffers-poll"),
+        ("delete", "mia-buffers-cleaner"),
+        ("terminate", "mia-buffers-cleaner-run-1"),
+        *applied,
+    ]
     assert capsys.readouterr().out.splitlines() == [
         "deleted schedule mia-buffers-poll",
+        "deleted schedule mia-buffers-cleaner",
+        "terminated mia-buffers-cleaner-run-1",
         "created schedule mia-buffers-keeper",
-        "created schedule mia-buffers-cleaner",
+        "created schedule mia-buffers-repair",
     ]
+    did.clear()
+    assert cli.main(["schedule", "apply"]) == 0 and did == applied and not open_runs
 
 
 def test_assets_sync_runs_one_keeper_pass(tmp_path, monkeypatch, capsys):

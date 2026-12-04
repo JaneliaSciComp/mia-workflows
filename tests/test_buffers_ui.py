@@ -264,7 +264,7 @@ def test_the_page_names_the_repair_agent_and_one_status_for_a_humans_turn() -> N
 
 
 def test_the_banner_says_the_sweeps_findings_and_a_case_is_a_short_row() -> None:
-    assert resolve("GET", "/cleaner") == "read" and resolve("GET", "/cases") == "read"
+    assert resolve("GET", "/repair") == "read" and resolve("GET", "/cases") == "read"
     findings = [
         {"id": "worker snippets", "text": "no worker polls `snippets`"},  # the health check says this itself
         {"id": "restart mia-data", "text": "the `mia-data` worker runs commit `aaaaaaa`: a restart is owed"},
@@ -295,7 +295,7 @@ def test_the_banner_says_the_sweeps_findings_and_a_case_is_a_short_row() -> None
                 "needs": "look",
                 "diagnosis": {"cause": "defect", "diagnosis": "the worker dropped it", "needs": "look"},
             },
-            "jobs": ["issue-224/i224-e1/match-1", "o__s/issue-49/01a1/round-1", "cleaner/case-1/diagnose-0"],
+            "jobs": ["issue-224/i224-e1/match-1", "o__s/issue-49/01a1/round-1", "repair/case-1/diagnose-0"],
         },
         {
             "kind": "job",
@@ -307,7 +307,7 @@ def test_the_banner_says_the_sweeps_findings_and_a_case_is_a_short_row() -> None
         },
     ]
     stuck, job = run_js("print(caseRows(input));", {"operations.js": "caseRows"}, cases)
-    # the row is short: the subject, the problem in a few words, a status and how far the cleaner got
+    # the row is short: the subject, the problem in a few words, a status and how far the repair agent got
     assert (stuck["href"], stuck["about"], stuck["problem"]) == ("#datasets/rec-a", "rec-a", "No workflow run")
     assert (stuck["status"], stuck["progress"]) == ("gave up", "2 done, 1 to go")
     assert (job["href"], job["problem"]) == ("#job/issue-9/i9-e1/crops-1", "Left-over cluster job")
@@ -326,7 +326,7 @@ def test_the_banner_says_the_sweeps_findings_and_a_case_is_a_short_row() -> None
     assert stuck["jobs"] == [
         {"href": "#job/issue-224/i224-e1/match-1", "name": "match-1"},
         {"href": "#job/o__s/issue-49/01a1/round-1", "name": "snippets #49 round-1"},
-        {"href": "#job/cleaner/case-1/diagnose-0", "name": "diagnose-0"},
+        {"href": "#job/repair/case-1/diagnose-0", "name": "diagnose-0"},
     ]
     assert job["jobs"] == []
 
@@ -1918,7 +1918,7 @@ def test_a_jobs_record_is_read_from_its_address_and_a_job_without_one_says_so() 
         "  await viewJob('issue-12/i12-e345/match-1');\n"
         "  out.push({ asked: asked.splice(0), text: textOf(body), html: html(body) });\n"
         "}\n"
-        "print([...out, subjectOf({}, 'issue-12/p12-e3/plan-1'), subjectOf({}, 'cleaner/case-1/diagnose-0')]);",
+        "print([...out, subjectOf({}, 'issue-12/p12-e3/plan-1'), subjectOf({}, 'repair/case-1/diagnose-0')]);",
         {"job.js": "viewJob, subjectOf", "dom.js": "$"},
         {
             "answers": [
@@ -1934,12 +1934,12 @@ def test_a_jobs_record_is_read_from_its_address_and_a_job_without_one_says_so() 
             },
         },
     )
-    found, missing, request, cleaner = found
+    found, missing, request, repair = found
     assert found["asked"] == [f"/jobs/{JOB_ADDRESS}", "/lookup?q=12"] and missing["asked"] == [f"/jobs/{JOB_ADDRESS}"]
     assert found["text"].startswith("match" + JOB_ADDRESS + "dataset ds aThis job is still running")
     assert '<a href="#datasets/ds%20a">ds a</a>' in found["html"] and "spec-a" not in found["text"]
     assert missing["text"] == "match-1No record for this job."
-    assert (request, cleaner) == ({"kind": "prep", "number": 12}, None)
+    assert (request, repair) == ({"kind": "prep", "number": 12}, None)
 
 
 def test_the_filters_are_written_only_when_set() -> None:

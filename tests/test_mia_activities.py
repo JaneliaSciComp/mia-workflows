@@ -221,13 +221,13 @@ async def test_the_debuggers_go_is_charged_to_the_debugged_rounds_root_and_its_a
     advised = Path(await t.a.prepare_match(1, "i1-e97", await t.a.admit(1, "97"), 1))
     assert (advised / "advice.md").read_text() == "bind the first volume only\n"
     assert "advice.md" in (advised / "prompt.md").read_text() and "$" not in (advised / "prompt.md").read_text()
-    # the cleaner's go after a diagnosis carries advice the same way
+    # the repair agent's go after a diagnosis carries advice the same way
     row = (
         96,
         "dataset",
         1,
         "go",
-        "cleaner-advice",
+        "repair-advice",
         "2026-11-01T00:00:00+00:00",
         None,
         json.dumps({"note": "read zyx"}),

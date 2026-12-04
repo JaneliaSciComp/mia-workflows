@@ -1,4 +1,4 @@
-"""The cleaner's diagnosing agent (spec cleaner §4.6): a read-only Claude Code job over the evidence of one
+"""The repair agent's diagnosing agent (spec cleaner §4.6): a read-only Claude Code job over the evidence of one
 case, which names the cause and proposes remedies from the menu. It holds no token and reaches nothing: the
 worker writes its evidence, reads its answer as untrusted text, keeps only what is on the menu and carries
 that out itself.
@@ -20,8 +20,8 @@ from mia_core.judge.evidence import EVIDENCE_DIR, QUESTION_FILE
 from mia_core.judge.evidence import command as agent_command
 from mia_core.untrusted import loads, neutralize
 
-from .cleaner import standing
 from .config import Config
+from .repair import WORK_DIR, standing
 
 CAUSES = ("passing", "data", "record", "defect", "service", "autodev", "unknown")
 # what the agent may ask
@@ -94,7 +94,7 @@ or line numbers, and without repeating one in the other.
 
 def workspace_of(cfg: Config, case_id: int, attempt: int) -> Path:
     """Where a case's diagnosis job runs: under the work root, so the job leaves a record."""
-    return cfg.paths.work_root / "cleaner" / f"case-{int(case_id)}" / f"diagnose-{int(attempt)}"
+    return cfg.paths.work_root / WORK_DIR / f"case-{int(case_id)}" / f"diagnose-{int(attempt)}"
 
 
 def _dict(value: Any) -> dict:
@@ -195,7 +195,7 @@ def reduce_outcome(outcome: dict, kind: str, party: dict | None) -> dict:
     raw = outcome.get("remedies")
     for remedy in raw[:MAX_REMEDIES] if isinstance(raw, list) else ():
         do = remedy.get("do") if isinstance(remedy, dict) else None
-        # a stop retires a buffer spec's buffers, which the cleaner never does
+        # a stop retires a buffer spec's buffers, which the repair agent never does
         if do not in PROPOSABLE or (do == "recheck" and kind != "prep") or (do == "stop" and kind == "buffer"):
             continue
         if do == "resume" and kind == "buffer":  # a buffer round takes none

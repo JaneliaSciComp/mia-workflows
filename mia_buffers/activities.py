@@ -53,7 +53,6 @@ from mia_data.status import render_jobs, render_links, render_result, stage_entr
 
 from .api import BufferConfig
 from .assume import VOXEL_NM
-from .cleaner import standing
 from .config import (
     HUMAN_LABELS,
     PREP_HUMAN_LABELS,
@@ -106,6 +105,7 @@ from .plan import (
     plan_hash,
 )
 from .register import buffer_config, recipe_for, shortfall, volume_bodies
+from .repair import standing
 from .select import decide_all
 from .spec import SpecError, load_prep_text, load_spec
 from .specmap import facts
@@ -985,7 +985,7 @@ class Activities:
             if subject is None or "cancel" not in subject["actions"]:
                 continue
             found = await asyncio.to_thread(registry.timeline, "dataset", subject["number"])
-            # the debugger and the cleaner run a round again for whoever asked for the one before: theirs is
+            # the debugger and the repair agent run a round again for whoever asked for the one before: theirs is
             # not looked at
             gos = [
                 a
@@ -1572,7 +1572,7 @@ class Activities:
 
     @activity.defn(name="sweep")
     async def sweep(self) -> dict:
-        """One pass of the cleaner (`mia_buffers.sweep`): its report, which the page shows."""
+        """One pass of the repair agent (`mia_buffers.sweep`): its report, which the page shows."""
         from .sweep import run_sweep
 
         return await run_sweep(self)

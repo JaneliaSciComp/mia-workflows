@@ -57,7 +57,7 @@ async function loadDoc(doc, article) {
 const HEALTH_MS = 60000; // how often the page asks whether Temporal and every worker are still there
 async function checkHealth() {
   // so that "working" is true: these lines stay until a later check finds everything back
-  const [health, sweep] = await Promise.all([load("/health"), load("/cleaner", true)]);
+  const [health, sweep] = await Promise.all([load("/health"), load("/repair", true)]);
   if (!health) return;
   $("down").replaceChildren(...downLines(health, sweep?.findings).map(line => el("div", {}, el("span", {}, line))));
   // a view that follows the stream also says what is away: a worker that is down writes nothing to the stream

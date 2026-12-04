@@ -107,6 +107,13 @@ def test_config_requires_datasets_repo(tmp_path):
     assert make_cfg(tmp_path).github.datasets_repo == "o/data"
 
 
+def test_the_repair_agents_block_is_repair_and_a_cleaner_block_is_refused(tmp_path):
+    """A key no model names is ignored, so settings left under `cleaner:` would run the agent on its defaults."""
+    assert make_cfg(tmp_path, repair={"mode": "act", "minutes": 5}).repair.minutes == 5
+    with pytest.raises(ValidationError, match="the block `cleaner:` is called `repair:`"):
+        make_cfg(tmp_path, cleaner={"mode": "act"})
+
+
 def test_raw_root_defaults_to_mia_data_download_cache(tmp_path):
     """One download cache for mia-data and the buffers: without `raw_root`, it is mia-data's `<work_root>/_cache`
     (the first live run fetched U937 twice, once per root)."""

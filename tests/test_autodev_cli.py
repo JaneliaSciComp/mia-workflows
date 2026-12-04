@@ -148,7 +148,7 @@ async def test_apply_schedule_retries_a_server_that_is_still_starting_instead_of
 
 
 async def test_an_autodev_worker_says_what_code_it_started_on(tmp_path):
-    """Incident 2026-11-17: the cleaner compares the code of every worker that reports, and the autodev workers
+    """Incident 2026-11-17: the repair agent compares the code of every worker that reports, and the autodev workers
     (this repo's and the snippets one) reported nothing, so one on old code was never named."""
     import asyncio
 
@@ -169,7 +169,7 @@ async def test_an_autodev_worker_says_what_code_it_started_on(tmp_path):
 
 
 def test_every_worker_entry_point_reports_its_code():
-    """A worker that does not report is one the cleaner cannot see."""
+    """A worker that does not report is one the repair agent cannot see."""
     import inspect
 
     import autodev.cli

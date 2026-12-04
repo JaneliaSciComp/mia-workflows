@@ -853,6 +853,39 @@ def test_a_case_stored_as_needs_person_is_read_as_gave_up(tmp_path):
     assert [row["state"] for row in Ledger(tmp_path / "l.sqlite").cases()] == ["gave-up"]
 
 
+def test_what_the_repair_agent_stored_as_cleaner_is_renamed_at_start(tmp_path):
+    """spec overview §6: the actor of its stored actions, the key each was sent under (so a step sent before is
+    still sent once) and its last report read `repair`; a timeline entry stays as written, a second start changes
+    nothing, and a report written since is not replaced."""
+    ledger = Ledger(tmp_path / "l.sqlite")
+    ledger.adopt_subject("dataset", 7, "rec-a")
+    ledger.append_entry("dataset", 7, body="**Repair agent:** it stopped\n\n<!-- mia: cleaner 3 start -->", marker="m")
+    sent = [("cancel", "cleaner", "cleaner/3/0"), ("go", "cleaner-advice", "cleaner/3/1"), ("resume", "page", "click")]
+    for action, actor, key in sent:
+        ledger.add_action("dataset", 7, action, actor, key=key)
+    ledger.put_kv("cleaner", {"mode": "act", "at": 5.0})
+    ledger.close()
+    for _ in range(2):
+        ledger = Ledger(tmp_path / "l.sqlite")
+        stored = [(row["action"], row["actor"], row["key"]) for row in ledger.actions("dataset", 7)]
+        assert sorted(stored) == [
+            ("cancel", "repair", "repair/3/0"),
+            ("go", "repair-advice", "repair/3/1"),
+            ("resume", "page", "click"),
+        ]
+        # the step sent under the old key is the same action under the new one
+        assert ledger.add_action("dataset", 7, "cancel", "repair", key="repair/3/0")[1] is False
+        assert ledger.kv("repair") == {"mode": "act", "at": 5.0} and ledger.kv("cleaner") is None
+        assert "mia: cleaner 3 start" in ledger.timeline("dataset", 7)[0]["body"]
+        ledger.close()
+    ledger = Ledger(tmp_path / "l.sqlite")
+    ledger.put_kv("repair", {"mode": "act", "at": 9.0})
+    ledger.put_kv("cleaner", {"mode": "report", "at": 1.0})
+    ledger.close()
+    ledger = Ledger(tmp_path / "l.sqlite")
+    assert ledger.kv("repair") == {"mode": "act", "at": 9.0} and ledger.kv("cleaner") is None
+
+
 def test_a_stage_and_an_event_stored_as_needs_human_are_renamed_at_start(tmp_path):
     """spec overview §3.3: a buffer's and a request's stage and a version's event become `stopped`, a dataset's
     stage and the stage its row holds become `failed`; a timeline entry stays as it was written, a subject's

@@ -97,7 +97,7 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   `review` reads `working` while an active crop judge owes its verdict on the set under review: the round says
   so in the subject's `sets.judging`, with the stage write that puts the set there, and unsays it before it
   waits for a person (`_judge_owes`, `_tell_look` in `mia_data/workflows.py`). A worker decides
-  by the phase and the hold (`mia_buffers.cleaner.standing`), never by the status, with one exception: a request
+  by the phase and the hold (`mia_buffers.repair.standing`), never by the status, with one exception: a request
   stops following a dataset whose status is `needs human` (`_followed_state`). A dataset's registry row says what
   holds of the data (`in-progress`, `stopped`, `prepared`, `revoked`), never who has to act; buffer-api gives the
   status with the row, and a list shows the status of a dataset that is neither prepared, revoked, shelved nor
@@ -159,10 +159,10 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   `authorized()` ignores what the judge and `policy:developer` wrote about a set once a person gave a verdict
   on it, whenever each was written. Anything new that approves or rejects crops names the set and writes an
   assessment; it never infers approval from silence.
-- **The repair agent asks, like anyone, and service problems come first.** `MiaCleaner` (the buffers worker's `sweep`;
-  rules in `mia_buffers/cleaner.py`) names what is wrong with the installation before it looks at a subject, and
+- **The repair agent asks, like anyone, and service problems come first.** `MiaRepair` (the buffers worker's `sweep`;
+  rules in `mia_buffers/repair.py`) names what is wrong with the installation before it looks at a subject, and
   leaves alone every subject behind a finding: it never cancels or re-runs what waits on a worker that is down or
-  on old code. What it does to a subject goes through the action routes as the actor `cleaner`, with the
+  on old code. What it does to a subject goes through the action routes as the actor `repair`, with the
   revision it just read, a key per step and for a `stop` the run it saw; it writes no stage. It sends no `go`
   while a job of a round it ended is alive, none to a subject a person acted on since the case opened, and
   none to a request that would start a dataset round. Its diagnosing agent is read-only and proposes;

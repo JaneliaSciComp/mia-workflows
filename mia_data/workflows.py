@@ -1101,7 +1101,7 @@ class MiaDataDataset:
         assert state.pins and state.seed  # the round is admitted
         if state.held:  # a set sent back in an earlier round: its request is answered there or never
             state.held.request = ""
-        # a go with advice (the debugger's, the cleaner's after a diagnosis) starts from the match, whose agent
+        # a go with advice (the debugger's, the repair agent's after a diagnosis) starts from the match, whose agent
         # reads the advice: any other go resumes the PR
         advised = bool(snippet_issue and snippet_pr and event.actor in ADVISERS) and workflow.patched(
             "debugger-go-matches"

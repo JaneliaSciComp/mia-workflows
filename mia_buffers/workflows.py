@@ -2184,9 +2184,9 @@ class MiaPrep:
             self.look_again = True
 
 
-@workflow.defn(name="MiaCleaner")
-class MiaCleaner:
-    """Run on a schedule: one pass of the cleaner (the `sweep` activity), which finds what is stuck, opens a
+@workflow.defn(name="MiaRepair")
+class MiaRepair:
+    """Run on a schedule: one pass of the repair agent (the `sweep` activity), which finds what is stuck, opens a
     case for each and carries every open case on (spec cleaner §4)."""
 
     @workflow.run

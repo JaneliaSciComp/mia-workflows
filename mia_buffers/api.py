@@ -67,6 +67,7 @@ from .jobspec import levels_key
 from .ledger import BOARD_STATUSES, EVENT_KINDS, Ledger, head_of
 from .peek import Peeker, PeekFailed
 from .plan import bound_labels, bound_shapes, build_plan
+from .repair import WORK_DIR
 from .sampler import Level, Volume, capacity, draw, draw_frozen, fits, servable
 from .spec import SpecError, load_prep_text, load_spec_text, spec_text_hash
 from .specmap import facts
@@ -405,6 +406,7 @@ def status_of(phase: str, shelved: bool, repair: dict | None, acting: bool, judg
     return "working" if judging else "needs human"
 
 
+REPAIR_REPORT = "repair"  # the ledger's key of the repair agent's last sweep (`PUT /repair`)
 REPORT_STALE = 3  # a sweep's report is overdue once this many of its periods passed with none after it
 REPORT_EVERY_S = 600.0  # the period of a report that names none
 
@@ -417,7 +419,7 @@ class Repairs(NamedTuple):
 
 
 class CaseBody(_Strict):
-    """A case the cleaner opens: what is stuck (a subject, or with no number something left behind), the rule
+    """A case the repair agent opens: what is stuck (a subject, or with no number something left behind), the rule
     that matched and what was seen (spec cleaner §4.8)."""
 
     kind: str
@@ -693,8 +695,8 @@ ROUTES = [
     ("POST", re.compile(r"^/cases$"), "open_case", "worker"),
     ("PUT", re.compile(r"^/cases/(\d+)$"), "update_case", "worker"),
     ("GET", re.compile(r"^/cases$"), "cases", "read"),
-    ("PUT", re.compile(r"^/cleaner$"), "put_cleaner", "worker"),
-    ("GET", re.compile(r"^/cleaner$"), "cleaner", "read"),
+    ("PUT", re.compile(r"^/repair$"), "put_repair_report", "worker"),
+    ("GET", re.compile(r"^/repair$"), "repair_report", "read"),
     ("PUT", re.compile(r"^/workers/([^/]+)$"), "put_worker", "worker"),
     ("GET", re.compile(r"^/workers$"), "workers", "read"),
     ("GET", re.compile(r"^/runs$"), "runs", "read"),
@@ -1211,7 +1213,7 @@ class BufferService:
         for case in self.ledger.cases(CASES_OPEN):  # newest first
             if case["number"] is not None:
                 cases.setdefault((case["kind"], case["number"]), case)
-        report = self.ledger.kv("cleaner") or {}
+        report = self.ledger.kv(REPAIR_REPORT) or {}
         # the agent acts while its sweeps report in `act` mode: a report that is overdue (the schedule is off, the
         # worker is away) repairs nothing, whatever mode it was in
         fresh = time.time() - (report.get("at") or 0) <= REPORT_STALE * (report.get("every_s") or REPORT_EVERY_S)
@@ -2012,7 +2014,7 @@ class BufferService:
         return 200, self.dispatcher.health(), {}
 
     def _run_status(self, kind: str, number: str, *, query: dict[str, str], body: bytes) -> Response:
-        """The Temporal status of the subject's latest run; with `?detail=1` what the cleaner reads of it (its
+        """The Temporal status of the subject's latest run; with `?detail=1` what the repair agent reads of it (its
         run id, a workflow task that keeps failing, its pending activities)."""
         self._numbered(kind, number)
         if self.dispatcher is None:
@@ -2048,7 +2050,7 @@ class BufferService:
         """Every Temporal schedule and when it last fired; none when Temporal cannot be asked."""
         return 200, {"schedules": self.dispatcher.schedules() if self.dispatcher is not None else []}, {}
 
-    # --- the cleaner: its cases, its last sweep and the commit each worker started on (spec cleaner §4.8) ---
+    # --- the repair agent: its cases, its last sweep and the commit each worker started on (spec cleaner §4.8) ---
 
     def _open_case(self, *, query: dict[str, str], body: bytes) -> Response:
         parsed = _parse(CaseBody, body)
@@ -2086,7 +2088,7 @@ class BufferService:
     def _case_jobs(self, case: dict) -> list[str]:
         """The addresses of the job records a case is about, as they are on disk now: the jobs of the round it
         saw, autodev's jobs on the snippets issue it is about (a dataset's `party`, a left-over issue's key), then
-        the cleaner's own jobs for it (its diagnoses). Only what `GET /jobs/<address>` serves."""
+        the repair agent's own jobs for it (its diagnoses). Only what `GET /jobs/<address>` serves."""
         data = case["data"]
         round_id, issue = data.get("round"), (data.get("party") or {}).get("issue")
         if case["kind"] == "snippets" and (named := re.fullmatch(r"issue-(\d+)", case["key"])):
@@ -2096,7 +2098,8 @@ class BufferService:
             places.append((self.work_root, f"issue-{case['number']}/{round_id}", "*.json.gz"))
         if isinstance(issue, int) and not isinstance(issue, bool):  # one directory per run of autodev on the issue
             places.append((self.snippets_work_root, f"{self.snippets_slug}/issue-{issue}", "*/*.json.gz"))
-        places.append((self.work_root, f"cleaner/case-{case['id']}", "*.json.gz"))
+        # its diagnoses: under `repair/`, and under `cleaner/` for a case whose diagnosis ran there
+        places += [(self.work_root, f"{name}/case-{case['id']}", "*.json.gz") for name in (WORK_DIR, "cleaner")]
         found = []
         for root, directory, pattern in places:
             if root is None:
@@ -2109,14 +2112,14 @@ class BufferService:
                     found.append(f"{directory}/{where}")
         return found
 
-    def _put_cleaner(self, *, query: dict[str, str], body: bytes) -> Response:
-        return 200, self._put_report("cleaner", body), {}
+    def _put_repair_report(self, *, query: dict[str, str], body: bytes) -> Response:
+        return 200, self._put_report(REPAIR_REPORT, body), {}
 
-    def _cleaner(self, *, query: dict[str, str], body: bytes) -> Response:
-        """The cleaner's last sweep, without what a restart since has settled: a worker that started on other
+    def _repair_report(self, *, query: dict[str, str], body: bytes) -> Response:
+        """The repair agent's last sweep, without what a restart since has settled: a worker that started on other
         code after the sweep is not the one the sweep found on old code, so that finding is left out. Whether
         the new one owes a restart too is the next sweep's to say."""
-        report = self.ledger.kv("cleaner")
+        report = self.ledger.kv(REPAIR_REPORT)
         if report is None:
             return 200, *JSON_NULL
         swept, workers = report.get("at") or 0, self.ledger.kv("workers") or {}
@@ -2137,7 +2140,7 @@ class BufferService:
         return report
 
     def _put_worker(self, service: str, *, query: dict[str, str], body: bytes) -> Response:
-        """A worker says what it started on; the cleaner compares its code with the checkout's."""
+        """A worker says what it started on; the repair agent compares its code with the checkout's."""
         parsed = _parse(WorkerBody, body)
         now = time.time()
         with self._lock:

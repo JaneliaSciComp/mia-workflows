@@ -1,4 +1,4 @@
-"""One pass of the cleaner against a buffer-api in this process: what it opens a case for, what it sends, and
+"""One pass of the repair agent against a buffer-api in this process: what it opens a case for, what it sends, and
 what it leaves alone (spec cleaner §4)."""
 
 import asyncio
@@ -12,7 +12,7 @@ import pytest
 
 from mia_buffers import sweep as sweep_module
 from mia_buffers.api import BufferService
-from mia_buffers.config import CleanerCfg
+from mia_buffers.config import RepairCfg
 from mia_buffers.ledger import Ledger
 from mia_buffers.sweep import run_sweep
 from mia_core.jobrecord import write_submitted
@@ -25,7 +25,7 @@ RUN = {"status": "RUNNING", "run_id": "run-1", "task": None, "activities": []}
 
 
 class Temporal(Gateway):
-    """The gateway stand-in with what the cleaner reads: each subject's run (`runs`, by number; none listed means
+    """The gateway stand-in with what the repair agent reads: each subject's run (`runs`, by number; none listed means
     no open run), the open runs of every type and each queue's worker."""
 
     def __init__(self):
@@ -149,7 +149,7 @@ class Snippets:
 
 
 class World:
-    def __init__(self, tmp_path, monkeypatch, **cleaner):
+    def __init__(self, tmp_path, monkeypatch, **repair):
         self.temporal, self.csub, self.snippets = Temporal(), Csub(), Snippets()
         self.service = BufferService(Ledger(tmp_path / "l.sqlite"), token="t", dispatcher=self.temporal)
 
@@ -160,7 +160,7 @@ class World:
             )
             return httpx.Response(status, json=payload)
 
-        cfg = make_cfg(tmp_path).model_copy(update={"cleaner": CleanerCfg(**{"mode": "act", **cleaner})})
+        cfg = make_cfg(tmp_path).model_copy(update={"repair": RepairCfg(**{"mode": "act", **repair})})
         self.cfg = cfg
         registry = Registry("http://svc", "t", transport=httpx.MockTransport(handler))
         self.submitted = []  # the diagnosis jobs: (key, JobSpec)
@@ -246,7 +246,7 @@ def test_in_report_mode_a_case_says_what_would_be_done_and_nothing_is_sent(tmp_p
     assert [step["do"] for step in case["data"]["plan"]] == ["cancel", "kill_jobs", "resume"]
     assert report["opened"] == ["rec-a: no run: cancel the round, then end the round's cluster jobs, then resume it"]
     assert [action["actor"] for action in world.timeline("dataset", number)["actions"]] == ["page"]
-    assert call(world.service, "GET", "/cleaner")[1]["opened"] == report["opened"]
+    assert call(world.service, "GET", "/repair")[1]["opened"] == report["opened"]
     world.sweep()
     assert len(world.cases()) == 1  # the same sighting is the same case
     world.stage("dataset", number, "review")  # the round moved by itself
@@ -258,16 +258,16 @@ def test_with_mode_off_nothing_is_read_or_written(tmp_path, monkeypatch):
     world = World(tmp_path, monkeypatch, mode="off")
     world.dataset(run=False)
     assert world.sweep()["mode"] == "off" and world.cases() == []
-    assert call(world.service, "GET", "/cleaner")[:2] == (200, b"null")
+    assert call(world.service, "GET", "/repair")[:2] == (200, b"null")
 
 
 def test_a_round_with_no_run_is_cancelled_and_run_again(world):
     number = world.dataset(run=False)
     world.sweep()
     out = world.timeline("dataset", number)
-    cleaner = [(action["action"], action["key"]) for action in out["actions"] if action["actor"] == "cleaner"]
+    sent = [(action["action"], action["key"]) for action in out["actions"] if action["actor"] == "repair"]
     (case,) = world.cases()
-    assert cleaner == [("cancel", f"cleaner/{case['id']}/0"), ("resume", f"cleaner/{case['id']}/2")]
+    assert sent == [("cancel", f"repair/{case['id']}/0"), ("resume", f"repair/{case['id']}/2")]
     assert world.temporal.sent[-1][:3] == ("dataset", number, "restart") and world.temporal.sent[-1][3].kind == "resume"
     assert case["state"] == "waiting" and [step["do"] for step in case["data"]["steps"]] == [
         "cancel",
@@ -291,9 +291,7 @@ def test_a_go_is_not_sent_while_a_job_of_the_ended_round_lives(world):
     world.sweep()
     (case,) = world.cases()
     assert [step["do"] for step in case["data"]["steps"]] == ["cancel"] and case["state"] == "working"
-    asked = [
-        action["action"] for action in world.timeline("dataset", number)["actions"] if action["actor"] == "cleaner"
-    ]
+    asked = [action["action"] for action in world.timeline("dataset", number)["actions"] if action["actor"] == "repair"]
     assert world.csub.killed == ["901"] and asked == ["cancel"]  # killed, not yet seen dead: no go
     world.sweep()
     (case,) = world.cases()
@@ -331,7 +329,7 @@ def test_a_person_who_acts_on_the_subject_takes_the_case_over(tmp_path, monkeypa
     world.temporal.runs[number] = {**RUN, "task": 40}
     world.sweep()
     assert act(world.service, "/datasets/rec-a/actions", {"action": "cancel"})[0] == 202  # a person, on the page
-    world.activities.cfg = world.cfg.model_copy(update={"cleaner": CleanerCfg(mode="act")})
+    world.activities.cfg = world.cfg.model_copy(update={"repair": RepairCfg(mode="act")})
     world.sweep(6.0)
     (case,) = world.cases()
     assert (case["state"], case["data"]["note"]) == ("dropped", "somebody acted on it")
@@ -344,7 +342,7 @@ def test_a_subject_a_person_just_acted_on_gets_no_case(world):
     assert world.cases() == []
 
 
-def test_a_worker_that_is_down_keeps_the_cleaner_off_its_subjects(world):
+def test_a_worker_that_is_down_keeps_the_repair_agent_off_its_subjects(world):
     world.dataset(run=False)
     world.temporal.queues["mia-data"] = False
     report = world.sweep()
@@ -370,7 +368,7 @@ def test_a_remedy_that_did_not_help_is_diagnosed_once_and_then_ends_at_a_person(
     world.answer({"diagnosis": "the reader swaps axes", "cause": "data", "remedies": [{"do": "go", "note": "use zyx"}]})
     world.sweep()
     # the rule's remedy resumed the round; the diagnosis has advice for the match, which only a new round reads
-    assert cleaner_actions(world, number) == ["cancel", "resume", "go"] and world.cases()[0]["state"] == "waiting"
+    assert repair_actions(world, number) == ["cancel", "resume", "go"] and world.cases()[0]["state"] == "waiting"
     world.stage("dataset", number, "failed", "the crops do not match the annotation")
     world.sweep()
     (case,) = world.cases()
@@ -378,7 +376,7 @@ def test_a_remedy_that_did_not_help_is_diagnosed_once_and_then_ends_at_a_person(
     assert len(world.submitted) == 1  # no second diagnosis
 
 
-def test_the_weekly_limit_stops_the_cleaner_from_running_a_subject_again(tmp_path, monkeypatch):
+def test_the_weekly_limit_stops_the_repair_agent_from_running_a_subject_again(tmp_path, monkeypatch):
     world = World(tmp_path, monkeypatch, max_remedies=1)
     number = world.dataset(run=False)
     world.sweep()  # cancel, go
@@ -391,7 +389,7 @@ def test_the_weekly_limit_stops_the_cleaner_from_running_a_subject_again(tmp_pat
     gos = [
         action
         for action in world.timeline("dataset", number)["actions"]
-        if action["actor"] == "cleaner" and action["action"] in ("go", "resume")
+        if action["actor"] == "repair" and action["action"] in ("go", "resume")
     ]
     assert [action["action"] for action in gos] == ["resume"]  # the resume counted; the go after it was not sent
 
@@ -434,9 +432,9 @@ def test_a_request_whose_datasets_are_all_prepared_is_told_to_look_again(world):
 # --- stopped rounds and what they left behind (spec §4.5: remedies, leftovers) ---
 
 
-def cleaner_actions(world, number, kind="dataset"):
+def repair_actions(world, number, kind="dataset"):
     asked = world.timeline(kind, number)["actions"]
-    return [action["action"] for action in asked if action["actor"].startswith("cleaner")]
+    return [action["action"] for action in asked if action["actor"].startswith("repair")]
 
 
 def test_autodevs_failed_run_is_asked_for_again_and_the_dataset_follows_once_autodev_took_it(world):
@@ -450,13 +448,13 @@ def test_autodevs_failed_run_is_asked_for_again_and_the_dataset_follows_once_aut
     world.sweep()
     (case,) = world.cases()
     assert case["rule"] == "autodev's run failed" and case["state"] == "working"
-    assert [step["do"] for step in case["data"]["steps"]] == ["snippets_go"] and cleaner_actions(world, number) == []
+    assert [step["do"] for step in case["data"]["steps"]] == ["snippets_go"] and repair_actions(world, number) == []
     assert "snippets:go" in world.snippets.labels(72) and len(world.snippets.comments[72]) == 2
     assert "**Repair agent:**" in world.timeline("dataset", number)["entries"][-1]["body"]
     world.snippets.issues[72]["labels"] = [{"name": "snippets:working"}]  # autodev read the label
     world.sweep()
     (case,) = world.cases()
-    assert case["state"] == "waiting" and cleaner_actions(world, number) == ["resume"]
+    assert case["state"] == "waiting" and repair_actions(world, number) == ["resume"]
     assert len(world.snippets.comments[72]) == 2  # asked once
 
 
@@ -470,7 +468,7 @@ def test_a_dataset_is_not_run_again_when_autodev_does_not_take_the_command(world
     world.sweep(4.0)  # the label is still there after the quiet time
     (case,) = world.cases()
     assert case["state"] == "gave-up" and "autodev did not take it within 30 min" in case["data"]["needs"]
-    assert cleaner_actions(world, number) == []
+    assert repair_actions(world, number) == []
 
 
 def test_a_merge_conflict_is_handed_to_autodev_as_a_revision(world):
@@ -505,7 +503,7 @@ def test_a_dataset_whose_pull_request_merged_after_it_stopped_is_run_again(world
     )
     world.sweep()
     (case,) = world.cases()
-    assert case["rule"] == "merged since" and cleaner_actions(world, number) == ["resume"]
+    assert case["rule"] == "merged since" and repair_actions(world, number) == ["resume"]
 
 
 def test_a_passing_cause_is_run_again_after_the_retry_time(world):
@@ -513,11 +511,11 @@ def test_a_passing_cause_is_run_again_after_the_retry_time(world):
     world.stage("dataset", number, "failed", "fetch failed: read timed out after 300 s")
     world.sweep(3.0)
     world.sweep(4.0)
-    assert world.cases()[0]["state"] == "working" and cleaner_actions(world, number) == []  # two hours are not over
+    assert world.cases()[0]["state"] == "working" and repair_actions(world, number) == []  # two hours are not over
     world.sweep(5.5)
     (case,) = world.cases()
     assert case["rule"] == "passing cause" and case["state"] == "waiting"
-    assert cleaner_actions(world, number) == ["resume"]
+    assert repair_actions(world, number) == ["resume"]
 
 
 def test_a_record_gap_waits_for_a_person_and_runs_again_once_the_record_changed(world):
@@ -525,7 +523,7 @@ def test_a_record_gap_waits_for_a_person_and_runs_again_once_the_record_changed(
     world.stage("dataset", number, "blocked", "match blocked: Someone has to decide what class the label arrays mark")
     world.sweep()
     (case,) = world.cases()
-    assert case["rule"] == "record gap" and case["state"] == "gave-up" and cleaner_actions(world, number) == []
+    assert case["rule"] == "record gap" and case["state"] == "gave-up" and repair_actions(world, number) == []
     assert call(world.service, "GET", "/subjects")[1]["subjects"][0]["repair"]["needs"].startswith(
         "its catalog record needs a decision"
     )
@@ -542,7 +540,7 @@ def test_a_record_gap_waits_for_a_person_and_runs_again_once_the_record_changed(
     world.sweep()
     new, old = world.cases()
     assert (old["state"], old["data"]["note"]) == ("resolved", "its record changed")
-    assert new["rule"] == "input changed" and cleaner_actions(world, number) == ["go"]
+    assert new["rule"] == "input changed" and repair_actions(world, number) == ["go"]
 
 
 def test_snippet_work_nobody_follows_is_closed_pull_request_first(world):
@@ -576,10 +574,10 @@ def test_a_request_is_not_set_going_over_a_dataset_that_stopped(world):
     world.sweep()
     case = next(case for case in world.cases() if case["kind"] == "prep")
     assert case["rule"] == "no run" and [step["do"] for step in case["data"]["steps"]] == ["cancel", "kill_jobs"]
-    assert cleaner_actions(world, request, "prep") == ["cancel"]  # no resume: it would run rec-a's round
+    assert repair_actions(world, request, "prep") == ["cancel"]  # no resume: it would run rec-a's round
     world.stage("dataset", dataset, "review")  # the dataset came to a person's turn
     world.sweep()
-    assert cleaner_actions(world, request, "prep") == ["cancel", "resume"]
+    assert repair_actions(world, request, "prep") == ["cancel", "resume"]
 
 
 def test_a_request_whose_dataset_needs_a_person_needs_one_too(world):
@@ -590,12 +588,12 @@ def test_a_request_whose_dataset_needs_a_person_needs_one_too(world):
     world.sweep()
     case = next(case for case in world.cases() if case["kind"] == "prep")
     assert case["state"] == "gave-up" and "its dataset `rec-a` could not be repaired" in case["data"]["needs"]
-    assert cleaner_actions(world, request, "prep") == ["cancel"]
+    assert repair_actions(world, request, "prep") == ["cancel"]
 
 
-def test_the_cleaner_resumes_a_request_and_never_restarts_its_prepared_datasets(world):
+def test_the_repair_agent_resumes_a_request_and_never_restarts_its_prepared_datasets(world):
     """spec resume-restart §9: a request whose text says `restart` would start every dataset it names over on a
-    `go`, a prepared one too. The cleaner sends it a `resume`, which leaves a prepared dataset alone whatever
+    `go`, a prepared one too. The repair agent sends it a `resume`, which leaves a prepared dataset alone whatever
     the text says, and no `go` at all."""
     text = PREP_TEXT + "restart: true\n"
     request = act(world.service, "/prep", {"spec": text})[1]["number"]
@@ -603,14 +601,14 @@ def test_the_cleaner_resumes_a_request_and_never_restarts_its_prepared_datasets(
     dataset = world.dataset("rec-a", stage="done", run=False)  # prepared: the resume leaves it as it is
     world.sweep()
     case = next(case for case in world.cases() if case["kind"] == "prep")
-    assert cleaner_actions(world, request, "prep") == ["cancel", "resume"] and case["state"] == "waiting"
+    assert repair_actions(world, request, "prep") == ["cancel", "resume"] and case["state"] == "waiting"
     assert world.temporal.sent[-1][:3] == ("prep", request, "go") and world.temporal.sent[-1][3].kind == "resume"
-    assert cleaner_actions(world, dataset) == []
+    assert repair_actions(world, dataset) == []
 
 
 def test_a_case_that_holds_a_go_for_a_request_sends_it_a_resume(world):
     """A stored plan may hold a `go` for a request. A request's `go` starts every dataset it names over, so
-    what the cleaner sends is the `resume`."""
+    what the repair agent sends is the `resume`."""
     request = act(world.service, "/prep", {"spec": PREP_TEXT + "restart: true\n"})[1]["number"]
     world.stage("prep", request, "stopped")
     world.dataset("rec-a", stage="done", run=False)  # prepared: nothing the resume would run
@@ -618,7 +616,7 @@ def test_a_case_that_holds_a_go_for_a_request_sends_it_a_resume(world):
     data = {"seen": "it rests", "what": "stopped", "revision": revision, "plan": [{"do": "go"}], "steps": []}
     world.service.ledger.open_case("prep", request, f"prep-{request}", "passing cause", "open", data)
     world.sweep()
-    assert cleaner_actions(world, request, "prep") == ["resume"]
+    assert repair_actions(world, request, "prep") == ["resume"]
 
 
 # --- the diagnosis (spec §4.6) ---
@@ -635,7 +633,7 @@ def test_what_no_rule_covers_is_diagnosed_and_only_the_menu_is_carried_out(world
     assert case["rule"] == "diagnosis" and case["state"] == "working" and QUIET in case["data"]["seen"]
     ((key, spec),) = world.submitted
     evidence = Path(spec.workspace, "evidence")
-    assert key == f"cleaner-case-{case['id']}-0" and spec.agent == "claude" and spec.allow_hosts == []
+    assert key == f"repair-case-{case['id']}-0" and spec.agent == "claude" and spec.allow_hosts == []
     assert "You are the diagnosing agent" in (evidence / "question.md").read_text()
     assert QUIET in (evidence / "case.md").read_text() and (evidence / "jobs" / "crops-1.json").is_file()
     assert json.loads((evidence / "run.json").read_text())["run_id"] == "run-1"
@@ -648,19 +646,19 @@ def test_what_no_rule_covers_is_diagnosed_and_only_the_menu_is_carried_out(world
     assert [step["do"] for step in case["data"]["steps"]] == ["diagnose", "cancel", "kill_jobs"]
     assert [step["do"] for step in case["data"]["plan"]] == ["go"]  # nothing that is not on the menu
     assert case["data"]["diagnosis"]["cause"] == "defect" and case["data"]["diagnosis"]["job"].startswith(
-        "cleaner/case-"
+        "repair/case-"
     )
     (said,) = [
         entry["body"] for entry in world.timeline("dataset", number)["entries"] if "**Repair agent:**" in entry["body"]
     ]
-    assert "Diagnosis (defect): the round waits on a signal that was lost" in said and "#job/cleaner/case-" in said
+    assert "Diagnosis (defect): the round waits on a signal that was lost" in said and "#job/repair/case-" in said
     world.temporal.runs.pop(number)
     world.stage("dataset", number, "cancelled")  # the round answered the cancel
     world.sweep()
     go = world.timeline("dataset", number)["actions"][-1]
-    assert (go["action"], go["actor"], go["payload"]["note"]) == ("go", "cleaner-advice", "read the labels as zyx")
+    assert (go["action"], go["actor"], go["payload"]["note"]) == ("go", "repair-advice", "read the labels as zyx")
     spent = call(world.service, "GET", "/budgets")[1]["budgets"]
-    assert [row["spent_usd"] for row in spent if row["root"].startswith("cleaner-")] == [0.5]
+    assert [row["spent_usd"] for row in spent if row["root"].startswith("repair-")] == [0.5]
 
 
 def test_a_diagnosis_that_proposes_nothing_says_what_a_person_must_do(world):
@@ -676,8 +674,8 @@ def test_a_diagnosis_that_proposes_nothing_says_what_a_person_must_do(world):
     ]
     assert "Diagnosis (data): the dataset has no labels at all What it takes: drop it" in said  # once, in one entry
     spent = call(world.service, "GET", "/budgets")[1]["budgets"]  # the job counted 0.5
-    assert [row["spent_usd"] for row in spent if row["root"].startswith("cleaner-")] == [pytest.approx(0.05)]
-    assert cleaner_actions(world, number) == []
+    assert [row["spent_usd"] for row in spent if row["root"].startswith("repair-")] == [pytest.approx(0.05)]
+    assert repair_actions(world, number) == []
 
 
 def test_a_defect_is_kept_on_its_case_when_no_repository_is_named(world):
@@ -695,7 +693,7 @@ def test_a_defect_is_kept_on_its_case_when_no_repository_is_named(world):
     world.sweep()
     (case,) = world.cases()
     reported = next(step for step in case["data"]["steps"] if step["do"] == "report_defect")
-    assert reported["title"] == "the look never fires" and "no `cleaner.defects_repo`" in reported["result"]
+    assert reported["title"] == "the look never fires" and "no `repair.defects_repo`" in reported["result"]
     assert case["data"]["diagnosis"]["defect"]["evidence"] == "run.json has no timer"
 
 
@@ -745,7 +743,7 @@ def test_a_defect_is_filed_once_in_the_repository_named_for_it(tmp_path, monkeyp
     assert sorted(results) == [f"added to issue #{filed['number']}", f"filed as issue #{filed['number']}"]
 
 
-# --- what the cleaner must not do (the review of the first build) ---
+# --- what the repair agent must not do (the review of the first build) ---
 
 
 def test_a_job_of_a_round_at_a_persons_turn_is_not_left_over(world):
@@ -768,7 +766,7 @@ def test_a_go_the_round_has_not_answered_yet_is_neither_resolved_nor_not_helped(
     assert world.cases()[0]["state"] == "working" and "nothing changed in 2 h" in world.cases()[0]["data"]["seen"]
     world.sweep(9.2)
     assert len(world.submitted) == 1  # its diagnosis
-    assert cleaner_actions(world, number) == ["cancel", "resume"]
+    assert repair_actions(world, number) == ["cancel", "resume"]
 
 
 def test_runs_that_freeze_one_after_another_are_a_finding_from_the_second_on(world):
@@ -828,7 +826,7 @@ def test_runs_are_not_judged_unrunnable_while_a_worker_owes_a_restart(world, mon
     assert [case["key"] for case in world.cases()] == ["mia-buffers/new/1"]  # ours by its name; never Temporal's own
 
 
-def test_a_request_that_selects_its_datasets_is_never_run_again_by_the_cleaner(world):
+def test_a_request_that_selects_its_datasets_is_never_run_again_by_the_repair_agent(world):
     import yaml
 
     from tests.test_buffers_api import SPEC_TEXT
@@ -841,7 +839,7 @@ def test_a_request_that_selects_its_datasets_is_never_run_again_by_the_cleaner(w
     world.sweep()
     (case,) = world.cases()
     assert case["state"] == "gave-up" and "it selects its datasets" in case["data"]["needs"]
-    assert cleaner_actions(world, request, "prep") == ["cancel"]
+    assert repair_actions(world, request, "prep") == ["cancel"]
 
 
 def gave_up(world, kind, key, plan):
@@ -910,7 +908,7 @@ def test_a_round_the_agent_ended_and_runs_nothing_after_needs_a_human(world):
         {"diagnosis": "the record has no labels", "cause": "data", "remedies": [{"do": "cancel"}], "needs": needs}
     )
     world.sweep()
-    assert cleaner_actions(world, number) == ["cancel"]
+    assert repair_actions(world, number) == ["cancel"]
     world.temporal.runs.pop(number, None)
     world.stage("dataset", number, "cancelled")
     world.sweep(3.2)

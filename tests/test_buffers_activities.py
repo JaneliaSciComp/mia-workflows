@@ -1982,7 +1982,7 @@ async def test_a_request_follows_a_dataset_by_who_moves_it_next(acts):
     assert await at("review", {"sets": {"review": "i5-e1:t1", "judging": None}}) == "needs human"
     assert await at("failed") == "needs human"
     acts.registry.open_case(kind="dataset", number=5, key=U937, rule="diagnosis", data={"seen": "it failed"})
-    acts.registry.put_cleaner({"mode": "act"})
+    acts.registry.put_repair_report({"mode": "act"})
     assert await at("failed") == "in repair"
     assert await at("cancelled") == "stopped"
     # a go that its round has not answered: the row says in-progress before any stage of the new round is written

@@ -204,7 +204,7 @@ export async function viewCache() {
 }
 // ---- the repair agent's cases (spec cleaner §4.8), as Overview lists them
 const CASE_HREF = c => (SUBJECT_HASH[c.kind] ? SUBJECT_HASH[c.kind](c.key) : c.kind === "job" ? "#job/" + c.key : null);
-// a step in words, as the repair agent's timeline entries say it (mia_buffers.cleaner.STEP_WORDS)
+// a step in words, as the repair agent's timeline entries say it (mia_buffers.repair.STEP_WORDS)
 const STEP_WORDS = {
   cancel: "cancel the round",
   stop: "force-stop the run",
@@ -221,7 +221,7 @@ const STEP_WORDS = {
   diagnose: "diagnose it",
   report_defect: "report the defect",
 };
-// a rule (mia_buffers.cleaner) for someone who has not read the rules: the problem in a few words, then what it
+// a rule (mia_buffers.repair) for someone who has not read the rules: the problem in a few words, then what it
 // means and what the repair agent does about it
 const RULE_HELP = {
   "no run": [
@@ -315,7 +315,7 @@ const stepWords = step => STEP_WORDS[step.do] || step.do;
 const jobName = where => where.replace(/^[^/]+__[^/]+\/issue-(\d+)\/.*\//, "snippets #$1 ").replace(/^.*\//, "");
 export function caseRows(cases) {
   // a case as the page shows it. The row: what it is about, the problem in a few words, a status and how far the
-  // cleaner got. The drill-down: what the problem means, what was found, each step with its result, the steps
+  // repair agent got. The drill-down: what the problem means, what was found, each step with its result, the steps
   // left, what a person must do, the diagnosis, and the records (conversation and cluster logs) of the jobs it is
   // about: its round's, then the repair agent's own
   return cases.map(c => {

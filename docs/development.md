@@ -416,7 +416,7 @@ revision, issue, data}`. Three words say how it stands (spec `docs/specs/2026-11
 Its **stage** is where it is in its lifecycle. Its **phase** is what a round does at that stage (`not started`,
 `working`, `waiting` for an answer only a person gives, `stopped`, `done`), read with the actions the stage accepts
 from one table per kind (`STAGE_ACTIONS` in `mia_data/config.py`, `STAGE_ACTIONS` and `PREP_STAGE_ACTIONS` in
-`mia_buffers/config.py`); every worker decision reads the phase and the hold (`mia_buffers.cleaner.standing`),
+`mia_buffers/config.py`); every worker decision reads the phase and the hold (`mia_buffers.repair.standing`),
 but for a preparation request, which stops following a dataset whose status says a human is needed. Its
 **status** is who moves it next, the one word a person reads and the only thing that says a human is needed:
 `shelved`, `in repair`, `needs human`, `done`, `not started` or `working`. buffer-api computes it for each view
@@ -1045,9 +1045,12 @@ exists.
 
 ## The repair agent
 
-`MiaCleaner` runs on the schedule `<deployment>-cleaner` every `cleaner.minutes` (`mia-buffers schedule`; the
-schedule is deleted while `cleaner.mode` is `off`). Its one activity, `sweep` (`mia_buffers/sweep.py`), is a pass
-over the whole installation; the rules it applies are pure functions in `mia_buffers/cleaner.py`. Spec:
+`MiaRepair` runs on the schedule `<deployment>-repair` every `repair.minutes` (`mia-buffers schedule`; the
+schedule is deleted while `repair.mode` is `off`). Before it creates that schedule the command deletes a
+`<deployment>-cleaner` schedule and terminates every open run of `MiaCleaner`, a workflow type no worker
+registers: its `sweep` activity would be carried out beside the repair agent's own. A `mia.yaml` that holds a
+`cleaner:` block is refused. Its one activity, `sweep` (`mia_buffers/sweep.py`), is a pass
+over the whole installation; the rules it applies are pure functions in `mia_buffers/repair.py`. Spec:
 `docs/specs/2026-11-15-cleaner.md`.
 
 **What a pass does.**
@@ -1072,7 +1075,7 @@ over the whole installation; the rules it applies are pure functions in `mia_buf
    `plan_for` turns the rule into steps. A case (ledger table `cases`, routes `POST /cases`, `PUT /cases/<id>`,
    `GET /cases`) holds what was seen, the revision and run it was seen at, the steps done and the steps left.
    `GET /cases` adds `jobs` to each: the addresses of the job records of the round it saw, of autodev's jobs on
-   the snippets issue it is about, and of the repair agent's own jobs for it (`cleaner/case-<id>/diagnose-<n>`),
+   the snippets issue it is about, and of the repair agent's own jobs for it (`repair/case-<id>/diagnose-<n>`),
    which the case links on Overview.
    Leftovers get cases of their own kind: `run` (an open run of a workflow type in no worker, `WORKFLOW_TYPES`),
    `job` (alive after its round ended), `snippets` (an open issue or pull request of ours nobody follows).
@@ -1089,8 +1092,8 @@ over the whole installation; the rules it applies are pure functions in `mia_buf
 
 **What keeps a remedy on the round it was decided about.** Before a step the subject is read again; a person's
 action since the case opened drops the case, and so does a subject that moved before the case did anything. An
-action goes to buffer-api as the actor `cleaner` with the revision just read (buffer-api refuses any action whose
-`revision` is not the subject's), the key `cleaner/<case>/<step>` and, for a `stop`, the run id the sweep saw
+action goes to buffer-api as the actor `repair` with the revision just read (buffer-api refuses any action whose
+`revision` is not the subject's), the key `repair/<case>/<step>` and, for a `stop`, the run id the sweep saw
 (`run`). A subject is run again with a `resume`; a `go` stays for a buffer, and where the remedy needs more
 than the round's pins hold (a changed record, a pull request the plan closed, a run with the diagnosing
 agent's advice). Either, after a `cancel` that found no run or after a `stop`, waits for `kill_jobs`: every job
@@ -1105,15 +1108,15 @@ since the remedy's last action.
 
 **The diagnosis.** A case no rule covers, or whose remedy did not help, gets one diagnosis
 (`mia_buffers/diagnose.py`): a read-only agent job (the judge's command, no host, no mount but its workspace
-`<work_root>/cleaner/case-<id>/diagnose-<n>/`) over the evidence the worker wrote. Its answer is read as
+`<work_root>/repair/case-<id>/diagnose-<n>/`) over the evidence the worker wrote. Its answer is read as
 untrusted text and reduced by `reduce_outcome` to steps of the menu, with the issue and pull request of the
-case's own evidence; anything else is dropped. Its cost is reserved against the root `cleaner-<date>` under
-`max_usd_per_day`. A `go` it asks for with a note is sent as the actor `cleaner-advice`: mia-data hands the note
+case's own evidence; anything else is dropped. Its cost is reserved against the root `repair-<date>` under
+`max_usd_per_day`. A `go` it asks for with a note is sent as the actor `repair-advice`: mia-data hands the note
 to the match agent and matches before it resumes an open snippet PR (`ADVISERS` in `mia_data/models.py`). A cause
-in this installation's code is a `report_defect` step: an issue in `cleaner.defects_repo`, one per defect.
+in this installation's code is a `report_defect` step: an issue in `repair.defects_repo`, one per defect.
 
 **A new rule** is a pattern or a condition in `stop_rule` or `_quiet`, its steps in `plan_for`, and a test in
-`tests/test_buffers_cleaner.py` named after the incident it comes from; a new step is a branch of `Sweep._do`
+`tests/test_buffers_repair.py` named after the incident it comes from; a new step is a branch of `Sweep._do`
 that returns what it did, None while it has to wait, or raises `Refused`.
 
 ## Serving a buffer by hand
