@@ -17,6 +17,22 @@ samples by weight and split. The harness (writer, reader, planner, tensorizer) l
 a round pins its HEAD, so the harness deploys first. Dated specs and plans are under `docs/specs/` and `docs/plans/`;
 `notes/` is local scratch and is not tracked.
 
+## Where work goes
+
+- **Work lands on `dev`.** The dev installation runs from its working checkout, and that checkout is on the
+  branch `dev`. Every change is committed there, one logical change per commit. A change gets no pull request of
+  its own, and pull requests are never stacked.
+- **What a worker loads changes on a branch.** A worker keeps the code it loaded and reads `workflows.py` again
+  for each run, and the repair agent reports services whose checkout moved under them (`mia_core.checkout`). So
+  a change under `autodev/`, `mia_core/`, `mia_data/` or `mia_buffers/` (the page aside) is built on a branch in
+  a worktree, merged onto `dev` when it is done, and followed by `mia restart`. Docs, tests and the page are
+  committed on `dev` as they are written. Several worktrees at once are fine: each is merged onto `dev`.
+- **One pull request goes to `main`.** When `dev` is ready for prod it is opened as a single pull request against
+  `main`, merged with a merge commit, tagged and released (`docs/deployment.md`, Releases). `dev` then goes on
+  from `main`.
+- **mia-snippets works the same way.** The dev installation's harness checkout is on a `dev` branch, work is
+  appended there, and one pull request takes it to that repository's `main`. The harness deploys first.
+
 ## Before you push
 
 ```

@@ -334,9 +334,11 @@ later put stay), so this repeats nothing.
 
 ## Pull requests
 
-Branch from `main`, keep one topic per PR, and let CI run. Workflows run for days, so a PR that changes activity
-or workflow behaviour should say in its description whether in-flight workflows are affected and what happens to
-them on deploy. The autodev bot opens PRs here too; review them like any other.
+Work is committed on the branch `dev`, which the dev installation's checkout is on, and reaches `main` as one pull
+request when it is ready for prod ([`AGENTS.md`](../AGENTS.md), Where work goes): no pull request per topic and
+no stacked pull requests. Let CI run on that pull request. Workflows run for days, so its description says
+whether a change to activity or workflow behaviour affects in-flight workflows and what happens to them on
+deploy. The autodev bot opens PRs here too; review them like any other.
 
 ## The registry
 
