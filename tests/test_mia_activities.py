@@ -1,6 +1,7 @@
 import hashlib
 import json
 import logging
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -19,7 +20,7 @@ from autodev.jobs import CsubJobs
 from autodev.models import JobOutcome
 from mia_buffers.api import BufferService
 from mia_buffers.ledger import Ledger
-from mia_core.jobrecord import write_submitted
+from mia_core.jobrecord import write_finished, write_submitted
 from mia_core.registry import Registry, RegistryError
 from mia_data.activities import Activities, visible_snippets
 from mia_data.binding import record_gaps
@@ -1053,6 +1054,23 @@ async def test_await_job_heartbeats_the_lock_it_is_given(tmp_path):
     for report, fetched in (({"bytes_fetched": 4096}, 4096), ({"bytes_fetched": "lots"}, 0), ([], 0)):
         (crops / "report.json").write_text(json.dumps(report))  # a crop job's report: untrusted, a count or nothing
         assert (await env.run(t.a.await_job, "j4", str(tmp_path / "crop-ws"))).bytes_fetched == fetched
+    root = t.cfg.paths.work_root
+    killed = root / "issue-1" / "round" / "crop-1"  # LSF killed this one: it wrote no report, only its transfers
+    (killed / "crops").mkdir(parents=True)
+    (killed / "transfers").mkdir()
+    sent = (("a.example.org", 3000), ("b.example.org", 96), ("evil.invalid", 5))  # the last is no host of the job
+    rows = [{"minute": int(time.time() // 60), "host": host, "bytes": count} for host, count in sent]
+    (killed / "transfers" / "1-1.jsonl").write_text("\n".join(json.dumps(row) for row in rows))
+    request = {"allow_hosts": ["a.example.org", "b.example.org"]}
+    write_submitted(root, killed, service="mia-data", key="k", job_id="j6", request=request)
+    write_finished(root, killed, job_id="j6", outcome={"state": "EXIT", "exit_code": 130})
+    assert (await env.run(t.a.await_job, "j6", str(killed))).bytes_fetched == 3096  # what its record's transfers say
+    verify = tmp_path / "verify-ws"
+    verify.mkdir()
+    (verify / "verify.json").write_text(json.dumps({"crops": [], "n": 0, "errors": []}))
+    assert (await t.a.read_verify(str(verify), str(killed))).bytes_fetched == 3096  # and so says the result entry
+    (killed / "crops" / "report.json").write_text(json.dumps({"bytes_fetched": 7}))
+    assert (await env.run(t.a.await_job, "j6", str(killed))).bytes_fetched == 7  # the job's own count comes first
     for counted, cost in ((0.76, 0.76), (-1, None), (float("inf"), None), ("free", None)):
         result = {"result": "done", "total_cost_usd": counted}  # an agent job's claude.json: untrusted as well
         (tmp_path / "crop-ws" / "claude.json").write_text(json.dumps(result))
