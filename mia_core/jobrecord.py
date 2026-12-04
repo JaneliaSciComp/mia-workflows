@@ -69,6 +69,15 @@ def record_path(work_root: Path, where: str) -> Path:
     return Path(work_root) / RECORDS_DIR / f"{where}.json.gz"
 
 
+def transferred_bytes(work_root: Path, workspace: str | Path) -> int:
+    """The body bytes of the transfers in the record of the job that ran in `workspace`: what the job runner read
+    from the job's transfer files when the job ended. 0 for a job with no record, or none of its transfers in it."""
+    where = address(work_root, workspace)
+    rows = _load(record_path(work_root, where)).get("transfers") if where else None
+    counts = [row.get("bytes") for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+    return sum(count for count in counts if type(count) is int and count >= 0)
+
+
 def job_link(page_url: str, where: str) -> str:
     """The page's view of the record at address `where`."""
     return f"{page_url.rstrip('/')}/#job/{where}"

@@ -35,7 +35,7 @@ from mia_core import autonomy
 from mia_core.assets import raw_asset
 from mia_core.config import manifest_path
 from mia_core.hosts import missing_hosts
-from mia_core.jobrecord import address, job_link, record_path
+from mia_core.jobrecord import address, job_link, record_path, transferred_bytes
 from mia_core.judge.evidence import build as build_evidence
 from mia_core.judge.evidence import evidence_digest, read_claude_json
 from mia_core.judge.policy import POLICY_VERSION, authorized, new_assessment
@@ -217,11 +217,12 @@ def _job_json(workspace: str | Path, rel: str) -> Any:
     return _loads(read_untrusted(Path(workspace), rel, 1 << 20))
 
 
-def _bytes_fetched(workspace: str) -> int:
-    """What the crop job of `workspace` says it downloaded (`crops/report.json`); 0 when there is no such report."""
+def _bytes_fetched(work_root: Path, workspace: str) -> int:
+    """What the crop job of `workspace` downloaded: the count in its `crops/report.json`. A job that ended before
+    it wrote one (LSF killed it) has none: for it, the bytes of the transfers its job record holds."""
     report = _job_json(workspace, "crops/report.json")
     fetched = report.get("bytes_fetched") if isinstance(report, dict) else None
-    return fetched if type(fetched) is int and fetched >= 0 else 0
+    return fetched if type(fetched) is int and fetched >= 0 else transferred_bytes(work_root, workspace)
 
 
 def _action(event_id: str | None) -> int | None:
@@ -1163,7 +1164,7 @@ class Activities:
             outcome = await self.jobs.wait(job_id, workspace, heartbeat)
         except LockLost as error:  # the runner killed the job; the round fails for good rather than retrying the wait
             raise ApplicationError(str(error), type="LockLost", non_retryable=True) from error
-        fetched = await asyncio.to_thread(_bytes_fetched, workspace)
+        fetched = await asyncio.to_thread(_bytes_fetched, self.cfg.paths.work_root, workspace)
         cost = (await asyncio.to_thread(read_claude_json, Path(workspace)))[1]
         known = cost is not None and math.isfinite(cost) and cost >= 0  # the job's own file: a real cost or nothing
         return JobDone(
@@ -1299,8 +1300,9 @@ class Activities:
     ) -> VerifyResult:
         """Read verify.json: only crops with ok, a valid id and sha256s for crop.json and raw.png count.
 
-        Top-level errors or n == 0 mean nothing was verified. With `crop_workspace`, n_effective, bytes_fetched,
-        crop_errors and host_not_allowed come from the crop job's report.json. With `record` (a trusted crop job that held the raw-cache
+        Top-level errors or n == 0 mean nothing was verified. With `crop_workspace`, n_effective, crop_errors and
+        host_not_allowed come from the crop job's report.json, and bytes_fetched from it or, for a crop job that
+        left none, from its record's transfers (`_bytes_fetched`). With `record` (a trusted crop job that held the raw-cache
         lock), the record's raw asset row is put to the registry first, with the urls of the crop job's binding."""
         if record is not None:
             await asyncio.to_thread(self._put_raw_asset, record)
@@ -1344,13 +1346,15 @@ class Activities:
             value = crop_report.get(key)
             return value if type(value) is int and value >= 0 else None
 
+        work_root = self.cfg.paths.work_root
+        fetched = await asyncio.to_thread(_bytes_fetched, work_root, crop_workspace) if crop_workspace else 0
         return VerifyResult(
             len(verified),
             n_crops,
             (errors + failed)[:20],
             verified,
             count("n"),
-            count("bytes_fetched") or 0,
+            fetched,
             _texts(crop_report.get("errors"))[:10],
             _text(crop_report.get("host_not_allowed"), 300) or None,
         )

@@ -76,7 +76,7 @@ class JobDone:
     job_id: str
     state: str
     exit_code: int | None
-    bytes_fetched: int = 0  # what a crop job says it downloaded (its report.json); 0 for any other job
+    bytes_fetched: int = 0  # what a crop job downloaded (its report.json, else its record's transfers)
     cost_usd: float | None = None  # what Claude Code says an agent job cost, at list price; None: no agent, or unknown
     exit_reason: str = ""  # LSF's own line when LSF ended the job (`JobOutcome.exit_reason`); "" otherwise
 
@@ -290,7 +290,7 @@ class VerifyResult:
     errors: list[str]
     crops: list[dict]  # verified crops only: [{"crop_id", "files": {rel: sha256}}]
     n_effective: int | None = None  # the crop job's n, lowered by capacity (its report.json); None if unknown
-    bytes_fetched: int = 0  # the crop job's, from its report.json
+    bytes_fetched: int = 0  # the crop job's, from its report.json, else from its record's transfers
     crop_errors: list[str] = field(default_factory=list)  # the crop job's own errors (report.json): why it failed
     host_not_allowed: str | None = None  # the host the crop job was refused (report.json), with its redirect chain
 
