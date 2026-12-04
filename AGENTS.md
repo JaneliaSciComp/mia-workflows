@@ -227,8 +227,7 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   release of this repository that needs it. Both merges are merge commits, never squashes, so the same commit
   is on both sides, and the prod repo's `main` is merged into the fork's `main` after each. The fork's `main`
   also holds the snippets dev's autodev wrote, so it is never sent to the prod repo whole. This repository has
-  no fork: a branch is run from dev's checkout, merged to `main` by a pull request, tagged and released
-  (`docs/deployment.md`, Releases).
+  no fork: its work is on `dev`, which dev's checkout is on (Where work goes).
 
 ## Style
 
