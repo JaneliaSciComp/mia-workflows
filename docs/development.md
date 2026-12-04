@@ -417,7 +417,12 @@ from one table per kind (`STAGE_ACTIONS` in `mia_data/config.py`, `STAGE_ACTIONS
 (`status_of`) from the phase, the hold and `repair`, the repair agent's case about the subject as it stands: a case
 in work while the agent acts (its last sweep reported in `act` mode, and that report is not overdue by three of
 its periods) makes it `in repair`, one the agent gave up on makes it `needs human` until the
-subject's revision moves, and a phase of `waiting` or `stopped` with neither is `needs human`. `GET /subjects/<kind>/<key>` reads one,
+subject's revision moves, and a phase of `waiting` or `stopped` with neither is `needs human`. One subject that
+waits is not waiting for a person: a dataset at `review` whose set an active crop judge is still looking at reads
+`working` (`judge_looks`). Its round names that set in the subject's data, `sets.judging`, with the stage write
+that puts it under review, and writes the sets again, alone, before it waits for a person; a verdict of the judge
+that takes the round on (an approval, a set sent back) is said by the stage write that follows.
+`GET /subjects/<kind>/<key>` reads one,
 `GET /subjects/<kind>` lists a kind, `GET /subjects?status=` lists the subjects of every kind with one status
 (`needs human` when none is named), with every kind's count by status and the actions of the last day that did not
 reach Temporal; it builds a view only for the subjects it lists, `GET /lookup?q=` finds subjects from an issue number, an issue URL or a
@@ -427,8 +432,10 @@ epoch), so a ledger restored from a backup issues no id twice.
 
 **The timeline and the mirror.** `set_stage`, `comment`, `comment_plan`, `comment_prep`, `comment_drop` and
 `refuse_label` write the subject's stage and a *timeline entry* to the registry (`POST /timeline/<kind>/<number>`,
-worker; body `{body, marker, round, stage}`): an entry is appended once per marker, a stage always becomes the
-subject's and raises its `revision`. `GET /timeline/<kind>/<number>` (read) answers `{subject, entries}`.
+worker; body `{body, marker, round, stage, data}`): an entry is appended once per marker, a stage always becomes
+the subject's and raises its `revision`, and each key of `data` replaces that key of the subject's data. Data may
+be written alone (`write_sets`): that moves nothing, so the revision stays and an action that was asked is still
+unanswered. `GET /timeline/<kind>/<number>` (read) answers `{subject, entries}`.
 
 Every write kicks the subject's **mirror**: buffer-api starts the `MiaMirror` workflow (id
 `mirror/<kind>/<number>`), or signals it when it runs. The mirror opens the subject's GitHub issue when it has

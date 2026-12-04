@@ -93,7 +93,10 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
 - **Only a subject's status says that a human is needed.** A stage table gives each stage a phase (`not started`,
   `working`, `waiting`, `stopped`, `done`: what a round does there). buffer-api alone computes the status a person
   reads (`status_of` in `mia_buffers/api.py`: `shelved`, `in repair`, `needs human`, `done`, `not started`,
-  `working`) from the phase, the hold and the repair agent's case about the subject as it stands. A worker decides
+  `working`) from the phase, the hold and the repair agent's case about the subject as it stands. A dataset at
+  `review` reads `working` while an active crop judge owes its verdict on the set under review: the round says
+  so in the subject's `sets.judging`, with the stage write that puts the set there, and unsays it before it
+  waits for a person (`_judge_owes`, `_tell_look` in `mia_data/workflows.py`). A worker decides
   by the phase and the hold (`mia_buffers.cleaner.standing`), never by the status. A case records a repair and ends
   `resolved`, `dropped` or `gave-up`; no case state is a call for attention. Anything new that wants a person's
   attention moves the subject to a stage whose phase is `waiting` or `stopped`: it adds no flag, state or list of

@@ -174,14 +174,19 @@ class DatasetState:
     reworks: int = 0  # how often the crop judge sent this dataset's sets back since a person last acted
     accepting: str | None = None  # read by nothing: states in recorded histories carry the field
     revoked: bool = False  # a person's revoke ended the round: it takes no resume, and a new round clears this
+    # the set an active crop judge owes its verdict on (`set_id`), or None: while it is the set under review,
+    # automation has the next move and the dataset reads `working` (spec overview §3.5)
+    judging: str | None = None
 
 
 def sets_view(state: DatasetState, stage: str) -> dict:
-    """What the page needs to know about the dataset's sets, for the subject's data: the set a verdict at
-    `review` is about and the saved one (a reject may name it at `done`)."""
+    """What the page and buffer-api need to know about the dataset's sets, for the subject's data: the set a
+    verdict at `review` is about, the set the crop judge still owes its verdict on there, and the saved one (a
+    reject may name it at `done`)."""
     saved = state.saved
     return {
         "review": set_id(state.round_id, state.tests[-1]) if stage == "review" and state.tests else None,
+        "judging": state.judging if stage == "review" else None,
         "saved": {"set": saved.set_id, "approved_by": saved.test.approved_by} if saved else None,
         "revoked": state.revoked,  # buffer-api offers no resume for it (spec resume-restart §4.3)
     }

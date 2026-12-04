@@ -193,7 +193,8 @@ last acted; after that the set waits at `review`. The developer either changes t
 judged again, or answers with a validated `no-change <request>` that the crops are right as they are: a set with
 only `suspect` findings is then approved (`policy:developer`), one with a `bad` finding goes to `review` with the
 answer. An escalate, a judge that did not run and a verdict a person gave while the judge looked leave the
-decision to the person. `mode: off` skips all of it.
+decision to the person. `mode: off` skips all of it. While the active judge looks, the dataset's status is
+`working`, not `needs human`: nothing waits for a person until the judge leaves the set to one.
 
 **Validation.** A person approves the set with *Approve* on the dataset's page, or rejects it with *Reject…*,
 which opens a dialog for the feedback. Either verdict names the set it is about and carries the revision the

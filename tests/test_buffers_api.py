@@ -1514,7 +1514,12 @@ def test_a_stage_write_can_carry_subject_data_which_a_later_write_without_any_le
     held = {"review": None, "held": {"set": "i234-e5:t1", "by": "judge"}, "saved": None}
     call(s, "POST", "/timeline/dataset/234", payload={"stage": "developing", "data": {"sets": held}})
     assert call(s, "GET", "/subjects/dataset/rec-a")[1]["data"]["sets"] == held  # replaced whole, not merged
-    assert call(s, "POST", "/timeline/dataset/234", payload={"data": {"sets": held}})[0] == 422  # data rides a write
+    # data alone is taken too (the judge's look ended): no entry, and the subject has not moved
+    revision = call(s, "GET", "/subjects/dataset/rec-a")[1]["revision"]
+    alone = call(s, "POST", "/timeline/dataset/234", payload={"data": {"sets": sets}})
+    assert alone[0] == 200 and alone[1]["entry"] is None and alone[1]["subject"]["data"]["sets"] == sets
+    assert alone[1]["subject"]["revision"] == revision
+    assert call(s, "POST", "/timeline/dataset/234", payload={})[0] == 422  # nothing to write
 
 
 def test_timeline_writes_are_checked(tmp_path):
@@ -1806,6 +1811,9 @@ def test_who_moves_a_subject_next(phase, shelved, state, acting, status):
 
     repair = {"id": 1, "rule": "diagnosis", "state": state, "needs": None} if state else None
     assert status_of(phase, shelved, repair, acting) == status
+    # a set the crop judge still looks at makes a subject that would need a human `working`, and nothing else
+    judged = "working" if status == "needs human" and state != "gave-up" else status
+    assert status_of(phase, shelved, repair, acting, judging=True) == judged
 
 
 def test_a_subjects_status_merges_its_stage_with_the_repair_agents_case(tmp_path):
@@ -2196,7 +2204,8 @@ def test_a_sent_action_is_asked_until_its_workflow_answers(tmp_path):
     assert (view["asked"]["id"], view["asked"]["action"]) == (action["id"], "go") and 0 < view["asked"]["wait_s"] <= 60
     assert call(s, "GET", f"/timeline/dataset/{number}")[1]["subject"]["asked"]["id"] == action["id"]
     assert call(s, "GET", "/subjects/dataset", {"limit": "5"})[1]["subjects"][0]["asked"]["id"] == action["id"]
-    # the mirror's writes are not the workflow's answer
+    # the mirror's writes are not the workflow's answer, nor is data written alone
+    worker(s, "POST", f"/timeline/dataset/{number}", {"data": {"sets": {"review": None}}})
     worker(s, "PUT", f"/subjects/dataset/{number}/issue", {"issue": 240})
     worker(s, "PUT", f"/timeline/dataset/{number}/1", {"comment_url": None})
     assert call(s, "GET", "/subjects/dataset/rec-a")[1]["asked"]["id"] == action["id"]
@@ -2289,6 +2298,29 @@ def test_a_stage_written_under_its_old_name_is_stored_under_the_new_one(tmp_path
         assert written["subject"]["stage"] == now and written["entry"]["stage"] == now
         assert call(s, "GET", f"/subjects/{kind}/k{number}")[1]["stage"] == now
     assert call(s, "PUT", "/datasets/rec", payload={"data_stage": "needs-human"})[1]["data_stage"] == "failed"
+
+
+def test_a_dataset_the_judge_is_looking_at_is_working(tmp_path):
+    """spec overview §3.5: at `review`, while the round says the crop judge owes its verdict on the set under
+    review, automation has the next move. The phase stays `waiting`, and so do the verdict's buttons: a person
+    outranks the judge."""
+    s = _subjects(tmp_path)
+    call(s, "PUT", "/subjects/dataset/1", payload={"key": "rec-a"})
+    status = lambda: call(s, "GET", "/subjects/dataset/rec-a")[1]["status"]  # noqa: E731
+    write = lambda **fields: call(s, "POST", "/timeline/dataset/1", payload=fields)  # noqa: E731
+    write(stage="review", data={"sets": {"review": "i1-e2:t1", "judging": "i1-e2:t1"}})
+    view = call(s, "GET", "/subjects/dataset/rec-a")[1]
+    assert (view["status"], view["phase"]) == ("working", "waiting") and "approve" in view["actions"]
+    listed = lambda status: [row["key"] for row in call(s, "GET", "/subjects", {"status": status})[1]["subjects"]]  # noqa: E731
+    assert listed("working") == ["rec-a"] and listed("needs human") == []
+    assert call(s, "GET", "/subjects")[1]["counts"]["dataset"] == {"working": 1}
+    write(data={"sets": {"review": "i1-e2:t1", "judging": None}})  # the judge left the set to a person
+    assert status() == "needs human" and listed("needs human") == ["rec-a"]
+    write(data={"sets": {"review": "i1-e2:t2", "judging": "i1-e2:t1"}})  # it owes one on another set
+    assert status() == "needs human"
+    write(stage="testing", data={"sets": {"review": None, "judging": "i1-e2:t1"}})
+    write(stage="blocked")  # of no effect once the stage leaves review, whatever the data holds
+    assert status() == "needs human"
 
 
 def _stage(s, kind, number, stage):

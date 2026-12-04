@@ -1443,12 +1443,29 @@ async def test_a_stage_write_tells_the_page_which_sets_a_verdict_may_name(tmp_pa
     state = DatasetState(1, round_id=ROUND, pins=pins, tests=[test])
     await t.a.set_stage(1, "review", state)
     sets = t.ledger.subject("dataset", "rec-1")["data"]["sets"]
-    assert sets == {"review": f"{ROUND}:t1", "saved": None, "revoked": False}
+    assert sets == {"review": f"{ROUND}:t1", "judging": None, "saved": None, "revoked": False}
+    # the set an active crop judge owes its verdict on is said with the stage, and unsaid with no stage and no
+    # entry once the judge has left the set to a person (spec overview §3.5)
+    state.judging = f"{ROUND}:t1"
+    await t.a.set_stage(1, "review", state)
+    before = t.ledger.subject("dataset", "rec-1")
+    assert before["data"]["sets"]["judging"] == f"{ROUND}:t1"
+    state.judging, state.stage = None, "review"
+    await t.a.write_sets(1, state)
+    after = t.ledger.subject("dataset", "rec-1")
+    assert after["data"]["sets"]["judging"] is None and after["data"]["sets"]["review"] == f"{ROUND}:t1"
+    assert after["revision"] == before["revision"] and len(t.ledger.timeline("dataset", 1)) == 1
+    state.judging = f"{ROUND}:t1"  # a stage off review never says it
     state.held = CropSet(f"{ROUND}:t1", ROUND, test, pins, sent_back_by="judge", worst="suspect")
     state.saved = CropSet("i1-e5:t0", "i1-e5", test, pins)
     await t.a.set_stage(1, "developing", state)
     sets = t.ledger.subject("dataset", "rec-1")["data"]["sets"]
-    assert sets == {"review": None, "saved": {"set": "i1-e5:t0", "approved_by": "judge"}, "revoked": False}
+    assert sets == {
+        "review": None,
+        "judging": None,
+        "saved": {"set": "i1-e5:t0", "approved_by": "judge"},
+        "revoked": False,
+    }
 
 
 def _with_service(t, tmp_path):

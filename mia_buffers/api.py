@@ -257,7 +257,8 @@ class AdoptBody(_Strict):
 
 class EntryBody(_Strict):
     """One write of a round: a stage, a timeline entry (text with the marker that makes it once-only), or both.
-    `data` rides with either: keys of the subject's data that this write replaces (a dataset's `sets`)."""
+    `data` rides with either, or goes alone: keys of the subject's data that this write replaces (a dataset's
+    `sets`). Data alone moves nothing: the revision stays, and an action that was asked is still unanswered."""
 
     body: str = ""
     marker: str = ""
@@ -269,8 +270,8 @@ class EntryBody(_Strict):
     def _something_to_write(self) -> EntryBody:
         if bool(self.body) != bool(self.marker):
             raise ValueError("an entry needs both its body and its marker")
-        if not self.body and self.stage is None:
-            raise ValueError("nothing to write: give a stage, an entry, or both")
+        if not self.body and self.stage is None and self.data is None:
+            raise ValueError("nothing to write: give a stage, an entry or data")
         return self
 
 
@@ -365,13 +366,22 @@ CaseState = Literal["open", "working", "waiting", "resolved", "gave-up", "droppe
 STATUSES = ("shelved", "in repair", "needs human", "done", "not started", "working")  # what `status_of` gives
 
 
-def status_of(phase: str, shelved: bool, repair: dict | None, acting: bool) -> str:
+def judge_looks(row: dict) -> bool:
+    """Whether an active crop judge still owes its verdict on the set under review (spec overview §3.5): a
+    dataset at `review` whose round says so of that set in `sets.judging`. Automation has the next move."""
+    sets = (row.get("data") or {}).get("sets") or {}
+    looked_at = sets.get("judging")
+    return row["kind"] == "dataset" and row["stage"] == "review" and bool(looked_at) and looked_at == sets.get("review")
+
+
+def status_of(phase: str, shelved: bool, repair: dict | None, acting: bool, judging: bool = False) -> str:
     """Who moves the subject next, the one word a person reads and the only one that says a human is needed
     (spec overview §3.2): `shelved`, `in repair`, `needs human`, `done`, `not started` or `working`. `repair` is
     the repair agent's case about the subject as it stands (`BufferService._repair_of`), `acting` whether the
     agent carries its cases out. A case with steps left makes the subject `in repair` at any phase: a stage its
     own step produced (`cancelled` before its resume) is part of the repair. One it gave up on needs a human
-    wherever it left the subject."""
+    wherever it left the subject. `judging` (`judge_looks`): the subject waits for the crop judge, not for a
+    person, so it is `working`."""
     if shelved:
         return "shelved"
     state = repair["state"] if repair else None
@@ -383,7 +393,9 @@ def status_of(phase: str, shelved: bool, repair: dict | None, acting: bool) -> s
         return "in repair"
     if state == "gave-up":
         return "needs human"
-    return phase if phase in ("done", "not started", "working") else "needs human"
+    if phase in ("done", "not started", "working"):
+        return phase
+    return "working" if judging else "needs human"
 
 
 REPORT_STALE = 3  # a sweep's report is overdue once this many of its periods passed with none after it
@@ -1224,7 +1236,7 @@ class BufferService:
         asked = self._asking(row["kind"], row["number"])
         repairs = self._repairs() if repairs is None else repairs
         repair = self._repair_of(row, repairs.cases.get((row["kind"], row["number"])))
-        status = status_of(phase, hold is not None, repair, repairs.acting)
+        status = status_of(phase, hold is not None, repair, repairs.acting, judge_looks(row))
         view = {**row, "phase": phase, "status": status, "repair": repair}
         view |= {"actions": sorted(actions), "asked": asked, "gaps": gaps, "shelved": hold}
         if row["kind"] == "dataset":
@@ -1318,7 +1330,8 @@ class BufferService:
             # the status needs no view: one is built only for a subject this list may hold
             hold = holds.get((row["kind"], row["number"]))
             repair = self._repair_of(row, repairs.cases.get((row["kind"], row["number"])))
-            is_now = status_of(SUBJECT_RULES[row["kind"]][row["stage"]][0], hold is not None, repair, repairs.acting)
+            phase = SUBJECT_RULES[row["kind"]][row["stage"]][0]
+            is_now = status_of(phase, hold is not None, repair, repairs.acting, judge_looks(row))
             counts[row["kind"]][is_now] = counts[row["kind"]].get(is_now, 0) + 1
             if is_now == status or (waits and row["kind"] == "buffer"):  # a buffer may wait for files while working
                 views.append(self._subject_view(row, holds, repairs))
@@ -1407,7 +1420,8 @@ class BufferService:
             data=parsed.data,
         )
         assert written is not None  # the subject was just found, and nothing deletes one
-        self._asked.pop((kind, int(number)), None)  # the workflow wrote: whatever was asked of it is answered
+        if stage is not None or parsed.body:  # the workflow wrote: whatever was asked of it is answered
+            self._asked.pop((kind, int(number)), None)
         self._changed(kind, int(number))
         return 200, {"subject": self._subject_view(written[0]), "entry": written[1]}, {}
 
