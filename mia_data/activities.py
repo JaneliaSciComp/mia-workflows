@@ -154,6 +154,14 @@ KIND_RE = re.compile(r"[a-z][a-z0-9-]{0,60}")  # a job kind, optionally with a s
 HEX64 = re.compile(r"[0-9a-f]{64}")
 NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")  # a snippet directory
 SNIPPET_BRANCH_RE = re.compile(r"snippets/issue-(\d+)")  # the branch of the pull request autodev makes for an issue
+
+
+def snippet_suffix(org: str | None, issue: str) -> str:
+    """What the name of a new snippet for mia-snippets issue `issue` ends in: `-i<issue>`, or `-<org>-<issue>`
+    where the installation names its snippets after an org (`github.snippet_org`)."""
+    return f"-{org}-{issue}" if org else f"-i{issue}"
+
+
 # the heading of autodev's summary of a round that changed nothing (`autodev.activities.render_summary`)
 NO_COMMITS_RE = re.compile(rf"### \S+: round \d+ {NO_COMMITS}[^\n]*\n")
 MARKER_RE = re.compile(r"(?s)<!--.*?-->")
@@ -1645,7 +1653,8 @@ class Activities:
         data_link = f"[{pins.record}]({self.page_url}/#datasets/{quote(pins.record, safe='')})"
         spec_link = f"[SPEC.md](https://github.com/{github_cfg.snippets_repo}/blob/main/SPEC.md)"
         # the number is this issue's own, which it gets when it is created: `adopt_pr_binding` holds the PR to it
-        naming = "Name the new snippet `<what-it-reads>-i<N>`, N being this issue's number (SPEC §1)."
+        suffix = snippet_suffix(github_cfg.snippet_org, "<N>")
+        naming = f"Name the new snippet `<what-it-reads>{suffix}`, N being this issue's number (SPEC §1)."
         if binding:  # a reviewer rejected this binding's crops: supersede its snippets
             bound = yaml.safe_load(Path(binding).read_text()) or {}
             names = sorted(
@@ -1786,8 +1795,9 @@ class Activities:
     async def adopt_pr_binding(self, round_id: str, pr: int, sha: str) -> dict:
         """Take the PR's example binding, `snippets/<name>/examples/<record>.yaml` at `sha` (a head or the merge
         commit), where <name> is the one snippet directory the PR adds. While the PR is open, <name> must end in
-        `-i<K>`, K being the mia-snippets issue the PR is for (its branch is `snippets/issue-<K>`): an issue has
-        one pull request, which adds one snippet, so no two pull requests can add the same name.
+        `-i<K>` (`-<org>-<K>` under `github.snippet_org`), K being the mia-snippets issue the PR is for (its
+        branch is `snippets/issue-<K>`): an issue has one pull request, which adds one snippet, so no two pull
+        requests can add the same name.
 
         It is checked like the match agent's binding (this record, its hosts, the schema; it may name a snippet
         superseded since it was written, never a withdrawn one) and must use <name>,
@@ -1804,11 +1814,12 @@ class Activities:
         pr_data = await gh.get_pr(pr)
         asked = SNIPPET_BRANCH_RE.fullmatch(pr_data["head"]["ref"])
         # a merged snippet keeps the name it has: nothing can change it any more
-        if asked and not pr_data.get("merged") and not re.fullmatch(rf".+-i{asked[1]}", name):
+        suffix = snippet_suffix(self.cfg.github.snippet_org, asked[1]) if asked else ""
+        if asked and not pr_data.get("merged") and not (name.endswith(suffix) and len(name) > len(suffix)):
             return {
                 "errors": [
                     f"the snippet is named `{name}`, but a new snippet's name ends in its issue's number, like "
-                    f"`<what-it-reads>-i{asked[1]}` (SPEC §1): rename the directory, and write the new name in "
+                    f"`<what-it-reads>{suffix}` (SPEC §1): rename the directory, and write the new name in "
                     "its snippet.yaml and in every `snippet:` of its example binding"
                 ]
             }

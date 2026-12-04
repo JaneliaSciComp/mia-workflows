@@ -35,7 +35,9 @@ temporal:
 # $GITHUB_TOKEN (or `token_file` when the variable is unset: `mia up` needs the file because the sandbox masks
 # .env; `gh auth token > ~/.config/mia/token`, chmod 600). `auth: app` runs as a GitHub App service account and
 # needs `app_id`, `installation_id` and `private_key_path` (a PEM readable only by the service account).
-# `catalog_repo` holds the dataset records, `snippets_repo` the reader snippets. `trusted_bots` is deliberately not
+# `catalog_repo` holds the dataset records, `snippets_repo` the reader snippets. Where `snippets_repo` is a fork,
+# `snippet_org` (lowercase letters and digits) puts an org into the name of every snippet written there:
+# `<what-it-reads>-<org>-<issue>` instead of `<what-it-reads>-i<issue>`. `trusted_bots` is deliberately not
 # shared: it would let the bot trigger autodev too (see services.mia-data).
 github:
   auth: token
@@ -46,6 +48,7 @@ github:
   private_key_path: null
   catalog_repo: AI-HHMI/mia-agentic-search
   snippets_repo: JaneliaSciComp/mia-snippets
+  snippet_org: null
 
 # Where things live. `state_root/<service>` is each service's state_dir: trusted, never mounted into jobs, a shared
 # fs is fine. `local_root` must be host-local disk (refused on a network fs): locks/ and buffer-api's service/

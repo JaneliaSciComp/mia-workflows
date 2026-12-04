@@ -787,6 +787,23 @@ async def test_adopt_pr_binding_wants_the_snippet_named_after_its_issue(tmp_path
     assert f"named `{name}`" in error and "`<what-it-reads>-i90`" in error and "rename the directory" in error
 
 
+async def test_an_installation_with_a_snippet_org_names_its_snippets_after_it(tmp_path):
+    """A fork's snippets may reach another repo's main, where `-i<K>` counts that repo's issues: the org in the
+    name keeps the two apart. The issue asks for the name and a head named the plain way is failed."""
+    t = _setup(tmp_path)
+    t.cfg.github.snippet_org = "lab"
+    await t.a.admit(1, "99")
+    await t.a.open_snippet_issue(1, ROUND, {"draft_binding": BINDING, "what_fails": "no reader", "tried": []})
+    assert "Name the new snippet `<what-it-reads>-lab-<N>`, N being this issue's number" in t.snip.created[0][1]
+    _pr_binding(t, NEW)  # named new-snip-i90
+    (error,) = (await t.a.adopt_pr_binding(ROUND, 5, SNIP_SHA))["errors"]
+    assert "named `new-snip-i90`" in error and "`<what-it-reads>-lab-90`" in error
+    named = {**NEW, "raw": [{**NEW["raw"][0], "snippet": "new-snip-lab-90"}]}
+    _pr_binding(t, named, name="new-snip-lab-90")
+    adopted = await t.a.adopt_pr_binding(ROUND, 5, SNIP_SHA)
+    assert adopted["errors"] == [] and adopted["name"] == "new-snip-lab-90"
+
+
 async def test_adopt_pr_binding_takes_a_merged_snippet_under_the_name_it_has(tmp_path):
     """The merge commit's binding is adopted after the merge: a snippet merged under a counted name keeps it."""
     t = _setup(tmp_path)

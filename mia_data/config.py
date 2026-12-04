@@ -18,7 +18,7 @@ from typing import ClassVar, Literal
 from urllib.parse import quote
 
 import yaml
-from pydantic import BaseModel, ValidationError, model_validator
+from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from autodev.config import PROJECT_DIR, AgentCfg, TemporalCfg, is_github_host, load_dotenv
 from mia_core.config import AutonomyCfg, JudgeCfg, ServiceCfg, load_service_config, manifest_path
@@ -126,6 +126,9 @@ class GitHubCfg(BaseModel):
     snippets_repo: str
     catalog_repo: str
     snippets_git_url: str | None = None  # clone URL override for the snippet mirror (default: GitHub https)
+    # the org a new snippet's name carries, `<what-it-reads>-<org>-<K>`, where the snippets repo is a fork whose
+    # snippets may reach another repo's main; unset, the name ends in `-i<K>`
+    snippet_org: str | None = Field(default=None, pattern=r"^[a-z0-9]+$")
     auth: Literal["token", "app"] = "token"
     token_env: str = "GITHUB_TOKEN"
     token_file: Path | None = None
