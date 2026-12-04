@@ -439,35 +439,6 @@ async def cmd_retire(cfg: Config, args: argparse.Namespace) -> int:
     return 0
 
 
-def _answers(url: str) -> bool:
-    """Whether anything listens at the service's address: only a refused connection says no."""
-    try:
-        httpx.get(f"{url}/health", timeout=5)
-    except httpx.ConnectError:
-        return False
-    except httpx.HTTPError:
-        pass
-    return True
-
-
-async def cmd_ledger_migrate(cfg: Config, args: argparse.Namespace) -> int:
-    """Convert the ledger file to one stored body per distinct catalog record and give the freed space back
-    (`mia_buffers.ledger.convert_records`). For a stopped installation: refused while buffer-api answers, since
-    the command works on the file buffer-api keeps open. Safe to run again."""
-    from .api import ledger_path
-    from .ledger import convert_records
-
-    path = ledger_path(cfg)
-    if not path.is_file():
-        print(f"no ledger at {path}", file=sys.stderr)
-        return 1
-    if _answers(cfg.service.url):
-        print(f"buffer-api answers at {cfg.service.url}: run `mia down` first", file=sys.stderr)
-        return 1
-    print(json.dumps(await asyncio.to_thread(convert_records, path)))
-    return 0
-
-
 def _deployment(args: argparse.Namespace) -> int:
     """Run a command that needs mia_buffers.yaml and Temporal."""
     cfg = load_config(args.config)
@@ -481,7 +452,6 @@ def _deployment(args: argparse.Namespace) -> int:
         "datasets": cmd_datasets_sync,
         "assets": cmd_assets_sync,
         "retire": cmd_retire,
-        "ledger": cmd_ledger_migrate,
     }[args.command]
     return asyncio.run(command(cfg, args))
 
@@ -552,12 +522,6 @@ def main(argv: list[str] | None = None) -> int:
     retire.add_argument("buffer", help="buffer id (the round id, i<issue>-e<event>)")
     retire.add_argument("--config", help="path to mia.yaml (default: $MIA_CONFIG or ./mia.yaml)")
     retire.set_defaults(func=_deployment)
-    ledger = sub.add_parser("ledger", help="buffer-api's ledger file, with the services down")
-    migrate = ledger.add_subparsers(dest="action", required=True).add_parser(
-        "migrate", help="store each catalog record once and shrink the file (after `mia down`, before `mia up`)"
-    )
-    migrate.add_argument("--config", help="path to mia.yaml (default: $MIA_CONFIG or ./mia.yaml)")
-    migrate.set_defaults(func=_deployment)
     args = parser.parse_args(argv)
     return int(args.func(args))
 

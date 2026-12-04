@@ -354,9 +354,7 @@ buffer-api's ledger (`<local_root>/service/buffers.sqlite`) is the registry both
   `storage_root` for records whose last round ended `done` or that have none, gives the others the folder's
   facts only, never merges over a `revoked` row and reports it as `revoked_kept`;
 - the **catalog** records of each synced commit: `records` holds a commit's ids and paths and names each body
-  by the hash of its text, and `record_bodies` holds a body once however many commits contain it. A ledger whose
-  `records` holds a body in every row is refused when buffer-api opens it, until `ledger migrate` converts it
-  (`docs/deployment.md`, Runbook: converting the ledger's catalog records);
+  by the hash of its text, and `record_bodies` holds a body once however many commits contain it;
 - the **assets** (raw caches and staged artifacts), the **buffers** with their volumes, events, boards, consumers
   and draws;
 - the **subjects**, their **timelines** and the **actions** sent to them;
