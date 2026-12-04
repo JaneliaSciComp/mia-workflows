@@ -240,7 +240,7 @@ class Registry:
         """Store the keeper's last pass for the page (`at` added when absent); returns it as stored."""
         return self.request("PUT", "/keeper", json=report)
 
-    # --- the cleaner: what it reads of the installation, and its cases (spec cleaner §4.2, §4.8) -----
+    # --- the repair agent: what it reads of the installation, and its cases (spec cleaner §4.2, §4.8) -----
 
     def subjects(self, kind: str) -> list[dict]:
         """Every subject of the kind, each with its status word and the actions it accepts."""
@@ -283,9 +283,9 @@ class Registry:
         """The cases that are not over, and with `days` also every case updated within them; newest first."""
         return self.request("GET", "/cases", params={"days": days} if days is not None else None)["cases"]
 
-    def put_cleaner(self, report: dict) -> dict:
-        """Store the cleaner's last sweep for the page (`at` added when absent)."""
-        return self.request("PUT", "/cleaner", json=report)
+    def put_repair_report(self, report: dict) -> dict:
+        """Store the repair agent's last sweep for the page (`at` added when absent)."""
+        return self.request("PUT", "/repair", json=report)
 
     # --- assessments, budgets and volumes (spec autonomous-gates §5, §6, §8) ---------------------
 
@@ -386,7 +386,7 @@ async def report_worker(
     work_root: Path | None = None,
 ) -> None:
     """Tell the registry what code this worker loaded (read now, when it starts), again until it is written:
-    buffer-api may come up after the worker does, and the cleaner compares the last report it has. Once that is
+    buffer-api may come up after the worker does, and the repair agent compares the last report it has. Once that is
     written, with a `work_root`, the transfer rows of its recent job records are put again."""
     started_on = (service, head_commit(), code_digest())
     while not await asyncio.to_thread(best_effort, lambda: registry.put_worker(*started_on), "worker commit", log):

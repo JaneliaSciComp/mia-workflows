@@ -158,8 +158,8 @@ pins: the PR's example binding is adopted whatever catalog commit it names (the 
 wrote it), and the stored binding names the commits of the round that adopted it. A PR closed or merged by then
 means a new match, and a reader that match asks for gets a new snippets issue: closing a snippet PR is how a person
 has the reader written again. A go that carries advice (the debugger's, and the repair agent's after its diagnosis:
-actor `cleaner-advice`) matches first even while the PR is open, so that its advice is read; the PR is resumed only
-if that match asks for a reader again. The repair agent (actor `cleaner`) sends a `resume`, and a `go` only where
+actor `repair-advice`) matches first even while the PR is open, so that its advice is read; the PR is resumed only
+if that match asks for a reader again. The repair agent (actor `repair`) sends a `resume`, and a `go` only where
 the remedy needs more than the round's pins hold (a changed record, a pull request it closed). Components: autodev
 (its own namespace; the two workflows interact only through GitHub, and autodev takes `/approve` and `/revise` from
 the worker because its login is in autodev's `github.trusted_bots`), mia-snippets CI, the GitHub client.
@@ -193,7 +193,8 @@ last acted; after that the set waits at `review`. The developer either changes t
 judged again, or answers with a validated `no-change <request>` that the crops are right as they are: a set with
 only `suspect` findings is then approved (`policy:developer`), one with a `bad` finding goes to `review` with the
 answer. An escalate, a judge that did not run and a verdict a person gave while the judge looked leave the
-decision to the person. `mode: off` skips all of it.
+decision to the person. `mode: off` skips all of it. While the active judge looks, the dataset's status is
+`working`, not `needs human`: nothing waits for a person until the judge leaves the set to one.
 
 **Validation.** A person approves the set with *Approve* on the dataset's page, or rejects it with *Reject…*,
 which opens a dialog for the feedback. Either verdict names the set it is about and carries the revision the
@@ -270,8 +271,8 @@ A dataset takes two actions that run it again.
   step with none (`resume_step` in `mia_data/models.py`): the match when there is no binding, the crops when no
   set passed, the judge when it never looked at a passing set, the save when an approved set is not saved; a
   round that follows a snippets issue looks at its pull request as it is now and goes on from there, and a head
-  it has tested is not tested again. It is accepted where a round stopped (`failed`, `blocked`, `needs-human`,
-  `cancelled`) or waits for its verdict (`review`), never after a revoke.
+  it has tested is not tested again. It is accepted where a round stopped (`failed`, `blocked`, `cancelled`) or
+  waits for its verdict (`review`), never after a revoke.
 
 A step that runs again takes the round's next attempt, which names its job key, workspace, test id and timeline
 markers, so an earlier attempt's job record and entries stay as they are. The round's results live in its
@@ -292,12 +293,12 @@ dataset to the stage it rests at and names it; only a round that ends with no pa
 admission) writes that stage as an entry of its own. The crop judge's verdict is an entry of its own and links the
 judge's record. The dataset is in exactly one stage at a time, written by the workflow (buffer-api writes
 `cancelled` itself for a *Force stop*, and for a cancel that finds no run): `matching`, `developing`, `testing`,
-`review`, `merging`, `debugging`, `done`, `failed`, `blocked`, `needs-human` or `cancelled`. The buttons on its
+`review`, `merging`, `debugging`, `done`, `failed`, `blocked` or `cancelled`. The buttons on its
 page are the actions its stage accepts. A round that cannot go on stops with an entry saying why, in one of two
 stages: `failed` when a job or a check failed and running it again may pass, `blocked` when a person has to decide
 or change something first (the match agent says so, a host is not approved, admission refuses the record, the
-policy refuses an approve, a revocation, a pause). `needs-human` is the stage of a stop that says neither. What
-*Resume* and *Restart* do from there is "Resume and Restart". buffer-api delivers a dataset's `go` as the
+policy refuses an approve, a revocation, a pause). What *Resume* and *Restart* do from there is "Resume and
+Restart". buffer-api delivers a dataset's `go` as the
 workflow's `restart` signal: a run that has carried a round continues as new first, so every round begins in a run
 that takes all of today's code paths, the crop judge among them (a run keeps the patches it started with). *Cancel
 the round* ends a round in progress: its jobs are killed and the stage is `cancelled`.
@@ -314,9 +315,10 @@ issue's `data:<stage>` label. Nothing done to the issue reaches the system.
 `set_stage` writes the subject's stage, its timeline entry and the dataset's row (`PUT /datasets/<record>`), and
 the workflow waits for the write: the registry's stage is what buffer-api checks an action against. `prepared`
 means a round that ended `done` with `binding.yaml` plus a `manifest.json` whose binding hash matches it. Until
-then the row says `in-progress` while the round works by itself and `needs-human` whenever a person has to act,
-which includes `review`; a new round on a prepared dataset starts that over. A shelved dataset reads `shelved`
-there, whatever its stored row says. `mia-buffers datasets sync` rebuilds
+then the row says `in-progress` while the round is open, which includes `review`, and `stopped` once it ended
+with nothing saved; a new round on a prepared dataset starts that over. The row never says who has to act: the
+subject's status does, and buffer-api gives it with the row. A shelved dataset reads `shelved` there, whatever
+its stored row says. `mia-buffers datasets sync` rebuilds
 the prepared rows from `storage_root`.
 
 ## Trust boundaries in one paragraph

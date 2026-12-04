@@ -49,7 +49,7 @@ const STAGE_OF = {
   ready: "ready",
   idle: "idle",
   retired: "retired",
-  "needs-human": "needs-human",
+  stopped: "stopped",
 };
 export const stageOf = ev => (ev ? STAGE_OF[ev.kind] || ev.kind : "");
 export function viewBuffers(id, refresh) {

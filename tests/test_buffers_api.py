@@ -742,12 +742,13 @@ def test_status_board_routes(tmp_path):
     assert call(s, "POST", "/buffers/b/events", payload={"kind": "created"})[0] == 401
     status, out, _ = worker(s, "POST", "/buffers/b/events", {"kind": "created", "issue": 3, "event_id": "e1"})
     assert status == 200 and out["seq"] == 1 and out["detail"] == "" and out["issue"] == 3
+    # a stage write scheduled before the event was renamed sends it as `needs-human`: it is stored as `stopped`
     worker(s, "POST", "/buffers/b/events", {"kind": "needs-human", "detail": "why"})
     status, out, _ = worker(s, "POST", "/buffers/b/events", {"kind": "exploded"})
     assert status == 422 and "kind must be one of" in out["error"]
     events = call(s, "GET", "/buffers/b/events")[1]["events"]
-    assert [(event["seq"], event["kind"]) for event in events] == [(1, "created"), (2, "needs-human")]
-    assert call(s, "GET", "/buffers")[1]["buffers"][0]["latest_event"]["kind"] == "needs-human"
+    assert [(event["seq"], event["kind"]) for event in events] == [(1, "created"), (2, "stopped")]
+    assert call(s, "GET", "/buffers")[1]["buffers"][0]["latest_event"]["kind"] == "stopped"
     # a round's `created` and `planned` come before its buffer config: the events routes need none
     assert worker(s, "POST", "/buffers/early/events", {"kind": "created"})[0] == 200
     assert [event["kind"] for event in call(s, "GET", "/buffers/early/events")[1]["events"]] == ["created"]
@@ -794,8 +795,8 @@ def test_only_an_approved_buffer_serves(tmp_path):
         assert call(s, "GET", "/buffers/b/next", {"consumer": "x"})[:2] == waiting, kind
         assert call(s, "GET", "/buffers/b/split/val", {"consumer": "x"})[:2] == waiting, kind
         assert call(s, "POST", "/buffers/b/consumers", payload=CONSUMER)[:2] == waiting, kind
-    worker(s, "POST", "/buffers/b/events", {"kind": "needs-human", "detail": "why"})
-    needs = (409, {"error": "buffer needs a human"})
+    worker(s, "POST", "/buffers/b/events", {"kind": "stopped", "detail": "why"})
+    needs = (409, {"error": "buffer stopped"})
     assert call(s, "POST", "/buffers/b/consumers", payload=CONSUMER)[:2] == needs
     assert call(s, "GET", "/buffers/b/status")[0] == 200 and call(s, "GET", "/buffers/b/events")[0] == 200
     worker(s, "POST", "/buffers/b/events", {"kind": "approved"})
@@ -804,7 +805,7 @@ def test_only_an_approved_buffer_serves(tmp_path):
     assert call(s, "GET", "/buffers/b/next", {"consumer": cid})[0] == 200
     worker(s, "POST", "/buffers/b/events", {"kind": "idle"})  # a returning consumer still draws
     assert call(s, "GET", "/buffers/b/next", {"consumer": cid})[0] == 200
-    worker(s, "POST", "/buffers/b/events", {"kind": "needs-human", "detail": "degraded"})
+    worker(s, "POST", "/buffers/b/events", {"kind": "stopped", "detail": "degraded"})
     assert call(s, "GET", "/buffers/b/next", {"consumer": cid})[:2] == needs
     worker(s, "POST", "/buffers/b/events", {"kind": "retired"})
     assert call(s, "GET", "/buffers/b/next", {"consumer": cid})[:2] == (410, {"error": "buffer retired"})
@@ -1041,12 +1042,12 @@ def test_any_action_that_names_a_revision_is_refused_once_the_subject_moved(tmp_
     s, gateway = _acting(tmp_path)
     number = act(s, "/datasets/rec-a/actions", {"action": "go"})[1]["number"]
     revision = _stage(s, "dataset", number, "matching")
-    stale = {"action": "cancel", "revision": revision - 1, "actor": "cleaner"}
+    stale = {"action": "cancel", "revision": revision - 1, "actor": "repair"}
     status, out, _ = act(s, "/datasets/rec-a/actions", stale, AUTH)
     assert status == 409 and "changed since it was shown" in out["error"]
     assert [sent[2] for sent in gateway.sent] == ["restart"]  # the go alone: no cancel reached the workflow
     sent = act(s, "/datasets/rec-a/actions", {**stale, "revision": revision}, AUTH)
-    assert sent[0] == 202 and sent[1]["actor"] == "cleaner" and gateway.sent[-1][2] == "cancel"
+    assert sent[0] == 202 and sent[1]["actor"] == "repair" and gateway.sent[-1][2] == "cancel"
 
 
 def test_a_dataset_is_stopped_by_the_run_it_names_and_rests_cancelled(tmp_path):
@@ -1076,18 +1077,18 @@ def test_a_stop_that_names_a_run_which_is_over_leaves_a_later_run_alone(tmp_path
     assert call(s, "GET", "/subjects/dataset/rec-a")[1]["stage"] == "cancelled"
 
 
-def test_a_request_at_needs_human_is_told_to_look_again(tmp_path):
+def test_a_stopped_request_is_told_to_look_again(tmp_path):
     s, gateway = _acting(tmp_path)
     number = act(s, "/prep", {"spec": PREP_TEXT})[1]["number"]
     _stage(s, "prep", number, "requested")
     assert act(s, f"/prep/{number}/actions", {"action": "recheck"})[0] == 409  # a round in progress: cancel or stop
-    _stage(s, "prep", number, "needs-human")
+    _stage(s, "prep", number, "stopped")
     assert act(s, f"/prep/{number}/actions", {"action": "recheck"})[0] == 202
     assert gateway.sent[-1] == ("prep", number, "recheck")
     gateway.running = False
     status, out, _ = act(s, f"/prep/{number}/actions", {"action": "recheck"})
     assert status == 503 and "no workflow is running" in out["error"]
-    assert call(s, "GET", f"/subjects/prep/prep-{number}")[1]["stage"] == "needs-human"  # nothing was written
+    assert call(s, "GET", f"/subjects/prep/prep-{number}")[1]["stage"] == "stopped"  # nothing was written
 
 
 def test_case_routes(tmp_path):
@@ -1105,7 +1106,7 @@ def test_case_routes(tmp_path):
     assert [row["id"] for row in call(s, "GET", "/cases", {"days": "7"})[1]["cases"]] == [left["id"], case["id"]]
     assert [row["id"] for row in call(s, "GET", "/cases", {"state": "resolved"})[1]["cases"]] == [case["id"]]
     assert call(s, "GET", "/cases", {"state": "gone"})[0] == 422
-    # what the cleaner could not resolve is on the subject's row in Needs you
+    # what the repair agent could not resolve is on the subject's row in Needs you
     worker(s, "PUT", "/subjects/dataset/224", {"key": "rec-a"})
     worker(s, "POST", "/timeline/dataset/224", {"stage": "blocked"})
     assert worker(s, "PUT", f"/cases/{left['id']}", {"state": "needs-person"})[0] == 422  # no such ending
@@ -1117,14 +1118,14 @@ def test_case_routes(tmp_path):
 
 def test_a_case_lists_the_records_of_its_rounds_jobs_and_of_its_own(tmp_path):
     """`GET /cases` gives each case the addresses of the job records it is about: those of the round it saw, then
-    those of the cleaner's own jobs for it. A symlink or a name the page could not address is left out."""
+    those of the repair agent's own jobs for it. A symlink or a name the page could not address is left out."""
     work = tmp_path / "work"
     s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t", work_root=work)
     seen = {"kind": "dataset", "number": 223, "key": "rec-a", "rule": "diagnosis", "data": {"round": "i223-e1"}}
     case = worker(s, "POST", "/cases", seen)[1]
     worker(s, "POST", "/cases", {"kind": "snippets", "key": "issue-41", "rule": "left-over snippet work"})
     assert [row["jobs"] for row in call(s, "GET", "/cases")[1]["cases"]] == [[], []]  # no record yet
-    for where in ("issue-223/i223-e1/match-1", "issue-223/i223-e1/crops-1", f"cleaner/case-{case['id']}/diagnose-0"):
+    for where in ("issue-223/i223-e1/match-1", "issue-223/i223-e1/crops-1", f"repair/case-{case['id']}/diagnose-0"):
         path = record_path(work, where)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"record")
@@ -1134,11 +1135,18 @@ def test_a_case_lists_the_records_of_its_rounds_jobs_and_of_its_own(tmp_path):
     record_path(work, "issue-223/i223-e1/.hidden").write_bytes(b"record")
     jobs = {row["key"]: row["jobs"] for row in call(s, "GET", "/cases")[1]["cases"]}
     assert jobs == {
-        "rec-a": ["issue-223/i223-e1/crops-1", "issue-223/i223-e1/match-1", f"cleaner/case-{case['id']}/diagnose-0"],
+        "rec-a": ["issue-223/i223-e1/crops-1", "issue-223/i223-e1/match-1", f"repair/case-{case['id']}/diagnose-0"],
         "issue-41": [],
     }
     for address in jobs["rec-a"]:
         assert s.handle("GET", f"/jobs/{address}", {}, b"")[0] == 200
+    # a case whose diagnosis ran under `cleaner/` has its record there: nothing moves a record
+    earlier = record_path(work, f"cleaner/case-{case['id']}/diagnose-1")
+    earlier.parent.mkdir(parents=True)
+    earlier.write_bytes(b"record")
+    listed = {row["key"]: row["jobs"] for row in call(s, "GET", "/cases")[1]["cases"]}["rec-a"]
+    assert listed[2:] == [f"repair/case-{case['id']}/diagnose-0", f"cleaner/case-{case['id']}/diagnose-1"]
+    assert s.handle("GET", f"/jobs/{listed[3]}", {}, b"")[0] == 200
 
 
 def test_the_snippets_services_job_records_are_served_and_listed_on_the_cases_that_wait_on_its_issues(tmp_path):
@@ -1177,18 +1185,18 @@ def test_the_snippets_services_job_records_are_served_and_listed_on_the_cases_th
     assert only.handle("GET", "/jobs/o__s/issue-49/01a1/round-1", {}, b"")[0] == 404
 
 
-def test_the_cleaners_report_and_the_workers_commits(tmp_path):
+def test_the_repair_agents_report_and_the_workers_commits(tmp_path):
     s, _ = _acting(tmp_path)
-    assert call(s, "GET", "/cleaner")[:2] == (200, b"null")
-    assert call(s, "PUT", "/cleaner", payload={"findings": []})[0] == 401
+    assert call(s, "GET", "/repair")[:2] == (200, b"null")
+    assert call(s, "PUT", "/repair", payload={"findings": []})[0] == 401
     owed, paused = {"id": "restart mia-data", "text": "a restart is owed"}, {"id": "pause", "text": "paused"}
-    stored = worker(s, "PUT", "/cleaner", {"findings": [owed, paused]})[1]
-    assert call(s, "GET", "/cleaner")[1] == stored and isinstance(stored["at"], float)
+    stored = worker(s, "PUT", "/repair", {"findings": [owed, paused]})[1]
+    assert call(s, "GET", "/repair")[1] == stored and isinstance(stored["at"], float)
     assert call(s, "GET", "/workers")[1] == {"workers": {}}
     assert call(s, "PUT", "/workers/mia-data", payload={"commit": "abc"})[0] == 401
     assert worker(s, "PUT", "/workers/mia-data", {"commit": "abc", "code": "d1"})[1]["commit"] == "abc"
     # the worker started on other code after the sweep: the restart the sweep found owed is not shown any more
-    assert call(s, "GET", "/cleaner")[1]["findings"] == [paused]
+    assert call(s, "GET", "/repair")[1]["findings"] == [paused]
     assert worker(s, "PUT", "/workers/mia-buffers", {"commit": None})[0] == 200
     first = call(s, "GET", "/workers")[1]["workers"]["mia-data"]
     again = worker(s, "PUT", "/workers/mia-data", {"commit": "abd", "code": "d1"})[1]  # a commit of docs: same code
@@ -1411,7 +1419,7 @@ def test_needs_lists_what_waits_on_a_person(tmp_path):
     s = _subjects(tmp_path)
     call(s, "PUT", "/subjects/dataset/1", payload={"key": "rec-a", "stage": "review"})
     call(s, "PUT", "/subjects/dataset/2", payload={"key": "rec-b", "stage": "testing"})
-    call(s, "PUT", "/subjects/buffer/8", payload={"key": "pool", "stage": "needs-human"})
+    call(s, "PUT", "/subjects/buffer/8", payload={"key": "pool", "stage": "stopped"})
     call(s, "PUT", "/subjects/prep/9", payload={"key": "prep-9", "stage": "done"})
     needs = call(s, "GET", "/subjects")[1]["subjects"]
     assert sorted((row["kind"], row["key"], row["status"]) for row in needs) == [
@@ -1513,7 +1521,12 @@ def test_a_stage_write_can_carry_subject_data_which_a_later_write_without_any_le
     held = {"review": None, "held": {"set": "i234-e5:t1", "by": "judge"}, "saved": None}
     call(s, "POST", "/timeline/dataset/234", payload={"stage": "developing", "data": {"sets": held}})
     assert call(s, "GET", "/subjects/dataset/rec-a")[1]["data"]["sets"] == held  # replaced whole, not merged
-    assert call(s, "POST", "/timeline/dataset/234", payload={"data": {"sets": held}})[0] == 422  # data rides a write
+    # data alone is taken too (the judge's look ended): no entry, and the subject has not moved
+    revision = call(s, "GET", "/subjects/dataset/rec-a")[1]["revision"]
+    alone = call(s, "POST", "/timeline/dataset/234", payload={"data": {"sets": sets}})
+    assert alone[0] == 200 and alone[1]["entry"] is None and alone[1]["subject"]["data"]["sets"] == sets
+    assert alone[1]["subject"]["revision"] == revision
+    assert call(s, "POST", "/timeline/dataset/234", payload={})[0] == 422  # nothing to write
 
 
 def test_timeline_writes_are_checked(tmp_path):
@@ -1741,7 +1754,7 @@ def test_a_first_go_creates_the_dataset_subject_and_starts_its_workflow(tmp_path
 
 def test_a_go_for_a_dataset_with_a_known_issue_keeps_that_issues_number(tmp_path):
     s, gateway = _acting(tmp_path)
-    worker(s, "PUT", "/datasets/rec-b", {"state": "needs-human", "issue": 234})  # labelled once, never adopted
+    worker(s, "PUT", "/datasets/rec-b", {"state": "stopped", "issue": 234})  # labelled once, never adopted
     assert act(s, "/datasets/rec-b/actions", {"action": "go"})[0] == 202
     subject = call(s, "GET", "/subjects/dataset/rec-b")[1]
     assert (subject["number"], subject["issue"]) == (234, 234) and gateway.sent[0][1] == 234
@@ -1805,6 +1818,9 @@ def test_who_moves_a_subject_next(phase, shelved, state, acting, status):
 
     repair = {"id": 1, "rule": "diagnosis", "state": state, "needs": None} if state else None
     assert status_of(phase, shelved, repair, acting) == status
+    # a set the crop judge still looks at makes a subject that would need a human `working`, and nothing else
+    judged = "working" if status == "needs human" and state != "gave-up" else status
+    assert status_of(phase, shelved, repair, acting, judging=True) == judged
 
 
 def test_a_subjects_status_merges_its_stage_with_the_repair_agents_case(tmp_path):
@@ -1817,11 +1833,11 @@ def test_a_subjects_status_merges_its_stage_with_the_repair_agents_case(tmp_path
     opened = {"kind": "dataset", "number": 7, "key": "rec-a", "rule": "diagnosis", "data": {"seen": "it stopped"}}
     case = worker(s, "POST", "/cases", opened)[1]
     assert view()["status"] == "needs human"  # no sweep has said the agent acts
-    worker(s, "PUT", "/cleaner", {"mode": "report"})
+    worker(s, "PUT", "/repair", {"mode": "report"})
     assert view()["status"] == "needs human"
-    worker(s, "PUT", "/cleaner", {"mode": "act", "at": time.time() - 3 * 3600, "every_s": 600})
+    worker(s, "PUT", "/repair", {"mode": "act", "at": time.time() - 3 * 3600, "every_s": 600})
     assert view()["status"] == "needs human"  # no sweep has reported for hours: nobody is repairing
-    worker(s, "PUT", "/cleaner", {"mode": "act"})
+    worker(s, "PUT", "/repair", {"mode": "act"})
     assert (view()["status"], view()["repair"]["id"], view()["repair"]["state"]) == ("in repair", case["id"], "open")
     assert [row["status"] for row in call(s, "GET", "/subjects/dataset")[1]["subjects"]] == ["in repair"]
     data = {"needs": "approve the host", "ended_revision": view()["revision"]}
@@ -1906,17 +1922,17 @@ def test_a_shelved_subject_takes_unshelve_alone_and_leaves_needs_and_every_plan(
 
 def test_a_request_at_needs_human_is_told_when_a_dataset_it_names_settles(tmp_path):
     """Shelving a dataset, or a worker writing it `prepared`, sends `recheck` to each request resting at
-    `needs-human` that names it (one that selects by rule too); the request's workflow decides whether it is done."""
+    `stopped` that names it (one that selects by rule too); the request's workflow decides whether it is done."""
     s, gateway = _acting(tmp_path)
     spec = {"schema_version": 1, "kind": "preparation", "catalog": {"repo": "o/catalog", "ref": REF_A}}
     texts = [
         yaml.safe_dump({**spec, "records": ["rec-a", "rec-b"]}),  # 10: names both
         yaml.safe_dump({**spec, "records": ["rec-b"]}),  # 11: names the other one
         yaml.safe_dump({**spec, "select": {"modality": ["em"]}}),  # 12: by rule, so its records are not known here
-        yaml.safe_dump({**spec, "records": ["rec-a"]}),  # 13: names it, and is not at needs-human
+        yaml.safe_dump({**spec, "records": ["rec-a"]}),  # 13: names it, and is not at `stopped`
     ]
     for number, text in enumerate(texts, start=10):
-        stage = "requested" if number == 13 else "needs-human"
+        stage = "requested" if number == 13 else "stopped"
         worker(s, "PUT", f"/subjects/prep/{number}", {"key": f"prep-{number}", "stage": stage, "data": {"spec": text}})
     worker(s, "PUT", "/subjects/dataset/7", {"key": "rec-a", "stage": "blocked"})
     assert act(s, "/datasets/rec-a/actions", {"action": "shelve", "note": "needs a data engineer"})[0] == 202
@@ -1931,10 +1947,10 @@ def test_a_request_at_needs_human_is_told_when_a_dataset_it_names_settles(tmp_pa
 
 
 def test_a_start_tells_every_request_at_needs_human_to_look_again(tmp_path):
-    """At start each request resting at `needs-human` gets a `recheck`, whatever it names: one whose datasets
+    """At start each request resting at `stopped` gets a `recheck`, whatever it names: one whose datasets
     settled with nobody telling it (Temporal away, or settled before it rested) is found then. Best effort."""
     s, gateway = _acting(tmp_path)
-    for number, stage in ((10, "needs-human"), (11, "requested"), (12, "needs-human")):
+    for number, stage in ((10, "stopped"), (11, "requested"), (12, "stopped")):
         worker(s, "PUT", f"/subjects/prep/{number}", {"key": f"prep-{number}", "stage": stage, "data": {}})
     s.recheck_resting()
     assert gateway.sent == [("prep", 10, "recheck"), ("prep", 12, "recheck")]
@@ -1983,7 +1999,7 @@ def test_a_shelve_at_review_ends_a_round_no_workflow_runs(tmp_path):
 
 def test_shelving_covers_specs_requests_and_a_dataset_that_never_ran(tmp_path):
     s, gateway = _acting(tmp_path)
-    worker(s, "PUT", "/subjects/buffer/8", {"key": "pool", "stage": "needs-human"})
+    worker(s, "PUT", "/subjects/buffer/8", {"key": "pool", "stage": "stopped"})
     worker(s, "PUT", "/subjects/buffer/9", {"key": "wait", "stage": "staged"})
     worker(s, "PUT", "/subjects/prep/10", {"key": "prep-10", "stage": "done"})
     worker(s, "PUT", "/subjects/dataset/7", {"key": "rec-a"})  # `new`, with no row in the datasets table
@@ -2015,7 +2031,7 @@ def test_a_shelved_buffer_takes_retire_and_reaching_retired_ends_its_hold(tmp_pa
     assert call(s, "GET", "/subjects/dataset/rec-a")[1]["actions"] == ["unshelve"]  # a dataset has no retire
     assert act(s, "/specs/pool/actions", {"action": "retire"})[0] == 202
     assert [sent[:3] for sent in gateway.sent] == [("buffer", 8, "retire")]
-    worker(s, "POST", "/timeline/buffer/8", {"stage": "needs-human", "body": "stopped", "marker": "m1"})
+    worker(s, "POST", "/timeline/buffer/8", {"stage": "stopped", "body": "stopped", "marker": "m1"})
     assert call(s, "GET", "/subjects/buffer/pool")[1]["status"] == "shelved"  # no other stage ends a hold
     worker(s, "POST", "/timeline/buffer/8", {"stage": "retired", "body": "Retired by page.", "marker": "m2"})
     view = call(s, "GET", "/subjects/buffer/pool")[1]
@@ -2093,7 +2109,7 @@ def test_a_dataset_takes_an_approve_at_review_only(tmp_path):
     """A set that was sent back for rework takes no verdict of its own, whatever the row's `sets` carry."""
     s, gateway = _acting(tmp_path)
     held = {"set": "i7-e1:t1", "by": "judge", "worst": "bad", "findings": [], "gallery": None}
-    stages = ("developing", "testing", "merging", "debugging", "blocked", "failed", "cancelled", "needs-human")
+    stages = ("developing", "testing", "merging", "debugging", "blocked", "failed", "cancelled")
     for number, stage in enumerate(stages, 7):
         view = _at(s, number, f"rec-{number}", stage, {"review": None, "held": held, "saved": None})
         assert "approve" not in view["actions"], stage
@@ -2195,7 +2211,8 @@ def test_a_sent_action_is_asked_until_its_workflow_answers(tmp_path):
     assert (view["asked"]["id"], view["asked"]["action"]) == (action["id"], "go") and 0 < view["asked"]["wait_s"] <= 60
     assert call(s, "GET", f"/timeline/dataset/{number}")[1]["subject"]["asked"]["id"] == action["id"]
     assert call(s, "GET", "/subjects/dataset", {"limit": "5"})[1]["subjects"][0]["asked"]["id"] == action["id"]
-    # the mirror's writes are not the workflow's answer
+    # the mirror's writes are not the workflow's answer, nor is data written alone
+    worker(s, "POST", f"/timeline/dataset/{number}", {"data": {"sets": {"review": None}}})
     worker(s, "PUT", f"/subjects/dataset/{number}/issue", {"issue": 240})
     worker(s, "PUT", f"/timeline/dataset/{number}/1", {"comment_url": None})
     assert call(s, "GET", "/subjects/dataset/rec-a")[1]["asked"]["id"] == action["id"]
@@ -2207,7 +2224,7 @@ def test_a_sent_action_is_asked_until_its_workflow_answers(tmp_path):
 
 def test_what_ends_an_asked_action(tmp_path, monkeypatch):
     s, gateway = _acting(tmp_path)
-    worker(s, "PUT", "/subjects/dataset/7", {"key": "rec-a", "stage": "needs-human"})
+    worker(s, "PUT", "/subjects/dataset/7", {"key": "rec-a", "stage": "failed"})
     asked = lambda: call(s, "GET", "/subjects/dataset/rec-a")[1]["asked"]  # noqa: E731
     assert asked() is None  # nothing was clicked
     # an entry of the workflow's, with no stage
@@ -2272,6 +2289,51 @@ SPEC_ACTIONS = f"/specs/{quote(SPEC_NAME, safe='')}/actions"
 PREP_TEXT = yaml.safe_dump(
     {"schema_version": 1, "kind": "preparation", "catalog": {"repo": "o/catalog", "ref": REF_A}, "records": ["rec-a"]}
 )
+
+
+def test_a_stage_written_under_its_old_name_is_stored_under_the_new_one(tmp_path):
+    """spec overview §3.3: an activity scheduled before `needs-human` was renamed is carried out after it with
+    the stage it was scheduled with. Every route that writes a stage takes the old word, stores what it is called
+    now (`stopped` for a buffer and a request, `failed` for a dataset) and never gives the old word back."""
+    s = _subjects(tmp_path)
+    for number, (kind, now) in enumerate((("buffer", "stopped"), ("prep", "stopped"), ("dataset", "failed")), 1):
+        adopted = call(s, "PUT", f"/subjects/{kind}/{number}", payload={"key": f"k{number}", "stage": "needs-human"})
+        assert adopted[0] == 200 and adopted[1]["stage"] == now and adopted[1]["phase"] == "stopped"
+        call(s, "POST", f"/timeline/{kind}/{number}", payload={"stage": "new" if kind != "prep" else "requested"})
+        entry = {"stage": "needs-human", "body": "it stopped", "marker": "m"}
+        written = call(s, "POST", f"/timeline/{kind}/{number}", payload=entry)[1]
+        assert written["subject"]["stage"] == now and written["entry"]["stage"] == now
+        assert call(s, "GET", f"/subjects/{kind}/k{number}")[1]["stage"] == now
+    assert call(s, "PUT", "/datasets/rec", payload={"data_stage": "needs-human"})[1]["data_stage"] == "failed"
+    # spec overview §3.4: so does a dataset's row. A worker on the code of before says `needs-human` of a round
+    # that waits at review, which is open, and of one that ended
+    for stage, now in (("review", "in-progress"), ("failed", "stopped"), ("needs-human", "stopped")):
+        row = call(s, "PUT", "/datasets/rec", payload={"state": "needs-human", "data_stage": stage})[1]
+        assert row["state"] == now and call(s, "GET", "/datasets/rec")[1]["state"] == now
+    assert call(s, "PUT", "/datasets/rec", payload={"state": "waiting"})[0] == 422
+
+
+def test_a_dataset_the_judge_is_looking_at_is_working(tmp_path):
+    """spec overview §3.5: at `review`, while the round says the crop judge owes its verdict on the set under
+    review, automation has the next move. The phase stays `waiting`, and so do the verdict's buttons: a person
+    outranks the judge."""
+    s = _subjects(tmp_path)
+    call(s, "PUT", "/subjects/dataset/1", payload={"key": "rec-a"})
+    status = lambda: call(s, "GET", "/subjects/dataset/rec-a")[1]["status"]  # noqa: E731
+    write = lambda **fields: call(s, "POST", "/timeline/dataset/1", payload=fields)  # noqa: E731
+    write(stage="review", data={"sets": {"review": "i1-e2:t1", "judging": "i1-e2:t1"}})
+    view = call(s, "GET", "/subjects/dataset/rec-a")[1]
+    assert (view["status"], view["phase"]) == ("working", "waiting") and "approve" in view["actions"]
+    listed = lambda status: [row["key"] for row in call(s, "GET", "/subjects", {"status": status})[1]["subjects"]]  # noqa: E731
+    assert listed("working") == ["rec-a"] and listed("needs human") == []
+    assert call(s, "GET", "/subjects")[1]["counts"]["dataset"] == {"working": 1}
+    write(data={"sets": {"review": "i1-e2:t1", "judging": None}})  # the judge left the set to a person
+    assert status() == "needs human" and listed("needs human") == ["rec-a"]
+    write(data={"sets": {"review": "i1-e2:t2", "judging": "i1-e2:t1"}})  # it owes one on another set
+    assert status() == "needs human"
+    write(stage="testing", data={"sets": {"review": None, "judging": "i1-e2:t1"}})
+    write(stage="blocked")  # of no effect once the stage leaves review, whatever the data holds
+    assert status() == "needs human"
 
 
 def _stage(s, kind, number, stage):
@@ -2487,7 +2549,7 @@ def test_stop_terminates_the_run_retires_the_subjects_buffers_and_says_what_it_l
     assert "workflow stopped" in said and f"`{mine}`" in said and "cluster job" in said
 
 
-@pytest.mark.parametrize("stage", ["done", "needs-human", "cancelled"])
+@pytest.mark.parametrize("stage", ["done", "stopped", "cancelled"])
 def test_a_request_takes_a_resume_where_it_takes_a_go_and_hears_it_as_its_go_signal(tmp_path, stage):
     """spec resume-restart §5: the request's round reads from its action how it runs its datasets."""
     s, gateway = _acting(tmp_path)
@@ -2747,10 +2809,10 @@ def test_catalog_datasets_joins_each_record_with_what_the_registry_knows(tmp_pat
 
 def test_catalog_datasets_lists_a_dataset_whose_record_left_the_catalog(tmp_path):
     s = catalog_service(tmp_path)
-    call(s, "PUT", "/datasets/rec-gone", payload={"state": "needs-human", "issue": 3})
+    call(s, "PUT", "/datasets/rec-gone", payload={"state": "stopped", "issue": 3})
     out = call(s, "GET", "/catalog/datasets", {"q": "rec-gone"})[1]
     assert [(row["id"], row["state"], row["in_catalog"], row["title"]) for row in out["rows"]] == [
-        ("rec-gone", "needs-human", False, "")
+        ("rec-gone", "stopped", False, "")  # it has no subject, so the list has its row's word alone
     ]
     assert call(s, "GET", "/catalog/datasets")[1]["total"] == 7
 
@@ -2799,9 +2861,45 @@ def test_one_dataset_with_everything_known_about_it(tmp_path):
     assert [(r["key"], r["number"]) for r in out["requests"]] == [(request["key"], request["number"])]
     assert out["subject"]["stage"] == "review" and "approve" in out["subject"]["actions"]
     assert call(s, "GET", "/catalog/datasets/no-such-record")[0] == 404
-    call(s, "PUT", "/datasets/rec-gone", payload={"state": "needs-human"})
+    call(s, "PUT", "/datasets/rec-gone", payload={"state": "stopped"})
     gone = call(s, "GET", "/catalog/datasets/rec-gone")[1]
-    assert gone["record"] is None and gone["row"]["in_catalog"] is False and gone["dataset"]["state"] == "needs-human"
+    assert gone["record"] is None and gone["row"]["in_catalog"] is False and gone["dataset"]["state"] == "stopped"
+
+
+def test_the_datasets_list_shows_who_moves_a_dataset_that_is_neither_prepared_nor_revoked(tmp_path):
+    """spec overview §3.4: the row says what holds of the data; the list, its filter and its counts show
+    `prepared`, `revoked`, `shelved` and `unprepared` as they are and for every other dataset its subject's
+    status. The row a worker reads has the status beside its state."""
+    s = catalog_service(tmp_path)
+    stood = {U937: ("done", "prepared"), ONE_CH: ("review", "in-progress"), HEMIBRAIN: ("failed", "stopped")}
+    for number, (record, (stage, state)) in enumerate(stood.items(), 1):
+        call(s, "PUT", f"/subjects/dataset/{number}", payload={"key": record, "stage": stage})
+        call(s, "PUT", f"/datasets/{record}", payload={"state": state, "data_stage": stage, "issue": number})
+    listed = lambda **query: {row["id"]: row["state"] for row in call(s, "GET", "/catalog/datasets", query)[1]["rows"]}  # noqa: E731
+    shown = lambda: {record: listed()[record] for record in stood}  # noqa: E731
+    assert shown() == {U937: "prepared", ONE_CH: "needs human", HEMIBRAIN: "needs human"}
+    assert listed(state="needs human") == {ONE_CH: "needs human", HEMIBRAIN: "needs human"}
+    facets = call(s, "GET", "/catalog/datasets", {"limit": "1"})[1]["facets"]["state"]
+    assert facets == {"needs human": 2, "prepared": 1, "unprepared": 3}
+    rows = {row["id"]: (row["state"], row["status"]) for row in call(s, "GET", "/datasets")[1]["datasets"]}
+    assert rows == {
+        U937: ("prepared", "done"),
+        ONE_CH: ("in-progress", "needs human"),
+        HEMIBRAIN: ("stopped", "needs human"),
+    }
+    assert call(s, "GET", f"/datasets/{HEMIBRAIN}")[1]["status"] == "needs human"
+    # the judge looks at the set under review, and the repair agent works on the round that failed
+    sets = {"sets": {"review": "i2-e1:t1", "judging": "i2-e1:t1"}}
+    call(s, "POST", "/timeline/dataset/2", payload={"data": sets})
+    call(s, "POST", "/cases", payload={"kind": "dataset", "number": 3, "key": HEMIBRAIN, "rule": "diagnosis"})
+    call(s, "PUT", "/repair", payload={"mode": "act"})
+    assert shown() == {U937: "prepared", ONE_CH: "working", HEMIBRAIN: "in repair"}
+    assert call(s, "GET", f"/datasets/{HEMIBRAIN}")[1]["status"] == "in repair"
+    # a round a person cancelled asks for nobody; a dataset that is set aside or withdrawn says so
+    call(s, "POST", "/timeline/dataset/3", payload={"stage": "cancelled"})
+    assert shown()[HEMIBRAIN] == "done" and call(s, "GET", f"/datasets/{HEMIBRAIN}")[1]["state"] == "stopped"
+    call(s, "PUT", f"/datasets/{HEMIBRAIN}", payload={"state": "revoked"})
+    assert shown()[HEMIBRAIN] == "revoked"
 
 
 def test_decisions_are_paged_and_name_their_dataset(tmp_path):
@@ -2931,14 +3029,14 @@ def test_listing_a_status_builds_only_the_views_it_lists(tmp_path, monkeypatch):
 
 def test_subjects_and_needs_paged(tmp_path):
     s = _subjects(tmp_path)
-    for number, key, stage in ((1, "rec-b", "review"), (2, "rec-a", "testing"), (3, "rec-c", "needs-human")):
+    for number, key, stage in ((1, "rec-b", "review"), (2, "rec-a", "testing"), (3, "rec-c", "blocked")):
         call(s, "PUT", f"/subjects/dataset/{number}", payload={"key": key, "stage": stage})
     whole = call(s, "GET", "/subjects/dataset")[1]
     assert len(whole["subjects"]) == 3 and "total" not in whole
     out = call(s, "GET", "/subjects/dataset", {"limit": "2", "sort": "key"})[1]
     assert [row["key"] for row in out["subjects"]] == ["rec-a", "rec-b"] and out["total"] == 3
     assert [
-        row["key"] for row in call(s, "GET", "/subjects/dataset", {"limit": "5", "q": "needs-human"})[1]["subjects"]
+        row["key"] for row in call(s, "GET", "/subjects/dataset", {"limit": "5", "q": "blocked"})[1]["subjects"]
     ] == ["rec-c"]
     out = call(s, "GET", "/subjects", {"limit": "1", "sort": "key"})[1]
     assert [row["key"] for row in out["subjects"]] == ["rec-b"] and out["total"] == 2 and out["failed"] == []

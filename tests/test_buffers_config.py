@@ -53,7 +53,7 @@ def test_labels_ids_and_markers(tmp_path):
         "ready",
         "idle",
         "retired",
-        "needs-human",
+        "stopped",
         "cancelled",
     }
     assert set(HUMAN_LABELS) == {"go", "plan", "approve", "keep", "retire", "revoke"}
@@ -105,6 +105,13 @@ def test_config_requires_datasets_repo(tmp_path):
             github={"buffers_repo": "o/b", "snippets_repo": "o/s", "catalog_repo": "o/c", "datasets_repo": None},
         )
     assert make_cfg(tmp_path).github.datasets_repo == "o/data"
+
+
+def test_the_repair_agents_block_is_repair_and_a_cleaner_block_is_refused(tmp_path):
+    """A key no model names is ignored, so settings left under `cleaner:` would run the agent on its defaults."""
+    assert make_cfg(tmp_path, repair={"mode": "act", "minutes": 5}).repair.minutes == 5
+    with pytest.raises(ValidationError, match="the block `cleaner:` is called `repair:`"):
+        make_cfg(tmp_path, cleaner={"mode": "act"})
 
 
 def test_raw_root_defaults_to_mia_data_download_cache(tmp_path):
@@ -209,7 +216,7 @@ def test_every_buffer_and_prep_stage_has_a_rule():
     assert {stage for stage, (_, actions) in PREP_STAGE_ACTIONS.items() if "resume" in actions} == reruns
     assert not any("resume" in actions for _, actions in STAGE_ACTIONS.values())
     # the definition changes exactly where the buffer rests: no round open, not serving (spec buffer-flow §3.2)
-    resting = {"new", "retired", "needs-human", "cancelled"}
+    resting = {"new", "retired", "stopped", "cancelled"}
     assert {stage for stage, (_, actions) in STAGE_ACTIONS.items() if "edit" in actions} == resting
     # stop is offered exactly where closing the issue retired a buffer when a poller watched for that
     live = {"planning", "plan-review", "sourcing", "staged", "ready", "idle"}

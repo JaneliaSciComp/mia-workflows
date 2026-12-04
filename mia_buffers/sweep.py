@@ -1,8 +1,8 @@
-"""One pass of the cleaner (spec cleaner §4): read the installation, name what is wrong with it, find the
+"""One pass of the repair agent (spec cleaner §4): read the installation, name what is wrong with it, find the
 subjects that are stuck, open a case for each and carry every open case as far as it goes.
 
 Runs as the `sweep` activity (`Activities.sweep`) and uses the activity object's clients. The rules are in
-`mia_buffers.cleaner`; this module does the reading and the doing. A case is a row of the ledger that holds
+`mia_buffers.repair`; this module does the reading and the doing. A case is a row of the ledger that holds
 its remaining steps, so a pass that fails half way leaves cases the next pass continues: every step that
 changes something carries a key, and a step that has to wait returns None and is tried again next time."""
 
@@ -29,9 +29,10 @@ from mia_core.jobrecord import address, job_link, open_records, round_records
 from mia_core.judge.evidence import read_claude_json
 from mia_core.registry import RegistryError
 from mia_core.untrusted import neutralize
-from mia_data.models import CLEANER, CLEANER_ADVISED
+from mia_data.models import REPAIR, REPAIR_ADVISED
 
-from .cleaner import (
+from .diagnose import diagnose_job, parse_outcome, reduce_outcome, workspace_of, write_evidence
+from .repair import (
     ALL_KINDS,
     REVISE_TEXT,
     SNIPPETS,
@@ -45,7 +46,6 @@ from .cleaner import (
     sighting,
     standing,
 )
-from .diagnose import diagnose_job, parse_outcome, reduce_outcome, workspace_of, write_evidence
 
 if TYPE_CHECKING:
     from .activities import Activities
@@ -77,7 +77,7 @@ class Sweep:
     """One pass. `now` is the pass's clock; every decision of the pass uses it."""
 
     def __init__(self, activities: Activities, now: float | None = None) -> None:
-        self.activities, self.cfg, self.rules = activities, activities.cfg, activities.cfg.cleaner
+        self.activities, self.cfg, self.rules = activities, activities.cfg, activities.cfg.repair
         self.registry, self.now = activities.registry, now or time.time()
         self.report: dict[str, Any] = {"mode": self.rules.mode, "findings": [], "opened": [], "did": [], "errors": []}
         self.report["every_s"] = self.rules.minutes * 60  # how soon the next report is due: what makes this one stale
@@ -132,7 +132,7 @@ class Sweep:
 
     async def _done(self) -> dict:
         self.report["cases"] = sum(case["state"] in ACTIVE for case in self.cases)
-        await self._try("report", self._ask(self.registry.put_cleaner, self.report))
+        await self._try("report", self._ask(self.registry.put_repair_report, self.report))
         return self.report
 
     async def _try(self, what: str, work: Any) -> None:
@@ -607,7 +607,7 @@ class Sweep:
         """One timeline entry on the case's subject (none for a run or a job)."""
         if case["kind"] not in ALL_KINDS:
             return
-        marker = f"<!-- mia: cleaner {case['id']} {mark} -->"
+        marker = f"<!-- mia: repair {case['id']} {mark} -->"
         body = f"**Repair agent:** {neutralize(text)}\n\n{marker}"
         await self._ask(self.registry.append_entry, case["kind"], case["number"], body=body, marker=marker)
 
@@ -658,18 +658,18 @@ class Sweep:
         return None
 
     async def _act(self, case: dict, step: dict, timeline: dict) -> str | None:
-        """Send one action to buffer-api as `cleaner`: only one the subject accepts as it stands, with the
+        """Send one action to buffer-api as `repair`: only one the subject accepts as it stands, with the
         revision just read (buffer-api refuses it if the subject moved meanwhile), a key that makes a second
         send the same action, and for a stop the run it is about."""
         subject, do, data = timeline["subject"], step["do"], case["data"]
         if do == "go" and case["kind"] == "prep":
-            do = "resume"  # a request's go starts every dataset it names over: the cleaner only ever resumes one
+            do = "resume"  # a request's go starts every dataset it names over: the repair agent only ever resumes one
         if do not in subject["actions"]:
             return None
         if do == "resume" and case["kind"] == "prep" and not await self._request_may_go(subject):
             return None
-        actor = CLEANER_ADVISED if do == "go" and step.get("note") else CLEANER  # advice makes the round match first
-        fields: dict[str, Any] = {"key": f"cleaner/{case['id']}/{len(data['steps'])}", "actor": actor}
+        actor = REPAIR_ADVISED if do == "go" and step.get("note") else REPAIR  # advice makes the round match first
+        fields: dict[str, Any] = {"key": f"repair/{case['id']}/{len(data['steps'])}", "actor": actor}
         fields["revision"] = subject["revision"]
         if do == "stop" and data.get("run_id"):
             fields["run"] = data["run_id"]
@@ -705,7 +705,7 @@ class Sweep:
             if sum("diagnosis" in other["data"] for other in earlier) >= self.rules.max_remedies:
                 raise Refused(f"it was diagnosed {self.rules.max_remedies} times in seven days")
             attempt = len(data["steps"])
-            root = f"cleaner-{datetime.fromtimestamp(self.now, UTC).date().isoformat()}"
+            root = f"repair-{datetime.fromtimestamp(self.now, UTC).date().isoformat()}"
             reservation = f"case-{case['id']}-{attempt}"
             usd = self.cfg.judge.max_budget_usd * self.cfg.autonomy.price_factor  # what its cap costs here
             caps = {"max_usd": self.rules.max_usd_per_day}
@@ -719,7 +719,7 @@ class Sweep:
             under = f"issue-{case['number']}/{item['round']}"
             records = await asyncio.to_thread(round_records, self.cfg.paths.work_root, under) if item["round"] else {}
             await asyncio.to_thread(write_evidence, workspace, case, item, self.report["findings"], records)
-            job_id = await jobs.submit(f"cleaner-case-{case['id']}-{attempt}", diagnose_job(self.cfg, workspace))
+            job_id = await jobs.submit(f"repair-case-{case['id']}-{attempt}", diagnose_job(self.cfg, workspace))
             data["diagnosis_job"] = {
                 "id": job_id,
                 "workspace": str(workspace),
@@ -759,12 +759,12 @@ class Sweep:
         return f"{kept['cause']}: {kept['diagnosis'][:300]}"
 
     async def _report_defect(self, case: dict, step: dict) -> str:
-        """File a defect the diagnosis found in this installation's own code: an issue in `cleaner.defects_repo`,
+        """File a defect the diagnosis found in this installation's own code: an issue in `repair.defects_repo`,
         one per defect (found again by its marker, where this case is added as a comment). With no repository
         configured the defect stays on its case."""
         repo = self.rules.defects_repo
         if not repo:
-            return "kept on the case: no `cleaner.defects_repo` is set"
+            return "kept on the case: no `repair.defects_repo` is set"
         gh = copy.copy(self.activities.gh_issues)  # ponytail: the issue repo's client pointed at another repo
         gh.repo = repo
         marker = f"<!-- mia: defect {hashlib.sha256(step['title'].lower().encode()).hexdigest()[:12]} -->"
@@ -781,7 +781,7 @@ class Sweep:
         """Whether a `resume` of the request would run no dataset round (spec §4.7): every dataset it names is
         in a round, at a person's turn, prepared or shelved. What a request sends its datasets goes as
         `prep:<number>`, past each dataset's own limits, so until then the request waits on its datasets'
-        cases. Refused when one of those needs a person. The cleaner sends a request no `go`: that one starts
+        cases. Refused when one of those needs a person. The repair agent sends a request no `go`: that one starts
         every dataset it names over."""
         from .spec import SpecError, load_prep_text
 
@@ -803,7 +803,7 @@ class Sweep:
     async def _github(self, case: dict, step: dict) -> str | None:
         """A step on the snippets repository. A comment carries the step's marker, so a second try posts none."""
         gh, do = self.activities.gh_snippets, step["do"]
-        marker = f"<!-- mia: cleaner {case['id']}/{len(case['data']['steps'])} -->"
+        marker = f"<!-- mia: repair {case['id']}/{len(case['data']['steps'])} -->"
 
         async def say(number: int, text: str) -> None:
             if not any(marker in (comment.get("body") or "") for comment in await gh.issue_comments(number)):
@@ -834,7 +834,7 @@ class Sweep:
         return "closed"
 
     def _remedies(self, case: dict) -> int:
-        """How many steps that start work the cleaner did on the case's subject in the last seven days."""
+        """How many steps that start work the repair agent did on the case's subject in the last seven days."""
         week = self.now - 7 * 86400
         return sum(
             step["do"] in STARTS_WORK and step["at"] >= week
@@ -870,5 +870,5 @@ def _epoch(stamp: str | None) -> float:
 
 
 async def run_sweep(activities: Activities, now: float | None = None) -> dict:
-    """One pass of the cleaner; its report (also stored for the page)."""
+    """One pass of the repair agent; its report (also stored for the page)."""
     return await Sweep(activities, now).run()

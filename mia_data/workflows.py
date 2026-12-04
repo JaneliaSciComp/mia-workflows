@@ -30,7 +30,7 @@ with workflow.unsafe.imports_passed_through():
     from autodev.workflows import QUEUE_SLACK, RETRY_MAX_INTERVAL, error_message
     from mia_core.temporal import BEAT_TIMEOUT
 
-    from .config import round_open
+    from .config import round_open, stage_word
     from .crop_test import describe_failure, job_succeeded, judge, review_request, rework_request
     from .models import (
         ADVISERS,
@@ -108,7 +108,7 @@ PAUSED = "paused by the operator (autonomy.pause); `mia resume`, then run it aga
 RAW_LOCK_TTL_S = 900  # a job lock lapses this long after its last heartbeat (await_job beats every poll)
 
 
-STOPPED = ("failed", "blocked", "needs-human")  # a round that stopped; `needs-human` is a stop of unrecorded kind
+STOPPED = ("failed", "blocked")  # a round that stopped
 # activity errors a person has to resolve: the same run would stop on them again
 BLOCKING = ("Conflict", "HostsNotAllowed", "NoReachableFiles")
 
@@ -171,6 +171,7 @@ class MiaDataDataset:
     @workflow.init
     def __init__(self, state: DatasetState) -> None:
         self.state = state  # durable: carried into continue_as_new
+        state.stage = stage_word(state.stage)
         self.go_events: list[LabelEvent] = []  # signals not yet acted on
         self.approve_events: list[LabelEvent] = []
         self.reject_events: list[LabelEvent] = []
@@ -190,6 +191,7 @@ class MiaDataDataset:
         # the crop judge while it looks beside the round's task (see _judged), and whether the round went on to a
         # person's label before it ended: its verdict is then on record only
         self.judging: asyncio.Future[JudgeResult | None] | None = None
+        self.told_judging: str | None = None  # what the subject says of the judge's look, as this run wrote it
         self.verdict_first = False
         self.unkilled: list[str] = []  # jobs a cancel could not kill, each with the reason
         self.limits: RoundLimits | None = None  # read from config at the start of a round
@@ -518,6 +520,7 @@ class MiaDataDataset:
         `stage-write-async`: a stage inside a round runs beside it and only a final stage (`wait`) is
         awaited."""
         await self._write_stage(stage, detail, budget, extra, wait)
+        self.told_judging = self._owed()  # the write carried the subject's sets, the judge's look among them
         if self._results():
             self._pass_begun(stage)
 
@@ -1002,6 +1005,7 @@ class MiaDataDataset:
         state.round_id, state.seed = f"i{state.issue}-e{event.event_id}", str(workflow.random().getrandbits(64))
         state.pins = state.binding = state.binding_hash = state.snippet_name = state.snippet_issue = state.pr = None
         state.tests, state.attempts, state.pending, state.waiting_since = [], {}, [], None
+        state.judging = None
         state.attempt, state.revoked, self.resumed = 1, False, False
         state.passes, state.pass_stage, state.pass_jobs, state.result, state.result_binding = {}, "", [], "", False
         try:
@@ -1097,7 +1101,7 @@ class MiaDataDataset:
         assert state.pins and state.seed  # the round is admitted
         if state.held:  # a set sent back in an earlier round: its request is answered there or never
             state.held.request = ""
-        # a go with advice (the debugger's, the cleaner's after a diagnosis) starts from the match, whose agent
+        # a go with advice (the debugger's, the repair agent's after a diagnosis) starts from the match, whose agent
         # reads the advice: any other go resumes the PR
         advised = bool(snippet_issue and snippet_pr and event.actor in ADVISERS) and workflow.patched(
             "debugger-go-matches"
@@ -1163,6 +1167,7 @@ class MiaDataDataset:
         await self._report(report, self._marker(f"test {state.round_id} {sha}"))
         if not test.ok:
             return await self._finish("failed", "; ".join(["the crops failed; nothing is saved", *failed_jobs]))
+        await self._judge_owes(test)
         await self._stage("review")
         await self._refuse_queued(approves=False)  # gos that came while the round ran; verdicts are judged below
         await self._decide(test)
@@ -1226,6 +1231,8 @@ class MiaDataDataset:
         elif step == "save":  # under the round's snippets commit: the merge commit, for a head's set that merged
             await self._publish_set(state.tests[-1], state.pins.snippets_commit)
         else:  # a passing set with no verdict: the judge looks if it never did, then a person may
+            if step == "judge":
+                await self._judge_owes(state.tests[-1])
             if state.stage != "review":
                 await self._stage("review")
             await (self._decide(state.tests[-1]) if step == "judge" else self._from_review())
@@ -1321,14 +1328,44 @@ class MiaDataDataset:
             return await self._judge_crops(test)
         await self._judge_ended()  # an earlier head's judge still looks: one at a time
         self.verdict_first = False
+        await self._judge_owes(test)
+        await self._tell_look()  # where no stage write followed: the set was under review already
         judging = self.judging = asyncio.ensure_future(self._judge_crops(test))
         await workflow.wait_condition(lambda: judging.done() or self._labels())
+        self.state.judging = None  # the judge owes nothing: it gave its verdict, or a person's overtook it
         if not judging.done():
             self.verdict_first = True
             return None
         self.judging = None
         await self._refuse_resumes()
         return judging.result()  # or what ended the judge: a refusal at an active gate, a cancel
+
+    async def _judge_owes(self, test: Test) -> None:
+        """An active crop judge is about to look at `test`'s set and owes its verdict on it: while it does, the
+        dataset reads `working` at `review` (spec overview §3.5). A judge in shadow decides nothing, so nothing
+        is awaited from it. Called before the stage write that puts the set under review, which then carries it;
+        `_judged` tells the subject where no stage write followed.
+
+        The state stops saying so when the look ends (`_judged`, `_judge_ended`). The subject hears of that from
+        the round's next stage write when the judge's verdict takes the round on, and otherwise where the round
+        begins to wait for a person (`_tell_look`)."""
+        state = self.state
+        owed = set_id(state.round_id, test)
+        if state.judging == owed or not workflow.patched("judge-look"):
+            return
+        if (await self._limits()).crop_judge == "active" and test.crop_workspace and test.verify_workspace:
+            state.judging = owed
+
+    def _owed(self) -> str | None:
+        """The set the subject is to say the crop judge owes its verdict on: the state's, at `review` alone."""
+        return self.state.judging if self.state.stage == "review" else None
+
+    async def _tell_look(self) -> None:
+        """Write the subject's sets, with no stage, when what it says of the judge's look is not what the state
+        says. Called before each wait for a person, so no set waits there reading `working`."""
+        if self.told_judging != self._owed():
+            await self._act("write_sets", self.state.issue, self.state)
+            self.told_judging = self._owed()
 
     async def _judge_ended(self, stop: bool = False) -> None:
         """Wait for the crop judge that looks beside the round, if one does; `stop` ends it now, for a cancel: its
@@ -1340,7 +1377,7 @@ class MiaDataDataset:
         if stop:
             judging.cancel()
         await workflow.wait([judging])
-        self.judging = None
+        self.judging, self.state.judging = None, None
         if not judging.cancelled() and (error := judging.exception()) is not None:
             workflow.logger.warning("issue #%d: the crop judge ended with: %s", self.state.issue, error)
         await self._refuse_resumes()
@@ -1721,6 +1758,7 @@ class MiaDataDataset:
     async def _review(self) -> tuple[str, LabelEvent | None]:
         """Wait at review for a verdict newer than the set (see _verdict), or a new go: ("go", None)."""
         while True:
+            await self._tell_look()
             await workflow.wait_condition(lambda: self._labels() or self._roll_due())
             if not self._labels():
                 await self._rollover()  # stage review: the next run resumes here
@@ -1834,6 +1872,8 @@ class MiaDataDataset:
                 f"the crops at `{tested.sha}` are approved; autodev merges the snippet PR, then they are saved",
             )
         else:
+            if not tested.evidence:
+                await self._judge_owes(tested)
             if state.stage != "review":
                 await self._stage("review", extra=f"**Snippet PR:** {pr.url or f'#{pr.pr}'}\n")
             if not tested.evidence:  # the crop judge never looked at this head's set
@@ -1865,6 +1905,7 @@ class MiaDataDataset:
         loop = workflow.patched("review-loop")
         timed = workflow.patched("autodev-look")
         while True:
+            await self._tell_look()
             looks = timed and state.stage not in ("review", "pr-ready")  # there a person is awaited
             if looks and not state.waiting_since:
                 state.waiting_since = workflow.now().isoformat()
@@ -2118,6 +2159,8 @@ class MiaDataDataset:
         )  # the head's own, current or not
         shown = test.ok and current.head_sha == head and current.state == "open"
         if shown:
+            if loop:
+                await self._judge_owes(test)
             await self._stage("review" if loop else "pr-ready", extra=f"**Snippet PR:** {current.url or f'#{pr.pr}'}\n")
         elif results:  # no stage follows: this head's pass ends here, and the next head starts its own
             await self._flush()

@@ -1,6 +1,6 @@
-"""The cleaner's rules (spec cleaner §4.3 to §4.5): what is a problem of the installation, what counts as stuck,
-and what is done about each. Pure: every argument is what a route or a client returned, so each rule has a
-fixture. `mia_buffers.sweep` gathers the evidence and carries the steps out."""
+"""The repair agent's rules (spec cleaner §4.3 to §4.5): what is a problem of the installation, what counts as
+stuck, and what is done about each. Pure: every argument is what a route or a client returned, so each rule has
+a fixture. `mia_buffers.sweep` gathers the evidence and carries the steps out."""
 
 from __future__ import annotations
 
@@ -10,9 +10,10 @@ from datetime import datetime
 
 from mia_data.models import RERUNNERS
 
-from .config import CleanerCfg
+from .config import RepairCfg
 
 ALL_KINDS = ("dataset", "buffer", "prep")
+WORK_DIR = "repair"  # the directory of the work root that holds the diagnosis jobs' workspaces, and so their records
 SNIPPETS = "snippets"  # not a subject kind: what a dataset round waits on while autodev writes its reader
 # every workflow type a worker of this repository registers; an open run of any other type has no worker
 WORKFLOW_TYPES = frozenset(
@@ -25,10 +26,10 @@ WORKFLOW_TYPES = frozenset(
         "MiaBuffer",
         "MiaPrep",
         "MiaCacheKeeper",
-        "MiaCleaner",
+        "MiaRepair",
     }
 )
-ACTORS = RERUNNERS  # whose actions are not a person's: everyone else's keep the cleaner off
+ACTORS = RERUNNERS  # whose actions are not a person's: everyone else's keep the repair agent off
 RETRYING_ATTEMPTS = 10  # an activity past this attempt is not going to pass by itself soon
 YOUNG_ATTEMPTS = 3  # an activity on one of its first attempts is work in flight
 SCHEDULE_MISSES = 3  # a schedule this many intervals late has stopped firing
@@ -102,7 +103,7 @@ def service_findings(
     now: float,
 ) -> list[dict]:
     """What is wrong with the installation, each {id, text, kinds}: `kinds` are the subject kinds (and SNIPPETS)
-    the cleaner leaves alone until the finding clears. `queue_kinds` maps a task queue (a service's name) to
+    the repair agent leaves alone until the finding clears. `queue_kinds` maps a task queue (a service's name) to
     the kinds whose rounds its worker runs; `checkout` is the digest of the checkout's code now, which each
     worker's `code` is compared with."""
     findings = []
@@ -203,7 +204,7 @@ def entry_text(entry: dict) -> str:
 
 
 def last_person(actions: list[dict]) -> float | None:
-    """When somebody other than the cleaner or the debugger last acted on the subject."""
+    """When somebody other than the repair agent or the debugger last acted on the subject."""
     times = [datetime.fromisoformat(action["at"]).timestamp() for action in actions if action["actor"] not in ACTORS]
     return max(times, default=None)
 
@@ -214,7 +215,7 @@ def standing(view: dict) -> str:
     return "shelved" if view.get("shelved") else view["phase"]
 
 
-def sighting(item: dict, cfg: CleanerCfg, now: float) -> dict | None:
+def sighting(item: dict, cfg: RepairCfg, now: float) -> dict | None:
     """Whether the subject is stuck, and how: {what: quiet | stopped, rule, seen}; None when it is not. `item`
     is the subject's evidence: {subject, entries, actions, run, jobs, party}. A rule of None is for the
     diagnosis."""

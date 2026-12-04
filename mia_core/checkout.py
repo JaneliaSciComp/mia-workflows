@@ -1,4 +1,4 @@
-"""The code of the checkout a process runs from: a worker says what it loaded when it starts, and the cleaner
+"""The code of the checkout a process runs from: a worker says what it loaded when it starts, and the repair agent
 compares that with the checkout later, since a worker keeps the activities it loaded until it is restarted."""
 
 from __future__ import annotations

@@ -367,7 +367,7 @@ async function fill(shown, stream) {
   // what the tables do not load themselves: the last sweep, the cases, and the counts of every status
   const kept = stream && shown.listed && Date.now() - shown.listedAt < CASES_MS;
   const [report, listed, repairing] = await Promise.all([
-    load("/cleaner", true),
+    load("/repair", true),
     kept ? shown.listed : load("/cases?days=7"),
     load(`/subjects?${new URLSearchParams({ status: "in repair" })}`),
   ]);

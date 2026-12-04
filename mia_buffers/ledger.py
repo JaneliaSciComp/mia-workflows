@@ -49,7 +49,7 @@ EVENT_KINDS = (  # a buffer's lifecycle
     "ready",
     "idle",
     "retired",
-    "needs-human",
+    "stopped",
 )
 
 HEAD_RE = re.compile(r"[0-9a-f]{12}")
@@ -162,6 +162,35 @@ class Ledger:
         self._db.executescript(SCHEMA)
         # a case stored as `needs-person` ended with the repair agent giving up
         self._db.execute("UPDATE cases SET state = 'gave-up' WHERE state = 'needs-person'")
+        # a stage and a version's event stored as `needs-human` (spec overview §3.3): a buffer's or a request's
+        # round stopped; a dataset's stop of unrecorded kind counts as a failure. A dataset row whose state is
+        # `needs-human` (spec overview §3.4) has a round open when it waits at `review`, and has stopped otherwise.
+        # A timeline entry stays as written.
+        self._db.executescript(
+            """
+            UPDATE subjects SET stage = 'stopped' WHERE stage = 'needs-human' AND kind IN ('buffer', 'prep');
+            UPDATE subjects SET stage = 'failed' WHERE stage = 'needs-human' AND kind = 'dataset';
+            UPDATE buffer_events SET kind = 'stopped' WHERE kind = 'needs-human';
+            UPDATE datasets SET data = json_set(data, '$.data_stage', 'failed')
+                WHERE json_extract(data, '$.data_stage') = 'needs-human';
+            UPDATE datasets SET data = json_set(data, '$.state', 'in-progress')
+                WHERE json_extract(data, '$.state') = 'needs-human' AND json_extract(data, '$.data_stage') = 'review';
+            UPDATE datasets SET data = json_set(data, '$.state', 'stopped')
+                WHERE json_extract(data, '$.state') = 'needs-human';
+            """
+        )
+        # what the repair agent stored as `cleaner` (spec overview §6): the actor of its actions, the key of each
+        # (a step is sent at most once per key, also one sent before), and its last sweep's report, unless a
+        # later one is there. A timeline entry stays as written.
+        self._db.executescript(
+            """
+            UPDATE actions SET actor = 'repair' WHERE actor = 'cleaner';
+            UPDATE actions SET actor = 'repair-advice' WHERE actor = 'cleaner-advice';
+            UPDATE OR IGNORE actions SET key = 'repair/' || substr(key, 9) WHERE key LIKE 'cleaner/%';
+            UPDATE OR IGNORE kv SET key = 'repair' WHERE key = 'cleaner';
+            DELETE FROM kv WHERE key = 'cleaner';
+            """
+        )
 
     def close(self) -> None:
         with self._lock:
@@ -903,7 +932,7 @@ class Ledger:
         with self._lock:
             return self._actions(self._db, "WHERE kind = ? AND number = ?", (kind, number))
 
-    # --- cases: what the cleaner found stuck, what it did and whether that helped (spec cleaner §4.8) ----
+    # --- cases: what the repair agent found stuck, what it did and whether that helped (spec cleaner §4.8) ----
 
     @staticmethod
     def _cases(db: sqlite3.Connection, where: str, values: tuple) -> list[dict]:

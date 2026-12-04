@@ -563,11 +563,11 @@ async def test_lowered_fraction_no_longer_opens_ready_early(env):
     assert dataset(state, "b").status == "servable" and state.accepted == {"TEM": 1.0}
 
 
-async def test_invalid_plan_is_needs_human(env):
+async def test_invalid_plan_is_stopped(env):
     m = Mocks(plan=PlanResult(False, ["patch.c all: channel counts differ"], [], 10))
     async with started(env, m) as h:
-        await idle(h, m, "needs-human")
-    assert m.stages == ["planning", "needs-human"] and m.of("comment_plan") == [("i7-e11", None)]
+        await idle(h, m, "stopped")
+    assert m.stages == ["planning", "stopped"] and m.of("comment_plan") == [("i7-e11", None)]
     assert "channel counts differ" in m.of("set_stage")[-1][1] and not m.of("create_buffer")
 
 
@@ -595,7 +595,7 @@ async def test_stale_approve_is_refused(env):
 async def test_approve_outside_plan_review_is_refused(env):
     m = Mocks(plan=PlanResult(False, ["bad"], [], 1))
     async with started(env, m) as h:
-        await idle(h, m, "needs-human")
+        await idle(h, m, "stopped")
         await h.signal(MiaBuffer.approve, ev("approve", "12"))
         await until(lambda: m.of("refuse_label"))
     assert "plan-review" in m.of("refuse_label")[0][1]
@@ -620,7 +620,7 @@ async def test_stage_report_not_ok_fails_dataset_without_registering(env):
     m = Mocks(plan=only, stage={"u937": StageResult(False, 0, ["raw 0: voxel size unknown"])})
     async with started(env, m) as h:
         await approve(h, m)
-        await idle(h, m, "needs-human")
+        await idle(h, m, "stopped")
         state = await h.query(MiaBuffer.status)
     assert not m.of("register_dataset") and dataset(state, "u937").status == "failed"
     assert "voxel size unknown" in dataset(state, "u937").reason
@@ -633,7 +633,7 @@ async def test_job_exit_failure_fails_dataset_with_the_reports_errors(env):
     m = Mocks(plan=only, states={"stage-u937": ("EXIT", 1)}, stage={"u937": report})
     async with started(env, m) as h:
         await approve(h, m)
-        await idle(h, m, "needs-human")
+        await idle(h, m, "stopped")
         state = await h.query(MiaBuffer.status)
     reason = dataset(state, "u937").reason
     assert dataset(state, "u937").status == "failed" and "exited with code 1" in reason and "zenodo.org" in reason
@@ -659,7 +659,7 @@ async def test_drop_with_missing_files_keeps_waiting(env):
 SHORT_DAYS = 6e-5
 
 
-async def test_timeout_without_ready_is_needs_human(env):
+async def test_timeout_without_ready_is_stopped(env):
     only = PlanResult(
         True, [], [DatasetPlan("bcss", "histology-WSI", 1.0, True)], 1, levels=[1], patch=64, timeout_days=SHORT_DAYS
     )
@@ -667,7 +667,7 @@ async def test_timeout_without_ready_is_needs_human(env):
     async with started(env, m) as h:
         await approve(h, m)
         await until(lambda: m.of("comment_drop"))
-        await idle(h, m, "needs-human")
+        await idle(h, m, "stopped")
     detail = m.of("set_stage")[-1][1]
     assert "after 6e-05 days" in detail and "bcss" in detail and not m.of("verify_drop")
 
@@ -767,7 +767,7 @@ async def test_partial_approve_sets_the_floor_and_a_rebuild_respects_it(env):
         await h.signal(MiaBuffer.degraded, DegradedSignal(["a"], "pyramid missing", "i7-e11"))
         await until(lambda: any(c[0] == "rebuilt a" for c in m.of("comment")), m=m)
         state = await h.query(MiaBuffer.status)
-    assert state.stage == "ready" and "needs-human" not in m.stages and dataset(state, "a").rebuilds == 1
+    assert state.stage == "ready" and "stopped" not in m.stages and dataset(state, "a").rebuilds == 1
 
 
 async def test_auto_approve_full_set_reaches_ready_without_a_label(env):
@@ -936,10 +936,10 @@ async def test_each_pass_result_is_carried_by_the_stage_write_that_ends_it(env):
 async def test_a_round_that_fails_while_sourcing_says_so_in_that_pass_result(env):
     m = Mocks(plan=ONLY_U937, stage={"u937": StageResult(False, 0, ["unreadable"])})
     async with started(env, m, signal="go") as h:
-        await idle(h, m, "needs-human")
-    assert m.stages == ["planning", "sourcing", "needs-human"]
-    stage, found, rests_at, jobs = m.of("result")[-1]  # the write that sets `needs-human` carries the failed pass
-    assert (stage, rests_at, jobs) == ("sourcing", "needs-human", ["/w/i7-e11/stage-u937"])
+        await idle(h, m, "stopped")
+    assert m.stages == ["planning", "sourcing", "stopped"]
+    stage, found, rests_at, jobs = m.of("result")[-1]  # the write that sets `stopped` carries the failed pass
+    assert (stage, rests_at, jobs) == ("sourcing", "stopped", ["/w/i7-e11/stage-u937"])
     assert found == "Datasets of the pool: 1 failed." and m.of("set_stage")[-1][1].startswith("nothing to serve")
 
 
@@ -1108,7 +1108,7 @@ async def test_activity_failure_fails_only_that_dataset(env):
         await ready(h, m)  # b alone is half the group
         state = await h.query(MiaBuffer.status)
     assert dataset(state, "a").status == "failed" and "boom" in dataset(state, "a").reason
-    assert dataset(state, "b").status == "servable" and "needs-human" not in m.stages
+    assert dataset(state, "b").status == "servable" and "stopped" not in m.stages
 
 
 async def test_go_after_ready_with_a_straggler_starts_a_new_round(env):
@@ -1143,7 +1143,7 @@ async def test_timeout_drops_waiting_datasets_and_may_reach_ready(env):
         state = await h.query(MiaBuffer.status)
     bcss = dataset(state, "bcss")
     assert bcss.status == "dropped" and "after 6e-05 days" in bcss.reason and "waiting-drop" in bcss.reason
-    assert m.of("comment_plan")[-1][1] == {"bcss": bcss.reason} and "needs-human" not in m.stages
+    assert m.of("comment_plan")[-1][1] == {"bcss": bcss.reason} and "stopped" not in m.stages
     assert state.ready and dataset(state, "u937").status == "servable"
 
 
@@ -1162,7 +1162,7 @@ async def test_timeout_lets_a_staging_job_finish_then_announces_ready(env):
                 break
             await asyncio.sleep(0.05)
         assert dataset(state, "bcss").status == "dropped" and dataset(state, "u937").status == "staging"
-        assert "needs-human" not in m.stages
+        assert "stopped" not in m.stages
         m.gate.set()
         await ready(h, m)
         state = await h.query(MiaBuffer.status)
@@ -1275,7 +1275,7 @@ async def test_a_stage_over_its_byte_cap_fails_the_dataset_with_the_harness_mess
     m = Mocks(plan=ONLY_U937, stage={"u937": StageResult(False, errors=[over])}, states={"stage-u937": ("EXIT", 1)})
     async with started(env, m) as h:
         await approve(h, m)
-        await idle(h, m, "needs-human")
+        await idle(h, m, "stopped")
         state = await h.query(MiaBuffer.status)
     assert dataset(state, "u937").status == "failed" and over in dataset(state, "u937").reason
     assert len(m.of("submit")) == 1 and m.of("release_lock") == [("raw", "u937", OWNER)]
@@ -1397,7 +1397,7 @@ async def test_timeout_drops_a_blocked_dataset_and_releases_its_lock(env):
     m = Mocks(plan=short, quotas={"u937": QuotaCheck(False, over_by=5)})
     async with started(env, m) as h:
         await approve(h, m)
-        await idle(h, m, "needs-human")
+        await idle(h, m, "stopped")
         await until(lambda: m.of("release_lock"), m=m)
         state = await h.query(MiaBuffer.status)
     assert dataset(state, "u937").status == "dropped" and "still blocked" in dataset(state, "u937").reason
@@ -1714,13 +1714,13 @@ async def test_a_rebuild_of_a_record_dropped_for_its_host_is_raw_gone_once_its_f
         await h.signal(MiaBuffer.dropped, "u937")
         await ready(h, m)
         await h.signal(MiaBuffer.degraded, DegradedSignal(["u937"], "pyramid missing: u937/v0.zarr", "i7-e11"))
-        await idle(h, m, "needs-human")
+        await idle(h, m, "stopped")
         state = await h.query(MiaBuffer.status)
     assert dataset(state, "u937").status == "failed" and dataset(state, "u937").reason == workflows.RAW_GONE
     assert m.of("raw_ready") == [("u937",)] and len(m.of("submit")) == 1
 
 
-async def test_degraded_without_dropped_files_is_needs_human_only_below_the_floor(env):
+async def test_degraded_without_dropped_files_is_stopped_only_below_the_floor(env):
     """Files a person dropped exist nowhere else: once they left the raw cache, a pyramid that vanished cannot be
     staged again."""
     dropped = replace(TWO, pool=[replace(planned, manual=True) for planned in TWO.pool])
@@ -1742,7 +1742,7 @@ async def test_degraded_without_dropped_files_is_needs_human_only_below_the_floo
         )
         assert state.stage == "ready" and m.of("raw_ready") == [("a",)]
         await h.signal(MiaBuffer.degraded, DegradedSignal(["a", "b"], "pyramid missing: a/v0.zarr, b/v0.zarr"))
-        await idle(h, m, "needs-human")
+        await idle(h, m, "stopped")
         state = await h.query(MiaBuffer.status)
     assert m.of("raw_ready") == [("a",), ("b",)] and dataset(state, "b").status == "failed"
     detail = m.of("set_stage")[-1][1]
@@ -1936,20 +1936,20 @@ async def test_the_keepers_retire_of_a_ready_buffer_is_ignored(env):
     assert m.of("retire_buffer") == [("i7-e11",)] and m.stages[-3:] == ["ready", "idle", "retired"]
 
 
-async def test_a_go_after_needs_human_retires_the_failed_rounds_buffer(env):
-    """A round that ended needs-human leaves its buffer registered; the next go retires it before planning, with a
+async def test_a_go_after_a_stopped_round_retires_the_failed_rounds_buffer(env):
+    """A round that ended stopped leaves its buffer registered; the next go retires it before planning, with a
     comment, so an issue has one live buffer. A round that never created a buffer has nothing to retire."""
     m = Mocks(plan=ONLY_U937, stage={"u937": StageResult(False, 0, ["raw 0: voxel size unknown"])})
     async with started(env, m) as h:
         await approve(h, m)
-        await idle(h, m, "needs-human")
+        await idle(h, m, "stopped")
         assert (await h.query(MiaBuffer.status)).buffer_id == "i7-e11"
         await h.signal(MiaBuffer.plan, ev("plan", "15"))
         await idle(h, m, "plan-review")
         state = await h.query(MiaBuffer.status)
     assert m.of("retire_buffer") == [("i7-e11",)] and state.round_id == "i7-e15" and state.buffer_id is None
     assert ("failed round's buffer `i7-e11` retired: refs released", "retired i7-e11") in m.of("comment")
-    assert m.stages[-3:] == ["needs-human", "planning", "plan-review"]
+    assert m.stages[-3:] == ["stopped", "planning", "plan-review"]
 
 
 async def test_a_superseded_buffer_is_retired_by_the_keeper(env):
@@ -2121,16 +2121,17 @@ class PrepMocks:
 
 
 @contextlib.asynccontextmanager
-async def prep_started(env, m):
+async def prep_started(env, m, state=None, signal="go"):
+    """Start a request's round; `state` and `signal`: the state a run takes over and what it is told first."""
     tq = f"tq-{uuid.uuid4()}"
     async with Worker(env.client, task_queue=tq, workflows=[workflows.MiaPrep], activities=m.acts()):
         h = await env.client.start_workflow(
             workflows.MiaPrep.run,
-            PrepState(8),
+            state or PrepState(8),
             id=f"wf-{uuid.uuid4()}",
             task_queue=tq,
-            start_signal="go",
-            start_signal_args=[ev("go", "21")],
+            start_signal=signal,
+            start_signal_args=[ev("go", "21")] if signal == "go" else [],
         )
         try:
             yield h
@@ -2193,20 +2194,20 @@ async def test_prep_round_opens_nudges_and_closes_done(env):
     assert (state.passes, state.pass_stage) == ({"requested": 1}, "")
 
 
-async def test_prep_needs_human_on_timeout(env):
+async def test_prep_stopped_on_timeout(env):
     m = PrepMocks(
-        outcomes={"c": PrepOutcome("c", "needs-human", 6)},
-        statuses={"a": "prepared", "b": "in-progress"},
+        outcomes={"c": PrepOutcome("c", "done-unpublished", 6)},
+        statuses={"a": "prepared", "b": "working"},
         days=SHORT_DAYS,
     )  # b never settles: still preparing at the day limit
     async with prep_started(env, m) as h:
-        await prep_settled(h, m, "needs-human")
+        await prep_settled(h, m, "stopped")
         state = await h.query(workflows.MiaPrep.status)
     detail = m.of("set_prep_stage")[-1][1]
-    assert m.stages == ["requested", "needs-human"] and "`b`" in detail and "`c`" in detail and "`a`" not in detail
-    assert "in-progress" in detail and state.settled == {"a": "prepared", "c": "needs-human"}
-    # the write that sets `needs-human` carries the pass that ended there, with what it came to
-    assert m.of("result") == [("requested", "1 of 3 requested datasets are prepared.", "needs-human")]
+    assert m.stages == ["requested", "stopped"] and "`b`" in detail and "`c`" in detail and "`a`" not in detail
+    assert "`b` (working)" in detail and state.settled == {"a": "prepared", "c": "needs human"}
+    # the write that sets `stopped` carries the pass that ended there, with what it came to
+    assert m.of("result") == [("requested", "1 of 3 requested datasets are prepared.", "stopped")]
 
 
 async def test_prep_is_done_when_each_dataset_is_prepared_or_shelved(env):
@@ -2223,8 +2224,8 @@ async def test_prep_looks_at_every_dataset_once_more_before_it_rests(env):
     """c stopped at once and a person shelved it while b was still preparing: the request polled b alone, so it
     asks about every record once more before resting and finds nothing left for a human."""
     m = PrepMocks(
-        outcomes={"c": PrepOutcome("c", "needs-human", 6)},
-        statuses={"a": "prepared", "b": ["in-progress", "prepared"], "c": "shelved"},
+        outcomes={"c": PrepOutcome("c", "done-unpublished", 6)},
+        statuses={"a": "prepared", "b": ["working", "prepared"], "c": "shelved"},
     )
     async with prep_started(env, m) as h:
         await polled(env, m, 2)
@@ -2234,21 +2235,21 @@ async def test_prep_looks_at_every_dataset_once_more_before_it_rests(env):
     assert m.stages == ["requested", "done"] and state.settled == {"a": "prepared", "b": "prepared", "c": "shelved"}
 
 
-async def test_prep_at_needs_human_moves_to_done_when_told_its_datasets_settled(env):
-    """A request whose round ended `needs-human` looks at its datasets once as it rests (one may have settled between
+async def test_a_stopped_request_moves_to_done_when_told_its_datasets_settled(env):
+    """A request whose round ended `stopped` looks at its datasets once as it rests (one may have settled between
     its last look and the stage write buffer-api watches) and is told (`recheck`) when one of them is shelved or
     becomes prepared: it stays while any is neither, and is done once each is."""
     m = PrepMocks(
         outcomes={"a": PrepOutcome("a", "prepared"), "b": PrepOutcome("b", "prepared")},
-        statuses={"a": "prepared", "b": "prepared", "c": ["needs-human"] * 4 + ["shelved"]},
+        statuses={"a": "prepared", "b": "prepared", "c": ["needs human"] * 4 + ["shelved"]},
     )
     async with prep_started(env, m) as h:
         await polled(env, m, 1)
-        await prep_settled(h, m, "needs-human")
+        await prep_settled(h, m, "stopped")
         await until(lambda: len(m.of("prep_status")) == 3, m=m)  # the last look of the round, the look at rest
         await h.signal(workflows.MiaPrep.recheck)  # c still needs a human
         await until(lambda: len(m.of("prep_status")) == 4, m=m)
-        assert m.stages == ["requested", "needs-human"]
+        assert m.stages == ["requested", "stopped"]
         await h.signal(workflows.MiaPrep.recheck)  # c was shelved
         await prep_settled(h, m, "done")
         state = await h.query(workflows.MiaPrep.status)
@@ -2261,19 +2262,19 @@ async def test_prep_at_needs_human_moves_to_done_when_told_its_datasets_settled(
     assert state.stage == "done" and state.settled == {"a": "prepared", "b": "prepared", "c": "shelved"}
 
 
-async def test_prep_registry_outage_ends_needs_human(env):
+async def test_prep_registry_outage_ends_stopped(env):
     m = PrepMocks(status_error="RegistryError: buffer-api unreachable")
     async with prep_started(env, m) as h:
         await polled(env, m, 1)
-        await prep_settled(h, m, "needs-human")
-    assert m.stages == ["requested", "needs-human"] and "buffer-api unreachable" in m.of("set_prep_stage")[-1][1]
+        await prep_settled(h, m, "stopped")
+    assert m.stages == ["requested", "stopped"] and "buffer-api unreachable" in m.of("set_prep_stage")[-1][1]
 
 
-async def test_prep_admit_error_is_needs_human(env):
+async def test_prep_admit_error_is_stopped(env):
     m = PrepMocks(admit_error="ValueError: records not in the catalog at cccc: nope")
     async with prep_started(env, m) as h:
-        await prep_settled(h, m, "needs-human")
-    assert m.stages == ["needs-human"] and "records not in the catalog" in m.of("set_prep_stage")[0][1]
+        await prep_settled(h, m, "stopped")
+    assert m.stages == ["stopped"] and "records not in the catalog" in m.of("set_prep_stage")[0][1]
     assert not m.of("prep_nudge") and not m.of("comment_prep")
 
 
@@ -2286,7 +2287,7 @@ async def test_prep_a_failed_nudge_settles_that_record_alone(env):
     )
     async with prep_started(env, m) as h:
         await polled(env, m, 1)
-        await prep_settled(h, m, "needs-human")
+        await prep_settled(h, m, "stopped")
         await until(lambda: len(m.of("prep_status")) == 3, m=m)
         state = await h.query(workflows.MiaPrep.status)
     ((_, outcomes),) = m.of("comment_prep")
@@ -2296,7 +2297,29 @@ async def test_prep_a_failed_nudge_settles_that_record_alone(env):
     assert m.of("prep_status") == [(["a"],), (["a", "b", "c"],), (["a", "b", "c"],)]
     detail = m.of("set_prep_stage")[-1][1]
     assert "`b`, `c`" in detail and "unclear modality" not in detail  # the outcomes table has each one's reason
-    assert "`a`" not in detail and state.settled == {"a": "prepared", "b": "needs-human", "c": "needs-human"}
+    assert "`a`" not in detail and state.settled == {"a": "prepared", "b": "needs human", "c": "needs human"}
+
+
+async def test_prep_follows_a_dataset_until_its_status_says_a_human_is_needed(env):
+    """spec overview §3.4: a dataset the repair agent works on, or whose set the judge looks at, is followed; the
+    request settles it once its status says `needs human`, and one whose round a person ended (its row says
+    `stopped`, its status asks for nobody) is named apart."""
+    m = PrepMocks(
+        statuses={
+            "a": ["working", "in repair", "working", "needs human"],
+            "b": ["in-progress", "stopped"],
+            "c": "prepared",
+        }
+    )
+    async with prep_started(env, m) as h:
+        await polled(env, m, 4)
+        await prep_settled(h, m, "stopped")
+        state = await h.query(workflows.MiaPrep.status)
+    assert m.of("prep_status")[:4] == [(["a", "b", "c"],), (["a", "b"],), (["a"],), (["a"],)]
+    assert state.settled == {"a": "needs human", "b": "stopped", "c": "prepared"}
+    detail = m.of("set_prep_stage")[-1][1]
+    assert "needs a human, the outcomes table or its dataset's page says why: `a`" in detail
+    assert "its round was ended and it is not prepared: `b`" in detail and "`c`" not in detail
 
 
 async def test_prep_cancel_stops_opening_issues(env):
@@ -2392,14 +2415,14 @@ async def test_a_failed_stage_settles_what_its_report_says(env):
     failed = StageResult(False, errors=["boom"], bytes_fetched=1234)  # the harness writes the count in a failed report
     m = Mocks(plan=ONLY_U937, stage={"u937": failed}, states={"stage-u937": ("EXIT", 1)})
     async with started(env, m, signal="go") as h:
-        await idle(h, m, "needs-human")
+        await idle(h, m, "stopped")
     assert [(a[1], a[3]) for a in m.of("settle")] == [(m.of("submit")[0][0], 1234)]
 
 
 async def test_a_stage_killed_with_no_report_fails_the_dataset_and_settles_zero(env):
     m = Mocks(plan=ONLY_U937, states={"stage-u937": ("KILLED", None)})
     async with started(env, m, signal="go") as h:
-        await idle(h, m, "needs-human")
+        await idle(h, m, "stopped")
         state = await h.query(MiaBuffer.status)
     assert dataset(state, "u937").status == "failed" and "ended in state KILLED" in dataset(state, "u937").reason
     assert not m.of("read_stage") and [(a[1], a[3]) for a in m.of("settle")] == [(m.of("submit")[0][0], 0)]
@@ -2409,7 +2432,7 @@ async def test_a_refused_reservation_fails_the_dataset_with_the_reason(env):
     refused = Reservation(False, "root o/buffers#7: 200 jobs launched, max_jobs 200")
     m = Mocks(plan=ONLY_U937, reservations={"stage": refused})
     async with started(env, m, signal="go") as h:
-        await idle(h, m, "needs-human")
+        await idle(h, m, "stopped")
         state = await h.query(MiaBuffer.status)
     assert dataset(state, "u937").status == "failed" and "max_jobs 200" in dataset(state, "u937").reason
     assert "submit" not in m.names()
@@ -2418,7 +2441,7 @@ async def test_a_refused_reservation_fails_the_dataset_with_the_reason(env):
 async def test_paused_stops_a_buffer_round_and_a_prep_round(env):
     m = Mocks(plan=ONLY_U937, paused=True)
     async with started(env, m, signal="go") as h:
-        await idle(h, m, "needs-human")
+        await idle(h, m, "stopped")
     assert m.of("set_stage")[-1][1].startswith("paused by the operator") and "plan" not in m.names()
 
 
@@ -2452,12 +2475,12 @@ async def test_a_refused_artifact_is_unregistered_and_its_dataset_fails_at_the_a
     assert state.accepted == {"TEM": 0.5}
 
 
-async def test_every_artifact_refused_is_needs_human_not_ready(env):
+async def test_every_artifact_refused_is_stopped_not_ready(env):
     m = Mocks(plan=ONLY_U937, assess_refused={"u937": "rejected by human:bob at t: revoked"})
     async with started(env, m, signal="go") as h:
         await idle(h, m, "staged")
         await approve_staged(h, m)
-        await idle(h, m, "needs-human")
+        await idle(h, m, "stopped")
     assert "buffer_event" not in m.names() and "refused" in m.of("set_stage")[-1][1]
 
 
@@ -2475,7 +2498,7 @@ async def test_a_refused_staged_artifact_is_not_reused(env):
     )
     m = Mocks(plan=ONLY_U937, bindings={"u937": staged})
     async with started(env, m, signal="go") as h:
-        await idle(h, m, "needs-human")
+        await idle(h, m, "stopped")
         state = await h.query(MiaBuffer.status)
     assert dataset(state, "u937").status == "failed"
     assert dataset(state, "u937").reason == "staged artifact art-u is refused: human:bob at t: revoked"
@@ -2499,14 +2522,14 @@ async def test_a_revoked_signal_unregisters_the_record_and_serves_on_at_the_floo
     assert state.stage == "ready" and any("serving without `a`" in c[0] for c in m.of("comment"))
 
 
-async def test_a_revoked_signal_below_the_floor_is_needs_human(env):
+async def test_a_revoked_signal_below_the_floor_is_stopped(env):
     m = Mocks(plan=ONLY_U937)
     async with started(env, m) as h:
         await approve(h, m)
         await ready(h, m)
         signal = RevokedSignal(["u937"], ["u937/v0.zarr"], "quarantined: u937/v0.zarr", "i7-e11")
         await h.signal(MiaBuffer.revoked, signal)
-        await idle(h, m, "needs-human")
+        await idle(h, m, "stopped")
     assert "revoked" in m.of("set_stage")[-1][1] and m.of("unregister_volumes") == [("i7-e11", "u937")]
 
 
@@ -2553,7 +2576,7 @@ async def test_buffer_revoke_outside_the_ready_loop_is_refused(env):
 async def test_a_pause_mid_round_stops_the_round_without_failing_its_datasets(env):
     m = Mocks(plan=TWO, paused=[False, True])
     async with started(env, m, signal="go") as h:
-        await idle(h, m, "needs-human")
+        await idle(h, m, "stopped")
         state = await h.query(MiaBuffer.status)
     assert m.of("set_stage")[-1][1].startswith("paused by the operator") and "submit" not in m.names()
     assert {d.status for d in state.datasets} == {"pending"}  # mia resume, then buffer:go: nothing is marked failed
@@ -2562,7 +2585,7 @@ async def test_a_pause_mid_round_stops_the_round_without_failing_its_datasets(en
 async def test_a_failed_stage_submit_settles_its_reservation(env):
     m = Mocks(plan=ONLY_U937, submit_error="csub refused the job")
     async with started(env, m, signal="go") as h:
-        await idle(h, m, "needs-human")
+        await idle(h, m, "stopped")
     assert [a[1] for a in m.of("settle")] == [a[1] for a in m.of("reserve")] == [m.of("submit")[0][0]]
 
 
@@ -2748,16 +2771,16 @@ async def test_retire_with_nothing_registered_still_ends_retired_and_a_go_plans_
     assert not m.of("retire_buffer") and m.stages[:2] == ["retired", "planning"] and not m.of("refuse_label")
 
 
-async def test_retire_at_needs_human_releases_the_failed_rounds_buffer(env):
+async def test_retire_at_stopped_releases_the_failed_rounds_buffer(env):
     m = Mocks(plan=ONLY_U937, stage={"u937": StageResult(False, 0, ["raw 0: voxel size unknown"])})
     async with started(env, m) as h:
         await approve(h, m)
-        await idle(h, m, "needs-human")
+        await idle(h, m, "stopped")
         await h.signal(MiaBuffer.retire, ev("retire", "21"))
         await idle(h, m, "retired")
         state = await h.query(MiaBuffer.status)
     assert m.of("retire_buffer") == [("i7-e11",)] and state.retired and not m.of("refuse_label")
-    assert m.stages[-2:] == ["needs-human", "retired"]
+    assert m.stages[-2:] == ["stopped", "retired"]
 
 
 async def test_retire_after_a_cancel_ends_retired_with_nothing_left_to_release(env):
@@ -2848,12 +2871,12 @@ async def test_retire_of_a_serving_buffer_releases_the_version_an_earlier_plan_l
     assert not m.of("refuse_label")
 
 
-async def test_a_retire_that_cannot_kill_a_job_stops_at_needs_human_and_a_second_one_ends_retired(env):
+async def test_a_retire_that_cannot_kill_a_job_stops_at_stopped_and_a_second_one_ends_retired(env):
     m = Mocks(gate=asyncio.Event(), gate_on="stage-u937", kill_error="the job is not this user's")
     async with started(env, m, signal="go") as h:
         await until(lambda: m.of("await") and m.of("comment_drop"), m=m)
         await h.signal(MiaBuffer.retire, ev("retire", "12"))
-        await idle(h, m, "needs-human")
+        await idle(h, m, "stopped")
         m.gate.set()
         said = m.of("set_stage")[-1][1]
         assert said.startswith("retire by alice ended the round, but a job could not be killed") and "retired" not in (
@@ -2861,7 +2884,7 @@ async def test_a_retire_that_cannot_kill_a_job_stops_at_needs_human_and_a_second
         )
         await h.signal(MiaBuffer.retire, ev("retire", "13"))
         await idle(h, m, "retired")
-    assert m.stages[-2:] == ["needs-human", "retired"]
+    assert m.stages[-2:] == ["stopped", "retired"]
 
 
 async def test_retire_of_a_ready_buffer_whose_late_dataset_still_waits_ends_that_too(env):
@@ -2975,3 +2998,44 @@ async def test_the_servable_line_says_what_came_up_short(env):
         await until(lambda: any("`u937` is servable" in a[0] for a in m.of("comment")), m=m)
     line = next(a[0] for a in m.of("comment") if "`u937` is servable" in a[0])
     assert short in line
+
+
+# --- the stage `stopped` is `stopped` (spec overview §3.3) ------------------------------------
+
+# Recorded on the code before the rename, so they hold the word `needs-human`; a new recording would not. They
+# go, with these tests, once no run that began before the rename can be open.
+OLD_WORD_HISTORY = HISTORY.with_name("buffer_history_needs_human.json")
+PREP_OLD_WORD_HISTORY = HISTORY.with_name("prep_history_needs_human.json")
+
+
+async def test_replay_a_buffer_history_that_holds_the_old_stage_word():
+    """A round that ended `needs-human` and a go after it, which retires the failed round's buffer: the run
+    replays on today's MiaBuffer, which takes the same branch on `stopped`."""
+    history = WorkflowHistory.from_json("buffers-needs-human", OLD_WORD_HISTORY.read_text())
+    await Replayer(workflows=[MiaBuffer]).replay_workflow(history)
+
+
+async def test_replay_a_request_history_that_holds_the_old_stage_word():
+    """A request that rested at `needs-human`, was told twice to look again and ended `done`: the run replays on
+    today's MiaPrep, which looks again at `stopped`."""
+    history = WorkflowHistory.from_json("prep-needs-human", PREP_OLD_WORD_HISTORY.read_text())
+    await Replayer(workflows=[workflows.MiaPrep]).replay_workflow(history)
+
+
+async def test_a_run_that_carries_the_old_stage_word_reads_it_as_stopped(env):
+    """A run continued from one that began before the rename has `needs-human` in the state it takes over. A
+    buffer's next round retires the stopped round's buffer, and a request that is told to look again looks: each
+    is what the run does at `stopped`."""
+    m = Mocks(plan=ONLY_U937)
+    carried = BufferState(7, round_id="i7-e11", stage="needs-human", buffer_id="i7-e11", pins=PINS)
+    async with started(env, m, first=ev("plan", "15"), state=carried) as h:
+        await idle(h, m, "plan-review")
+    assert m.of("retire_buffer") == [("i7-e11",)]
+    m = PrepMocks(statuses={"a": "prepared", "b": "shelved"})
+    pins = PrepPins("p8-e21", "c" * 40, ["a", "b"], 1.0, 8)
+    async with prep_started(env, m, PrepState(8, round_id="p8-e21", stage="needs-human", pins=pins), "recheck") as h:
+        await prep_settled(h, m, "done")
+        assert (await h.query(workflows.MiaPrep.status)).stage == "done"
+    # what the request held for each dataset is carried too (spec overview §3.4)
+    carried = PrepState(8, stage="needs-human", settled={"a": "needs-human", "b": "shelved"})
+    assert workflows.MiaPrep(carried).state.settled == {"a": "needs human", "b": "shelved"}

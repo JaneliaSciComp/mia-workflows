@@ -42,7 +42,7 @@ from mia_core.untrusted import neutralize, read_untrusted
 from mia_data import config as mia_data_config
 from mia_data.models import LabelEvent
 
-from .config import PREP_STAGE_ACTIONS, STAGE_ACTIONS, Config
+from .config import PREP_STAGE_ACTIONS, STAGE_ACTIONS, Config, stage_word
 from .dispatch import DispatchError, dispatcher_for
 from .explore import (
     ANYTHING,
@@ -67,6 +67,7 @@ from .jobspec import levels_key
 from .ledger import BOARD_STATUSES, EVENT_KINDS, Ledger, head_of
 from .peek import Peeker, PeekFailed
 from .plan import bound_labels, bound_shapes, build_plan
+from .repair import WORK_DIR
 from .sampler import Level, Volume, capacity, draw, draw_frozen, fits, servable
 from .spec import SpecError, load_prep_text, load_spec_text, spec_text_hash
 from .specmap import facts
@@ -78,7 +79,7 @@ RETRY_AFTER_S = 30
 DEFAULT_SPLIT_SIZE = 256
 MAX_N = 1024  # descriptors per request; consumers are untrusted (§7)
 # no row = unprepared; `revoked`: withdrawn (spec autonomous-gates §6)
-DATASET_STATES = ("in-progress", "prepared", "needs-human", "revoked")
+DATASET_STATES = ("in-progress", "prepared", "stopped", "revoked")
 PEEK_SPLITS = ("train", "val", "test")  # what `GET /buffers/<id>/peek` may be asked for
 PEEK_WAIT_S = 5.0  # how long a peek waits for the one before it; past that it is refused, so no queue builds up
 CROP_PNG_LIMIT = 8 << 20  # a 256x256 PNG is kilobytes; the cap guards a tampered storage folder
@@ -101,8 +102,11 @@ JSON_NULL: tuple[bytes, dict[str, str]] = (b"null", {"Content-Type": "applicatio
 Response = tuple[int, dict | bytes | Iterator[bytes] | None, dict[str, str]]
 # kind of subject -> its stage table: stage -> (phase, the actions it accepts) (spec webapp-actions §5.1)
 SUBJECT_RULES = {"dataset": mia_data_config.STAGE_ACTIONS, "buffer": STAGE_ACTIONS, "prep": PREP_STAGE_ACTIONS}
+# kind of subject -> a stage as it is called now: a write that was scheduled before `needs-human` was renamed
+# still says it, so every route that writes a stage takes it and stores the new word (spec overview §3.3)
+STAGE_WORD = {"dataset": mia_data_config.stage_word, "buffer": stage_word, "prep": stage_word}
 # where a round can go from any step: not steps of a lifecycle themselves
-OFF_LINE = ("debugging", "failed", "blocked", "needs-human", "cancelled")
+OFF_LINE = ("debugging", "failed", "blocked", "stopped", "cancelled")
 # kind of subject -> its lifecycle as the page draws it: the stages of its table, in the table's order
 LINES = {kind: [stage for stage in table if stage not in OFF_LINE] for kind, table in SUBJECT_RULES.items()}
 # Shelving (spec shelved-subjects): a person sets a subject aside with a reason. Its stage stays; its status reads
@@ -254,7 +258,8 @@ class AdoptBody(_Strict):
 
 class EntryBody(_Strict):
     """One write of a round: a stage, a timeline entry (text with the marker that makes it once-only), or both.
-    `data` rides with either: keys of the subject's data that this write replaces (a dataset's `sets`)."""
+    `data` rides with either, or goes alone: keys of the subject's data that this write replaces (a dataset's
+    `sets`). Data alone moves nothing: the revision stays, and an action that was asked is still unanswered."""
 
     body: str = ""
     marker: str = ""
@@ -266,8 +271,8 @@ class EntryBody(_Strict):
     def _something_to_write(self) -> EntryBody:
         if bool(self.body) != bool(self.marker):
             raise ValueError("an entry needs both its body and its marker")
-        if not self.body and self.stage is None:
-            raise ValueError("nothing to write: give a stage, an entry, or both")
+        if not self.body and self.stage is None and self.data is None:
+            raise ValueError("nothing to write: give a stage, an entry or data")
         return self
 
 
@@ -362,13 +367,29 @@ CaseState = Literal["open", "working", "waiting", "resolved", "gave-up", "droppe
 STATUSES = ("shelved", "in repair", "needs human", "done", "not started", "working")  # what `status_of` gives
 
 
-def status_of(phase: str, shelved: bool, repair: dict | None, acting: bool) -> str:
+def judge_looks(row: dict) -> bool:
+    """Whether an active crop judge still owes its verdict on the set under review (spec overview §3.5): a
+    dataset at `review` whose round says so of that set in `sets.judging`. Automation has the next move."""
+    sets = (row.get("data") or {}).get("sets") or {}
+    looked_at = sets.get("judging")
+    return row["kind"] == "dataset" and row["stage"] == "review" and bool(looked_at) and looked_at == sets.get("review")
+
+
+def with_status(row: dict, statuses: dict[str, str]) -> dict:
+    """A dataset's row with its subject's `status` (`BufferService._dataset_statuses`), as it is when it has no
+    subject."""
+    status = statuses.get(row["id"])
+    return {**row, "status": status} if status else row
+
+
+def status_of(phase: str, shelved: bool, repair: dict | None, acting: bool, judging: bool = False) -> str:
     """Who moves the subject next, the one word a person reads and the only one that says a human is needed
     (spec overview §3.2): `shelved`, `in repair`, `needs human`, `done`, `not started` or `working`. `repair` is
     the repair agent's case about the subject as it stands (`BufferService._repair_of`), `acting` whether the
     agent carries its cases out. A case with steps left makes the subject `in repair` at any phase: a stage its
     own step produced (`cancelled` before its resume) is part of the repair. One it gave up on needs a human
-    wherever it left the subject."""
+    wherever it left the subject. `judging` (`judge_looks`): the subject waits for the crop judge, not for a
+    person, so it is `working`."""
     if shelved:
         return "shelved"
     state = repair["state"] if repair else None
@@ -380,9 +401,12 @@ def status_of(phase: str, shelved: bool, repair: dict | None, acting: bool) -> s
         return "in repair"
     if state == "gave-up":
         return "needs human"
-    return phase if phase in ("done", "not started", "working") else "needs human"
+    if phase in ("done", "not started", "working"):
+        return phase
+    return "working" if judging else "needs human"
 
 
+REPAIR_REPORT = "repair"  # the ledger's key of the repair agent's last sweep (`PUT /repair`)
 REPORT_STALE = 3  # a sweep's report is overdue once this many of its periods passed with none after it
 REPORT_EVERY_S = 600.0  # the period of a report that names none
 
@@ -395,7 +419,7 @@ class Repairs(NamedTuple):
 
 
 class CaseBody(_Strict):
-    """A case the cleaner opens: what is stuck (a subject, or with no number something left behind), the rule
+    """A case the repair agent opens: what is stuck (a subject, or with no number something left behind), the rule
     that matched and what was seen (spec cleaner §4.8)."""
 
     kind: str
@@ -671,8 +695,8 @@ ROUTES = [
     ("POST", re.compile(r"^/cases$"), "open_case", "worker"),
     ("PUT", re.compile(r"^/cases/(\d+)$"), "update_case", "worker"),
     ("GET", re.compile(r"^/cases$"), "cases", "read"),
-    ("PUT", re.compile(r"^/cleaner$"), "put_cleaner", "worker"),
-    ("GET", re.compile(r"^/cleaner$"), "cleaner", "read"),
+    ("PUT", re.compile(r"^/repair$"), "put_repair_report", "worker"),
+    ("GET", re.compile(r"^/repair$"), "repair_report", "read"),
     ("PUT", re.compile(r"^/workers/([^/]+)$"), "put_worker", "worker"),
     ("GET", re.compile(r"^/workers$"), "workers", "read"),
     ("GET", re.compile(r"^/runs$"), "runs", "read"),
@@ -769,7 +793,7 @@ class BufferService:
 
     def _serving(self, buffer: str) -> BufferConfig:
         """The config of a buffer consumers may use. An allowlist (spec autonomous-gates §3): the latest event must
-        be `approved`, `ready` or `idle`. `retired` is 410; a round not yet approved, a `needs-human`, or no event
+        be `approved`, `ready` or `idle`. `retired` is 410; a round not yet approved, a `stopped`, or no event
         at all (a hand registration that never authorized the buffer) is 409 with the reason."""
         config = self._config(buffer)
         kind = (self.ledger.latest_event(buffer) or {}).get("kind")
@@ -781,7 +805,7 @@ class BufferService:
             raise HttpError(409, "buffer has no approved event")
         if kind in UNAPPROVED:
             raise HttpError(409, "buffer not approved")
-        raise HttpError(409, "buffer needs a human")
+        raise HttpError(409, "buffer stopped")
 
     def _consumer(self, buffer: str, query: dict[str, str]) -> str:
         consumer_id = query.get("consumer", "")
@@ -994,6 +1018,10 @@ class BufferService:
             raise HttpError(422, f"invalid JSON: {error}") from None
         if not isinstance(fields, dict):
             raise HttpError(422, "a dataset is a JSON object")
+        if isinstance(fields.get("data_stage"), str):
+            fields["data_stage"] = mia_data_config.stage_word(fields["data_stage"])
+        if isinstance(fields.get("state"), str):  # a worker on the code of before the rename says the old word
+            fields["state"] = mia_data_config.row_state(fields["state"], fields.get("data_stage"))
         if "state" in fields and fields["state"] not in DATASET_STATES:
             raise HttpError(422, f"state must be one of {list(DATASET_STATES)}, got {fields['state']!r}")
         row = self.ledger.put_dataset(record, fields)
@@ -1002,19 +1030,19 @@ class BufferService:
         return 200, row, {}
 
     def recheck_resting(self) -> None:
-        """Tell every request resting at `needs-human` to look at its datasets again: run at start, so one whose
+        """Tell every request resting at `stopped` to look at its datasets again: run at start, so one whose
         datasets settled with nobody telling it (Temporal was away, or they settled before it rested) is found."""
         self._recheck_requests(None)
 
     def _recheck_requests(self, record: str | None) -> None:
-        """A dataset was shelved or became prepared: tell each request resting at `needs-human` that names it to
+        """A dataset was shelved or became prepared: tell each request resting at `stopped` that names it to
         look at its datasets again (`MiaPrep.recheck`); the request moves itself to `done` when each is prepared
         or shelved. One that selects by rule names no record here, so it is told too, and with no record every
         resting request is. Best effort: the write that led here stands, and the next start tells them again."""
         if self.dispatcher is None:
             return
         for request in self.ledger.find_subjects(kind="prep"):  # ponytail: reads every request, as `_catalog_dataset`
-            if request["stage"] != "needs-human" or (record and record not in (_prep_records(request) or [record])):
+            if request["stage"] != "stopped" or (record and record not in (_prep_records(request) or [record])):
                 continue
             try:
                 self.dispatcher.signal_running("prep", request["number"], "recheck")
@@ -1025,7 +1053,7 @@ class BufferService:
         row = self.ledger.dataset(record)
         if row is None:
             raise HttpError(404, f"no dataset row for {record}")
-        return 200, row, {}
+        return 200, with_status(row, self._dataset_statuses(record)), {}
 
     def _refused_hosts(self, record: str, *, query: dict[str, str], body: bytes) -> Response:
         """What is held for the dataset alone: the hosts its jobs were refused, and those a person approved for it
@@ -1055,7 +1083,8 @@ class BufferService:
             raise HttpError(404, "no catalog synced")
         if self._record_rows[0] != ref:  # a ref is a commit: its records are parsed once
             self._record_rows = (ref, [record_row(path, record) for path, record in self.ledger.records(ref)])
-        datasets = {row["id"]: row for row in self.ledger.datasets()}
+        statuses = self._dataset_statuses()
+        datasets = {row["id"]: with_status(row, statuses) for row in self.ledger.datasets()}
         raw = {asset["key"]: asset for asset in self.ledger.assets("raw")}
         staged: dict[str, list[dict]] = {}
         for asset in self.ledger.assets("staged"):
@@ -1184,7 +1213,7 @@ class BufferService:
         for case in self.ledger.cases(CASES_OPEN):  # newest first
             if case["number"] is not None:
                 cases.setdefault((case["kind"], case["number"]), case)
-        report = self.ledger.kv("cleaner") or {}
+        report = self.ledger.kv(REPAIR_REPORT) or {}
         # the agent acts while its sweeps report in `act` mode: a report that is overdue (the schedule is off, the
         # worker is away) repairs nothing, whatever mode it was in
         fresh = time.time() - (report.get("at") or 0) <= REPORT_STALE * (report.get("every_s") or REPORT_EVERY_S)
@@ -1204,6 +1233,20 @@ class BufferService:
                 return None
         return {"id": case["id"], "rule": case["rule"], "state": case["state"], "needs": case["data"].get("needs")}
 
+    def _status_of(self, row: dict, holds: dict[tuple[str, int], dict], repairs: Repairs) -> str:
+        """A subject's status (`status_of`) from its row alone, for a caller with many rows."""
+        hold = holds.get((row["kind"], row["number"]))
+        repair = self._repair_of(row, repairs.cases.get((row["kind"], row["number"])))
+        phase = SUBJECT_RULES[row["kind"]][row["stage"]][0]
+        return status_of(phase, hold is not None, repair, repairs.acting, judge_looks(row))
+
+    def _dataset_statuses(self, record: str | None = None) -> dict[str, str]:
+        """Each dataset's status, by record, for every dataset that has a subject (or for `record` alone)."""
+        holds, repairs = self.ledger.shelved(), self._repairs()
+        # ponytail: reads every dataset subject, as `_by_status` does
+        subjects = self.ledger.find_subjects(kind="dataset", key=record)
+        return {row["key"]: self._status_of(row, holds, repairs) for row in subjects}
+
     def _subject_view(
         self, row: dict, holds: dict[tuple[str, int], dict] | None = None, repairs: Repairs | None = None
     ) -> dict:
@@ -1219,7 +1262,7 @@ class BufferService:
         asked = self._asking(row["kind"], row["number"])
         repairs = self._repairs() if repairs is None else repairs
         repair = self._repair_of(row, repairs.cases.get((row["kind"], row["number"])))
-        status = status_of(phase, hold is not None, repair, repairs.acting)
+        status = status_of(phase, hold is not None, repair, repairs.acting, judge_looks(row))
         view = {**row, "phase": phase, "status": status, "repair": repair}
         view |= {"actions": sorted(actions), "asked": asked, "gaps": gaps, "shelved": hold}
         if row["kind"] == "dataset":
@@ -1249,10 +1292,11 @@ class BufferService:
         if kind not in SUBJECT_RULES:
             raise HttpError(404, f"no subjects of kind {kind!r}")
         parsed = _parse(AdoptBody, body)
-        if parsed.stage not in SUBJECT_RULES[kind]:
+        stage = STAGE_WORD[kind](parsed.stage)
+        if stage not in SUBJECT_RULES[kind]:
             raise HttpError(422, f"stage must be one of {list(SUBJECT_RULES[kind])}, got {parsed.stage!r}")
         try:
-            row = self.ledger.adopt_subject(kind, int(number), parsed.key, stage=parsed.stage, data=parsed.data)
+            row = self.ledger.adopt_subject(kind, int(number), parsed.key, stage=stage, data=parsed.data)
         except ValueError as error:
             raise HttpError(409, str(error)) from None
         self.changes.announce(kind, row["number"])
@@ -1310,9 +1354,7 @@ class BufferService:
         # ponytail: reads every subject; a status column and an index when there are tens of thousands
         for row in self.ledger.find_subjects():
             # the status needs no view: one is built only for a subject this list may hold
-            hold = holds.get((row["kind"], row["number"]))
-            repair = self._repair_of(row, repairs.cases.get((row["kind"], row["number"])))
-            is_now = status_of(SUBJECT_RULES[row["kind"]][row["stage"]][0], hold is not None, repair, repairs.acting)
+            is_now = self._status_of(row, holds, repairs)
             counts[row["kind"]][is_now] = counts[row["kind"]].get(is_now, 0) + 1
             if is_now == status or (waits and row["kind"] == "buffer"):  # a buffer may wait for files while working
                 views.append(self._subject_view(row, holds, repairs))
@@ -1388,7 +1430,8 @@ class BufferService:
     def _append_entry(self, kind: str, number: str, *, query: dict[str, str], body: bytes) -> Response:
         self._numbered(kind, number)
         parsed = _parse(EntryBody, body)
-        if parsed.stage is not None and parsed.stage not in SUBJECT_RULES[kind]:
+        stage = None if parsed.stage is None else STAGE_WORD[kind](parsed.stage)
+        if stage is not None and stage not in SUBJECT_RULES[kind]:
             raise HttpError(422, f"stage must be one of {list(SUBJECT_RULES[kind])}, got {parsed.stage!r}")
         written = self.ledger.append_entry(
             kind,
@@ -1396,11 +1439,12 @@ class BufferService:
             body=parsed.body,
             marker=parsed.marker,
             round_id=parsed.round,
-            stage=parsed.stage,
+            stage=stage,
             data=parsed.data,
         )
         assert written is not None  # the subject was just found, and nothing deletes one
-        self._asked.pop((kind, int(number)), None)  # the workflow wrote: whatever was asked of it is answered
+        if stage is not None or parsed.body:  # the workflow wrote: whatever was asked of it is answered
+            self._asked.pop((kind, int(number)), None)
         self._changed(kind, int(number))
         return 200, {"subject": self._subject_view(written[0]), "entry": written[1]}, {}
 
@@ -1970,7 +2014,7 @@ class BufferService:
         return 200, self.dispatcher.health(), {}
 
     def _run_status(self, kind: str, number: str, *, query: dict[str, str], body: bytes) -> Response:
-        """The Temporal status of the subject's latest run; with `?detail=1` what the cleaner reads of it (its
+        """The Temporal status of the subject's latest run; with `?detail=1` what the repair agent reads of it (its
         run id, a workflow task that keeps failing, its pending activities)."""
         self._numbered(kind, number)
         if self.dispatcher is None:
@@ -2006,7 +2050,7 @@ class BufferService:
         """Every Temporal schedule and when it last fired; none when Temporal cannot be asked."""
         return 200, {"schedules": self.dispatcher.schedules() if self.dispatcher is not None else []}, {}
 
-    # --- the cleaner: its cases, its last sweep and the commit each worker started on (spec cleaner §4.8) ---
+    # --- the repair agent: its cases, its last sweep and the commit each worker started on (spec cleaner §4.8) ---
 
     def _open_case(self, *, query: dict[str, str], body: bytes) -> Response:
         parsed = _parse(CaseBody, body)
@@ -2044,7 +2088,7 @@ class BufferService:
     def _case_jobs(self, case: dict) -> list[str]:
         """The addresses of the job records a case is about, as they are on disk now: the jobs of the round it
         saw, autodev's jobs on the snippets issue it is about (a dataset's `party`, a left-over issue's key), then
-        the cleaner's own jobs for it (its diagnoses). Only what `GET /jobs/<address>` serves."""
+        the repair agent's own jobs for it (its diagnoses). Only what `GET /jobs/<address>` serves."""
         data = case["data"]
         round_id, issue = data.get("round"), (data.get("party") or {}).get("issue")
         if case["kind"] == "snippets" and (named := re.fullmatch(r"issue-(\d+)", case["key"])):
@@ -2054,7 +2098,8 @@ class BufferService:
             places.append((self.work_root, f"issue-{case['number']}/{round_id}", "*.json.gz"))
         if isinstance(issue, int) and not isinstance(issue, bool):  # one directory per run of autodev on the issue
             places.append((self.snippets_work_root, f"{self.snippets_slug}/issue-{issue}", "*/*.json.gz"))
-        places.append((self.work_root, f"cleaner/case-{case['id']}", "*.json.gz"))
+        # its diagnoses: under `repair/`, and under `cleaner/` for a case whose diagnosis ran there
+        places += [(self.work_root, f"{name}/case-{case['id']}", "*.json.gz") for name in (WORK_DIR, "cleaner")]
         found = []
         for root, directory, pattern in places:
             if root is None:
@@ -2067,14 +2112,14 @@ class BufferService:
                     found.append(f"{directory}/{where}")
         return found
 
-    def _put_cleaner(self, *, query: dict[str, str], body: bytes) -> Response:
-        return 200, self._put_report("cleaner", body), {}
+    def _put_repair_report(self, *, query: dict[str, str], body: bytes) -> Response:
+        return 200, self._put_report(REPAIR_REPORT, body), {}
 
-    def _cleaner(self, *, query: dict[str, str], body: bytes) -> Response:
-        """The cleaner's last sweep, without what a restart since has settled: a worker that started on other
+    def _repair_report(self, *, query: dict[str, str], body: bytes) -> Response:
+        """The repair agent's last sweep, without what a restart since has settled: a worker that started on other
         code after the sweep is not the one the sweep found on old code, so that finding is left out. Whether
         the new one owes a restart too is the next sweep's to say."""
-        report = self.ledger.kv("cleaner")
+        report = self.ledger.kv(REPAIR_REPORT)
         if report is None:
             return 200, *JSON_NULL
         swept, workers = report.get("at") or 0, self.ledger.kv("workers") or {}
@@ -2095,7 +2140,7 @@ class BufferService:
         return report
 
     def _put_worker(self, service: str, *, query: dict[str, str], body: bytes) -> Response:
-        """A worker says what it started on; the cleaner compares its code with the checkout's."""
+        """A worker says what it started on; the repair agent compares its code with the checkout's."""
         parsed = _parse(WorkerBody, body)
         now = time.time()
         with self._lock:
@@ -2306,7 +2351,10 @@ class BufferService:
         return 200, data, {"Content-Type": "application/json", "Content-Encoding": "gzip", "Cache-Control": "no-cache"}
 
     def _list_datasets(self, *, query: dict[str, str], body: bytes) -> Response:
-        return 200, {"datasets": self.ledger.datasets(query.get("state"))}, {}
+        """Every dataset's row, or those whose row reads `state`, each with its subject's `status` when it has
+        a subject: the row says what holds of the data, the status who moves the dataset next."""
+        statuses = self._dataset_statuses()
+        return 200, {"datasets": [with_status(row, statuses) for row in self.ledger.datasets(query.get("state"))]}, {}
 
     def _plan(self, *, query: dict[str, str], body: bytes) -> Response:
         parsed = _parse(PlanBody, body)
@@ -2469,11 +2517,10 @@ class BufferService:
     def _add_event(self, buffer: str, *, query: dict[str, str], body: bytes) -> Response:
         # no config check: `created` and `planned` precede the buffer's config (create_buffer runs at sourcing)
         event = _parse(EventBody, body)
-        if event.kind not in EVENT_KINDS:
+        kind = stage_word(event.kind)  # a stage write from before the rename sends the event under its old name
+        if kind not in EVENT_KINDS:
             raise HttpError(422, f"kind must be one of {list(EVENT_KINDS)}, got {event.kind!r}")
-        added = self.ledger.add_event(
-            buffer, event.kind, issue=event.issue, event_id=event.event_id, detail=event.detail
-        )
+        added = self.ledger.add_event(buffer, kind, issue=event.issue, event_id=event.event_id, detail=event.detail)
         return 200, added, {}
 
     def _events(self, buffer: str, *, query: dict[str, str], body: bytes) -> Response:

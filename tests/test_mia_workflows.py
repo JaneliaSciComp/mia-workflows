@@ -189,7 +189,13 @@ class Mocks:
                 await self.stage_gate.wait()
             if state and state.pass_stage:  # the write carries the open pass's result (spec job-records §3.6)
                 rec("result", state.pass_stage, state.result, stage, list(state.pass_jobs), state.result_binding)
+            if stage == "review":  # the write carries the set the crop judge owes its verdict on, if any
+                rec("look", "review", state.judging if state else None)
             rec("set_stage", stage, detail, extra)
+
+        @activity.defn(name="write_sets")
+        async def write_sets(issue: int, state: DatasetState) -> None:
+            rec("look", "sets", state.judging)
 
         @activity.defn(name="stage_result")
         async def stage_result(issue: int, state: DatasetState) -> None:
@@ -424,6 +430,7 @@ class Mocks:
             close_snippet_issue,
             share_evidence,
             set_stage,
+            write_sets,
             stage_result,
             comment,
             refuse_label,
@@ -1708,11 +1715,12 @@ async def debugged_in_develop(env, h, m):
     await debugged(env, h, m)
 
 
-@pytest.mark.parametrize("adviser", ["debugger", "cleaner-advice"])
+@pytest.mark.parametrize("adviser", ["debugger", "repair-advice", "cleaner-advice"])
 async def test_a_go_with_advice_matches_again_while_the_snippet_pr_is_open(env, adviser):
-    """A develop round that failed and was debugged: a go that carries advice (the debugger's, the cleaner's
+    """A develop round that failed and was debugged: a go that carries advice (the debugger's, the repair agent's
     after its diagnosis) starts from the match, whose agent reads the advice, and a reader on main that fits
-    ends the round at review. Any other go resumes the PR."""
+    ends the round at review. Any other go resumes the PR. A run that recorded the repair agent's go under the
+    actor `cleaner-advice` reads it as the same actor (spec overview §6)."""
     m = Mocks(debug_cycles=1, outcome="needs_snippet", states={f"crop-{H1}": ("UNKNOWN", None)})
     async with started(env, m, signal="restart") as h:
         await debugged_in_develop(env, h, m)
@@ -2123,6 +2131,7 @@ AWAITED_HISTORY = HISTORY.with_name("dataset_history_b.json")
 RESULTS_HISTORY = HISTORY.with_name("dataset_history_r.json")
 VERDICT_HISTORY = HISTORY.with_name("dataset_history_v.json")
 DECIDES_HISTORY = HISTORY.with_name("dataset_history_j.json")
+LOOK_HISTORY = HISTORY.with_name("dataset_history_l.json")
 
 
 def _scrub(obj):
@@ -2194,6 +2203,23 @@ async def test_replay_dataset_history_j(recorder):
             await idle(h, m, "developing")
             DECIDES_HISTORY.write_text(json.dumps(_scrub((await h.fetch_history()).to_json_dict()), indent=1) + "\n")
     history = WorkflowHistory.from_json("mia-judge-decides", DECIDES_HISTORY.read_text())
+    await Replayer(workflows=[MiaDataDataset]).replay_workflow(history)
+
+
+async def test_replay_dataset_history_l(recorder):
+    """A run under the `judge-look` patch: the write of `review` says that the active crop judge owes its verdict,
+    the judge leaves the set to a person, the subject is told so with no stage, and a person approves.
+    Re-record this one alone, so the older fixtures keep their paths:
+    MIA_DATA_RECORD_HISTORY=1 pixi run pytest tests/test_mia_workflows.py -k replay_dataset_history_l"""
+    if os.environ.get("MIA_DATA_RECORD_HISTORY"):
+        m = Mocks(crop_judge="active", judge_result=ESCALATED)
+        async with started(recorder, m) as h:
+            await idle(h, m, "review")
+            await approve_review(h, m)
+            await idle(h, m, "done")
+            assert m.of("look") == [("review", LOOKED_AT), ("sets", None)]
+            LOOK_HISTORY.write_text(json.dumps(_scrub((await h.fetch_history()).to_json_dict()), indent=1) + "\n")
+    history = WorkflowHistory.from_json("mia-judge-look", LOOK_HISTORY.read_text())
     await Replayer(workflows=[MiaDataDataset]).replay_workflow(history)
 
 
@@ -3140,3 +3166,81 @@ async def test_an_active_judges_approve_of_a_pr_head_asks_autodev_to_merge_it(en
         await wake(h, m, head(H1, "merged", MC))
         await idle(h, m, "done")
     assert "publish_crops" in m.names()
+
+
+# --- a set the crop judge is looking at (spec overview §3.5) ---------------------------------------
+
+LOOKED_AT = f"i7-e11:i7-e11-{SHA[:12]}"  # the first round's set
+ESCALATED = JudgeResult("escalate", "escalate", 0.3, "unsure", "as-j", 0.5, "Crop judge: escalate")
+
+
+@pytest.mark.parametrize(
+    ("judged", "max_reworks", "rests_at", "told"),
+    [
+        # its verdict takes the round on: the next stage write is what says the look is over
+        (GRANTED, 1, "done", [("review", LOOKED_AT)]),
+        (DOUBTED, 1, "developing", [("review", LOOKED_AT)]),
+        # the set is left to a person: the subject is told before the round waits for one
+        (ESCALATED, 1, "review", [("review", LOOKED_AT), ("sets", None)]),
+        (DOUBTED, 0, "review", [("review", LOOKED_AT), ("sets", None)]),  # it may not send the set back again
+    ],
+)
+async def test_an_active_judge_owes_its_verdict_until_the_set_is_left_to_a_person(
+    env, judged, max_reworks, rests_at, told
+):
+    """The stage write that puts a set under review says that the judge owes its verdict on it, so the dataset
+    never reads `needs human` on its way to the judge."""
+    m = Mocks(crop_judge="active", judge_result=judged, max_reworks=max_reworks)
+    async with started(env, m) as h:
+        await idle(h, m, rests_at)
+        assert (await h.query(MiaDataDataset.status)).judging is None
+    assert m.of("look") == told
+
+
+async def test_a_judge_in_shadow_owes_nothing(env):
+    m = Mocks(crop_judge="shadow")
+    async with started(env, m) as h:
+        await idle(h, m, "review")
+    assert m.of("look") == [("review", None)]
+
+
+async def test_a_persons_verdict_ends_what_the_judge_owes_while_its_job_still_runs(env):
+    m = Mocks(crop_judge="active", gate=asyncio.Event(), gate_on="judge")
+    async with started(env, m) as h:
+        await until(lambda: any("judge" in call[1] for call in m.of("await")))
+        assert (await h.query(MiaDataDataset.status)).judging == LOOKED_AT
+        fin = (await h.query(MiaDataDataset.status)).tests[-1].finished_at
+        await h.signal(MiaDataDataset.approve, ev("approve", "12", shift(fin, 1)))
+        await idle(h, m, "done")
+        assert m.of("look") == [("review", LOOKED_AT), ("sets", None)] and "read_judge" not in m.names()
+        m.gate.set()
+
+
+async def test_a_cancel_while_the_judge_looks_ends_what_it_owes(env):
+    m = Mocks(crop_judge="active", gate=asyncio.Event(), gate_on="judge")
+    async with started(env, m) as h:
+        await until(lambda: any("judge" in call[1] for call in m.of("await")))
+        await h.signal(MiaDataDataset.cancel, ev("cancel", "12"))
+        await idle(h, m, "cancelled")
+        assert (await h.query(MiaDataDataset.status)).judging is None and m.of("look") == [("review", LOOKED_AT)]
+
+
+async def test_a_resume_that_has_the_judge_look_says_so(env):
+    """The judge was refused its budget and the round stopped: the resume's write of `review` says that the judge
+    owes its verdict. A set that is under review already gets no stage write, so its sets are written alone."""
+    skipped = [Reservation(False, "would exceed max_usd 1"), Reservation(True)]
+    m = Mocks(crop_judge="active", judge_result=GRANTED, reservations={"judge": skipped})
+    async with started(env, m) as h:
+        await idle(h, m, "blocked")
+        await h.signal(MiaDataDataset.restart, resumed())
+        await idle(h, m, "done")
+    assert m.stages[-3:] == ["blocked", "review", "done"] and m.of("look") == [("review", LOOKED_AT)] * 2
+    m = Mocks(crop_judge="off", judge_result=ESCALATED)
+    async with started(env, m) as h:
+        await idle(h, m, "review")  # no judge: the set waits for a person
+        m.crop_judge = "active"  # the operator turned the judge on since
+        await h.signal(MiaDataDataset.restart, resumed())
+        await until(lambda: m.of("read_judge"))
+        await idle(h, m, "review")
+    assert m.stages == ["matching", "testing", "review"]
+    assert m.of("look") == [("review", None), ("sets", LOOKED_AT), ("sets", None)]

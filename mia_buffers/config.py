@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import ClassVar, Literal
+from typing import Any, ClassVar, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -28,7 +28,7 @@ STAGES = {
     "ready": ("5319e7", "mia-buffers: the service is serving this buffer"),
     "idle": ("cccccc", "mia-buffers: no consumer for a while"),
     "retired": ("cccccc", "mia-buffers: staged data released"),
-    "needs-human": ("d93f0b", "mia-buffers: stopped, needs a human"),
+    "stopped": ("d93f0b", "mia-buffers: the round stopped"),
     "cancelled": ("cccccc", "mia-buffers: the round was cancelled"),
 }
 HUMAN_LABELS = {  # the actions a person takes, each the workflow signal of the same name
@@ -46,7 +46,7 @@ HUMAN_LABELS = {  # the actions a person takes, each the workflow signal of the 
 PREP_STAGES = {
     "requested": ("fbca04", "mia-buffers: the request's datasets are handed to mia-data"),
     "done": ("5319e7", "mia-buffers: every requested dataset is settled"),
-    "needs-human": ("d93f0b", "mia-buffers: the request stopped, needs a human"),
+    "stopped": ("d93f0b", "mia-buffers: the request's round stopped"),
     "cancelled": ("cccccc", "mia-buffers: the request was cancelled"),
 }
 PREP_HUMAN_LABELS = {
@@ -72,16 +72,28 @@ STAGE_ACTIONS: dict[str, tuple[str, frozenset[str]]] = {
     "ready": ("done", frozenset({"go", "revoke", "retire", "dropped", "stop"})),
     "idle": ("waiting", frozenset({"keep", "retire", "go", "revoke", "stop"})),
     "retired": ("done", frozenset({"edit", "go"})),
-    "needs-human": ("stopped", frozenset({"edit", "go", "retire"})),
+    "stopped": ("stopped", frozenset({"edit", "go", "retire"})),
     "cancelled": ("done", frozenset({"edit", "go", "retire"})),
 }
+# The word a buffer's or a request's stage `stopped`, and a version's event `stopped`, had before. A run that
+# began before the rename still sends it and carries it in its state, so every write of a stage or an event
+# takes it and whoever reads a carried one reads it as `stopped` (spec overview §3.3). It goes once no such run
+# can be open.
+OLD_STOPPED = "needs-human"
+
+
+def stage_word(stage: str) -> str:
+    """`stage` as it is called now: `stopped` for the old word, anything else as it is."""
+    return "stopped" if stage == OLD_STOPPED else stage
+
+
 CANCELLABLE = ("planning", "plan-review", "sourcing", "staged")  # the buffer stages `cancel` ends a round at
 PREP_STAGE_ACTIONS: dict[str, tuple[str, frozenset[str]]] = {
     "new": ("not started", frozenset({"go"})),  # a request has no `new` label: a subject before its first stage
     "requested": ("working", frozenset({"cancel", "stop"})),
     # go: every dataset of the request starts over; resume: each runs what it has left (spec resume-restart §5)
     "done": ("done", frozenset({"go", "resume"})),
-    "needs-human": ("stopped", frozenset({"go", "resume", "recheck"})),  # recheck: look at its datasets again
+    "stopped": ("stopped", frozenset({"go", "resume", "recheck"})),  # recheck: look at its datasets again
     "cancelled": ("done", frozenset({"go", "resume"})),
 }
 # What a round is doing at each stage it works or waits at: the sentence of the stage's start entry when the round
@@ -155,11 +167,11 @@ class SourcingCfg(BaseModel):
     tensorizer: str = "muvit-2d"  # must exist under <harness.dir>/tensorizers/
 
 
-class CleanerCfg(BaseModel):
-    """The cleaner (spec cleaner §4.10): what counts as stuck, how long it waits, and how much it may do."""
+class RepairCfg(BaseModel):
+    """The repair agent (spec cleaner §4.10): what counts as stuck, how long it waits, and how much it may do."""
 
     mode: Literal["off", "report", "act"] = "report"  # report: cases say what would be done; nothing is done
-    minutes: int = Field(default=10, ge=1)  # how often MiaCleaner runs
+    minutes: int = Field(default=10, ge=1)  # how often MiaRepair runs
     quiet_minutes: int = Field(default=30, ge=1)  # a working subject with nothing going on for this long
     stopped_minutes: int = Field(default=30, ge=0)  # a stopped subject is looked at after this long
     retry_hours: float = Field(default=2, gt=0)  # before a stop with a passing cause is run again
@@ -196,9 +208,19 @@ class Config(mia_data_config.Config):
     service: ServiceCfg
     quota: QuotaCfg = QuotaCfg()
     keeper: KeeperCfg = KeeperCfg()
-    cleaner: CleanerCfg = CleanerCfg()
+    repair: RepairCfg = RepairCfg()
     csub: CsubCfg = CsubCfg()
     sourcing: SourcingCfg = SourcingCfg()
+
+    @model_validator(mode="before")
+    @classmethod
+    def _repair_block(cls, data: Any) -> Any:
+        """The repair agent's settings are the block `repair:`. A key no model names is ignored, so settings left
+        under `cleaner:` would run the agent on its defaults (`report` where the file says `act`) without a word:
+        the file is refused."""
+        if isinstance(data, dict) and "cleaner" in data:
+            raise ValueError("the block `cleaner:` is called `repair:`: rename it")
+        return data
 
     def label(self, stage: str) -> str:
         return f"buffer:{stage}"

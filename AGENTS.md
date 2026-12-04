@@ -93,8 +93,15 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
 - **Only a subject's status says that a human is needed.** A stage table gives each stage a phase (`not started`,
   `working`, `waiting`, `stopped`, `done`: what a round does there). buffer-api alone computes the status a person
   reads (`status_of` in `mia_buffers/api.py`: `shelved`, `in repair`, `needs human`, `done`, `not started`,
-  `working`) from the phase, the hold and the repair agent's case about the subject as it stands. A worker decides
-  by the phase and the hold (`mia_buffers.cleaner.standing`), never by the status. A case records a repair and ends
+  `working`) from the phase, the hold and the repair agent's case about the subject as it stands. A dataset at
+  `review` reads `working` while an active crop judge owes its verdict on the set under review: the round says
+  so in the subject's `sets.judging`, with the stage write that puts the set there, and unsays it before it
+  waits for a person (`_judge_owes`, `_tell_look` in `mia_data/workflows.py`). A worker decides
+  by the phase and the hold (`mia_buffers.repair.standing`), never by the status, with one exception: a request
+  stops following a dataset whose status is `needs human` (`_followed_state`). A dataset's registry row says what
+  holds of the data (`in-progress`, `stopped`, `prepared`, `revoked`), never who has to act; buffer-api gives the
+  status with the row, and a list shows the status of a dataset that is neither prepared, revoked, shelved nor
+  unprepared (`explore.shown_state`). A case records a repair and ends
   `resolved`, `dropped` or `gave-up`; no case state is a call for attention. Anything new that wants a person's
   attention moves the subject to a stage whose phase is `waiting` or `stopped`: it adds no flag, state or list of
   its own.
@@ -102,7 +109,7 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   `shelve` (with a reason); a shelved one reads the status `shelved` and takes `unshelve` alone (`_rules` in
   `mia_buffers/api.py`), a buffer also `retire`: writing `retired` ends its hold. The subject's workflow hears
   of neither, except that a shelve of a subject whose round
-  waits for a verdict (a dataset at `review`) sends that round a `cancel` first; a request resting at `needs-human` is told to
+  waits for a verdict (a dataset at `review`) sends that round a `cancel` first; a request resting at `stopped` is told to
   look again (`recheck`) when a dataset it names is shelved or prepared and when buffer-api starts, and is `done`
   when each is one of the two. The hold is a row of the ledger's `shelved` table; a shelved dataset reads `state: shelved` from
   `Ledger.dataset(s)` while its stored row stays, so no plan and no request takes it. Anything new that selects
@@ -152,10 +159,10 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   `authorized()` ignores what the judge and `policy:developer` wrote about a set once a person gave a verdict
   on it, whenever each was written. Anything new that approves or rejects crops names the set and writes an
   assessment; it never infers approval from silence.
-- **The repair agent asks, like anyone, and service problems come first.** `MiaCleaner` (the buffers worker's `sweep`;
-  rules in `mia_buffers/cleaner.py`) names what is wrong with the installation before it looks at a subject, and
+- **The repair agent asks, like anyone, and service problems come first.** `MiaRepair` (the buffers worker's `sweep`;
+  rules in `mia_buffers/repair.py`) names what is wrong with the installation before it looks at a subject, and
   leaves alone every subject behind a finding: it never cancels or re-runs what waits on a worker that is down or
-  on old code. What it does to a subject goes through the action routes as the actor `cleaner`, with the
+  on old code. What it does to a subject goes through the action routes as the actor `repair`, with the
   revision it just read, a key per step and for a `stop` the run it saw; it writes no stage. It sends no `go`
   while a job of a round it ended is alive, none to a subject a person acted on since the case opened, and
   none to a request that would start a dataset round. Its diagnosing agent is read-only and proposes;

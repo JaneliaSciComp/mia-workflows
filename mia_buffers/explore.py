@@ -163,15 +163,27 @@ def lacks_filter(rows: list[dict], wanted: str) -> list[dict]:
     return [row for row in rows if (row["lacks"] if wanted == ANYTHING else wanted in row["lacks"])]
 
 
+DATA_FACTS = ("prepared", "revoked", "shelved", "unprepared")  # row states a list shows as they are
+
+
+def shown_state(dataset: dict) -> str:
+    """The one word a list shows for a dataset (spec overview §3.4): what its row says of the data when that is a
+    fact a person reads (`DATA_FACTS`; no row is `unprepared`), for every other dataset its subject's `status`,
+    and the row's state for one that has no subject."""
+    state = dataset.get("state", "unprepared")
+    return state if state in DATA_FACTS else dataset.get("status") or state
+
+
 def dataset_row(static: dict, dataset: dict | None, raw: dict | None, staged: list[dict]) -> dict:
-    """One dataset: `static` (record_row) with its preparation row, its raw download and its staged artifacts
-    (asset rows: {key, data, refs})."""
+    """One dataset: `static` (record_row) with its preparation row (its `status` with it, where it has a
+    subject), its raw download and its staged artifacts (asset rows: {key, data, refs}). `state` is the word a
+    list shows (`shown_state`)."""
     dataset = dataset or {}
     usable = [asset for asset in staged if (asset["data"] or {}).get("state") not in UNUSABLE]
     refs = {buffer for asset in ([raw] if raw else []) + staged for buffer in asset.get("refs") or []}
     return {
         **static,
-        "state": dataset.get("state", "unprepared"),
+        "state": shown_state(dataset),
         "stage": dataset.get("data_stage"),
         "reason": dataset.get("reason"),
         "issue": dataset.get("issue"),
@@ -362,7 +374,7 @@ def plan_view(
             **row,
             **{name: known.get(name) for name in ("issue", "folder", "crops", "raw", "url", "stage")},
             # what the Datasets list shows of a dataset, under its names there: a buffer's Prepare step has its columns
-            "state": row.get("prepared"),
+            "state": known.get("state") or row.get("prepared"),
             "modality": row.get("modality_group"),
             **{name: known.get(name) for name in ("reason", "staged", "lacks", "gaps", "updated_at")},
             "title": known.get("title") or "",
@@ -381,7 +393,7 @@ def plan_view(
             continue
         if staged_geom and not joined["staged_here"]:
             continue
-        if no_needs_human and row.get("prepared") == "needs-human":
+        if no_needs_human and joined["state"] == "needs human":
             continue
         rows.append(joined)
     fitting = [row for row in rows if row["fits"]]
@@ -411,7 +423,7 @@ def plan_view(
         "pool": len(pool),
         "prepared": count("prepared"),
         "in_progress": count("in-progress"),
-        "needs_human": count("needs-human"),
+        "needs_human": sum(1 for row in fitting if row["state"] == "needs human"),
         "unprepared": len(fitting) - count("prepared") - count("in-progress"),
         "not_prepared": sum(1 for row in plan["rows"] if row["rule"] == NOT_PREPARED),
         "bytes_fitting": total(fitting, "bytes"),

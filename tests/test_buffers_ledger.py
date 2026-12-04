@@ -138,12 +138,12 @@ def test_dataset_rows_merge(tmp_path):
 def test_sync_datasets_keeps_in_progress_rows(tmp_path):
     led = Ledger(tmp_path / "l.sqlite")
     led.put_dataset("busy", {"state": "in-progress", "issue": 1})
-    led.put_dataset("stuck", {"state": "needs-human", "issue": 2})
+    led.put_dataset("stuck", {"state": "stopped", "issue": 2})
     led.put_dataset("old", {"state": "prepared", "folder": "f-old"})
     out = led.sync_datasets({"new": {"folder": "f-new", "crops": 3}})
     assert out == {"prepared": 1, "demoted": 1, "revoked_kept": 0}
     assert led.dataset("old") is None and led.dataset("busy")["state"] == "in-progress"
-    assert led.dataset("stuck")["state"] == "needs-human" and led.dataset("new")["crops"] == 3
+    assert led.dataset("stuck")["state"] == "stopped" and led.dataset("new")["crops"] == 3
 
 
 def test_sync_datasets_marks_prepared_only_what_no_later_round_left_open(tmp_path):
@@ -151,9 +151,9 @@ def test_sync_datasets_marks_prepared_only_what_no_later_round_left_open(tmp_pat
     led = Ledger(tmp_path / "l.sqlite")
     for record, state, stage in (
         ("rerun", "in-progress", "matching"),
-        ("review", "needs-human", "review"),
-        ("stopped", "needs-human", "needs-human"),
-        ("unsaved", "needs-human", "done"),  # its round ended done before the folder held a matching manifest
+        ("review", "in-progress", "review"),
+        ("stopped", "stopped", "failed"),
+        ("unsaved", "stopped", "done"),  # its round ended done before the folder held a matching manifest
     ):
         led.put_dataset(record, {"state": state, "data_stage": stage, "reason": "why" if record == "unsaved" else None})
     folders = {record: {"state": "prepared", "folder": f"f-{record}", "crops": 4} for record in ("rerun", "review")}
@@ -161,8 +161,8 @@ def test_sync_datasets_marks_prepared_only_what_no_later_round_left_open(tmp_pat
     states = {row["id"]: (row["state"], row.get("crops")) for row in led.datasets()}
     assert states == {
         "rerun": ("in-progress", 4),
-        "review": ("needs-human", 4),
-        "stopped": ("needs-human", 4),
+        "review": ("in-progress", 4),
+        "stopped": ("stopped", 4),
         "unsaved": ("prepared", 4),
         "found": ("prepared", 4),
     }
@@ -851,6 +851,72 @@ def test_a_case_stored_as_needs_person_is_read_as_gave_up(tmp_path):
     ledger._db.execute("UPDATE cases SET state = 'needs-person' WHERE id = ?", (case["id"],))
     ledger.close()
     assert [row["state"] for row in Ledger(tmp_path / "l.sqlite").cases()] == ["gave-up"]
+
+
+def test_what_the_repair_agent_stored_as_cleaner_is_renamed_at_start(tmp_path):
+    """spec overview §6: the actor of its stored actions, the key each was sent under (so a step sent before is
+    still sent once) and its last report read `repair`; a timeline entry stays as written, a second start changes
+    nothing, and a report written since is not replaced."""
+    ledger = Ledger(tmp_path / "l.sqlite")
+    ledger.adopt_subject("dataset", 7, "rec-a")
+    ledger.append_entry("dataset", 7, body="**Repair agent:** it stopped\n\n<!-- mia: cleaner 3 start -->", marker="m")
+    sent = [("cancel", "cleaner", "cleaner/3/0"), ("go", "cleaner-advice", "cleaner/3/1"), ("resume", "page", "click")]
+    for action, actor, key in sent:
+        ledger.add_action("dataset", 7, action, actor, key=key)
+    ledger.put_kv("cleaner", {"mode": "act", "at": 5.0})
+    ledger.close()
+    for _ in range(2):
+        ledger = Ledger(tmp_path / "l.sqlite")
+        stored = [(row["action"], row["actor"], row["key"]) for row in ledger.actions("dataset", 7)]
+        assert sorted(stored) == [
+            ("cancel", "repair", "repair/3/0"),
+            ("go", "repair-advice", "repair/3/1"),
+            ("resume", "page", "click"),
+        ]
+        # the step sent under the old key is the same action under the new one
+        assert ledger.add_action("dataset", 7, "cancel", "repair", key="repair/3/0")[1] is False
+        assert ledger.kv("repair") == {"mode": "act", "at": 5.0} and ledger.kv("cleaner") is None
+        assert "mia: cleaner 3 start" in ledger.timeline("dataset", 7)[0]["body"]
+        ledger.close()
+    ledger = Ledger(tmp_path / "l.sqlite")
+    ledger.put_kv("repair", {"mode": "act", "at": 9.0})
+    ledger.put_kv("cleaner", {"mode": "report", "at": 1.0})
+    ledger.close()
+    ledger = Ledger(tmp_path / "l.sqlite")
+    assert ledger.kv("repair") == {"mode": "act", "at": 9.0} and ledger.kv("cleaner") is None
+
+
+def test_a_stage_and_an_event_stored_as_needs_human_are_renamed_at_start(tmp_path):
+    """spec overview §3.3: a buffer's and a request's stage and a version's event become `stopped`, a dataset's
+    stage and the stage its row holds become `failed`; a timeline entry stays as it was written, a subject's
+    revision as it was, and a second start changes nothing."""
+    ledger = Ledger(tmp_path / "l.sqlite")
+    for number, kind in enumerate(("buffer", "prep", "dataset"), 1):
+        ledger.adopt_subject(kind, number, f"k{number}")
+        ledger.append_entry(kind, number, body="it stopped", marker="m", stage="new")
+        ledger._db.execute("UPDATE subjects SET stage = 'needs-human' WHERE kind = ?", (kind,))
+        ledger._db.execute("UPDATE timeline SET stage = 'needs-human' WHERE kind = ?", (kind,))
+    ledger.adopt_subject("buffer", 4, "serving", stage="ready")
+    ledger.add_event("b", "ready", issue=1, event_id=None, detail="")
+    ledger.add_event("b", "needs-human", issue=1, event_id=None, detail="below the floor")
+    ledger.put_dataset("k3", {"state": "needs-human", "data_stage": "needs-human"})
+    ledger.put_dataset("verdict", {"state": "needs-human", "data_stage": "review"})
+    ledger.put_dataset("other", {"state": "in-progress", "data_stage": "testing"})
+    before = {kind: ledger.subject(kind, f"k{number}") for number, kind in enumerate(("buffer", "prep", "dataset"), 1)}
+    ledger.close()
+    for _ in range(2):
+        ledger = Ledger(tmp_path / "l.sqlite")
+        stages = {kind: ledger.subject(kind, row["key"])["stage"] for kind, row in before.items()}
+        assert stages == {"buffer": "stopped", "prep": "stopped", "dataset": "failed"}
+        assert all(ledger.subject(kind, row["key"])["revision"] == row["revision"] for kind, row in before.items())
+        assert ledger.subject("buffer", "serving")["stage"] == "ready"
+        assert [event["kind"] for event in ledger.events("b")] == ["ready", "stopped"]
+        assert ledger.dataset("k3")["data_stage"] == "failed" and ledger.dataset("other")["data_stage"] == "testing"
+        # a row that said a person has to act says what holds of the data: a round open at review, or one ended
+        states = {record: ledger.dataset(record)["state"] for record in ("k3", "verdict", "other")}
+        assert states == {"k3": "stopped", "verdict": "in-progress", "other": "in-progress"}
+        assert [entry["stage"] for entry in ledger.timeline("buffer", 1)] == ["needs-human"]
+        ledger.close()
 
 
 ROW = {

@@ -264,7 +264,7 @@ def test_the_page_names_the_repair_agent_and_one_status_for_a_humans_turn() -> N
 
 
 def test_the_banner_says_the_sweeps_findings_and_a_case_is_a_short_row() -> None:
-    assert resolve("GET", "/cleaner") == "read" and resolve("GET", "/cases") == "read"
+    assert resolve("GET", "/repair") == "read" and resolve("GET", "/cases") == "read"
     findings = [
         {"id": "worker snippets", "text": "no worker polls `snippets`"},  # the health check says this itself
         {"id": "restart mia-data", "text": "the `mia-data` worker runs commit `aaaaaaa`: a restart is owed"},
@@ -295,7 +295,7 @@ def test_the_banner_says_the_sweeps_findings_and_a_case_is_a_short_row() -> None
                 "needs": "look",
                 "diagnosis": {"cause": "defect", "diagnosis": "the worker dropped it", "needs": "look"},
             },
-            "jobs": ["issue-224/i224-e1/match-1", "o__s/issue-49/01a1/round-1", "cleaner/case-1/diagnose-0"],
+            "jobs": ["issue-224/i224-e1/match-1", "o__s/issue-49/01a1/round-1", "repair/case-1/diagnose-0"],
         },
         {
             "kind": "job",
@@ -307,7 +307,7 @@ def test_the_banner_says_the_sweeps_findings_and_a_case_is_a_short_row() -> None
         },
     ]
     stuck, job = run_js("print(caseRows(input));", {"operations.js": "caseRows"}, cases)
-    # the row is short: the subject, the problem in a few words, a status and how far the cleaner got
+    # the row is short: the subject, the problem in a few words, a status and how far the repair agent got
     assert (stuck["href"], stuck["about"], stuck["problem"]) == ("#datasets/rec-a", "rec-a", "No workflow run")
     assert (stuck["status"], stuck["progress"]) == ("gave up", "2 done, 1 to go")
     assert (job["href"], job["problem"]) == ("#job/issue-9/i9-e1/crops-1", "Left-over cluster job")
@@ -326,7 +326,7 @@ def test_the_banner_says_the_sweeps_findings_and_a_case_is_a_short_row() -> None
     assert stuck["jobs"] == [
         {"href": "#job/issue-224/i224-e1/match-1", "name": "match-1"},
         {"href": "#job/o__s/issue-49/01a1/round-1", "name": "snippets #49 round-1"},
-        {"href": "#job/cleaner/case-1/diagnose-0", "name": "diagnose-0"},
+        {"href": "#job/repair/case-1/diagnose-0", "name": "diagnose-0"},
     ]
     assert job["jobs"] == []
 
@@ -775,7 +775,7 @@ def test_a_lifecycle_marks_the_current_stage_on_its_line() -> None:
     its round stopped at, and stands apart at the end when the history names no step."""
     line = ["new", "testing", "review", "done"]
     on, stopped, unknown = lifecycle(
-        [line, "review", []], [line, "needs-human", ["needs-human", "testing", "new"]], [line, "cancelled", [None]]
+        [line, "review", []], [line, "failed", ["failed", "testing", "new"]], [line, "cancelled", [None]]
     )
     step = '<span class="step">{}</span>'.format
     assert on == (
@@ -786,7 +786,7 @@ def test_a_lifecycle_marks_the_current_stage_on_its_line() -> None:
     assert stopped == (
         '<ol class="flow" aria-label="lifecycle">'
         f'<li class="past">{step("new")}</li>'
-        f'<li class="past">{step("testing")}<span class="step off stuck" aria-current="step">needs-human</span></li>'
+        f'<li class="past">{step("testing")}<span class="step off stuck" aria-current="step">failed</span></li>'
         f"<li>{step('review')}</li><li>{step('done')}</li></ol>"
     )
     assert unknown == (
@@ -1089,7 +1089,7 @@ def test_retire_asks_first_and_says_what_it_does_to_this_buffer() -> None:
         {"kind": "buffer", "stage": "ready", "serving": "i7-e11"},
         {"kind": "buffer", "stage": "idle"},
         {"kind": "buffer", "stage": "cancelled", "shelved": {"reason": "later"}},
-        {"kind": "buffer", "stage": "needs-human"},
+        {"kind": "buffer", "stage": "stopped"},
     ]
     texts = run_js("print(input.map(subject => retireConfirm(subject)));", {"actions.js": "retireConfirm"}, subjects)
     assert all(text.startswith("Retire this buffer?\n\n") for text in texts)
@@ -1187,7 +1187,7 @@ def test_a_lifecycle_marks_the_step_a_round_is_working_at() -> None:
     """While a round is in progress the current step says so; a stage that waits, or one off the line, does not."""
     line = ["new", "testing", "review", "done"]
     working, waiting, stopped = lifecycle(
-        [line, "testing", [], True], [line, "review", [], False], [line, "needs-human", ["testing"], True]
+        [line, "testing", [], True], [line, "review", [], False], [line, "failed", ["testing"], True]
     )
     assert '<li class="now busy" aria-current="step" title="a round is in progress">' in working
     assert "busy" not in waiting and "busy" not in stopped
@@ -1288,6 +1288,23 @@ def test_the_datasets_list_flags_and_filters_what_a_record_lacks() -> None:
     # step 2 of a buffer counts them and sends the person to Datasets; it never lists them
     assert has('href: "#datasets?lacks=anything"', squeezed(FILES["designer.js"]))
     assert has("m.record_lacks", squeezed(FILES["designer.js"]))
+
+
+def test_the_datasets_list_and_its_counts_say_who_moves_a_dataset_next() -> None:
+    """spec overview §3.4: the state column and Operations' counts have the status of a dataset that is neither
+    prepared, revoked, shelved nor unprepared; the pills of before (`needs-human`, a row's word) are gone."""
+    datasets, operations = squeezed(FILES["datasets.js"]), squeezed(FILES["operations.js"])
+    assert has(
+        'STATUS_TIP[x.state] ? pill(x.state, "", [{ b: x.state, t: STATUS_TIP[x.state] }]) : statePill(x.state)',
+        datasets,
+    )
+    for status in ("working", "done", "not started"):  # `needs human` and `in repair` explain themselves as pills
+        assert has(f'"{status}":', datasets)
+    for status in ("working", "in repair", "needs human"):
+        assert has(f'["{status}",', operations)
+    assert has('href: "#datasets?state=" + encodeURIComponent(state)', operations)
+    assert '"needs-human"' not in FILES["dom.js"] and '"needs-human"' not in FILES["operations.js"]
+    assert has('"needs human", "stopped",', squeezed(FILES["dom.js"]))  # a pill that says so is a warning
 
 
 def test_a_list_of_datasets_shows_its_actions_only_when_something_is_ticked() -> None:
@@ -1691,7 +1708,7 @@ def test_a_stage_opens_at_its_step() -> None:
                 {"stage": "sourcing", "status": "working", "actions": ["cancel"]},
                 {"stage": "ready", "status": "done", "actions": ["go"]},
                 {"stage": "idle", "status": "needs human", "actions": ["keep"]},
-                {"stage": "needs-human", "status": "in repair", "actions": ["edit", "go"]},
+                {"stage": "stopped", "status": "in repair", "actions": ["edit", "go"]},
                 {"stage": "retired", "status": "done", "actions": ["edit", "go"]},
                 {"stage": "cancelled", "status": "shelved", "actions": ["unshelve"], "shelved": {"reason": "later"}},
             ],
@@ -1700,7 +1717,7 @@ def test_a_stage_opens_at_its_step() -> None:
     assert steps == ["define", "datasets", "prepare", "plan", "source", "serve"]
     assert at == {
         "new": "prepare", "planning": "plan", "plan-review": "plan", "sourcing": "source", "staged": "source",
-        "ready": "serve", "idle": "serve", "retired": "prepare", "needs-human": "prepare", "cancelled": "prepare",
+        "ready": "serve", "idle": "serve", "retired": "prepare", "stopped": "prepare", "cancelled": "prepare",
     }  # fmt: skip
     for stage, (status, _actions) in STAGE_ACTIONS.items():  # a round in progress is never shown as resting
         assert (at[stage] == "prepare") == (status not in ("working", "waiting") and stage not in ("ready",)), stage
@@ -1901,7 +1918,7 @@ def test_a_jobs_record_is_read_from_its_address_and_a_job_without_one_says_so() 
         "  await viewJob('issue-12/i12-e345/match-1');\n"
         "  out.push({ asked: asked.splice(0), text: textOf(body), html: html(body) });\n"
         "}\n"
-        "print([...out, subjectOf({}, 'issue-12/p12-e3/plan-1'), subjectOf({}, 'cleaner/case-1/diagnose-0')]);",
+        "print([...out, subjectOf({}, 'issue-12/p12-e3/plan-1'), subjectOf({}, 'repair/case-1/diagnose-0')]);",
         {"job.js": "viewJob, subjectOf", "dom.js": "$"},
         {
             "answers": [
@@ -1917,12 +1934,12 @@ def test_a_jobs_record_is_read_from_its_address_and_a_job_without_one_says_so() 
             },
         },
     )
-    found, missing, request, cleaner = found
+    found, missing, request, repair = found
     assert found["asked"] == [f"/jobs/{JOB_ADDRESS}", "/lookup?q=12"] and missing["asked"] == [f"/jobs/{JOB_ADDRESS}"]
     assert found["text"].startswith("match" + JOB_ADDRESS + "dataset ds aThis job is still running")
     assert '<a href="#datasets/ds%20a">ds a</a>' in found["html"] and "spec-a" not in found["text"]
     assert missing["text"] == "match-1No record for this job."
-    assert (request, cleaner) == ({"kind": "prep", "number": 12}, None)
+    assert (request, repair) == ({"kind": "prep", "number": 12}, None)
 
 
 def test_the_filters_are_written_only_when_set() -> None:
@@ -2138,7 +2155,7 @@ def test_the_lists_of_a_buffers_datasets_are_narrowed_by_their_preparation() -> 
     """Step 2 can leave out the datasets that stopped, beside its other registry toggles. Step 3 lists all that
     fit, or the unprepared, those being prepared or the prepared: toggle buttons, and the server narrows."""
     index, designer, flow = FILES["index.html"], squeezed(FILES["designer.js"]), squeezed(FILES["flow.js"])
-    assert 'id="noNeedsHuman"> hide needs-human' in index
+    assert 'id="noNeedsHuman"> hide needs human' in index
     assert has('for (const id of ["preparedOnly", "noNeedsHuman", "rawCached", "stagedGeom"])', designer)
     assert has("...(C.noNeedsHuman ? { no_needs_human: true } : {})", designer)
     assert has("fit_only: true, ...(preparation ? { preparation } : {})", flow) and not has('"select"', flow)

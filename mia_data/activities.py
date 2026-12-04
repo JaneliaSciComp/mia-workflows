@@ -329,6 +329,7 @@ class Activities:
             self.limits,
             self.poll,
             self.set_stage,
+            self.write_sets,
             self.stage_result,
             self.comment,
             self.prepare_match,
@@ -876,6 +877,14 @@ class Activities:
                 links[Path(workspace).name] = job_link(self.page_url, where)
         return links
 
+    @activity.defn(name="write_sets")
+    @mia_permanent_errors
+    async def write_sets(self, issue: int, state: DatasetState) -> None:
+        """Write what the subject's data says of the dataset's sets (`sets_view`), with no stage and no entry: the
+        round says that the crop judge no longer owes its verdict on the set under review, or that it does where
+        no stage write said so (spec overview §3.5)."""
+        await self._post(issue, "", "", data={"sets": sets_view(state, state.stage)})
+
     @activity.defn(name="stage_result")
     @mia_permanent_errors
     async def stage_result(self, issue: int, state: DatasetState) -> None:
@@ -1002,7 +1011,7 @@ class Activities:
 
     async def _advice(self, issue: int, round_id: str) -> str:
         """The advice for this round: the note of the go that started it, when that go is the debugger's or the
-        cleaner's with its diagnosis (ADVISERS). "" for any other round."""
+        repair agent's with its diagnosis (ADVISERS). "" for any other round."""
         if TEST_PR_RE.fullmatch(round_id):
             return ""
         action = await self._action(issue, round_id.split("-e", 1)[1])

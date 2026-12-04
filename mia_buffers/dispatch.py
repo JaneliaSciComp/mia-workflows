@@ -186,7 +186,7 @@ class Dispatcher:
         return description.status.name if description.status else None
 
     def run(self, kind: str, number: int) -> dict | None:
-        """The subject's latest run as the cleaner reads it: {status, run_id, task, activities}. `task` is the
+        """The subject's latest run as the repair agent reads it: {status, run_id, task, activities}. `task` is the
         attempt of a workflow task that keeps failing (None while tasks complete); `activities` are the pending
         ones, each {type, attempt, failure}. None when it never ran."""
         return self._wait(self._run(kind, number))

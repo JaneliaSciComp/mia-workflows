@@ -53,7 +53,6 @@ from mia_data.status import render_jobs, render_links, render_result, stage_entr
 
 from .api import BufferConfig
 from .assume import VOXEL_NM
-from .cleaner import standing
 from .config import (
     HUMAN_LABELS,
     PREP_HUMAN_LABELS,
@@ -63,6 +62,7 @@ from .config import (
     STAGE_SENTENCES,
     STAGES,
     stage_pass,
+    stage_word,
 )
 from .drop import drop_names, merge_manifest, read_manifest
 from .explore import start_gaps
@@ -105,6 +105,7 @@ from .plan import (
     plan_hash,
 )
 from .register import buffer_config, recipe_for, shortfall, volume_bodies
+from .repair import standing
 from .select import decide_all
 from .spec import SpecError, load_prep_text, load_spec
 from .specmap import facts
@@ -134,7 +135,7 @@ STAGE_EVENTS = {  # a stage label's lifecycle event on the buffer's page (the bu
     "staged": "staged",
     "ready": "ready",
     "idle": "idle",  # `retired` is retire_buffer's: a superseded buffer is retired without a stage label
-    "needs-human": "needs-human",
+    "stopped": "stopped",
 }
 OVER_QUOTA = (
     "The {kind} root is over quota by {over_by} bytes and nothing is evictable (every asset is referenced, held or "
@@ -615,6 +616,7 @@ class Activities:
         open in `state` gets its result entry first: what it found (`state.result`) and the records of its jobs. A
         stage the buffer spec rests at is written by the open pass's result itself, which says how the pass ended
         and where the spec rests; with no pass open it has an entry of its own."""
+        stage = stage_word(stage)  # a write scheduled before the rename still says the old word
         if stage not in STAGES:
             raise ValueError(f"unknown stage {stage!r}")
         if not (state and state.round_id):
@@ -843,12 +845,12 @@ class Activities:
     @mia_permanent_errors
     async def prep_nudge(self, round_id: str, record: str) -> PrepOutcome:
         """Hand one requested record to mia-data unless the registry says it is prepared or shelved; otherwise
-        nudge_dataset, its result named for the request's entry. A dataset that stopped (`needs-human`) is handed
-        over, and so is a prepared one when the round restarts its datasets (`PrepPins.again`): its row says
-        `in-progress` at once, so the request follows that round instead of settling on what the last one left.
-        A dataset at review that is resumed keeps its row: it waits for a verdict unless its judge still has to
-        look, and the request hears of a dataset that becomes prepared. A dataset whose round is running is
-        left to it."""
+        nudge_dataset, its result named for the request's entry. A dataset whose round ended (its row says
+        `stopped`) is handed over, and so is a prepared one when the round restarts its datasets
+        (`PrepPins.again`): its row says `in-progress` at once, so the request follows that round instead of
+        settling on what the last one left (`_followed_state`). A dataset at review that is resumed keeps its
+        row: it waits for a verdict unless its judge still has to look, and the request hears of a dataset that
+        becomes prepared. A dataset whose round is running is left to it."""
         again = PrepPins(**json.loads((self._round_dir(round_id) / "prep.json").read_text())).again
         try:
             row = await asyncio.to_thread(self.registry.dataset, record)
@@ -861,7 +863,7 @@ class Activities:
             return PrepOutcome(record, str(state), issue if isinstance(issue, int) else None)
         found, created = await self._nudge(round_id, record, again=again)
         kept_at_review = found.stage == "review" and not again
-        if state in ("prepared", "needs-human") and found.nudged and not kept_at_review:
+        if (row or {}).get("state") in ("prepared", "stopped") and found.nudged and not kept_at_review:
             await asyncio.to_thread(self.registry.put_dataset, record, state="in-progress")
         if found.nudged:
             outcome = "opened" if created else "nudged"
@@ -874,7 +876,7 @@ class Activities:
     @activity.defn(name="prep_status")
     @mia_permanent_errors
     async def prep_status(self, records: list[str]) -> dict[str, str]:
-        """Each record's state as a request follows it (`_followed_state`), `unprepared` when it has no row. A
+        """Each record's word as a request follows it (`_followed_state`), `unprepared` when it has no row. A
         registry outage raises."""
         states = {row["id"]: _followed_state(row) for row in await asyncio.to_thread(self.registry.datasets)}
         return {record: states.get(record, "unprepared") for record in records}
@@ -885,6 +887,7 @@ class Activities:
         """Write the request's stage and, within its round, the timeline entries of the stage passes involved, each
         once, as `set_stage` does for a buffer spec: the start of a pass, the result of the pass still open in
         `state`, or that result alone when it ends the round at the stage the request rests at."""
+        stage = stage_word(stage)  # a write scheduled before the rename still says the old word
         if stage not in PREP_STAGES:
             raise ValueError(f"unknown preparation stage {stage!r}")
         if not (state and state.round_id):
@@ -982,7 +985,7 @@ class Activities:
             if subject is None or "cancel" not in subject["actions"]:
                 continue
             found = await asyncio.to_thread(registry.timeline, "dataset", subject["number"])
-            # the debugger and the cleaner run a round again for whoever asked for the one before: theirs is
+            # the debugger and the repair agent run a round again for whoever asked for the one before: theirs is
             # not looked at
             gos = [
                 a
@@ -1569,7 +1572,7 @@ class Activities:
 
     @activity.defn(name="sweep")
     async def sweep(self) -> dict:
-        """One pass of the cleaner (`mia_buffers.sweep`): its report, which the page shows."""
+        """One pass of the repair agent (`mia_buffers.sweep`): its report, which the page shows."""
         from .sweep import run_sweep
 
         return await run_sweep(self)
@@ -1806,15 +1809,22 @@ class Activities:
         return True
 
 
+FOLLOWED_STATUSES = ("working", "in repair", "needs human")  # the statuses that say who moves a dataset next
+
+
 def _followed_state(row: dict | None) -> str:
-    """A dataset's state as a preparation request follows it: `in-progress` while its round is open, which
-    includes one waiting at review (the round goes on once a person gives the verdict); else the row's state,
-    `unprepared` without one. A shelved dataset reads `shelved` whatever its stage: it settles, a person set it
-    aside, and the request does not wait for it."""
+    """One word for a dataset as a preparation request follows it (spec overview §3.4). What its row says of the
+    data when that settles the question: `prepared`, `shelved` (a person set it aside, whatever its stage),
+    `revoked`, `unprepared` without a row. Else who moves it next, the subject's status buffer-api gives with
+    the row: `working` and `in repair` are followed, `needs human` settles. A dataset whose status says neither
+    reads its row: `stopped` for a round a person ended. A row that says `in-progress` while its stage holds no
+    open round was sent a go that its round has not answered yet (`prep_nudge`), so it reads `in-progress`."""
     row = row or {}
-    if row.get("state") == "shelved":
-        return "shelved"
-    return "in-progress" if round_open(row.get("data_stage")) else row.get("state", "unprepared")
+    state = row.get("state", "unprepared")
+    if state not in ("in-progress", "stopped") or (state == "in-progress" and not round_open(row.get("data_stage"))):
+        return state
+    status = row.get("status")
+    return status if status in FOLLOWED_STATUSES else state
 
 
 def _issue_of(round_id: str) -> int:
