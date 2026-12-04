@@ -46,6 +46,7 @@ function summaryRows(record) {
     : null;
   const found = [
     ["exit code", outcome.exit_code],
+    ["ended by LSF", outcome.exit_reason],
     ["queue", outcome.queue ?? part(record.submit).queue],
     ["host", outcome.exec_host],
     ["job id", record.job_id],

@@ -1806,7 +1806,13 @@ JOB_RECORD = {
     "finished_at": "2026-11-14T10:05:00+00:00",
     "request": {"name": "match", "command": "claude -p … > claude.jsonl", "cpus": 2, "env": ["ANTHROPIC_API_KEY"]},
     "submit": {"queue": "local", "estimated_max_cost_usd": 0.1, "job_group": None},
-    "outcome": {"state": "EXIT", "exit_code": 1, "exec_host": "node-1", "queue": "local"},
+    "outcome": {
+        "state": "EXIT",
+        "exit_code": 1,
+        "exit_reason": "TERM_MEMLIMIT: job killed after reaching LSF memory usage limit",
+        "exec_host": "node-1",
+        "queue": "local",
+    },
     "usage": {"max_mem": "2 Gbytes", "run_time": "61 second(s)"},
     "logs": {"stdout": "out-tail", "stderr": ""},
     "agent": {
@@ -1851,6 +1857,9 @@ def test_a_jobs_record_is_shown_as_text_never_as_markup() -> None:
         assert shown in full["html"], shown
     for shown in ("<dt>peak memory</dt><dd>2 Gbytes</dd>", "<dt>run time</dt><dd>61 second(s)</dd>", "<dd>$0.25</dd>"):
         assert shown in full["html"], shown
+    assert (
+        "<dt>ended by LSF</dt><dd>TERM_MEMLIMIT: job killed after reaching LSF memory usage limit</dd>" in full["html"]
+    )
     assert "average memory" not in full["text"] and "still running" not in full["text"]  # only what the record has
     prompt, thinking, read, write = full["folds"]
     assert not any(fold["open"] for fold in full["folds"])

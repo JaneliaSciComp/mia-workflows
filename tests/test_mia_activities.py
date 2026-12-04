@@ -16,6 +16,7 @@ from test_buffers_register import token_server  # noqa: F401  (fixture)
 
 from autodev.agent import hosts_marker, issue_hosts
 from autodev.jobs import CsubJobs
+from autodev.models import JobOutcome
 from mia_buffers.api import BufferService
 from mia_buffers.ledger import Ledger
 from mia_core.jobrecord import write_submitted
@@ -1039,7 +1040,7 @@ async def test_await_job_heartbeats_the_lock_it_is_given(tmp_path):
     async def wait(job_id, workspace, heartbeat):
         heartbeat("PEND")
         heartbeat("RUN")
-        return SimpleNamespace(job_id=job_id, state="DONE", exit_code=0)
+        return JobOutcome(job_id, "DONE", 0)
 
     t.a.jobs = SimpleNamespace(wait=wait)
     env, beats = ActivityEnvironment(), []

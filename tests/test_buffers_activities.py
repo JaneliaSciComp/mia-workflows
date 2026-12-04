@@ -19,6 +19,7 @@ from test_buffers_config import make_cfg
 from test_buffers_plan import BCSS, CATALOG, ONE_CH, U937, spec_with
 from test_buffers_register import token_server, write_stage_json  # noqa: F401  (fixture)
 
+from autodev.models import JobOutcome
 from mia_buffers import activities as acts_module
 from mia_buffers.activities import Activities, voxel_size_json
 from mia_buffers.drop import cache_key, read_manifest
@@ -2010,7 +2011,7 @@ async def test_await_job_lock_loss_is_permanent(acts, tmp_path):
 
     async def wait(job_id, workspace, heartbeat):
         heartbeat("RUN")
-        return SimpleNamespace(job_id=job_id, state="DONE", exit_code=0)
+        return JobOutcome(job_id, "DONE", 0)
 
     acts.jobs = SimpleNamespace(wait=wait)
     env = ActivityEnvironment()

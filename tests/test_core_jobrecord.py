@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -79,7 +80,6 @@ def _read(path):
 
 
 def test_both_halves_make_one_record(tmp_path, monkeypatch):
-    monkeypatch.setattr(jobrecord, "lsf_usage", lambda job_id: {"max_mem": "2 Gbytes"})
     root, workspace = tmp_path / "work", tmp_path / "work" / "issue-3" / "i3-e4" / "match-1"
     (workspace / ".csub" / "jobs" / "777").mkdir(parents=True)
     (workspace / ".csub" / "jobs" / "777" / "stdout").write_text("out-tail")
@@ -101,9 +101,10 @@ def test_both_halves_make_one_record(tmp_path, monkeypatch):
     first = _read(path)
     assert first["schema"] == 1 and first["request"]["env"] == ["ANTHROPIC_API_KEY"] and "outcome" not in first
     assert first["submit"]["queue"] == "local" and first["request"]["command"] == "claude -p …"
-    write_finished(root, workspace, job_id="777", outcome={"state": "DONE", "exit_code": 0})
+    used = {"max_mem": "2048.0 MB"}
+    write_finished(root, workspace, job_id="777", outcome={"state": "DONE", "exit_code": 0}, usage=used)
     record = _read(path)
-    assert record["outcome"] == {"state": "DONE", "exit_code": 0} and record["usage"] == {"max_mem": "2 Gbytes"}
+    assert record["outcome"] == {"state": "DONE", "exit_code": 0} and record["usage"] == used
     assert record["logs"] == {"stdout": "out-tail", "stderr": ""}
     assert record["agent"]["prompt"] == "Match this dataset." and len(record["agent"]["turns"]) == 4
     assert record["agent"]["turns"][-1]["text"] == "the key is [redacted]"
@@ -111,7 +112,6 @@ def test_both_halves_make_one_record(tmp_path, monkeypatch):
 
 
 def test_a_cut_off_stream_still_gets_its_outcome(tmp_path, monkeypatch):
-    monkeypatch.setattr(jobrecord, "lsf_usage", lambda job_id: None)
     root, workspace = tmp_path / "work", tmp_path / "work" / "j"
     workspace.mkdir(parents=True)
     (workspace / "claude.jsonl").write_text(STREAM[: STREAM.index("rate_limit_event")])
@@ -123,7 +123,6 @@ def test_a_cut_off_stream_still_gets_its_outcome(tmp_path, monkeypatch):
 
 
 def test_the_end_without_a_first_half_writes_what_it_has(tmp_path, monkeypatch):
-    monkeypatch.setattr(jobrecord, "lsf_usage", lambda job_id: None)
     root, workspace = tmp_path / "work", tmp_path / "work" / "j"
     workspace.mkdir(parents=True)
     write_finished(root, workspace, job_id="5", outcome={"state": "DONE", "exit_code": 0})
@@ -132,7 +131,6 @@ def test_the_end_without_a_first_half_writes_what_it_has(tmp_path, monkeypatch):
 
 
 def test_nothing_is_written_outside_work_root_and_nothing_raises(tmp_path, monkeypatch):
-    monkeypatch.setattr(jobrecord, "lsf_usage", lambda job_id: None)
     root = tmp_path / "work"
     write_submitted(root, tmp_path / "elsewhere", service="s", key="k", job_id="5", request={})
     write_finished(root, tmp_path / "elsewhere", job_id="5", outcome={})
@@ -144,8 +142,17 @@ def test_nothing_is_written_outside_work_root_and_nothing_raises(tmp_path, monke
     write_finished(root, root / "j", job_id="5", outcome={})
 
 
-def test_lsf_usage_takes_only_a_numeric_job_id():
-    assert jobrecord.lsf_usage("--help") is None and jobrecord.lsf_usage("job-k1") is None
+def test_usage_is_each_figure_csub_reports_with_its_unit():
+    status = SimpleNamespace(max_mem_mb=16076.8, mem_limit_mb=15360.0, cpu_time_s=6, run_time_s=14.0, avg_mem_mb=None)
+    assert jobrecord.usage_of(status) == {
+        "max_mem": "16076.8 MB",
+        "memlimit": "15360.0 MB",
+        "cpu_used": "6.0 s",
+        "run_time": "14.0 s",
+    }
+    # no status (LSF and csub forgot the job), a csub that reports no figures, and anything that is not a number
+    assert jobrecord.usage_of(None) == {} and jobrecord.usage_of(SimpleNamespace(state="DONE")) == {}
+    assert jobrecord.usage_of(SimpleNamespace(max_mem_mb="lots", run_time_s=True)) == {}
 
 
 def test_keep_result_copies_the_last_line_and_keeps_the_exit_status(tmp_path):
@@ -157,7 +164,6 @@ def test_keep_result_copies_the_last_line_and_keeps_the_exit_status(tmp_path):
 
 
 def test_the_end_without_a_first_half_keeps_no_transfers(tmp_path, monkeypatch):
-    monkeypatch.setattr(jobrecord, "lsf_usage", lambda job_id: None)
     root, ws = tmp_path / "work", tmp_path / "work" / "r1" / "job-1"
     (ws / "transfers").mkdir(parents=True)
     line = {"minute": int(time.time() // 60), "host": "a.org", "requests": 1, "bytes": 5}
@@ -168,7 +174,6 @@ def test_the_end_without_a_first_half_keeps_no_transfers(tmp_path, monkeypatch):
 
 
 def test_transfers_that_cannot_be_read_still_leave_the_end(tmp_path, monkeypatch):
-    monkeypatch.setattr(jobrecord, "lsf_usage", lambda job_id: None)
 
     def broken(*args, **kwargs):
         raise OverflowError("planted")
@@ -182,7 +187,6 @@ def test_transfers_that_cannot_be_read_still_leave_the_end(tmp_path, monkeypatch
 
 
 def test_a_second_end_keeps_the_transfers_of_the_first(tmp_path, monkeypatch):
-    monkeypatch.setattr(jobrecord, "lsf_usage", lambda job_id: None)
     root, ws = tmp_path / "work", tmp_path / "work" / "r1" / "job-1"
     (ws / "transfers").mkdir(parents=True)
     line = {"minute": int(time.time() // 60), "host": "a.org", "requests": 1, "bytes": 5}
