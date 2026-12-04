@@ -249,7 +249,7 @@
 <tr><td><code>planning</code> → <code>plan-review</code></td><td>The worker resolves the pool before asking whether to spend resources staging it. The page requests this review. A start without <code>plan_first</code> proceeds directly to staging.</td></tr>
 <tr><td><code>sourcing</code> → <code>staged</code></td><td>The worker stages records concurrently. Once jobs settle it reports group coverage, split counts and outstanding waits. Staged and ready are distinct.</td></tr>
 <tr><td><code>ready</code> ↔ <code>idle</code></td><td>The approved buffer version can serve. The keeper detects inactivity. Keep returns an idle buffer to ready.</td></tr>
-<tr><td><code>cancelled</code>, <code>needs-human</code> or <code>retired</code></td><td>The timeline records why work ended. A new buffer plan produces a new buffer version ID rather than editing the old training history.</td></tr>
+<tr><td><code>cancelled</code>, <code>stopped</code> or <code>retired</code></td><td>The timeline records why work ended. A new buffer plan produces a new buffer version ID rather than editing the old training history.</td></tr>
 </tbody></table>
 <p>
   Quota and lock waits use a shared timer with backoff rather than one busy loop per record. Before approval,

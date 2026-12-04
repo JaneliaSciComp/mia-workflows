@@ -853,6 +853,35 @@ def test_a_case_stored_as_needs_person_is_read_as_gave_up(tmp_path):
     assert [row["state"] for row in Ledger(tmp_path / "l.sqlite").cases()] == ["gave-up"]
 
 
+def test_a_stage_and_an_event_stored_as_needs_human_are_renamed_at_start(tmp_path):
+    """spec overview §3.3: a buffer's and a request's stage and a version's event become `stopped`, a dataset's
+    stage and the stage its row holds become `failed`; a timeline entry stays as it was written, a subject's
+    revision as it was, and a second start changes nothing."""
+    ledger = Ledger(tmp_path / "l.sqlite")
+    for number, kind in enumerate(("buffer", "prep", "dataset"), 1):
+        ledger.adopt_subject(kind, number, f"k{number}")
+        ledger.append_entry(kind, number, body="it stopped", marker="m", stage="new")
+        ledger._db.execute("UPDATE subjects SET stage = 'needs-human' WHERE kind = ?", (kind,))
+        ledger._db.execute("UPDATE timeline SET stage = 'needs-human' WHERE kind = ?", (kind,))
+    ledger.adopt_subject("buffer", 4, "serving", stage="ready")
+    ledger.add_event("b", "ready", issue=1, event_id=None, detail="")
+    ledger.add_event("b", "needs-human", issue=1, event_id=None, detail="below the floor")
+    ledger.put_dataset("k3", {"state": "needs-human", "data_stage": "needs-human"})
+    ledger.put_dataset("other", {"state": "in-progress", "data_stage": "testing"})
+    before = {kind: ledger.subject(kind, f"k{number}") for number, kind in enumerate(("buffer", "prep", "dataset"), 1)}
+    ledger.close()
+    for _ in range(2):
+        ledger = Ledger(tmp_path / "l.sqlite")
+        stages = {kind: ledger.subject(kind, row["key"])["stage"] for kind, row in before.items()}
+        assert stages == {"buffer": "stopped", "prep": "stopped", "dataset": "failed"}
+        assert all(ledger.subject(kind, row["key"])["revision"] == row["revision"] for kind, row in before.items())
+        assert ledger.subject("buffer", "serving")["stage"] == "ready"
+        assert [event["kind"] for event in ledger.events("b")] == ["ready", "stopped"]
+        assert ledger.dataset("k3")["data_stage"] == "failed" and ledger.dataset("other")["data_stage"] == "testing"
+        assert [entry["stage"] for entry in ledger.timeline("buffer", 1)] == ["needs-human"]
+        ledger.close()
+
+
 ROW = {
     "minute": 100,
     "host": "a.org",

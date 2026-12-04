@@ -34,7 +34,7 @@ with workflow.unsafe.imports_passed_through():
     from mia_core.temporal import BEAT_TIMEOUT
     from mia_data.models import JobDone, LabelEvent, LockTaken, Reservation
 
-    from .config import CANCELLABLE, PREP_STAGE_ACTIONS, stage_pass
+    from .config import CANCELLABLE, PREP_STAGE_ACTIONS, stage_pass, stage_word
     from .models import (
         MAX_POLL_MINUTES,
         BindingInfo,
@@ -142,7 +142,7 @@ class StageSlots:
 
 
 class RoundFailed(Exception):
-    """A step of the round that ends it in needs-human (raised by workflow code, never by an activity)."""
+    """A step of the round that ends it in `stopped` (raised by workflow code, never by an activity)."""
 
 
 class BudgetRefused(Exception):
@@ -221,11 +221,12 @@ def _pass_begun(state: BufferState | PrepState, stage: str, opened: bool, carrie
 
 @workflow.defn(name="MiaBuffer")
 class MiaBuffer:
-    """One buffer issue: go → planning → plan-review → (approve) → sourcing → ready, or needs-human."""
+    """One buffer issue: go → planning → plan-review → (approve) → sourcing → ready, or stopped."""
 
     @workflow.init
     def __init__(self, state: BufferState) -> None:
         self.state = state
+        state.stage = stage_word(state.stage)  # a run that began before the rename carries the old word
         self.go_events: list[LabelEvent] = []
         self.approve_events: list[LabelEvent] = []
         self.drops: set[str] = set()  # records whose files a human dropped since we last looked
@@ -410,7 +411,7 @@ class MiaBuffer:
         return self.limits
 
     async def _guard(self, step: Coroutine[Any, Any, None]) -> None:
-        """Run a step of the round; any failure ends the round in needs-human instead of failing the workflow.
+        """Run a step of the round; any failure ends the round in `stopped` instead of failing the workflow.
 
         The step runs as a task so a `cancel` can end it wherever it waits (spec webapp-actions §5). A cancel
         counts only while a round is in progress or at a gate (`CANCELLABLE`): a buffer that is ready or idle is
@@ -433,7 +434,7 @@ class MiaBuffer:
                     break
                 await self._refuse_cancels()
         except (ActivityError, RoundFailed) as error:
-            await self._finish("needs-human", error_message(error))
+            await self._finish("stopped", error_message(error))
         except asyncio.CancelledError:  # the workflow itself is being cancelled: let the round clean up
             round_task.cancel()
             await workflow.wait([round_task])
@@ -450,7 +451,7 @@ class MiaBuffer:
         gate) is cancelled there. A cluster job is killed first (`_await_job`), then its reservation settled
         and its raw lock released: one writer per raw cache holds until the job is dead. The round's
         unfinished buffer is retired as a failed round's is, and the spec ends `cancelled`; a job that cannot
-        be killed makes it `needs-human`, saying so. A round a person's retire ended goes on to release every
+        be killed makes it `stopped`, saying so. A round a person's retire ended goes on to release every
         other version of the buffer and ends `retired` (`_retire_all`)."""
         state = self.state
         events, self.cancel_events = self.cancel_events, []
@@ -493,7 +494,7 @@ class MiaBuffer:
             jobs = "; ".join(self.unkilled)
             how = f"retire by {by} ended the round" if retire else f"cancelled by {by}"
             return await self._finish(
-                "needs-human", f"{how}, but a job could not be killed and may still be running: {jobs}"
+                "stopped", f"{how}, but a job could not be killed and may still be running: {jobs}"
             )
         if retire:
             await self._retire_all(retire)
@@ -713,7 +714,7 @@ class MiaBuffer:
         """Admit, plan, post the plan, wait for review; an approve continues into sourcing."""
         state = self.state
         # a staged round a go supersedes is retired like a failed one (a cancelled round retired its own already)
-        over = state.stage in ("needs-human", "staged")
+        over = state.stage in ("stopped", "staged")
         failed = state.buffer_id if over and state.buffer_id and not state.retired else None
         if _results() and state.pass_stage:  # left open by the round before: a go at plan-review, staged or idle
             self._found(state.result or NEW_ROUND)
@@ -730,12 +731,12 @@ class MiaBuffer:
             await self._retire_failed(failed)
         state.pins = await self._act("admit", state.issue, event.event_id, seconds=600, result_type=BufferPins)
         if workflow.patched("l-budget") and await self._act("paused", result_type=bool):
-            return await self._finish("needs-human", PAUSED)
+            return await self._finish("stopped", PAUSED)
         await self._stage("planning")
         plan = await self._act("plan", state.issue, state.round_id, state.pins, seconds=1800, result_type=PlanResult)
         await self._act("comment_plan", state.issue, state.round_id, seconds=300)
         if not plan.valid:
-            return await self._finish("needs-human", "the plan is invalid: " + "; ".join(plan.errors))
+            return await self._finish("stopped", "the plan is invalid: " + "; ".join(plan.errors))
         state.datasets = [
             DatasetStatus(
                 dataset.record,
@@ -770,7 +771,7 @@ class MiaBuffer:
         await self._from_review()
 
     async def _retire_failed(self, buffer: str, how: str = "failed") -> None:
-        """A new go supersedes the buffer of a round that ended needs-human, or a round was cancelled: nothing
+        """A new go supersedes the buffer of a round that ended `stopped`, or a round was cancelled: nothing
         serves it, so it is retired now (refs released, `retired` event) and the page shows the next round as the
         spec's one live buffer. Best effort: a retire buffer-api refuses is logged, and the keeper's rules still
         reach the buffer later."""
@@ -891,7 +892,7 @@ class MiaBuffer:
                 await workflow.wait_condition(lambda: self._ready_now() or all(task.done() for task in tasks))
                 if not self._ready_now():
                     await self._finish(
-                        "needs-human",
+                        "stopped",
                         f"after {state.timeout_days:g} days these weighting groups are below ready.min_fraction "
                         f"{state.min_fraction:g}: {', '.join(below)}",
                     )
@@ -906,7 +907,7 @@ class MiaBuffer:
             reasons = "; ".join(f"{d.record}: {d.reason or d.status}" for d in state.datasets if d.status != "servable")
             groups = ", ".join(self._below())
             await self._finish(
-                "needs-human", f"weighting groups below ready.min_fraction {state.min_fraction:g}: {groups}; {reasons}"
+                "stopped", f"weighting groups below ready.min_fraction {state.min_fraction:g}: {groups}; {reasons}"
             )
             return False
         await self._refuse_queued()  # labels that arrived while sourcing ran were busy, as in mia-data
@@ -964,7 +965,7 @@ class MiaBuffer:
             if not any(dataset.status == "servable" for dataset in datasets):
                 await asyncio.gather(*tasks, return_exceptions=True)
                 reasons = "; ".join(f"{d.record}: {d.reason or d.status}" for d in datasets if d.status != "servable")
-                await self._finish("needs-human", f"nothing to serve: {reasons}")
+                await self._finish("stopped", f"nothing to serve: {reasons}")
                 return False
             if not await self._staged_gate(tasks, limits, deadline):
                 return False  # retired at the gate, or a new go: the main loop plans again
@@ -1099,7 +1100,7 @@ class MiaBuffer:
 
     async def _steady(self) -> None:
         """The buffer is ready or idle: act on lifecycle signals until a go (the main loop plans again; this buffer
-        stays registered), a retire, or a rebuild that leaves a group below the floor (needs-human). A rebuild runs
+        stays registered), a retire, or a rebuild that leaves a group below the floor (`stopped`). A rebuild runs
         alongside: a go or a retire abandons it. An approve is refused; a quiet history rolls over (never while a
         rebuild runs) and the next run comes back here."""
         while True:
@@ -1138,7 +1139,7 @@ class MiaBuffer:
                     return
 
     async def _on_lifecycle(self, kind: str, payload: Any) -> bool:
-        """One lifecycle signal while ready or idle; False when the round is over (retired, needs-human)."""
+        """One lifecycle signal while ready or idle; False when the round is over (retired, stopped)."""
         state = self.state
         assert state.round_id and state.buffer_id
         if kind == "idle" and state.stage == "ready":
@@ -1200,7 +1201,7 @@ class MiaBuffer:
 
     async def _revoked(self, signal: RevokedSignal) -> bool:
         """A revocation reached this buffer (spec autonomous-gates §6): the named servable datasets leave the
-        registration and fail with the reason; the buffer serves on at its floor, or ends in needs-human below it.
+        registration and fail with the reason; the buffer serves on at its floor, or ends in `stopped` below it.
         The keeper re-sends while the volumes stay quarantined: a record already failed is left alone."""
         state = self.state
         assert state.round_id and state.buffer_id
@@ -1215,7 +1216,7 @@ class MiaBuffer:
         if not self._ready_now():
             below = ", ".join(self._below())
             await self._finish(
-                "needs-human",
+                "stopped",
                 f"revoked ({signal.reason}): {records}; these weighting groups are now below their floor: {below}",
             )
             return False
@@ -1269,7 +1270,7 @@ class MiaBuffer:
 
     async def _end_rebuild(self) -> bool:
         """Every degraded dataset is servable again or failed: stay while every group is at its floor (say which
-        were rebuilt), else needs-human naming the records. False: the round is over."""
+        were rebuilt), else `stopped` naming the records. False: the round is over."""
         state = self.state
         assert state.round_id
         await self._close_rebuild()
@@ -1279,7 +1280,7 @@ class MiaBuffer:
             gone = [d for d in state.datasets if d.status != "servable" and (d in datasets or d.reason == RAW_GONE)]
             records = ", ".join(sorted(d.record for d in gone))
             await self._finish(
-                "needs-human",
+                "stopped",
                 f"pyramids missing ({self.degraded_reason}): {records}; these weighting groups are now below "
                 f"ready.min_fraction {state.min_fraction:g}: {', '.join(self._below())}",
             )
@@ -1870,13 +1871,14 @@ class MiaBuffer:
 @workflow.defn(name="MiaPrep")
 class MiaPrep:
     """One preparation request issue: each `prep:go` hands the records it names to mia-data and follows them in
-    the registry to `prep:done` (each prepared or shelved) or `prep:needs-human`. One round at a time. A request
-    resting at `needs-human` is told (`recheck`) when one of its datasets settles, and moves to `done` once each
+    the registry to `prep:done` (each prepared or shelved) or `prep:stopped`. One round at a time. A request
+    resting at `stopped` is told (`recheck`) when one of its datasets settles, and moves to `done` once each
     has."""
 
     @workflow.init
     def __init__(self, state: PrepState) -> None:
         self.state = state
+        state.stage = stage_word(state.stage)  # a run that began before the rename carries the old word
         self.go_events: list[LabelEvent] = []
         self.cancel_events: list[LabelEvent] = []
         self.cancelling = False  # a cancel in progress: the round starts no new activity (see _cancel_round)
@@ -1892,7 +1894,7 @@ class MiaPrep:
     @workflow.signal
     def recheck(self) -> None:
         """A dataset this request names was shelved or became prepared (buffer-api sends this to a request at
-        `needs-human`): look at its datasets again."""
+        `stopped`): look at its datasets again."""
         self.look_again = True
 
     @workflow.signal
@@ -1939,7 +1941,7 @@ class MiaPrep:
             except ActivityError as error:  # an activity gave up (a bad request, the registry down too long)
                 if isinstance(error.cause, CancelledError):
                     raise
-                await self._stage("needs-human", error_message(error))
+                await self._stage("stopped", error_message(error))
             except asyncio.CancelledError:  # the workflow itself is being cancelled
                 self.unwinding = True
                 round_task.cancel()
@@ -2049,10 +2051,10 @@ class MiaPrep:
         await self._stage("cancelled", f"cancelled by {events[-1].actor}")
 
     async def _recheck(self) -> None:
-        """The request rests at `needs-human` and one of its datasets settled since: when each is now prepared or
+        """The request rests at `stopped` and one of its datasets settled since: when each is now prepared or
         shelved, the request is done. Anything else leaves it where it is."""
         state = self.state
-        if state.stage != "needs-human" or state.pins is None:
+        if state.stage != "stopped" or state.pins is None:
             return
         records = state.pins.records
         try:
@@ -2104,7 +2106,7 @@ class MiaPrep:
         # a history without the patch (the replay fixture is one) treats `ineligible` as a settled state
         legacy = () if workflow.patched("h-no-ineligible") else ("ineligible",)
         if workflow.patched("l-budget") and await self._act("paused", result_type=bool):
-            return await self._stage("needs-human", PAUSED)
+            return await self._stage("stopped", PAUSED)
         pins = state.pins = await self._act(
             "prep_admit", state.issue, event.event_id, seconds=600, result_type=PrepPins
         )
@@ -2157,8 +2159,8 @@ class MiaPrep:
             ([f"needs a human, {why}: {', '.join(humans)}"] if humans else [])
             + ([f"not prepared after {pins.timeout_days:g} days: {', '.join(waiting)}"] if waiting else [])
         )
-        await self._stage("needs-human", detail)
-        # buffer-api tells a request at `needs-human` of a dataset that settles: one that settled between the look
+        await self._stage("stopped", detail)
+        # buffer-api tells a request at `stopped` of a dataset that settles: one that settled between the look
         # above and that write is seen by a look now
         if workflow.patched("prep-stuck-look"):
             self.look_again = True

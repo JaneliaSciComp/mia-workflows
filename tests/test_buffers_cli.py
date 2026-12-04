@@ -130,7 +130,7 @@ def test_init_labels_creates_buffer_labels(tmp_path, monkeypatch, capsys):
     assert not {"buffer:go", "buffer:revoke", "prep:go"} & set(names)  # no label is a command
     assert {"buffer:cancelled", "prep:cancelled"} <= set(names)  # the stage a cancelled round ends in
     assert not {"buffer:keep", "buffer:retire", "buffer:plan"} & set(names) and "buffer:staged" in names
-    assert {"prep:requested", "prep:done", "prep:needs-human"} <= set(names) and "prep:new" not in names
+    assert {"prep:requested", "prep:done", "prep:stopped"} <= set(names) and "prep:new" not in names
     assert all(repo == "o/buffers" for repo, _, _ in created) and "created buffer:ready" in capsys.readouterr().out
 
 

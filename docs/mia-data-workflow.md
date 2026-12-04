@@ -270,8 +270,8 @@ A dataset takes two actions that run it again.
   step with none (`resume_step` in `mia_data/models.py`): the match when there is no binding, the crops when no
   set passed, the judge when it never looked at a passing set, the save when an approved set is not saved; a
   round that follows a snippets issue looks at its pull request as it is now and goes on from there, and a head
-  it has tested is not tested again. It is accepted where a round stopped (`failed`, `blocked`, `needs-human`,
-  `cancelled`) or waits for its verdict (`review`), never after a revoke.
+  it has tested is not tested again. It is accepted where a round stopped (`failed`, `blocked`, `cancelled`) or
+  waits for its verdict (`review`), never after a revoke.
 
 A step that runs again takes the round's next attempt, which names its job key, workspace, test id and timeline
 markers, so an earlier attempt's job record and entries stay as they are. The round's results live in its
@@ -292,12 +292,12 @@ dataset to the stage it rests at and names it; only a round that ends with no pa
 admission) writes that stage as an entry of its own. The crop judge's verdict is an entry of its own and links the
 judge's record. The dataset is in exactly one stage at a time, written by the workflow (buffer-api writes
 `cancelled` itself for a *Force stop*, and for a cancel that finds no run): `matching`, `developing`, `testing`,
-`review`, `merging`, `debugging`, `done`, `failed`, `blocked`, `needs-human` or `cancelled`. The buttons on its
+`review`, `merging`, `debugging`, `done`, `failed`, `blocked` or `cancelled`. The buttons on its
 page are the actions its stage accepts. A round that cannot go on stops with an entry saying why, in one of two
 stages: `failed` when a job or a check failed and running it again may pass, `blocked` when a person has to decide
 or change something first (the match agent says so, a host is not approved, admission refuses the record, the
-policy refuses an approve, a revocation, a pause). `needs-human` is the stage of a stop that says neither. What
-*Resume* and *Restart* do from there is "Resume and Restart". buffer-api delivers a dataset's `go` as the
+policy refuses an approve, a revocation, a pause). What *Resume* and *Restart* do from there is "Resume and
+Restart". buffer-api delivers a dataset's `go` as the
 workflow's `restart` signal: a run that has carried a round continues as new first, so every round begins in a run
 that takes all of today's code paths, the crop judge among them (a run keeps the patches it started with). *Cancel
 the round* ends a round in progress: its jobs are killed and the stage is `cancelled`.

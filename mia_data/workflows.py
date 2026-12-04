@@ -30,7 +30,7 @@ with workflow.unsafe.imports_passed_through():
     from autodev.workflows import QUEUE_SLACK, RETRY_MAX_INTERVAL, error_message
     from mia_core.temporal import BEAT_TIMEOUT
 
-    from .config import round_open
+    from .config import round_open, stage_word
     from .crop_test import describe_failure, job_succeeded, judge, review_request, rework_request
     from .models import (
         ADVISERS,
@@ -108,7 +108,7 @@ PAUSED = "paused by the operator (autonomy.pause); `mia resume`, then run it aga
 RAW_LOCK_TTL_S = 900  # a job lock lapses this long after its last heartbeat (await_job beats every poll)
 
 
-STOPPED = ("failed", "blocked", "needs-human")  # a round that stopped; `needs-human` is a stop of unrecorded kind
+STOPPED = ("failed", "blocked")  # a round that stopped
 # activity errors a person has to resolve: the same run would stop on them again
 BLOCKING = ("Conflict", "HostsNotAllowed", "NoReachableFiles")
 
@@ -171,6 +171,7 @@ class MiaDataDataset:
     @workflow.init
     def __init__(self, state: DatasetState) -> None:
         self.state = state  # durable: carried into continue_as_new
+        state.stage = stage_word(state.stage)
         self.go_events: list[LabelEvent] = []  # signals not yet acted on
         self.approve_events: list[LabelEvent] = []
         self.reject_events: list[LabelEvent] = []

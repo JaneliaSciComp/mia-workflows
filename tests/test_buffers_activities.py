@@ -439,7 +439,7 @@ async def test_nudge_dataset_done_without_binding_reports_it(acts, gateway):
     assert "binding.yaml" in info.note and "from its page" in info.note and gateway.sent == []
 
 
-@pytest.mark.parametrize("stage", ["needs-human", "cancelled"])
+@pytest.mark.parametrize("stage", ["failed", "cancelled"])
 async def test_nudge_dataset_that_stopped_is_resumed(acts, gateway, stage):
     await acts.plan(7, ROUND, await admitted(acts))
     acts.registry.adopt_subject("dataset", 5, U937, stage=stage)
@@ -1529,10 +1529,13 @@ async def test_set_stage_writes_the_event(acts, server):
     events = httpx.get(f"{server}/buffers/{ROUND}/events").json()["events"]
     assert [event["kind"] for event in events] == ["created", "planned", "sourcing", "ready"]
     assert {(event["issue"], event["detail"]) for event in events} == {(7, "x" * 200)}
+    # a write scheduled before the stage was renamed says `needs-human`: the stage and its event are `stopped`
+    await acts.set_stage(7, "needs-human", state, "below the floor")
+    assert httpx.get(f"{server}/buffers/{ROUND}/events").json()["events"][-1]["kind"] == "stopped"
     live, acts.registry = acts.registry, Registry("http://127.0.0.1:9")
     with pytest.raises(RegistryError):  # buffer-api down: the stage is not written, so the activity is retried
         await acts.set_stage(7, "idle", state)
-    assert live.timeline("buffer", 7)["subject"]["stage"] == "ready" and acts.gh.comments == {}
+    assert live.timeline("buffer", 7)["subject"]["stage"] == "stopped" and acts.gh.comments == {}
 
 
 async def test_mark_dataset_and_retire(acts, server):
@@ -1982,15 +1985,16 @@ async def test_a_stage_pass_of_a_request_writes_its_start_and_its_result(acts):
     await acts.set_prep_stage(8, "requested", state)
     state.passes, state.pass_stage = {"requested": 1}, "requested"  # what the workflow keeps after the write
     state.result = "1 of 2 requested datasets are prepared. <!-- forged -->"
+    await acts.set_prep_stage(8, "stopped", state, "needs a human: `b`")
+    # a retry adds nothing; one of a write scheduled before the stage was renamed says `needs-human`
     await acts.set_prep_stage(8, "needs-human", state, "needs a human: `b`")
-    await acts.set_prep_stage(8, "needs-human", state, "needs a human: `b`")  # a retry adds nothing
     start, ended = posted(acts, "prep", 8)
     assert start.startswith("**Stage:** `prep:requested`") and "handed to mia-data" in start
     assert f"<!-- mia-buffers: prep stage {PREP_ROUND} requested -->" in start  # the marker it always had
     assert ended.startswith("**Result:** `prep:requested`") and "1 of 2 requested" in ended
     assert "<!-- forged" not in ended and f"prep result {PREP_ROUND} requested 1 -->" in ended
-    assert "**needs-human**: needs a human: `b`" in ended and "The request rests at `prep:needs-human`." in ended
-    assert acts.registry.timeline("prep", 8)["subject"]["stage"] == "needs-human"
+    assert "**stopped**: needs a human: `b`" in ended and "The request rests at `prep:stopped`." in ended
+    assert acts.registry.timeline("prep", 8)["subject"]["stage"] == "stopped"
 
     # a result alone, where no stage write follows: once, and the stage stays
     state.result = "Ended: a new round was started."
@@ -2000,7 +2004,7 @@ async def test_a_stage_pass_of_a_request_writes_its_start_and_its_result(acts):
     await acts.prep_stage_result(8, PrepState(8, round_id="p8-e22"))  # no pass open: nothing to write
     bodies = posted(acts, "prep", 8)
     assert len(bodies) == 3 and bodies[2].startswith("**Result:** `prep:requested`") and "a new round" in bodies[2]
-    assert acts.registry.timeline("prep", 8)["subject"]["stage"] == "needs-human"
+    assert acts.registry.timeline("prep", 8)["subject"]["stage"] == "stopped"
 
 
 async def test_await_job_lock_loss_is_permanent(acts, tmp_path):

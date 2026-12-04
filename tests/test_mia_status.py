@@ -70,7 +70,7 @@ def test_links_line_lists_only_given_urls():
         == "**Folders:** [Crops](https://fg.example/b/c%20d) · [Gallery](https://g/x)\n"
     )
     assert render_links({"Workspace": None}) == ""
-    assert "<!--" not in render_stage("needs-human", "<!-- mia-data:status -->")
+    assert "<!--" not in render_stage("failed", "<!-- mia-data:status -->")
 
 
 def test_a_stage_says_what_it_is_doing_and_a_result_what_happened():
@@ -99,16 +99,14 @@ def test_stage_entries_pair_a_result_with_the_stage_that_follows():
     (rest,) = stage_entries(
         "buffer",
         "i1-e2",
-        "needs-human",
+        "stopped",
         is_pass=False,
         detail="no host",
         open_stage="sourcing",
         open_n=2,
         noun="buffer",
     )
-    assert rest[1:] == ("result i1-e2 sourcing 2", "needs-human") and "**needs-human**: no host" in rest[0]
-    assert (
-        rest[0].startswith("**Result:** `buffer:sourcing`") and "The buffer rests at `buffer:needs-human`." in rest[0]
-    )
+    assert rest[1:] == ("result i1-e2 sourcing 2", "stopped") and "**stopped**: no host" in rest[0]
+    assert rest[0].startswith("**Result:** `buffer:sourcing`") and "The buffer rests at `buffer:stopped`." in rest[0]
     (plain,) = stage_entries("data", "i1-e2", "blocked", is_pass=False, detail="refused at admission")
     assert plain[0].startswith("**Stage:** `data:blocked`") and plain[1:] == ("stage i1-e2 blocked", "blocked")

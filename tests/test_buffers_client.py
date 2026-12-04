@@ -69,8 +69,8 @@ def test_client_names_the_reason_a_buffer_refuses_consumers(buffer_server, tmp_p
         c.register("train")
     with pytest.raises(BufferNotApproved, match="buffer not approved"):
         c.next("nobody", 1)
-    ledger.add_event("b", "needs-human", issue=None, event_id=None, detail="degraded")
-    with pytest.raises(BufferNotApproved, match=r"buffer b refused consumers \(409 buffer needs a human\)"):
+    ledger.add_event("b", "stopped", issue=None, event_id=None, detail="degraded")
+    with pytest.raises(BufferNotApproved, match=r"buffer b refused consumers \(409 buffer stopped\)"):
         c.register("train")
 
 

@@ -371,8 +371,8 @@ async def test_set_stage_appends_one_entry_per_stage_and_leaves_the_issue_alone(
     await t.a.set_stage(1, "matching", s)
     await t.a.set_stage(1, "matching", s)  # a retry adds nothing
     await t.a.set_stage(1, "done", s, "", "<details>16 crops</details>\n\n**Totals:** 16 new")
-    await t.a.set_stage(1, "needs-human", s, "host <!-- x --> missing")
-    assert t.ledger.subject("dataset", "rec-1")["stage"] == "needs-human"
+    await t.a.set_stage(1, "failed", s, "host <!-- x --> missing")
+    assert t.ledger.subject("dataset", "rec-1")["stage"] == "failed"
     bodies = [entry["body"] for entry in t.ledger.timeline("dataset", 1)]
     assert len(bodies) == 3 and all(b.startswith("**Stage:** `data:") for b in bodies)  # nothing edited in place
     assert "<!-- x" not in bodies[2] and "host" in bodies[2]
@@ -458,7 +458,7 @@ async def test_set_stage_reports_the_dataset_state(tmp_path):
     working = {"state": "in-progress", "reason": None, "data_stage": "matching", "issue": 1}
     assert seen[-2] == ("/datasets/rec-1", working)
     assert seen[-1][0] == "/timeline/dataset/1" and seen[-1][1]["stage"] == "matching"  # then the stage itself
-    for stage in ("needs-human", "review", "cancelled"):  # a person has to act
+    for stage in ("failed", "review", "cancelled"):  # a person has to act
         await t.a.set_stage(1, stage, state)
         assert seen[-2][1]["state"] == "needs-human" and seen[-2][1]["reason"] is None
     await t.a.set_stage(1, "done", state)  # done, and the folder holds nothing: not prepared, and the row says why
@@ -476,7 +476,7 @@ async def test_set_stage_reports_the_dataset_state(tmp_path):
     assert row["state"] == "prepared" and row["crops"] == 2 and row["binding_hash"] and row["folder"]
     assert "record" not in row and row["issue"] == 1 and row["reason"] is None
     # a new round on the prepared dataset: its state follows the stage again, the folder's facts stay on the row
-    for stage, word in (("matching", "in-progress"), ("review", "needs-human"), ("needs-human", "needs-human")):
+    for stage, word in (("matching", "in-progress"), ("review", "needs-human"), ("failed", "needs-human")):
         await t.a.set_stage(1, stage, state)
         assert seen[-2][1]["state"] == word and seen[-2][1]["crops"] == 2
     written = [path for path, _ in seen].count("/datasets/rec-1")
@@ -500,19 +500,19 @@ async def test_set_stage_fails_while_the_registry_is_down_and_nothing_reaches_gi
     assert [x["name"] for x in t.data.issues[1]["labels"]] == ["data:new"] and t.data.comments == {}
 
 
-async def test_set_stage_needs_human_with_an_unclear_record_still_comments(tmp_path):
+async def test_set_stage_of_a_stop_with_an_unclear_record_still_comments(tmp_path):
     t = _setup(tmp_path)
     state = DatasetState(1, round_id=ROUND, pins=await t.a.admit(1, "99"))
     seen = _registry_seen(t)
     record_file = t.cfg.paths.state_dir / "rounds" / ROUND / "record.yaml"
     record_file.write_text(yaml.safe_dump({"imaging": {"modality": [], "organism": []}}))  # no folder
-    await t.a.set_stage(1, "needs-human", state, "why")
+    await t.a.set_stage(1, "failed", state, "why")
     assert seen[0] == (
         "/datasets/rec-1",
-        {"state": "needs-human", "reason": None, "data_stage": "needs-human", "issue": 1},
+        {"state": "needs-human", "reason": None, "data_stage": "failed", "issue": 1},
     )
     (path, entry) = seen[1]
-    assert path == "/timeline/dataset/1" and entry["stage"] == "needs-human" and "why" in entry["body"]
+    assert path == "/timeline/dataset/1" and entry["stage"] == "failed" and "why" in entry["body"]
 
 
 async def test_set_stage_with_a_malformed_record_still_comments(tmp_path, caplog):
@@ -522,7 +522,7 @@ async def test_set_stage_with_a_malformed_record_still_comments(tmp_path, caplog
     seen = _registry_seen(t)
     record_file = t.cfg.paths.state_dir / "rounds" / ROUND / "record.yaml"
     record_file.write_text(yaml.safe_dump({"imaging": "x"}))  # untrusted catalog data of the wrong shape
-    await t.a.set_stage(1, "needs-human", state, "why")
+    await t.a.set_stage(1, "failed", state, "why")
     assert "rec-1: registry write skipped" in caplog.text  # no dataset row; the stage is still written
     assert [path for path, _ in seen] == ["/timeline/dataset/1"] and "why" in seen[0][1]["body"]
 
@@ -979,10 +979,10 @@ async def test_a_folder_another_record_prepared_is_refused(tmp_path):
         await t.a.publish_crops(1, ROUND, str(cw), [_crop(cw, "c1", 0)], SNIP_SHA)
     assert (dataset_dir / "binding.yaml").read_bytes() == binding_bytes and not (dataset_dir / "c1").exists()
     seen = _registry_seen(t)
-    await t.a.set_stage(1, "needs-human", state)  # the other record's publication is not this one's
+    await t.a.set_stage(1, "failed", state)  # the other record's publication is not this one's
     assert seen[0] == (
         "/datasets/rec-1",
-        {"state": "needs-human", "reason": None, "data_stage": "needs-human", "issue": 1},
+        {"state": "needs-human", "reason": None, "data_stage": "failed", "issue": 1},
     )
 
 
@@ -1474,11 +1474,11 @@ async def test_a_round_completes_its_writes_with_every_issue_call_failing_and_th
     await t.a.set_stage(1, "matching", state)
     await t.a.set_stage(1, "matching", state)  # a retry adds nothing
     assert await t.a.comment(1, "Test crops: **passed**", "test r 1") is None
-    await t.a.set_stage(1, "needs-human", state, "host <!-- x --> missing")
+    await t.a.set_stage(1, "failed", state, "host <!-- x --> missing")
     subject = ledger.subject("dataset", "rec-1")
-    assert (subject["stage"], subject["revision"]) == ("needs-human", 3)
+    assert (subject["stage"], subject["revision"]) == ("failed", 3)
     entries = ledger.timeline("dataset", 1)
-    assert [entry["stage"] for entry in entries] == ["matching", None, "needs-human"]
+    assert [entry["stage"] for entry in entries] == ["matching", None, "failed"]
     assert entries[0]["round"] == ROUND and "<!-- x" not in entries[2]["body"] and "host" in entries[2]["body"]
     for name, method in working.items():  # GitHub is back: the issue reads as it always did
         setattr(t.data, name, method)
@@ -1486,7 +1486,7 @@ async def test_a_round_completes_its_writes_with_every_issue_call_failing_and_th
     assert await mirror.mirror("dataset", 1) == 3
     bodies = [comment["body"] for comment in t.data.comments[1]]
     assert bodies[0].startswith("**Stage:** `data:matching`") and bodies[1].startswith("Test crops: **passed**")
-    assert [label["name"] for label in t.data.issues[1]["labels"]] == ["data:needs-human"]
+    assert [label["name"] for label in t.data.issues[1]["labels"]] == ["data:failed"]
 
 
 async def test_a_write_for_a_dataset_the_registry_does_not_know_fails(tmp_path):

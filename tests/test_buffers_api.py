@@ -742,12 +742,13 @@ def test_status_board_routes(tmp_path):
     assert call(s, "POST", "/buffers/b/events", payload={"kind": "created"})[0] == 401
     status, out, _ = worker(s, "POST", "/buffers/b/events", {"kind": "created", "issue": 3, "event_id": "e1"})
     assert status == 200 and out["seq"] == 1 and out["detail"] == "" and out["issue"] == 3
+    # a stage write scheduled before the event was renamed sends it as `needs-human`: it is stored as `stopped`
     worker(s, "POST", "/buffers/b/events", {"kind": "needs-human", "detail": "why"})
     status, out, _ = worker(s, "POST", "/buffers/b/events", {"kind": "exploded"})
     assert status == 422 and "kind must be one of" in out["error"]
     events = call(s, "GET", "/buffers/b/events")[1]["events"]
-    assert [(event["seq"], event["kind"]) for event in events] == [(1, "created"), (2, "needs-human")]
-    assert call(s, "GET", "/buffers")[1]["buffers"][0]["latest_event"]["kind"] == "needs-human"
+    assert [(event["seq"], event["kind"]) for event in events] == [(1, "created"), (2, "stopped")]
+    assert call(s, "GET", "/buffers")[1]["buffers"][0]["latest_event"]["kind"] == "stopped"
     # a round's `created` and `planned` come before its buffer config: the events routes need none
     assert worker(s, "POST", "/buffers/early/events", {"kind": "created"})[0] == 200
     assert [event["kind"] for event in call(s, "GET", "/buffers/early/events")[1]["events"]] == ["created"]
@@ -794,8 +795,8 @@ def test_only_an_approved_buffer_serves(tmp_path):
         assert call(s, "GET", "/buffers/b/next", {"consumer": "x"})[:2] == waiting, kind
         assert call(s, "GET", "/buffers/b/split/val", {"consumer": "x"})[:2] == waiting, kind
         assert call(s, "POST", "/buffers/b/consumers", payload=CONSUMER)[:2] == waiting, kind
-    worker(s, "POST", "/buffers/b/events", {"kind": "needs-human", "detail": "why"})
-    needs = (409, {"error": "buffer needs a human"})
+    worker(s, "POST", "/buffers/b/events", {"kind": "stopped", "detail": "why"})
+    needs = (409, {"error": "buffer stopped"})
     assert call(s, "POST", "/buffers/b/consumers", payload=CONSUMER)[:2] == needs
     assert call(s, "GET", "/buffers/b/status")[0] == 200 and call(s, "GET", "/buffers/b/events")[0] == 200
     worker(s, "POST", "/buffers/b/events", {"kind": "approved"})
@@ -804,7 +805,7 @@ def test_only_an_approved_buffer_serves(tmp_path):
     assert call(s, "GET", "/buffers/b/next", {"consumer": cid})[0] == 200
     worker(s, "POST", "/buffers/b/events", {"kind": "idle"})  # a returning consumer still draws
     assert call(s, "GET", "/buffers/b/next", {"consumer": cid})[0] == 200
-    worker(s, "POST", "/buffers/b/events", {"kind": "needs-human", "detail": "degraded"})
+    worker(s, "POST", "/buffers/b/events", {"kind": "stopped", "detail": "degraded"})
     assert call(s, "GET", "/buffers/b/next", {"consumer": cid})[:2] == needs
     worker(s, "POST", "/buffers/b/events", {"kind": "retired"})
     assert call(s, "GET", "/buffers/b/next", {"consumer": cid})[:2] == (410, {"error": "buffer retired"})
@@ -1076,18 +1077,18 @@ def test_a_stop_that_names_a_run_which_is_over_leaves_a_later_run_alone(tmp_path
     assert call(s, "GET", "/subjects/dataset/rec-a")[1]["stage"] == "cancelled"
 
 
-def test_a_request_at_needs_human_is_told_to_look_again(tmp_path):
+def test_a_stopped_request_is_told_to_look_again(tmp_path):
     s, gateway = _acting(tmp_path)
     number = act(s, "/prep", {"spec": PREP_TEXT})[1]["number"]
     _stage(s, "prep", number, "requested")
     assert act(s, f"/prep/{number}/actions", {"action": "recheck"})[0] == 409  # a round in progress: cancel or stop
-    _stage(s, "prep", number, "needs-human")
+    _stage(s, "prep", number, "stopped")
     assert act(s, f"/prep/{number}/actions", {"action": "recheck"})[0] == 202
     assert gateway.sent[-1] == ("prep", number, "recheck")
     gateway.running = False
     status, out, _ = act(s, f"/prep/{number}/actions", {"action": "recheck"})
     assert status == 503 and "no workflow is running" in out["error"]
-    assert call(s, "GET", f"/subjects/prep/prep-{number}")[1]["stage"] == "needs-human"  # nothing was written
+    assert call(s, "GET", f"/subjects/prep/prep-{number}")[1]["stage"] == "stopped"  # nothing was written
 
 
 def test_case_routes(tmp_path):
@@ -1411,7 +1412,7 @@ def test_needs_lists_what_waits_on_a_person(tmp_path):
     s = _subjects(tmp_path)
     call(s, "PUT", "/subjects/dataset/1", payload={"key": "rec-a", "stage": "review"})
     call(s, "PUT", "/subjects/dataset/2", payload={"key": "rec-b", "stage": "testing"})
-    call(s, "PUT", "/subjects/buffer/8", payload={"key": "pool", "stage": "needs-human"})
+    call(s, "PUT", "/subjects/buffer/8", payload={"key": "pool", "stage": "stopped"})
     call(s, "PUT", "/subjects/prep/9", payload={"key": "prep-9", "stage": "done"})
     needs = call(s, "GET", "/subjects")[1]["subjects"]
     assert sorted((row["kind"], row["key"], row["status"]) for row in needs) == [
@@ -1906,17 +1907,17 @@ def test_a_shelved_subject_takes_unshelve_alone_and_leaves_needs_and_every_plan(
 
 def test_a_request_at_needs_human_is_told_when_a_dataset_it_names_settles(tmp_path):
     """Shelving a dataset, or a worker writing it `prepared`, sends `recheck` to each request resting at
-    `needs-human` that names it (one that selects by rule too); the request's workflow decides whether it is done."""
+    `stopped` that names it (one that selects by rule too); the request's workflow decides whether it is done."""
     s, gateway = _acting(tmp_path)
     spec = {"schema_version": 1, "kind": "preparation", "catalog": {"repo": "o/catalog", "ref": REF_A}}
     texts = [
         yaml.safe_dump({**spec, "records": ["rec-a", "rec-b"]}),  # 10: names both
         yaml.safe_dump({**spec, "records": ["rec-b"]}),  # 11: names the other one
         yaml.safe_dump({**spec, "select": {"modality": ["em"]}}),  # 12: by rule, so its records are not known here
-        yaml.safe_dump({**spec, "records": ["rec-a"]}),  # 13: names it, and is not at needs-human
+        yaml.safe_dump({**spec, "records": ["rec-a"]}),  # 13: names it, and is not at `stopped`
     ]
     for number, text in enumerate(texts, start=10):
-        stage = "requested" if number == 13 else "needs-human"
+        stage = "requested" if number == 13 else "stopped"
         worker(s, "PUT", f"/subjects/prep/{number}", {"key": f"prep-{number}", "stage": stage, "data": {"spec": text}})
     worker(s, "PUT", "/subjects/dataset/7", {"key": "rec-a", "stage": "blocked"})
     assert act(s, "/datasets/rec-a/actions", {"action": "shelve", "note": "needs a data engineer"})[0] == 202
@@ -1931,10 +1932,10 @@ def test_a_request_at_needs_human_is_told_when_a_dataset_it_names_settles(tmp_pa
 
 
 def test_a_start_tells_every_request_at_needs_human_to_look_again(tmp_path):
-    """At start each request resting at `needs-human` gets a `recheck`, whatever it names: one whose datasets
+    """At start each request resting at `stopped` gets a `recheck`, whatever it names: one whose datasets
     settled with nobody telling it (Temporal away, or settled before it rested) is found then. Best effort."""
     s, gateway = _acting(tmp_path)
-    for number, stage in ((10, "needs-human"), (11, "requested"), (12, "needs-human")):
+    for number, stage in ((10, "stopped"), (11, "requested"), (12, "stopped")):
         worker(s, "PUT", f"/subjects/prep/{number}", {"key": f"prep-{number}", "stage": stage, "data": {}})
     s.recheck_resting()
     assert gateway.sent == [("prep", 10, "recheck"), ("prep", 12, "recheck")]
@@ -1983,7 +1984,7 @@ def test_a_shelve_at_review_ends_a_round_no_workflow_runs(tmp_path):
 
 def test_shelving_covers_specs_requests_and_a_dataset_that_never_ran(tmp_path):
     s, gateway = _acting(tmp_path)
-    worker(s, "PUT", "/subjects/buffer/8", {"key": "pool", "stage": "needs-human"})
+    worker(s, "PUT", "/subjects/buffer/8", {"key": "pool", "stage": "stopped"})
     worker(s, "PUT", "/subjects/buffer/9", {"key": "wait", "stage": "staged"})
     worker(s, "PUT", "/subjects/prep/10", {"key": "prep-10", "stage": "done"})
     worker(s, "PUT", "/subjects/dataset/7", {"key": "rec-a"})  # `new`, with no row in the datasets table
@@ -2015,7 +2016,7 @@ def test_a_shelved_buffer_takes_retire_and_reaching_retired_ends_its_hold(tmp_pa
     assert call(s, "GET", "/subjects/dataset/rec-a")[1]["actions"] == ["unshelve"]  # a dataset has no retire
     assert act(s, "/specs/pool/actions", {"action": "retire"})[0] == 202
     assert [sent[:3] for sent in gateway.sent] == [("buffer", 8, "retire")]
-    worker(s, "POST", "/timeline/buffer/8", {"stage": "needs-human", "body": "stopped", "marker": "m1"})
+    worker(s, "POST", "/timeline/buffer/8", {"stage": "stopped", "body": "stopped", "marker": "m1"})
     assert call(s, "GET", "/subjects/buffer/pool")[1]["status"] == "shelved"  # no other stage ends a hold
     worker(s, "POST", "/timeline/buffer/8", {"stage": "retired", "body": "Retired by page.", "marker": "m2"})
     view = call(s, "GET", "/subjects/buffer/pool")[1]
@@ -2093,7 +2094,7 @@ def test_a_dataset_takes_an_approve_at_review_only(tmp_path):
     """A set that was sent back for rework takes no verdict of its own, whatever the row's `sets` carry."""
     s, gateway = _acting(tmp_path)
     held = {"set": "i7-e1:t1", "by": "judge", "worst": "bad", "findings": [], "gallery": None}
-    stages = ("developing", "testing", "merging", "debugging", "blocked", "failed", "cancelled", "needs-human")
+    stages = ("developing", "testing", "merging", "debugging", "blocked", "failed", "cancelled")
     for number, stage in enumerate(stages, 7):
         view = _at(s, number, f"rec-{number}", stage, {"review": None, "held": held, "saved": None})
         assert "approve" not in view["actions"], stage
@@ -2207,7 +2208,7 @@ def test_a_sent_action_is_asked_until_its_workflow_answers(tmp_path):
 
 def test_what_ends_an_asked_action(tmp_path, monkeypatch):
     s, gateway = _acting(tmp_path)
-    worker(s, "PUT", "/subjects/dataset/7", {"key": "rec-a", "stage": "needs-human"})
+    worker(s, "PUT", "/subjects/dataset/7", {"key": "rec-a", "stage": "failed"})
     asked = lambda: call(s, "GET", "/subjects/dataset/rec-a")[1]["asked"]  # noqa: E731
     assert asked() is None  # nothing was clicked
     # an entry of the workflow's, with no stage
@@ -2272,6 +2273,22 @@ SPEC_ACTIONS = f"/specs/{quote(SPEC_NAME, safe='')}/actions"
 PREP_TEXT = yaml.safe_dump(
     {"schema_version": 1, "kind": "preparation", "catalog": {"repo": "o/catalog", "ref": REF_A}, "records": ["rec-a"]}
 )
+
+
+def test_a_stage_written_under_its_old_name_is_stored_under_the_new_one(tmp_path):
+    """spec overview §3.3: an activity scheduled before `needs-human` was renamed is carried out after it with
+    the stage it was scheduled with. Every route that writes a stage takes the old word, stores what it is called
+    now (`stopped` for a buffer and a request, `failed` for a dataset) and never gives the old word back."""
+    s = _subjects(tmp_path)
+    for number, (kind, now) in enumerate((("buffer", "stopped"), ("prep", "stopped"), ("dataset", "failed")), 1):
+        adopted = call(s, "PUT", f"/subjects/{kind}/{number}", payload={"key": f"k{number}", "stage": "needs-human"})
+        assert adopted[0] == 200 and adopted[1]["stage"] == now and adopted[1]["phase"] == "stopped"
+        call(s, "POST", f"/timeline/{kind}/{number}", payload={"stage": "new" if kind != "prep" else "requested"})
+        entry = {"stage": "needs-human", "body": "it stopped", "marker": "m"}
+        written = call(s, "POST", f"/timeline/{kind}/{number}", payload=entry)[1]
+        assert written["subject"]["stage"] == now and written["entry"]["stage"] == now
+        assert call(s, "GET", f"/subjects/{kind}/k{number}")[1]["stage"] == now
+    assert call(s, "PUT", "/datasets/rec", payload={"data_stage": "needs-human"})[1]["data_stage"] == "failed"
 
 
 def _stage(s, kind, number, stage):
@@ -2487,7 +2504,7 @@ def test_stop_terminates_the_run_retires_the_subjects_buffers_and_says_what_it_l
     assert "workflow stopped" in said and f"`{mine}`" in said and "cluster job" in said
 
 
-@pytest.mark.parametrize("stage", ["done", "needs-human", "cancelled"])
+@pytest.mark.parametrize("stage", ["done", "stopped", "cancelled"])
 def test_a_request_takes_a_resume_where_it_takes_a_go_and_hears_it_as_its_go_signal(tmp_path, stage):
     """spec resume-restart §5: the request's round reads from its action how it runs its datasets."""
     s, gateway = _acting(tmp_path)
@@ -2931,14 +2948,14 @@ def test_listing_a_status_builds_only_the_views_it_lists(tmp_path, monkeypatch):
 
 def test_subjects_and_needs_paged(tmp_path):
     s = _subjects(tmp_path)
-    for number, key, stage in ((1, "rec-b", "review"), (2, "rec-a", "testing"), (3, "rec-c", "needs-human")):
+    for number, key, stage in ((1, "rec-b", "review"), (2, "rec-a", "testing"), (3, "rec-c", "blocked")):
         call(s, "PUT", f"/subjects/dataset/{number}", payload={"key": key, "stage": stage})
     whole = call(s, "GET", "/subjects/dataset")[1]
     assert len(whole["subjects"]) == 3 and "total" not in whole
     out = call(s, "GET", "/subjects/dataset", {"limit": "2", "sort": "key"})[1]
     assert [row["key"] for row in out["subjects"]] == ["rec-a", "rec-b"] and out["total"] == 3
     assert [
-        row["key"] for row in call(s, "GET", "/subjects/dataset", {"limit": "5", "q": "needs-human"})[1]["subjects"]
+        row["key"] for row in call(s, "GET", "/subjects/dataset", {"limit": "5", "q": "blocked"})[1]["subjects"]
     ] == ["rec-c"]
     out = call(s, "GET", "/subjects", {"limit": "1", "sort": "key"})[1]
     assert [row["key"] for row in out["subjects"]] == ["rec-b"] and out["total"] == 2 and out["failed"] == []

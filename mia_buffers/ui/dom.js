@@ -181,14 +181,24 @@ export const pill = (text, kind, extra) => {
   return lines.length ? tipOn(node, lines) : node;
 };
 const GOOD = new Set(["prepared", "ready", "servable", "pool", "cached"]);
-const BAD = new Set(["failed", "needs-human", "missing", "blocked", "evicted", "stale", "revoked", "quarantined"]);
+const BAD = new Set([
+  "failed",
+  "needs-human",
+  "stopped",
+  "missing",
+  "blocked",
+  "evicted",
+  "stale",
+  "revoked",
+  "quarantined",
+]);
 export const statePill = s => (s ? pill(s, GOOD.has(s) ? "pool" : BAD.has(s) ? "warn" : "") : "");
 // a subject's stage as a pill. A stage that shares its name with another thing's state says what the stage means.
 const STAGE_HELP = {
   "review": "The sample crops are ready and wait for a person's verdict: approve or reject them.",
   "plan-review": "The plan is in the timeline and waits for an approval; no job has run yet.",
   "idle": "No consumer has drawn for a while: Keep returns it to ready, otherwise the keeper retires it.",
-  "needs-human": "The round stopped; the newest entry of the timeline says why.",
+  "stopped": "The round stopped; the newest entry of the timeline says why.",
   "staged": "No job is left to run and the step lists what is on disk; the round waits for Approve.",
   "requested": "The request's datasets are handed to the preparation pipeline; it follows them until each has settled.",
   "cancelled": "A person cancelled the round.",
@@ -366,7 +376,7 @@ export const bufferLinks = ids => {
 };
 // ---- a lifecycle as boxes and arrows: a kind's stages in order (`lines` of GET /meta), the current one filled.
 // It shows where on the line the object is, not the path its round took: a round can skip a step or return to one.
-// A stage off the line (failed, blocked, needs-human, cancelled) hangs under the step the round stopped at, which is the newest
+// A stage off the line (failed, blocked, stopped, cancelled) hangs under the step the round stopped at, which is the newest
 // stage of `history` (newest first) that is on the line; with none, it stands apart at the end.
 // The line is named for what it is: the workflow that prepares a dataset, builds a buffer, or carries a request.
 const FLOW_LABELS = {

@@ -116,7 +116,7 @@ def test_every_dataset_stage_has_a_rule():
     assert STAGE_ACTIONS["review"] == ("waiting", frozenset({"approve", "reject", "go", "resume", "cancel"}))
     # a resume goes on with a round that stopped or waits for its verdict, and with no other
     resumable = {stage for stage, (_, actions) in STAGE_ACTIONS.items() if "resume" in actions}
-    assert resumable == {"failed", "blocked", "needs-human", "cancelled", "review"}
+    assert resumable == {"failed", "blocked", "cancelled", "review"}
     # a round in progress is cancelled (or, when it cannot answer, stopped) before anything else is asked of its
     # dataset; between a failed round and its re-run a go is taken too: the debugger's own, or a person's who
     # does not wait for it
@@ -132,7 +132,7 @@ def test_every_dataset_stage_has_a_rule():
     }
     assert STAGE_ACTIONS["cancelled"] == ("done", frozenset({"go", "resume", "revoke"}))
     assert STAGE_ACTIONS["done"] == ("done", frozenset({"go", "reject", "revoke"}))
-    for stage in ("failed", "blocked", "needs-human"):
+    for stage in ("failed", "blocked"):
         assert STAGE_ACTIONS[stage] == ("stopped", frozenset({"go", "resume", "revoke"}))
 
 
@@ -145,7 +145,6 @@ def test_a_datasets_state_is_what_a_person_reads_and_the_stage_decides_it():
         "review",
         "failed",
         "blocked",
-        "needs-human",
         "cancelled",
     ):  # a person has to act, whatever was saved before
         assert dataset_state(stage, saved=True) == "needs-human"

@@ -63,6 +63,7 @@ from .config import (
     STAGE_SENTENCES,
     STAGES,
     stage_pass,
+    stage_word,
 )
 from .drop import drop_names, merge_manifest, read_manifest
 from .explore import start_gaps
@@ -134,7 +135,7 @@ STAGE_EVENTS = {  # a stage label's lifecycle event on the buffer's page (the bu
     "staged": "staged",
     "ready": "ready",
     "idle": "idle",  # `retired` is retire_buffer's: a superseded buffer is retired without a stage label
-    "needs-human": "needs-human",
+    "stopped": "stopped",
 }
 OVER_QUOTA = (
     "The {kind} root is over quota by {over_by} bytes and nothing is evictable (every asset is referenced, held or "
@@ -615,6 +616,7 @@ class Activities:
         open in `state` gets its result entry first: what it found (`state.result`) and the records of its jobs. A
         stage the buffer spec rests at is written by the open pass's result itself, which says how the pass ended
         and where the spec rests; with no pass open it has an entry of its own."""
+        stage = stage_word(stage)  # a write scheduled before the rename still says the old word
         if stage not in STAGES:
             raise ValueError(f"unknown stage {stage!r}")
         if not (state and state.round_id):
@@ -885,6 +887,7 @@ class Activities:
         """Write the request's stage and, within its round, the timeline entries of the stage passes involved, each
         once, as `set_stage` does for a buffer spec: the start of a pass, the result of the pass still open in
         `state`, or that result alone when it ends the round at the stage the request rests at."""
+        stage = stage_word(stage)  # a write scheduled before the rename still says the old word
         if stage not in PREP_STAGES:
             raise ValueError(f"unknown preparation stage {stage!r}")
         if not (state and state.round_id):

@@ -40,7 +40,6 @@ STAGES = {
     "done": ("5319e7", "mia-data: crops saved"),
     "failed": ("d93f0b", "mia-data: a step failed; running it again may pass"),
     "blocked": ("b60205", "mia-data: stopped until a person decides or changes something"),
-    "needs-human": ("d93f0b", "mia-data: stopped, with no word on whether it failed or is blocked"),
     "cancelled": ("cccccc", "mia-data: the round was cancelled"),
 }
 HUMAN_LABELS = {  # the actions a person takes
@@ -83,7 +82,6 @@ STAGE_ACTIONS: dict[str, tuple[str, frozenset[str]]] = {
     "done": ("done", frozenset({"go", "reject", "revoke"})),
     "failed": ("stopped", frozenset({"go", "resume", "revoke"})),
     "blocked": ("stopped", frozenset({"go", "resume", "revoke"})),
-    "needs-human": ("stopped", frozenset({"go", "resume", "revoke"})),
     "cancelled": ("done", frozenset({"go", "resume", "revoke"})),
 }
 
@@ -98,6 +96,13 @@ STAGE_SENTENCES = {
     "merging": "The crops are approved; the reader's pull request is being merged.",
     "debugging": "A debugging agent looks into why the round failed.",
 }
+
+
+def stage_word(stage: str) -> str:
+    """`stage` as it is called now. A dataset once had a stage `needs-human`, a stop that did not say whether the
+    round failed or was blocked: a run that carries it, or still writes it, means `failed` (spec overview §3.3).
+    It goes once no such run can be open."""
+    return "failed" if stage == "needs-human" else stage
 
 
 def round_open(stage: str | None) -> bool:

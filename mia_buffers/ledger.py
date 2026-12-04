@@ -49,7 +49,7 @@ EVENT_KINDS = (  # a buffer's lifecycle
     "ready",
     "idle",
     "retired",
-    "needs-human",
+    "stopped",
 )
 
 HEAD_RE = re.compile(r"[0-9a-f]{12}")
@@ -162,6 +162,17 @@ class Ledger:
         self._db.executescript(SCHEMA)
         # a case stored as `needs-person` ended with the repair agent giving up
         self._db.execute("UPDATE cases SET state = 'gave-up' WHERE state = 'needs-person'")
+        # a stage and a version's event stored as `needs-human` (spec overview §3.3): a buffer's or a request's
+        # round stopped; a dataset's stop of unrecorded kind counts as a failure. A timeline entry stays as written.
+        self._db.executescript(
+            """
+            UPDATE subjects SET stage = 'stopped' WHERE stage = 'needs-human' AND kind IN ('buffer', 'prep');
+            UPDATE subjects SET stage = 'failed' WHERE stage = 'needs-human' AND kind = 'dataset';
+            UPDATE buffer_events SET kind = 'stopped' WHERE kind = 'needs-human';
+            UPDATE datasets SET data = json_set(data, '$.data_stage', 'failed')
+                WHERE json_extract(data, '$.data_stage') = 'needs-human';
+            """
+        )
 
     def close(self) -> None:
         with self._lock:

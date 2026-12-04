@@ -775,7 +775,7 @@ def test_a_lifecycle_marks_the_current_stage_on_its_line() -> None:
     its round stopped at, and stands apart at the end when the history names no step."""
     line = ["new", "testing", "review", "done"]
     on, stopped, unknown = lifecycle(
-        [line, "review", []], [line, "needs-human", ["needs-human", "testing", "new"]], [line, "cancelled", [None]]
+        [line, "review", []], [line, "failed", ["failed", "testing", "new"]], [line, "cancelled", [None]]
     )
     step = '<span class="step">{}</span>'.format
     assert on == (
@@ -786,7 +786,7 @@ def test_a_lifecycle_marks_the_current_stage_on_its_line() -> None:
     assert stopped == (
         '<ol class="flow" aria-label="lifecycle">'
         f'<li class="past">{step("new")}</li>'
-        f'<li class="past">{step("testing")}<span class="step off stuck" aria-current="step">needs-human</span></li>'
+        f'<li class="past">{step("testing")}<span class="step off stuck" aria-current="step">failed</span></li>'
         f"<li>{step('review')}</li><li>{step('done')}</li></ol>"
     )
     assert unknown == (
@@ -1089,7 +1089,7 @@ def test_retire_asks_first_and_says_what_it_does_to_this_buffer() -> None:
         {"kind": "buffer", "stage": "ready", "serving": "i7-e11"},
         {"kind": "buffer", "stage": "idle"},
         {"kind": "buffer", "stage": "cancelled", "shelved": {"reason": "later"}},
-        {"kind": "buffer", "stage": "needs-human"},
+        {"kind": "buffer", "stage": "stopped"},
     ]
     texts = run_js("print(input.map(subject => retireConfirm(subject)));", {"actions.js": "retireConfirm"}, subjects)
     assert all(text.startswith("Retire this buffer?\n\n") for text in texts)
@@ -1187,7 +1187,7 @@ def test_a_lifecycle_marks_the_step_a_round_is_working_at() -> None:
     """While a round is in progress the current step says so; a stage that waits, or one off the line, does not."""
     line = ["new", "testing", "review", "done"]
     working, waiting, stopped = lifecycle(
-        [line, "testing", [], True], [line, "review", [], False], [line, "needs-human", ["testing"], True]
+        [line, "testing", [], True], [line, "review", [], False], [line, "failed", ["testing"], True]
     )
     assert '<li class="now busy" aria-current="step" title="a round is in progress">' in working
     assert "busy" not in waiting and "busy" not in stopped
@@ -1691,7 +1691,7 @@ def test_a_stage_opens_at_its_step() -> None:
                 {"stage": "sourcing", "status": "working", "actions": ["cancel"]},
                 {"stage": "ready", "status": "done", "actions": ["go"]},
                 {"stage": "idle", "status": "needs human", "actions": ["keep"]},
-                {"stage": "needs-human", "status": "in repair", "actions": ["edit", "go"]},
+                {"stage": "stopped", "status": "in repair", "actions": ["edit", "go"]},
                 {"stage": "retired", "status": "done", "actions": ["edit", "go"]},
                 {"stage": "cancelled", "status": "shelved", "actions": ["unshelve"], "shelved": {"reason": "later"}},
             ],
@@ -1700,7 +1700,7 @@ def test_a_stage_opens_at_its_step() -> None:
     assert steps == ["define", "datasets", "prepare", "plan", "source", "serve"]
     assert at == {
         "new": "prepare", "planning": "plan", "plan-review": "plan", "sourcing": "source", "staged": "source",
-        "ready": "serve", "idle": "serve", "retired": "prepare", "needs-human": "prepare", "cancelled": "prepare",
+        "ready": "serve", "idle": "serve", "retired": "prepare", "stopped": "prepare", "cancelled": "prepare",
     }  # fmt: skip
     for stage, (status, _actions) in STAGE_ACTIONS.items():  # a round in progress is never shown as resting
         assert (at[stage] == "prepare") == (status not in ("working", "waiting") and stage not in ("ready",)), stage

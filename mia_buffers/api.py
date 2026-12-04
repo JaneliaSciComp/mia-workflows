@@ -42,7 +42,7 @@ from mia_core.untrusted import neutralize, read_untrusted
 from mia_data import config as mia_data_config
 from mia_data.models import LabelEvent
 
-from .config import PREP_STAGE_ACTIONS, STAGE_ACTIONS, Config
+from .config import PREP_STAGE_ACTIONS, STAGE_ACTIONS, Config, stage_word
 from .dispatch import DispatchError, dispatcher_for
 from .explore import (
     ANYTHING,
@@ -101,8 +101,11 @@ JSON_NULL: tuple[bytes, dict[str, str]] = (b"null", {"Content-Type": "applicatio
 Response = tuple[int, dict | bytes | Iterator[bytes] | None, dict[str, str]]
 # kind of subject -> its stage table: stage -> (phase, the actions it accepts) (spec webapp-actions §5.1)
 SUBJECT_RULES = {"dataset": mia_data_config.STAGE_ACTIONS, "buffer": STAGE_ACTIONS, "prep": PREP_STAGE_ACTIONS}
+# kind of subject -> a stage as it is called now: a write that was scheduled before `needs-human` was renamed
+# still says it, so every route that writes a stage takes it and stores the new word (spec overview §3.3)
+STAGE_WORD = {"dataset": mia_data_config.stage_word, "buffer": stage_word, "prep": stage_word}
 # where a round can go from any step: not steps of a lifecycle themselves
-OFF_LINE = ("debugging", "failed", "blocked", "needs-human", "cancelled")
+OFF_LINE = ("debugging", "failed", "blocked", "stopped", "cancelled")
 # kind of subject -> its lifecycle as the page draws it: the stages of its table, in the table's order
 LINES = {kind: [stage for stage in table if stage not in OFF_LINE] for kind, table in SUBJECT_RULES.items()}
 # Shelving (spec shelved-subjects): a person sets a subject aside with a reason. Its stage stays; its status reads
@@ -769,7 +772,7 @@ class BufferService:
 
     def _serving(self, buffer: str) -> BufferConfig:
         """The config of a buffer consumers may use. An allowlist (spec autonomous-gates §3): the latest event must
-        be `approved`, `ready` or `idle`. `retired` is 410; a round not yet approved, a `needs-human`, or no event
+        be `approved`, `ready` or `idle`. `retired` is 410; a round not yet approved, a `stopped`, or no event
         at all (a hand registration that never authorized the buffer) is 409 with the reason."""
         config = self._config(buffer)
         kind = (self.ledger.latest_event(buffer) or {}).get("kind")
@@ -781,7 +784,7 @@ class BufferService:
             raise HttpError(409, "buffer has no approved event")
         if kind in UNAPPROVED:
             raise HttpError(409, "buffer not approved")
-        raise HttpError(409, "buffer needs a human")
+        raise HttpError(409, "buffer stopped")
 
     def _consumer(self, buffer: str, query: dict[str, str]) -> str:
         consumer_id = query.get("consumer", "")
@@ -994,6 +997,8 @@ class BufferService:
             raise HttpError(422, f"invalid JSON: {error}") from None
         if not isinstance(fields, dict):
             raise HttpError(422, "a dataset is a JSON object")
+        if isinstance(fields.get("data_stage"), str):
+            fields["data_stage"] = mia_data_config.stage_word(fields["data_stage"])
         if "state" in fields and fields["state"] not in DATASET_STATES:
             raise HttpError(422, f"state must be one of {list(DATASET_STATES)}, got {fields['state']!r}")
         row = self.ledger.put_dataset(record, fields)
@@ -1002,19 +1007,19 @@ class BufferService:
         return 200, row, {}
 
     def recheck_resting(self) -> None:
-        """Tell every request resting at `needs-human` to look at its datasets again: run at start, so one whose
+        """Tell every request resting at `stopped` to look at its datasets again: run at start, so one whose
         datasets settled with nobody telling it (Temporal was away, or they settled before it rested) is found."""
         self._recheck_requests(None)
 
     def _recheck_requests(self, record: str | None) -> None:
-        """A dataset was shelved or became prepared: tell each request resting at `needs-human` that names it to
+        """A dataset was shelved or became prepared: tell each request resting at `stopped` that names it to
         look at its datasets again (`MiaPrep.recheck`); the request moves itself to `done` when each is prepared
         or shelved. One that selects by rule names no record here, so it is told too, and with no record every
         resting request is. Best effort: the write that led here stands, and the next start tells them again."""
         if self.dispatcher is None:
             return
         for request in self.ledger.find_subjects(kind="prep"):  # ponytail: reads every request, as `_catalog_dataset`
-            if request["stage"] != "needs-human" or (record and record not in (_prep_records(request) or [record])):
+            if request["stage"] != "stopped" or (record and record not in (_prep_records(request) or [record])):
                 continue
             try:
                 self.dispatcher.signal_running("prep", request["number"], "recheck")
@@ -1249,10 +1254,11 @@ class BufferService:
         if kind not in SUBJECT_RULES:
             raise HttpError(404, f"no subjects of kind {kind!r}")
         parsed = _parse(AdoptBody, body)
-        if parsed.stage not in SUBJECT_RULES[kind]:
+        stage = STAGE_WORD[kind](parsed.stage)
+        if stage not in SUBJECT_RULES[kind]:
             raise HttpError(422, f"stage must be one of {list(SUBJECT_RULES[kind])}, got {parsed.stage!r}")
         try:
-            row = self.ledger.adopt_subject(kind, int(number), parsed.key, stage=parsed.stage, data=parsed.data)
+            row = self.ledger.adopt_subject(kind, int(number), parsed.key, stage=stage, data=parsed.data)
         except ValueError as error:
             raise HttpError(409, str(error)) from None
         self.changes.announce(kind, row["number"])
@@ -1388,7 +1394,8 @@ class BufferService:
     def _append_entry(self, kind: str, number: str, *, query: dict[str, str], body: bytes) -> Response:
         self._numbered(kind, number)
         parsed = _parse(EntryBody, body)
-        if parsed.stage is not None and parsed.stage not in SUBJECT_RULES[kind]:
+        stage = None if parsed.stage is None else STAGE_WORD[kind](parsed.stage)
+        if stage is not None and stage not in SUBJECT_RULES[kind]:
             raise HttpError(422, f"stage must be one of {list(SUBJECT_RULES[kind])}, got {parsed.stage!r}")
         written = self.ledger.append_entry(
             kind,
@@ -1396,7 +1403,7 @@ class BufferService:
             body=parsed.body,
             marker=parsed.marker,
             round_id=parsed.round,
-            stage=parsed.stage,
+            stage=stage,
             data=parsed.data,
         )
         assert written is not None  # the subject was just found, and nothing deletes one
@@ -2469,11 +2476,10 @@ class BufferService:
     def _add_event(self, buffer: str, *, query: dict[str, str], body: bytes) -> Response:
         # no config check: `created` and `planned` precede the buffer's config (create_buffer runs at sourcing)
         event = _parse(EventBody, body)
-        if event.kind not in EVENT_KINDS:
+        kind = stage_word(event.kind)  # a stage write from before the rename sends the event under its old name
+        if kind not in EVENT_KINDS:
             raise HttpError(422, f"kind must be one of {list(EVENT_KINDS)}, got {event.kind!r}")
-        added = self.ledger.add_event(
-            buffer, event.kind, issue=event.issue, event_id=event.event_id, detail=event.detail
-        )
+        added = self.ledger.add_event(buffer, kind, issue=event.issue, event_id=event.event_id, detail=event.detail)
         return 200, added, {}
 
     def _events(self, buffer: str, *, query: dict[str, str], body: bytes) -> Response:

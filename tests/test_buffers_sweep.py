@@ -422,7 +422,7 @@ def test_a_job_left_alive_after_its_round_ended_is_killed(world):
 def test_a_request_whose_datasets_are_all_prepared_is_told_to_look_again(world):
     number = act(world.service, "/prep", {"spec": PREP_TEXT})[1]["number"]
     world.temporal.runs[number] = dict(RUN)
-    world.stage("prep", number, "needs-human")
+    world.stage("prep", number, "stopped")
     dataset = world.dataset("rec-a", "done", run=False)
     world.sweep()
     (case,) = world.cases()
@@ -612,7 +612,7 @@ def test_a_case_that_holds_a_go_for_a_request_sends_it_a_resume(world):
     """A stored plan may hold a `go` for a request. A request's `go` starts every dataset it names over, so
     what the cleaner sends is the `resume`."""
     request = act(world.service, "/prep", {"spec": PREP_TEXT + "restart: true\n"})[1]["number"]
-    world.stage("prep", request, "needs-human")
+    world.stage("prep", request, "stopped")
     world.dataset("rec-a", stage="done", run=False)  # prepared: nothing the resume would run
     revision = world.timeline("prep", request)["subject"]["revision"]
     data = {"seen": "it rests", "what": "stopped", "revision": revision, "plan": [{"do": "go"}], "steps": []}
