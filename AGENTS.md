@@ -195,10 +195,12 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   record's lock, not the row, says a job is writing. Anything new that transfers data is sized by what the planned
   crops touch; the one read beyond them is a filter's test of a draw it rejects, within the same cap.
 - **Only the keeper deletes.** The buffers worker's `MiaCacheKeeper` is the only code that removes anything under
-  `raw_root` or `staged_root` (and takes the record's lock first); buffer-api never deletes. A round registers
-  a pyramid, one it staged or one it found on disk, under the same lock (`_stage_held`), and `register_dataset`
-  renews the lease before and after it writes: a pyramid is never evicted between a round's look and its
-  reference. Anything new that references a staged artifact holds the record's lock while it does.
+  `raw_root` or `staged_root` (and takes the record's lock first); buffer-api never deletes. The one exception: a
+  stage's worker removes its own job's `.building-*` directory when another job saved the same artifact first, a
+  directory nothing else can name. A round registers a pyramid, one it staged or one it found on disk, under the
+  same lock (`_stage_held`), and `register_dataset` renews the lease before and after it writes: a pyramid is
+  never evicted between a round's look and its reference. Anything new that references a staged artifact holds
+  the record's lock while it does.
 - **A staged artifact is saved by the worker's rename and never written again.** Stage jobs write
   `.building-<artifact>-<job key>`; a rebuild lands under the same id through the same rename.
 - **An artifact id is a recipe hash.** Binding, levels key, voxel size, the harness's staging version and plan
