@@ -495,6 +495,27 @@ def test_servable_counts_read_train_val_test() -> None:
     assert out == "train 2 · val 3 · test 1 · extra 4"
 
 
+def test_the_plan_step_shows_the_plan_of_the_newest_round_only() -> None:
+    """The plan is found by its marker and its round, whatever its text says: the newest plan entry of the newest
+    round (a plan posted again without the dropped datasets is newer), and none while that round has no plan, even
+    when an earlier round has one."""
+    marker = "<!-- mia-buffers: {} -->"
+    earlier = [
+        {"marker": marker.format("stage r1 planning"), "round": "r1", "body": "planning"},
+        {"marker": marker.format("plan r1"), "round": "r1", "body": "**Plan** for `x`: the first round's"},
+        {"marker": "<!-- mia: action 2 -->", "round": None, "body": "**Action:** `go`"},
+        {"marker": marker.format("stage r2 planning"), "round": "r2", "body": "planning"},
+    ]
+    planned = [
+        {"marker": marker.format("plan r2"), "round": "r2", "body": "reworded: the second round's"},
+        {"marker": marker.format("plan r2 minus 0a1b2c3d"), "round": "r2", "body": "the second round's, minus one"},
+        {"marker": marker.format("result r2 sourcing 1"), "round": "r2", "body": "**Plan** for nothing: a result"},
+    ]
+    body = "print([input.earlier, [...input.earlier, ...input.planned]].map(e => roundPlan(e)?.body ?? null));"
+    shown = run_js(body, {"flow.js": "roundPlan"}, {"earlier": earlier, "planned": planned})
+    assert shown == [None, "the second round's, minus one"]
+
+
 def test_a_buffers_timeline_says_how_many_datasets_never_which() -> None:
     """The step above the timeline lists the datasets. An entry about one dataset is left out; a plan and a staged
     board lose their table, a result its fold of jobs and its list of what is servable, whose length stays."""
@@ -1529,7 +1550,7 @@ def test_steps_four_to_six_are_the_rounds_own_buttons_and_back_is_a_cancel() -> 
     assert has("Sourcing ends, and Approve and serve opens, when none is left.", flow)
     assert has("`Sourcing: ${num(staging + queued)} datasets to go.`", flow)
     # the plan is shown as the round wrote it, as text
-    assert has(r"/^\*\*Plan\*\* for /.test(entry.body)", flow) and has("markdown(plan.body", flow)
+    assert has("planning ? null : roundPlan(entries)", flow) and has("markdown(plan.body", flow)
     # step 6: the id a training run names, never the buffer's name
     assert has('buffer="${version.id}"', flow) and has("versionsCard(subject)", flow)
     assert count("plan_first: true") == 1  # one place builds a plan's go: step 3 and "Plan a new version" share it
