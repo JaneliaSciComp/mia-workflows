@@ -1,8 +1,7 @@
 # MIA: the harness boundary — Spec
 
-**Status:** v0.3 · 2026-12-05 · direction and decisions 1 to 8 (§7) approved 2026-12-05; nothing open. Built:
-everything of §4 but the deletion of the provenance upgrader, which waits for the check on prod's staged root.
-The direction is the user's (2026-12-05): the harness is simple and low in complexity so that it never causes a
+**Status:** v0.4 · 2026-12-05 · direction and decisions 1 to 8 (§7) approved 2026-12-05; nothing open. Built
+and live on dev: everything of §4. The direction is the user's (2026-12-05): the harness is simple and low in complexity so that it never causes a
 failure itself, since the workflows cannot develop it; special cases belong to the debugger and the snippet.
 What is marked *call* is the author's. Harness paths are relative to `mia-snippets/harness/src/mia_harness/`.
 
@@ -149,7 +148,7 @@ does not say. Nothing checks a new snippet for this but its instructions and its
 | What | Why it can go | What it takes |
 |---|---|---|
 | `plan.derive_samples`, `Pyramid.factor_of`, `Pyramid.bbox_nm`, `LevelPlan.planned_planes` | No caller outside the tests in either repository. `planned_planes` is in no plan digest and nothing `stage` writes: nothing restages. | The test work below. |
-| `harness add-provenance`, `provenance.upgrade_schema_1`, `add_convention`, `OLD_DEPENDENCY_KEYS` | The command would write nothing: no group has a `mia` with an `artifact` at a schema other than 2, and no `provenance:steps` entry has `modules`, `runtime_dependencies`, `runtime-dependencies` or `status`. Dev's staged root, 2026-12-05: 13,066 `zarr.json`, 3,618 groups at schema 2, none to write; 54 groups carry a `mia` from before `artifact`, which the command skips. | The check below on prod's staged root; deleted with its tests only if that finds none either. |
+| `harness add-provenance`, `provenance.upgrade_schema_1`, `add_convention`, `OLD_DEPENDENCY_KEYS` | The command would write nothing: no group has a `mia` with an `artifact` at a schema other than 2, and no `provenance:steps` entry has `modules`, `runtime_dependencies`, `runtime-dependencies` or `status`. Dev's and prod's staged roots, 2026-12-05, each: 13,066 `zarr.json`, 3,618 groups at schema 2, none to write; 54 groups carry a `mia` from before `artifact`, which the command skipped. The two roots are copies of one from before the installations were split, and neither has staged a volume since. | The check below on both staged roots, then deleted with its tests. |
 | `harness fetch`, `fetch.py`, `IO.fetch_all`, `IO.note_fetched` | Not dead: `docs/development.md` keeps it as a person's way to fill a record's cache by hand, and `mia_core.assets.cache_missing` reads the rows it writes. | Kept. |
 
 Test work for the first row: the 13 `derive_samples` calls in `test_plan.py` and `test_stage.py` become
@@ -265,7 +264,7 @@ Both repositories have a branch `harness-boundary`; `dev` merges into each witho
 1. mia-snippets: the two crop fixes with their tests (§4.1).
 2. mia-snippets: `dev` merged in; §0's additions on transport and `describe` (§4.2, §4.3); the line for
    snippets in `SPEC.md` §2 and autodev's `CLAUDE.md`.
-3. mia-snippets: the dead code and its test work (§4.4); the provenance upgrader only after the check on prod.
+3. mia-snippets: the dead code and its test work (§4.4); the provenance upgrader after the check on prod.
 4. mia-snippets: the two transport tests (§4.5), and their result to the user.
 5. mia-workflows: `dev` merged in; the rule in `advise.md` (§4.6).
 
