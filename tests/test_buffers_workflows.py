@@ -2352,7 +2352,7 @@ def prep_round():
             "b": PrepOutcome("b", "prepared"),
             "c": PrepOutcome("c", "in-progress", 6),
         },
-        statuses={"a": ["unprepared", "prepared"], "c": ["in-progress", "prepared"]},
+        statuses={"a": ["unprepared", "prepared"], "b": "prepared", "c": ["in-progress", "prepared"]},
     )
 
 
@@ -2369,7 +2369,8 @@ async def test_prep_round_opens_nudges_and_closes_done(env):
     assert [a[1] for a in m.of("prep_nudge")] == ["a", "b", "c"] and m.of("prep_nudge")[0][0] == "p8-e21"
     ((round_id, outcomes),) = m.of("comment_prep")
     assert round_id == "p8-e21" and [o.outcome for o in outcomes] == ["opened", "prepared", "in-progress"]
-    assert m.of("prep_status") == [(["a", "c"],), (["a", "c"],)]  # b settled at the nudge
+    # b settled at the nudge; every record is looked at once more before the request ends
+    assert m.of("prep_status") == [(["a", "c"],), (["a", "c"],), (["a", "b", "c"],)]
     assert "`a`" in m.of("set_prep_stage")[-1][1] and "`b`" in m.of("set_prep_stage")[-1][1]
     assert m.of("refuse_label") == [("prep:go", workflows.BUSY, "22")]
     assert state.settled == {"a": "prepared", "b": "prepared", "c": "prepared"} and state.stage == "done"
@@ -2396,7 +2397,8 @@ async def test_prep_stopped_on_timeout(env):
 
 async def test_prep_is_done_when_each_dataset_is_prepared_or_shelved(env):
     """A shelved dataset settles like a prepared one: a person set it aside, so the request does not wait for it."""
-    m = PrepMocks(outcomes={"c": PrepOutcome("c", "shelved")}, statuses={"a": "prepared", "b": "shelved"})
+    statuses = {"a": "prepared", "b": "shelved", "c": "shelved"}
+    m = PrepMocks(outcomes={"c": PrepOutcome("c", "shelved")}, statuses=statuses)
     async with prep_started(env, m) as h:
         await polled(env, m, 1)
         await prep_settled(h, m, "done")
@@ -2417,6 +2419,42 @@ async def test_prep_looks_at_every_dataset_once_more_before_it_rests(env):
         state = await h.query(workflows.MiaPrep.status)
     assert m.of("prep_status") == [(["a", "b"],), (["b"],), (["a", "b", "c"],)]
     assert m.stages == ["requested", "done"] and state.settled == {"a": "prepared", "b": "prepared", "c": "shelved"}
+
+
+def revoked_meanwhile(**more):
+    """a was prepared when the request started and its saved set is rejected while b is still preparing; its
+    rework then prepares it again."""
+    return PrepMocks(
+        outcomes={"a": PrepOutcome("a", "prepared"), "c": PrepOutcome("c", "shelved")},
+        statuses={"a": ["revoked", "working", "prepared"], "b": ["working", "prepared"], "c": "shelved"},
+        **more,
+    )
+
+
+async def test_prep_follows_a_dataset_that_was_revoked_after_it_settled(env):
+    """The request does not end `done` on what it saw of a when it started: the look at every record finds a
+    revoked, and a is followed like any dataset that is not prepared, until its rework prepares it again."""
+    m = revoked_meanwhile()
+    async with prep_started(env, m) as h:
+        await polled(env, m, 6)
+        await prep_settled(h, m, "done")
+        state = await h.query(workflows.MiaPrep.status)
+    looks = [(["b"],), (["b"],), (["a", "b", "c"],), (["a"],), (["a"],), (["a", "b", "c"],)]
+    assert m.of("prep_status") == looks and m.stages == ["requested", "done"]
+    assert state.settled == {"a": "prepared", "b": "prepared", "c": "shelved"}
+
+
+async def test_prep_stops_naming_a_dataset_that_stays_revoked(env):
+    """Every dataset had settled when the request started, and a's saved set was rejected since with no rework
+    that prepares it: the request rests at `stopped` naming a, never at `done`."""
+    statuses = {"a": "revoked", "b": "prepared", "c": "shelved"}
+    outcomes = {"a": PrepOutcome("a", "prepared"), "b": PrepOutcome("b", "prepared"), "c": PrepOutcome("c", "shelved")}
+    m = PrepMocks(outcomes=outcomes, statuses=statuses, days=SHORT_DAYS)
+    async with prep_started(env, m) as h:
+        await prep_settled(h, m, "stopped")
+        state = await h.query(workflows.MiaPrep.status)
+    assert m.stages == ["requested", "stopped"] and "`a` (revoked)" in m.of("set_prep_stage")[-1][1]
+    assert state.settled == {"b": "prepared", "c": "shelved"}
 
 
 async def test_a_stopped_request_moves_to_done_when_told_its_datasets_settled(env):
@@ -2802,6 +2840,7 @@ async def test_a_superseded_buffer_still_unregisters_a_revoked_record(env):
 
 CANCEL_HISTORY = HISTORY.with_name("buffer_history_cancel.json")
 PREP_CANCEL_HISTORY = HISTORY.with_name("prep_history_cancel.json")
+PREP_FINAL_HISTORY = HISTORY.with_name("prep_history_final.json")
 
 
 async def cancelled_while_sourcing(h, m):
@@ -3159,6 +3198,22 @@ async def test_cancelling_a_request_cancels_the_dataset_rounds_it_started_and_a_
         await h.signal(workflows.MiaPrep.go, ev("go", "24"))
         await until(lambda: m.stages[-1:] == ["requested"] and len(m.of("prep_admit")) == 2, m=m)
     assert m.stages[:3] == ["requested", "cancelled", "requested"]
+
+
+async def test_replay_prep_history_final(recorder):
+    """A request that looks at every record before it ends (`prep-final-look`) and follows one that was revoked
+    meanwhile, as test_prep_follows_a_dataset_that_was_revoked_after_it_settled. Re-record this one alone, so
+    the older fixtures keep their paths:
+    MIA_BUFFERS_RECORD_HISTORY=1 pixi run pytest tests/test_buffers_workflows.py -k replay_prep_history_final"""
+    if os.environ.get("MIA_BUFFERS_RECORD_HISTORY"):
+        m = revoked_meanwhile()
+        async with prep_started(recorder, m) as h:
+            await polled(recorder, m, 6)
+            await prep_settled(h, m, "done")
+            history = (await h.fetch_history()).to_json_dict()
+            PREP_FINAL_HISTORY.write_text(json.dumps(_scrub(history), indent=1) + "\n")
+    history = WorkflowHistory.from_json("prep-final-look", PREP_FINAL_HISTORY.read_text())
+    await Replayer(workflows=[workflows.MiaPrep]).replay_workflow(history)
 
 
 async def test_replay_prep_history_cancel(recorder):

@@ -1050,7 +1050,9 @@ round was ended by a person (its row says `stopped` and its status asks for nobo
 or `in repair` is followed, and so is one whose set the crop judge is looking at. A row that says `in-progress`
 before its round wrote a stage is followed too: the go has not been answered yet. The request ends `done` when
 each record is prepared or shelved. Otherwise it ends `stopped`, but only once every record has settled or
-`timeout_days` have passed: a record that needs a human is reported then, not when it turns so.
+`timeout_days` have passed: a record that needs a human is reported then, not when it turns so. Before it ends
+either way the request looks at every record once more: one that needed a human and is prepared or shelved since
+counts as that, and one that was prepared and is not any more (its saved set was rejected) is followed again.
 
 Workflow id `mia-buffers/<buffers repo>/prep-<number>`, round id `p<number>-e<action id>`. A buffer round hands
 nothing to mia-data: a dataset that was prepared when the plan was made and is not when it is sourced fails with
