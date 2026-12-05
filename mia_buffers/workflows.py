@@ -23,7 +23,7 @@ import asyncio
 import contextlib
 from collections.abc import AsyncIterator, Coroutine
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy
@@ -1503,7 +1503,9 @@ class MiaBuffer:
         if binding.manual and not dataset.rebuilds:  # a rebuild found the dropped files in the raw cache
             await self._await_drop(dataset, mark=True)
             self._set(dataset, "pending")  # no longer waiting on a human: not dropped at the timeout, nor abandoned
-        if binding.staged and not dataset.rebuilds:  # the registry holds this binding's pyramid: reuse it, no lock
+        if binding.staged and not dataset.rebuilds:  # the registry holds this binding's pyramid: reuse it
+            if workflow.patched("reuse-lock"):  # under the record's lock, which the keeper takes to evict it
+                return await self._source_slot_first(dataset, slots, binding, reuse=True)
             return await self._reuse(dataset, slots, " The pyramid was staged earlier for this binding and reused.")
         if workflow.patched("slot-lock"):  # one answer per run: a run that sourced without it keeps the order below
             return await self._source_slot_first(dataset, slots, binding)
@@ -1594,11 +1596,18 @@ class MiaBuffer:
             return None
         return staged
 
-    async def _source_slot_first(self, dataset: DatasetStatus, slots: StageSlots, binding: BindingInfo) -> None:
+    async def _source_slot_first(
+        self, dataset: DatasetStatus, slots: StageSlots, binding: BindingInfo, reuse: bool = False
+    ) -> None:
         """`slot-lock`: quota wait → stage slot → the record's raw-cache lock → stage → register → release. The
         dataset holds nothing while it waits: the lock is tried once with the slot in hand, and a lock another
         owner holds gives the slot back until the next try. So no slot idles behind a lock, and no lock lapses
-        behind a slot."""
+        behind a slot.
+
+        `reuse` (`reuse-lock`): the registry holds the binding's pyramid. It is registered under the same lock,
+        which the keeper takes before it evicts one, so no pyramid is deleted between the look and its
+        reference. A reuse reads no source and adds nothing to the raw cache: it waits for no quota and takes
+        a slot of no source. A pyramid evicted before the lock was taken is staged as any other."""
         state = self.state
         assert state.round_id
         record, owner = dataset.record, f"mia-buffers {state.round_id} {dataset.record}"
@@ -1608,10 +1617,12 @@ class MiaBuffer:
         holder, tries = "", 0
         late_quota = False  # after a lock wait the quota is asked with the lock in hand: a try costs one activity
         while True:
-            if online and not late_quota and not await self._quota(dataset, owner, locked=False):
+            if online and not reuse and not late_quota and not await self._quota(dataset, owner, locked=False):
                 return  # dropped
-            waited = slots.busy(sources)
-            async with slots.take(sources):
+            wanted = [] if reuse else sources
+            waited = slots.busy(wanted)
+            ended = ""  # how a try that got the lock ended (`_stage_held`)
+            async with slots.take(wanted):
                 # ponytail: a pyramid another owner staged meanwhile is found only once this dataset's slot comes
                 # up; a binding re-read before the slot wait is the upgrade
                 taken = await self._act("take_lock", "raw", record, owner, limits.lock_ttl_s, result_type=LockTaken)
@@ -1621,22 +1632,33 @@ class MiaBuffer:
                         # ponytail: between this take and the job's first await_job poll the lock is not
                         # heartbeated (prepare, a budget wait and submit retries could outlast lock_ttl_s); a
                         # heartbeat in submit is the upgrade
-                        if await self._stage_held(dataset, owner, holder, online and (waited or late_quota)):
-                            return
+                        ask_quota = online and (waited or late_quota)
+                        ended = await self._stage_held(dataset, owner, holder, ask_quota, reuse)
                     finally:
                         await self._release(["raw", record, owner])
-                    late_quota = False  # the raw cache filled up while this one waited: wait for room again
-                    continue
-            holder = taken.holder
-            self._set(dataset, "waiting-lock", f"raw cache held by {holder}")
+            if ended == "done":
+                return
+            if ended in ("full", "gone"):  # the raw cache filled up, or the pyramid is gone: wait for room, stage
+                late_quota = reuse = False
+                continue
+            if ended == "lost":  # what is on disk is looked at again as a reuse, no sooner than a lock waiter's try
+                reuse = True
+                self._set(dataset, "waiting-lock", "the record's lock lapsed before the volumes were registered")
+            else:
+                holder = taken.holder
+                self._set(dataset, "waiting-lock", f"raw cache held by {holder}")
             await self._poll_wait(limits, tries)  # ponytail: as _lock, a wake-up from the releasing worker
             tries += 1
             late_quota = True
 
-    async def _stage_held(self, dataset: DatasetStatus, owner: str, holder: str, ask_quota: bool) -> bool:
+    async def _stage_held(
+        self, dataset: DatasetStatus, owner: str, holder: str, ask_quota: bool, reuse: bool = False
+    ) -> Literal["done", "full", "gone", "lost"]:
         """With a stage slot and the record's lock in hand: read the binding again (`holder`, the lock's last
         other owner seen, may have staged it), then register the pyramid on disk or stage one and register it.
-        False: `ask_quota` found the raw cache over its quota, and nothing was done."""
+        `full`: `ask_quota` found the raw cache over its quota. `gone`: the pyramid a `reuse` came for is no
+        longer there. Nothing was done in either. `lost`: the lock was not this round's when the volumes were
+        registered."""
         state = self.state
         assert state.round_id and state.buffer_id
         round_id, record = state.round_id, dataset.record
@@ -1650,6 +1672,8 @@ class MiaBuffer:
             if record not in missing:
                 again = f" The pyramid was rebuilt by {holder} while this buffer waited and reused." if holder else ""
                 reused = again or " The pyramid is back on disk and reused."
+        if reuse and not reused:
+            return "gone"  # the keeper evicted it since the round's first look
         if reused:
             self._set(dataset, "staging")
             staged: StageResult | None = await self._act(
@@ -1665,13 +1689,13 @@ class MiaBuffer:
             if not online and dataset.rebuilds:  # dropped files exist nowhere else: gone from the cache, no stage
                 if not await self._act("raw_ready", round_id, record, seconds=300, result_type=bool):
                     await self._fail(dataset, RAW_GONE)
-                    return True
+                    return "done"
             if ask_quota and not (await self._act("check_quota", round_id, record, result_type=QuotaCheck)).ok:
-                return False
+                return "full"
             staged = await self._stage_job(dataset, binding, owner, online)
-        if staged is not None:
-            await self._register(dataset, staged, reused)
-        return True
+        if staged is not None and not await self._register(dataset, staged, reused, ["raw", record, owner]):
+            return "lost"
+        return "done"
 
     async def _reuse(self, dataset: DatasetStatus, slots: StageSlots, reused: str) -> None:
         """A pyramid staged from this very binding is on disk: re-read its report and register it, no job."""
@@ -1688,8 +1712,12 @@ class MiaBuffer:
             )
         await self._register(dataset, staged, reused)
 
-    async def _register(self, dataset: DatasetStatus, staged: StageResult, reused: str) -> None:
-        """Register a staged pyramid's volumes with the buffer and say so; a failed stage or a refusal fails it."""
+    async def _register(
+        self, dataset: DatasetStatus, staged: StageResult, reused: str, lock: list[str] | None = None
+    ) -> bool:
+        """Register a staged pyramid's volumes with the buffer and say so; a failed stage or a refusal fails it.
+        `lock`: the record's lock the caller holds, which the registration renews. False: it was no longer the
+        caller's, and nothing is settled."""
         state = self.state
         assert state.round_id and state.buffer_id
         round_id, record = state.round_id, dataset.record
@@ -1697,13 +1725,23 @@ class MiaBuffer:
             why = "; ".join(staged.errors) or "no errors reported"
             if staged.host_not_allowed:
                 why += f" (host not allowed: {staged.host_not_allowed})"
-            return await self._fail(dataset, f"stage failed: {why}")
+            await self._fail(dataset, f"stage failed: {why}")
+            return True
         registered = await self._act(
-            "register_dataset", round_id, record, state.buffer_id, seconds=300, result_type=RegisterResult
+            "register_dataset",
+            round_id,
+            record,
+            state.buffer_id,
+            *([lock] if lock else []),
+            seconds=300,
+            result_type=RegisterResult,
         )
+        if registered.lost:
+            return False
         if not registered.registered:
             refused = "; ".join(f"{volume}: {why}" for volume, why in registered.refused.items())
-            return await self._fail(dataset, f"buffer-api refused every volume: {refused or 'none staged'}")
+            await self._fail(dataset, f"buffer-api refused every volume: {refused or 'none staged'}")
+            return True
         dataset.volumes = len(registered.registered)
         self._set(dataset, "servable")
         await self._comment(
@@ -1712,6 +1750,7 @@ class MiaBuffer:
             f"dataset {round_id} {record} servable",
             dataset.jobs,
         )
+        return True
 
     async def _lock(self, dataset: DatasetStatus, owner: str) -> str:
         """Take the record's raw-cache lock, waiting while another owner holds it; a re-take by the same owner

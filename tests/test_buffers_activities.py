@@ -792,6 +792,33 @@ async def test_register_dataset_against_live_service(acts, server):
     assert httpx.get(f"{server}/assets/staged/{artifact}").json()["refs"] == [ROUND]
 
 
+async def test_register_dataset_writes_a_reference_only_under_the_round_lock(acts, server):
+    """Given the record's lock, the registration writes the volumes only while the round holds it, and renews
+    it: the keeper takes that lock before it deletes a pyramid no buffer references."""
+    import httpx
+
+    await planned_and_bound(acts)
+    write_stage_json(staged_dir(acts, U937))
+    await acts.create_buffer(ROUND, ROUND)
+    owner = f"mia-buffers {ROUND} {U937}"
+    lock, locks = ["raw", U937, owner], lock_dir(acts.cfg)
+    never_taken = await acts.register_dataset(ROUND, U937, ROUND, lock)
+    assert never_taken.lost and never_taken.registered == []
+    assert locks.take("raw", U937, "keeper", 900)
+    assert (await acts.register_dataset(ROUND, U937, ROUND, lock)).lost  # the keeper has it
+    assert httpx.get(f"{server}/buffers/{ROUND}/status").json()["volumes"] == 0
+    locks.release("raw", U937, "keeper")
+
+    assert (await acts.take_lock("raw", U937, owner, 900)).ok
+    path = locks.path("raw", U937)
+    aged = time.time() - 600  # most of the lease is gone when the registration starts
+    path.write_text(json.dumps({**json.loads(path.read_text()), "heartbeat_at": aged}))
+    held = await acts.register_dataset(ROUND, U937, ROUND, lock)
+    assert held.registered == [f"{U937}/v0.zarr"] and not held.lost
+    assert json.loads(path.read_text())["heartbeat_at"] > aged + 500  # renewed
+    assert httpx.get(f"{server}/buffers/{ROUND}/status").json()["volumes"] == 1
+
+
 async def test_register_dataset_raises_when_buffer_api_is_down(acts, server):
     """An outage is retried by Temporal, not turned into refused volumes (which would fail the dataset)."""
     await planned_and_bound(acts)
@@ -1279,6 +1306,65 @@ async def test_keep_spares_an_artifact_a_buffer_registered_since_the_plan(acts, 
     report = await acts.keep()
     assert report.evicted == [] and free.is_dir() and registry.asset("staged", "free")["state"] == "ready"
     assert report.locked == ["staged free (referenced since the plan)"]
+
+
+def evictable(acts, registry, monkeypatch) -> Path:
+    """A staged pyramid of the record `rec` that no buffer references, unused past the hold, with the staged
+    quota so low that the keeper plans to evict it."""
+    from mia_buffers import cli
+    from mia_core.fs import dir_bytes
+
+    monkeypatch.setattr(cli, "catalog_snapshot", lambda cfg_, ref, tokens: CATALOG)
+    acts.gh_catalog.refs["main"] = REF
+    free, held = staged_artifact(acts, "free", 1000), staged_artifact(acts, "held", 10)
+    referenced(registry, "held")
+    for key in ("free", "held"):
+        registry.put_asset("staged", key, {"last_used": time.time() - 49 * 3600})
+    acts.cfg.quota.staged_bytes, acts.cfg.quota.headroom_bytes = dir_bytes(held) + 100, 0
+    return free
+
+
+async def test_keep_leaves_a_pyramid_a_round_reuses_under_the_record_lock(acts, keeper_server, monkeypatch):
+    """Reuse wins: a round comes for a pyramid the keeper is about to evict and holds the record's lock from its
+    look to its reference. The keeper leaves the pyramid while the lock is held, and afterwards because a buffer
+    references it."""
+    registry = keeper_server
+    free = evictable(acts, registry, monkeypatch)
+    assert (await acts.keep(dry_run=True)).evicted == ["staged free"]  # planned
+    owner = "mia-buffers i7-e11 rec"
+    assert (await acts.take_lock("raw", "rec", owner, 900)).ok
+    report = await acts.keep()
+    assert report.evicted == [] and free.is_dir() and report.locked == [f"staged free ({owner})"]
+    referenced(registry, "free")  # the round's registration, under the lock (the buffer's volume is now this one)
+    await acts.release_lock("raw", "rec", owner)
+    report = await acts.keep()
+    assert "staged free" not in report.evicted and free.is_dir()
+    assert registry.asset("staged", "free")["state"] == "ready"
+
+
+async def test_a_round_registers_nothing_while_the_keeper_evicts(acts, keeper_server, monkeypatch):
+    """Eviction wins: the keeper holds the record's lock from its last look at the pyramid to the deletion. A
+    round that comes for the pyramid meanwhile gets neither the lock nor a reference written, and finds the
+    pyramid gone once the keeper is done."""
+    import asyncio
+
+    registry = keeper_server
+    free = evictable(acts, registry, monkeypatch)
+    owner, seen = "mia-buffers i7-e11 rec", {}
+    real_evict = acts_module.evict_path
+
+    def round_then_evict(path, roots):  # in the keeper's thread, after its look and before the removal
+        seen["take"] = acts_module.take_or_holder(lock_dir(acts.cfg), "raw", "rec", owner, 900)
+        seen["register"] = asyncio.run(acts.register_dataset(ROUND, "rec", "b", ["raw", "rec", owner]))
+        return real_evict(path, roots)
+
+    monkeypatch.setattr(acts_module, "evict_path", round_then_evict)
+    report = await acts.keep()
+    assert seen["take"] == (False, "keeper") and seen["register"].lost and seen["register"].registered == []
+    assert report.evicted == ["staged free"] and not free.exists()
+    row = registry.asset_row("staged", "free")
+    assert row["data"]["state"] == "evicted" and not row.get("refs")
+    assert (await acts.take_lock("raw", "rec", owner, 900)).ok  # the keeper is done: the round's look finds it gone
 
 
 async def test_keep_reports_a_held_set_over_quota_and_writes_nothing_to_github(acts, keeper_server, caplog):

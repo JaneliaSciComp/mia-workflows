@@ -129,7 +129,10 @@ class Mocks:
         short=None,
         live=None,
         kill_error=None,
+        lost=None,
     ):
+        self.lost = lost or {}  # record → whether register_dataset finds its lock lost, in turn (the last repeats)
+        self.register_locks: list[list[str] | None] = []  # the lock each register_dataset was given
         self.live = live or []  # the buffers the registry still holds for the issue, beside the round's own
         self.kill_error = kill_error  # a message: every kill_job raises it, non-retryable
         self.submit_gate = submit_gate  # an asyncio.Event: every submit waits for it, as a slow bsub would
@@ -249,8 +252,13 @@ class Mocks:
             rec("create_buffer", buffer_id)
 
         @activity.defn(name="register_dataset")
-        async def register_dataset(round_id: str, record: str, buffer_id: str) -> RegisterResult:
+        async def register_dataset(
+            round_id: str, record: str, buffer_id: str, lock: list[str] | None = None
+        ) -> RegisterResult:
             rec("register_dataset", record, buffer_id)
+            self.register_locks.append(lock)
+            if lock and turn(self.lost, record, False):
+                return RegisterResult(lost=True)
             if self.refuse.get(record) == "__raise__":
                 raise ApplicationError("boom: buffer-api answered 502 with an HTML page", non_retryable=True)
             if record in self.refuse:
@@ -995,6 +1003,7 @@ GATE_HISTORY = HISTORY.with_name("buffer_history_k.json")
 RESULTS_HISTORY = HISTORY.with_name("buffer_history_r.json")
 SOURCES_HISTORY = HISTORY.with_name("buffer_history_m.json")
 SLOT_FIRST_HISTORY = HISTORY.with_name("buffer_history_s.json")
+REUSE_HISTORY = HISTORY.with_name("buffer_history_reuse.json")
 PREP_RESULTS_HISTORY = HISTORY.with_name("prep_history_r.json")
 
 
@@ -1113,6 +1122,32 @@ async def test_replay_buffer_history_s(recorder):
             history = _scrub((await h.fetch_history()).to_json_dict())
             SLOT_FIRST_HISTORY.write_text(json.dumps(history, indent=1) + "\n")
     history = WorkflowHistory.from_json("buffers-slot-lock", SLOT_FIRST_HISTORY.read_text())
+    await Replayer(workflows=[MiaBuffer]).replay_workflow(history)
+
+
+async def test_replay_buffer_history_reuse(recorder):
+    """A run under the `reuse-lock` patch (a pyramid on disk is registered under the record's lock): a `go` round
+    finds u937's pyramid staged and its lock held, waits a tick, registers under the lock, is told the lock was
+    lost, waits as a lock waiter does, and looks and registers again. Re-record this one alone, so the older fixtures keep their paths:
+    MIA_BUFFERS_RECORD_HISTORY=1 pixi run pytest tests/test_buffers_workflows.py -k replay_buffer_history_reuse"""
+    if os.environ.get("MIA_BUFFERS_RECORD_HISTORY"):
+        on_disk = BindingInfo(True, "/s/u937.yaml", "bh", ["zenodo.org"], sources=["zenodo.org"], staged=True)
+        m = Mocks(
+            plan=ONLY_U937,
+            bindings={"u937": on_disk},
+            locks={"u937": [HELD, LockTaken(True)]},
+            lost={"u937": [True, False]},
+        )
+        async with started(recorder, m, signal="go") as h:
+            await until(lambda: m.of("take_lock"), m=m)
+            await waits_on_lock(h, "u937")
+            await recorder.sleep(timedelta(minutes=3))
+            await until(lambda: m.of("register_dataset"), m=m)  # lost: the next look is a poll wait away
+            await recorder.sleep(timedelta(minutes=31))
+            await ready(h, m)
+            history = _scrub((await h.fetch_history()).to_json_dict())
+            REUSE_HISTORY.write_text(json.dumps(history, indent=1) + "\n")
+    history = WorkflowHistory.from_json("buffers-reuse-lock", REUSE_HISTORY.read_text())
     await Replayer(workflows=[MiaBuffer]).replay_workflow(history)
 
 
@@ -1505,6 +1540,119 @@ async def test_a_dataset_that_waits_for_a_lock_leaves_its_stage_slot_to_others(e
     ]
     (servable,) = [c[0] for c in m.of("comment") if c[1].endswith("first servable")]
     assert "staged by mia-buffers i9-e9 rec while this buffer waited" in servable
+
+
+ON_DISK = BindingInfo(True, "/s/u937.yaml", "bh", ["zenodo.org"], sources=["zenodo.org"], staged=True)
+REUSE_ORDER = ("read_binding", "take_lock", "check_quota", "read_stage", "submit", "register_dataset", "release_lock")
+
+
+async def test_a_reuse_registers_under_the_lock_whatever_the_raw_quota_and_the_source(env):
+    """The registry holds `second`'s pyramid. The round registers it under the record's lock, which the keeper
+    takes before it evicts one, and the registration is given the lock to renew. A reuse reads no source and adds
+    nothing to the raw cache: a raw cache over its quota does not hold it up, nor does the job of `first`, which
+    has the only slot of their host."""
+    two = [DatasetPlan("first", "TEM", 0.6, False), DatasetPlan("second", "TEM", 0.4, False)]
+    m = Mocks(
+        plan=PlanResult(True, [], two, 1, levels=[1], patch=64),
+        bindings={"first": replace(ON_DISK, staged=False), "second": ON_DISK},
+        quotas={"second": QuotaCheck(False, over_by=5)},
+        limits=SourcingLimits(20, 120, "http://svc:8765", per_source=1),
+        gate=asyncio.Event(),
+        gate_on="stage-first",
+    )
+    async with started(env, m) as h:
+        await approve(h, m)
+        await until(lambda: m.of("submit") and m.of("register_dataset"), m=m)  # while first's job is at the gate
+        assert [args[0] for args in m.of("register_dataset")] == ["second"]
+        m.gate.set()
+        await ready(h, m)
+        state = await h.query(MiaBuffer.status)
+    assert {d.record: d.status for d in state.datasets} == {"first": "servable", "second": "servable"}
+    assert order(m, *REUSE_ORDER, record="second") == [
+        "read_binding",
+        "take_lock",
+        "read_binding",  # with the lock: still there
+        "read_stage",
+        "register_dataset",
+        "release_lock",
+    ]
+    assert ["raw", "second", "mia-buffers i7-e11 second"] in m.register_locks
+
+
+async def test_a_pyramid_evicted_after_the_first_look_is_staged_again(env):
+    """The keeper evicts u937's pyramid between the round's first look and its lock. The look under the lock
+    finds it gone, and the record is staged as any other: after the quota wait, with one stage job."""
+    m = Mocks(plan=ONLY_U937, bindings={"u937": [ON_DISK, replace(ON_DISK, staged=False)]})
+    async with started(env, m) as h:
+        await approve(h, m)
+        await ready(h, m)
+        state = await h.query(MiaBuffer.status)
+    assert dataset(state, "u937").status == "servable" and len(m.of("submit")) == 1
+    assert order(m, *REUSE_ORDER) == [
+        "read_binding",
+        "take_lock",
+        "read_binding",  # with the lock: gone
+        "release_lock",
+        "check_quota",
+        "take_lock",
+        "read_binding",
+        "submit",
+        "read_stage",
+        "register_dataset",
+        "release_lock",
+    ]
+    (servable,) = [c[0] for c in m.of("comment") if c[1].endswith("u937 servable")]
+    assert "reused" not in servable
+
+
+async def test_a_reuse_gives_its_slot_back_while_another_owner_holds_the_lock(env):
+    """Another owner (a stage job of the record, or the keeper) holds `first`'s lock. With one stage slot, the
+    reuse gives the slot back while it waits, so `second` is staged; `first` is then registered from disk."""
+    two = [DatasetPlan("first", "TEM", 0.6, False), DatasetPlan("second", "TEM", 0.4, False)]
+    m = Mocks(
+        plan=PlanResult(True, [], two, 1, levels=[1], patch=64),
+        locks={"first": [HELD, HELD, LockTaken(True)]},
+        bindings={"first": replace(ON_DISK, path="/s/first.yaml")},
+        limits=SourcingLimits(1, 120, "http://svc:8765"),
+    )
+    async with started(env, m) as h:
+        await approve(h, m)
+        await until(lambda: m.of("register_dataset"), m=m)  # second is staged with the only slot
+        assert dataset(await h.query(MiaBuffer.status), "first").status == "waiting-lock"
+        await env.sleep(timedelta(minutes=10))
+        await ready(h, m)
+        state = await h.query(MiaBuffer.status)
+    assert [args[1].record for args in m.of("submit")] == ["second"]
+    assert {d.record: d.status for d in state.datasets} == {"first": "servable", "second": "servable"}
+    assert not [args for args in m.of("check_quota") if "first" in args]
+
+
+async def test_a_lock_lost_before_the_volumes_are_registered_is_looked_at_again(env):
+    """The registration finds the record's lock no longer the round's (it lapsed under a slow registry and the
+    keeper may have had it). Nothing is settled on that answer: after a lock waiter's wait the round takes the
+    lock again, looks again and registers what is there."""
+    m = Mocks(plan=ONLY_U937, bindings={"u937": ON_DISK}, lost={"u937": [True, False]})
+    async with started(env, m) as h:
+        await approve(h, m)
+        found = await waits_on_lock(h, "u937")
+        assert "lapsed" in found.reason and len(m.of("register_dataset")) == 1 and len(m.of("release_lock")) == 1
+        await env.sleep(timedelta(minutes=10))
+        await ready(h, m)
+        state = await h.query(MiaBuffer.status)
+    assert dataset(state, "u937").status == "servable" and not m.of("submit") and not m.of("check_quota")
+    assert order(m, *REUSE_ORDER) == [
+        "read_binding",
+        "take_lock",
+        "read_binding",
+        "read_stage",
+        "register_dataset",  # lost
+        "release_lock",
+        "take_lock",
+        "read_binding",
+        "read_stage",
+        "register_dataset",
+        "release_lock",
+    ]
 
 
 async def test_a_dataset_that_waits_for_a_stage_slot_holds_no_lock(env):
