@@ -826,7 +826,9 @@ async function sourceStep(pane, subject, redraw, wanted) {
 }
 // ---- step 6: the version being served, by the id a training run names
 async function serveStep(pane, subject, redraw, wanted) {
-  const version = await versionOf(subject);
+  // the version consumers draw from, which a newer round that is not approved yet leaves in place
+  const versions = subject.serving ? (await load(`/buffers?limit=200&spec=${subject.number}`))?.buffers || [] : [];
+  const version = versions.find(row => row.id === subject.serving) || null;
   if (!wanted()) return;
   const url = S.meta.service_url || location.origin,
     buttons = el("div", { class: "stepfoot above" }); // above the cards, where a long table cannot hide them

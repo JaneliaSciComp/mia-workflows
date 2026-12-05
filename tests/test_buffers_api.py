@@ -2467,6 +2467,10 @@ def test_the_buffers_list_names_the_version_being_served(tmp_path):
         for kind in kinds:
             worker(s, "POST", f"/buffers/{version}/events", {"kind": kind})
     assert listed() == {number: f"i{number}-e7", other: None}
+    # a newer round that is only planned has no config and serves nothing: the buffer's own page names e7 too
+    worker(s, "POST", f"/buffers/i{number}-e9/events", {"kind": "planned"})
+    (key,) = [row["key"] for row in call(s, "GET", "/subjects/buffer")[1]["subjects"] if row["number"] == number]
+    assert listed()[number] == call(s, "GET", f"/subjects/buffer/{key}")[1]["serving"] == f"i{number}-e7"
     worker(s, "POST", f"/buffers/i{number}-e7/events", {"kind": "retired"})
     assert listed() == {number: None, other: None}
 

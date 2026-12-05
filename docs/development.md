@@ -506,7 +506,8 @@ and its timeline entry shows it.
 `POST /prep` with `{spec}` files a preparation request as a new subject `prep-<number>` and runs it. With
 `buffer: <number>` (a buffer's Prepare step) the request's data names that buffer, and `GET
 /subjects/prep?buffer=<number>` lists a buffer's requests; `MiaPrep` and the request's budget are the same either
-way. `GET /subjects/buffer` adds `serving` to each buffer: the id of the version consumers draw from now, or null.
+way. `GET /subjects/buffer` and a buffer's own row add `serving`: the id of the version consumers draw from now, or
+null.
 
 - `cancel` ends a round in progress (`planning`, `plan-review`, `sourcing`, `staged`; a request at `requested`; a
   dataset from `matching` to `merging`): its dataset tasks are cancelled, every cluster job it waits on is killed by
