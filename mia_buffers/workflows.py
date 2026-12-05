@@ -2284,25 +2284,38 @@ class MiaPrep:
         poll_minutes = (await self._act("limits", result_type=SourcingLimits)).poll_minutes
         deadline, tries = started + timedelta(days=pins.timeout_days), 0
         last: dict[str, str] = {}  # the latest registry state of each unsettled record
-        while (unsettled := [record for record in pins.records if record not in state.settled]) and (
-            workflow.now() < deadline
-        ):
-            await workflow.sleep(min(_backoff(poll_minutes, tries), deadline - workflow.now()))
-            tries += 1
-            await self._refuse_queued()  # ponytail: a busy go waits for the next poll (MAX_POLL_MINUTES at most)
-            last = await self._prep_status(unsettled)
-            state.settled |= {record: value for record, value in last.items() if value in (*PREP_SETTLED, *legacy)}
-        stuck = [record for record in pins.records if state.settled.get(record) not in (*PREP_DONE, *legacy)]
-        if stuck and workflow.patched("prep-stuck-look"):  # one that settled early may be shelved or prepared since
+        while True:
+            while (unsettled := [record for record in pins.records if record not in state.settled]) and (
+                workflow.now() < deadline
+            ):
+                await workflow.sleep(min(_backoff(poll_minutes, tries), deadline - workflow.now()))
+                tries += 1
+                await self._refuse_queued()  # ponytail: a busy go waits for the next poll (MAX_POLL_MINUTES at most)
+                last = await self._prep_status(unsettled)
+                settled = (*PREP_SETTLED, *legacy)
+                state.settled |= {record: value for record, value in last.items() if value in settled}
+            stuck = [record for record in pins.records if state.settled.get(record) not in (*PREP_DONE, *legacy)]
+            # every record is looked at once more before the request ends: one that settled early may be shelved
+            # or prepared since, and one that was prepared may be revoked since
+            every = workflow.patched("prep-final-look")
+            if not (every or (stuck and workflow.patched("prep-stuck-look"))):
+                break
             try:
                 last = await self._prep_status(pins.records)
             except ActivityError as error:  # best effort: the request rests, and a recheck asks again
                 if isinstance(error.cause, CancelledError):
                     raise
                 workflow.logger.warning("issue #%d: last look failed: %s", state.issue, error_message(error))
-            else:
-                state.settled |= {record: value for record, value in last.items() if value in PREP_DONE}
-                stuck = [record for record in pins.records if state.settled.get(record) not in (*PREP_DONE, *legacy)]
+                break
+            state.settled |= {record: value for record, value in last.items() if value in PREP_DONE}
+            undone = [
+                r for r in pins.records if every and state.settled.get(r) in PREP_DONE and last[r] not in PREP_DONE
+            ]
+            for record in undone:  # no longer prepared or shelved: followed again, while the request has time left
+                del state.settled[record]
+            stuck = [record for record in pins.records if state.settled.get(record) not in (*PREP_DONE, *legacy)]
+            if not undone or workflow.now() >= deadline:
+                break
         self._found(_prep_count(pins.records, state.settled))
         if not stuck:
             return await self._stage("done", _prep_done(pins.records, state.settled))
