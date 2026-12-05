@@ -1,11 +1,11 @@
 # MIA: the harness boundary — Spec
 
-**Status:** v0.1 · 2026-12-05 · direction and decisions 1 to 4 (§7) approved 2026-12-05; two questions open (§8).
-The boundary text is written (mia-snippets `SPEC.md` §0; `AGENTS.md` and the match and debug prompts here);
-nothing else is built. The direction is the user's (2026-12-05): the harness is simple and low in complexity so
-that it never causes a failure itself, since the workflows cannot develop it; special cases belong to the
-debugger and the snippet. What is marked *call* is the author's. Harness paths are relative to
-`mia-snippets/harness/src/mia_harness/`.
+**Status:** v0.2 · 2026-12-05 · direction and decisions 1 to 4 (§7) approved 2026-12-05; three questions open
+(§8). Built on the branches `harness-boundary` of both repositories, not merged: everything of §4 but the
+deletion of the provenance upgrader, which waits for the check on prod's staged root. The direction is the
+user's (2026-12-05): the harness is simple and low in complexity so that it never causes a failure itself, since
+the workflows cannot develop it; special cases belong to the debugger and the snippet. What is marked *call* is
+the author's. Harness paths are relative to `mia-snippets/harness/src/mia_harness/`.
 
 ## 1. Intent
 
@@ -69,8 +69,9 @@ passes smoke and stage and makes no crops. `patch_of` asks `reads_whole_planes` 
 The cost is accepted (decision 3): a plane over 2^28 pixels that fits in memory today is read once and kept for
 every draw on it. After the fix it is read by box once per candidate that passes the overlap test, up to
 10 × n, and most plane snippets decode the whole page on each read. Stage makes the same trade, and reading only
-the region asked for is the snippet's part. Before the merge, the prepared datasets with a raw plane over the
-limit are counted: only their crop jobs change.
+the region asked for is the snippet's part. Only crop jobs of datasets with a raw plane over the limit change,
+and of those only the ones read by plane. On dev, 2026-12-05, 26 of the 198 datasets whose row has shapes have
+such a plane, most of them whole-slide images; the row does not say how a raw is read.
 
 **`placement: annotation` can be false.** In `aimed()`, a search that raises keeps the candidate and marks it
 `annotation`. A label that refuses a whole-plane read but returns an empty box gives a crop marked as aimed at an
@@ -78,7 +79,8 @@ annotation, with none in it and no error. The fix is in `aimed()` alone:
 
 - a candidate whose search raised passes as drawn and is marked `random`: it was not chosen for an annotation.
   Placement says how a crop was chosen, so it is never derived from what the label patch holds;
-- the failure is kept for the plane, so the whole-plane read is not asked again for each aimed candidate on it;
+- the raw is not searched again, so the whole-plane read is not asked for each aimed candidate, and every later
+  crop of that raw is placed as drawn;
 - `report.json` gets one warning naming the label and the error, so the next round's debugger sees why no crop
   was aimed.
 
@@ -192,6 +194,19 @@ behaviour: the user decides whether it is a defect to fix or a gap named in §0'
 in the size probe. The second touches the ranged GET and the whole-file fetch and has to tell a refused Range
 from every other 4xx, which argues for the gap.
 
+What the tests show (2026-12-05; the mock server answers 416 to a range of an empty file, and 400 to a GET that
+carries Range):
+
+| Case | HEAD works | HEAD refused |
+|---|---|---|
+| An empty file, fetched whole and read | served | fails on the 416 |
+| Range rejected, whole fetch of a file of one piece | served | fails on the 400 |
+| Range rejected, whole fetch of a file of several pieces | fails on the 400 | fails on the 400 |
+| Range rejected, a ranged read | raises the 400, not `NeedsFetch` | raises the 400, not `NeedsFetch` |
+
+The cases that fail are in `tests/test_io.py` as they should go, expected to fail and strict, so a change that
+cures one says so. Which of them is a defect is open (§8).
+
 No other change is made to `io.py`. One is made only when a defect demands it, one at a time (probe, retry, zip
 separately), compared with current behaviour for completion, request counts and elapsed time before rollout.
 
@@ -262,6 +277,9 @@ Approved by the user, 2026-12-05:
 
 ## 8. Open questions
 
+- **The transport cases that fail** (§4.5): for each row of the table, a defect to fix or a gap that §0 names.
+  *Call:* fix the empty file (one status in the size probe); name the host that rejects Range as a gap, since no
+  dataset has met one and the fix has to tell a refused Range from every other 4xx.
 - **Which `describe` parsers are deleted rather than fixed** when they need a change: all of them, or only the
   hand-written binary ones (IMOD, PNG, JPEG), while those that rest on a library (TIFF and OME-TIFF, HDF5, MRC,
   Zarr and N5) take small fixes. *Call:* the latter.
