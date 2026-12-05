@@ -1,9 +1,10 @@
 # MIA: the harness boundary — Spec
 
-**Status:** v0.4 · 2026-12-05 · direction and decisions 1 to 8 (§7) approved 2026-12-05; nothing open. Built
-and live on dev: everything of §4. The direction is the user's (2026-12-05): the harness is simple and low in complexity so that it never causes a
-failure itself, since the workflows cannot develop it; special cases belong to the debugger and the snippet.
-What is marked *call* is the author's. Harness paths are relative to `mia-snippets/harness/src/mia_harness/`.
+**Status:** v0.4 · 2026-12-05 · direction and decisions 1 to 8 (§7) approved 2026-12-05; nothing open. Built and live
+on dev: everything of §4. The direction is the user's (2026-12-05): the harness is simple and low in complexity so
+that it never causes a failure itself, since the workflows cannot develop it; special cases belong to the debugger and
+the snippet. What is marked *call* is the author's. Harness paths are relative to
+`mia-snippets/harness/src/mia_harness/`.
 
 ## 1. Intent
 
