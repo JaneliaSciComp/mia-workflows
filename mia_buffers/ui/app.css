@@ -110,9 +110,9 @@ pre.snippet{white-space:pre-wrap;overflow-wrap:anywhere;font-family:var(--mono);
 .peekrows .layer{font-size:12.5px;color:var(--fg2);margin:8px 0 3px}
 .peekrows .facts{font-size:13px;margin:8px 0 0}
 .more{position:relative}
-.titled{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 14px}
+.headright{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:flex-end;gap:4px 10px}
 .versions summary{display:inline-flex;align-items:center;gap:8px}
-.more.versions .actions{left:0;right:auto;min-width:max-content;max-height:60vh;overflow-y:auto;flex-wrap:nowrap;gap:2px;padding:6px}
+.more.versions .actions{min-width:max-content;max-height:60vh;overflow-y:auto;flex-wrap:nowrap;gap:2px;padding:6px}
 .versions .actions a{display:flex;align-items:center;gap:8px;padding:4px 8px;border-radius:6px;color:var(--fg);text-decoration:none;font-size:13px}
 .versions .actions a:hover,.versions .actions a[aria-current]{background:var(--accent-soft)}
 .more summary{list-style:none}

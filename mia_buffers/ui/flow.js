@@ -12,7 +12,6 @@ import {
   num,
   pill,
   plural,
-  stageHelp,
   stagePill,
   statePill,
   SUBJECT_HASH,
@@ -144,16 +143,10 @@ function menu(subject, redraw, skip) {
   return bar;
 }
 
-// ---- the heading: the name, where it stands, its links, and what can be asked of it that is not a step
-// Where a saved buffer stands, on whatever step is shown: one that is being served says so, in those words.
-const standing = subject =>
-  stepOf(subject.stage) === "serve"
-    ? pill(subject.stage === "idle" ? "serving, idle" : "serving", "pool", [
-        { b: subject.stage, t: stageHelp(subject.stage) },
-      ])
-    : stagePill(subject.stage);
+// ---- the heading: the name, the version shown, its links, and what can be asked of it that is not a step
 // A version as a list names it: its id, its newest event as a state, and when that happened.
 const versionLine = version => [
+  "Version: ",
   el("span", { class: "mono" }, version.id),
   ...(version.latest_event
     ? [statePill(stageOf(version.latest_event)), when(version.latest_event.at)]
@@ -183,18 +176,19 @@ function head(subject, versions, redraw, skip) {
     el(
       "div",
       { class: "viewhead" },
-      el(
-        "div",
-        { class: "titled" },
-        el("h2", {}, name, " ", subject ? standing(subject) : pill("not saved", "")),
-        shown.version ? versionMenu(subject, versions) : null,
-      ),
+      // the state beside the name is the buffer's own only while it has no version: the menu says a version's
+      el("h2", {}, name, " ", !subject ? pill("not saved", "") : shown.version ? null : stagePill(subject.stage)),
       subject
         ? el(
-            "details",
-            { class: "more" },
-            el("summary", { class: "btn", title: BUTTON_HELP.more }, "Actions…"),
-            menu(subject, redraw, skip),
+            "div",
+            { class: "headright" },
+            shown.version ? versionMenu(subject, versions) : null,
+            el(
+              "details",
+              { class: "more" },
+              el("summary", { class: "btn", title: BUTTON_HELP.more }, "Actions…"),
+              menu(subject, redraw, skip),
+            ),
           )
         : null,
     ),
