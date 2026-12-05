@@ -546,10 +546,13 @@ def test_a_buffers_timeline_says_how_many_datasets_never_which() -> None:
     ]
 
 
-def test_a_buffer_that_is_served_says_so_on_every_step() -> None:
+def test_the_heading_says_the_state_of_the_version_shown_and_the_serve_step_which_one_is_served() -> None:
     flow = squeezed(FILES["flow.js"])
-    assert has('stepOf(subject.stage) === "serve" ? pill(subject.stage === "idle" ? "serving, idle" : "serving"', flow)
-    assert has("subject ? standing(subject) : pill(", flow)  # the heading, which every step shows
+    # the heading, which every step shows: the state beside the name is the buffer's only while it has no version
+    assert has('!subject ? pill("not saved", "") : shown.version ? null : stagePill(subject.stage)', flow)
+    assert has('"Version: ", el("span", { class: "mono" }, version.id)', flow)
+    # the menu of versions is at the right, before Actions…
+    assert has('{ class: "headright" }, shown.version ? versionMenu(subject, versions) : null, el( "details"', flow)
     serve = flow[flow.index("functionserveStep(") : flow.index("constSTEP_VIEWS")]
     assert serve.index("buttons,") < serve.index('"Theversionbeingserved"')  # the step's buttons are above its cards
     assert has("version ? includedCard(subject, version, redraw) : null", serve)
@@ -1731,7 +1734,7 @@ def test_prepare_plans_what_is_stored_and_the_versions_are_a_menu_in_the_heading
     prepare = flow[flow.index("functionprepareStep(") : flow.index("//----step4")]
     assert has("JSON.stringify({ spec: subject.data.spec, page })", prepare) and "definition()" not in prepare
     assert "ensureDefinition" not in prepare
-    assert has("shown.version ? versionMenu(subject, versions) : null", flow) and "versionsCard" not in flow
+    assert "versionsCard" not in flow
     # a row of the menu: the id, the state as a pill and when it changed; it opens the buffer's page at that version
     assert has("[statePill(stageOf(version.latest_event)), when(version.latest_event.at)]", flow)
     assert has("href: versionHash(subject, version.id)", flow)

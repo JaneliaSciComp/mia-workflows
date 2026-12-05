@@ -1329,7 +1329,8 @@ Each tab is one kind of thing, and each thing has one page:
     rows that are servable or that a `revoke` of the buffer named, each with its plan row's size, splits and
     notes and the bytes of its raw cache and its pyramid; the box of the checked holds *Revoke*). The way back
     from Plan and Source is a `cancel`.
-  - The heading says `serving` for a buffer at `ready` or `idle`, whatever step is shown. The timeline under
+  - Beside the name the heading says the buffer's stage only while it has no version: the menu, at the right
+    before *More*, says the state of the version shown. The timeline under
     the steps (`bufferTimeline`) says how many datasets an entry concerns, never which: an entry about one
     dataset is left out, and the plan, the staged board and a result are shown without their table, their fold
     of jobs and their list of datasets. The registry and the issue on GitHub hold the entries whole.
