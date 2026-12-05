@@ -106,7 +106,8 @@ All in the current directory:
 - Give a reason in `reasons` for every non-default decision, and evidence for any axis override or transform
   (which metadata says so).
 - Never write, copy or alter snippet code, and don't modify anything under `snapshot/`. If no snippet can read
-  the data, report `needs_snippet`.
+  the data, report `needs_snippet`. A format variant or an odd file is a snippet's to handle, never the
+  harness's (`SPEC.md` §0): say in `what_fails` what the new snippet must handle.
 - If the harness reports `host_not_allowed` (in `smoke.json`, or from `harness list` or `harness describe`), report
   `blocked` naming that host (and the redirect chain), and list it in `hosts`: a person is then asked to approve
   it before the next run. Don't work around it.

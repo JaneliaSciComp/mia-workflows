@@ -251,6 +251,13 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   `broker.toml` is not the base policy file.
 - **Output of sandboxed jobs is untrusted.** Read it with `read_untrusted`, reduce it to a small typed result,
   `neutralize` it before posting to GitHub.
+- **The harness keeps promises to every dataset; a snippet knows one source** (mia-snippets SPEC §0). No agent can
+  repair the harness, so it holds only what every dataset needs: which pixels are needed, what is written, the
+  independent checks, the limits and generic transport. A format's variants, one dataset's files and one host's
+  quirks go to the snippet, the binding, a rerun or the debugging round's advice, never into the harness. A harness
+  change is proposed only when every dataset needs it, nothing outside the harness can do it, and it is small and
+  testable without a real host. A harness defect is the harness breaking one of its own promises (asking a reader
+  for more than it needs, reporting what it did not check, letting a limit through), not a file it cannot read.
 - **A harness change reaches prod through dev's fork.** Dev's `github.snippets_repo` is a fork of prod's
   mia-snippets, and dev's harness checkout is a clone of the fork. Harness work, and a snippet written by hand,
   is committed on the branch `dev` of the snippets working checkout, which starts from the prod repo's `main`.
