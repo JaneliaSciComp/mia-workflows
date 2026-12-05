@@ -1306,7 +1306,10 @@ class BufferService:
         row = self.ledger.subject(kind, key) if kind in SUBJECT_RULES else None
         if row is None:
             raise HttpError(404, f"no {kind} {key!r}")
-        return 200, self._subject_view(row), {}
+        view = self._subject_view(row)
+        if kind == "buffer":
+            view["serving"] = self._served_versions().get(row["number"])
+        return 200, view, {}
 
     def _list_subjects(self, kind: str, *, query: dict[str, str], body: bytes) -> Response:
         if kind not in SUBJECT_RULES:

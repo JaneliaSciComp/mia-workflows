@@ -553,6 +553,7 @@ def test_a_buffer_that_is_served_says_so_on_every_step() -> None:
     serve = flow[flow.index("asyncfunctionserveStep(") : flow.index("constSTEP_VIEWS")]
     assert serve.index("buttons,") < serve.index('"Theversionbeingserved"')  # the step's buttons are above its cards
     assert has("version ? includedCard(subject, version, redraw) : null", serve)
+    assert has("versions.find(row => row.id === subject.serving) || null", serve)  # never a round not yet approved
     assert has('can: x => x.status === "servable"', flow) and has("() => ({ included: 1 })", flow)
 
 
