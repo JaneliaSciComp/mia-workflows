@@ -34,11 +34,13 @@ def test_prompt_has_issue_and_human_discussion_only(tmp_path):
     comments = [
         {"user": {"login": "alice"}, "body": "use lowercase"},
         {"user": {"login": "bot"}, "body": "Started <!-- autodev: started k-1 -->"},
+        {"user": {"login": "alice"}, "body": "as you said in <!-- autodev: started k-1 -->: keep the suffix"},
     ]
-    p = render_prompt(cfg, ISSUE, comments, "autodev/issue-7", "abc", None, None)
+    p = render_prompt(cfg, ISSUE, comments, "autodev/issue-7", "abc", None, None, "bot")
     assert "#7 in o/r" in p and "Add feature" in p and "Please add feature.txt" in p
     assert "use lowercase" in p and "Started" not in p and "Requested changes" not in p
-    p2 = render_prompt(cfg, ISSUE, [], "autodev/issue-7", "abc", 5, "rename it")
+    assert "keep the suffix" in p  # a person who pasted our marker is still heard
+    p2 = render_prompt(cfg, ISSUE, [], "autodev/issue-7", "abc", 5, "rename it", "bot")
     assert "Pull request #5" in p2 and "rename it" in p2
 
 
@@ -194,9 +196,9 @@ def test_the_prompt_names_the_evidence_folder_when_there_is_one(tmp_path):
     evidence = tmp_path / "evidence"
     cfg = make_cfg(tmp_path, agent={"evidence_dir": str(evidence)})
     issue = {"number": 7, "title": "T", "body": "b"}
-    assert "evidence" not in render_prompt(cfg, issue, [], "autodev/issue-7", "abc", None, None).lower()
+    assert "evidence" not in render_prompt(cfg, issue, [], "autodev/issue-7", "abc", None, None, "bot").lower()
     (evidence / "issue-7").mkdir(parents=True)
-    prompt = render_prompt(cfg, issue, [], "autodev/issue-7", "abc", None, None)
+    prompt = render_prompt(cfg, issue, [], "autodev/issue-7", "abc", None, None, "bot")
     assert f"`{evidence / 'issue-7'}`" in prompt and "read-only" in prompt
 
 
