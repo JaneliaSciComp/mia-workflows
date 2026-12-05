@@ -1079,7 +1079,11 @@ over the whole installation; the rules it applies are pure functions in `mia_buf
    and has no case of its present revision: its timeline and actions, its run (`GET /run/<kind>/<number>?detail=1`:
    run id, a workflow task that keeps failing, pending activities), the jobs of its round whose record has no end
    (`mia_core.jobrecord.open_records`, each asked of the cluster by id), and the party it waits for (the snippets
-   issue of a dataset in the develop path, a request's datasets).
+   issue of a dataset in the develop path, a request's datasets). A stopped subject whose last case gave up is
+   read once more when its worker runs a commit none of its cases was opened or looked at under (`_given_up`;
+   a case keeps the worker's commit as `commit`, a second look as `looked`): a new case is opened only where
+   the stop was the worker's own and the worker's code is newer than the stop (the rule `fixed since`), so a
+   fault the agent could not repair is run again once its fix is deployed.
 3. **Sightings and cases.** `sighting` says whether the subject is quiet or stopped and which rule covers it;
    `plan_for` turns the rule into steps. A case (ledger table `cases`, routes `POST /cases`, `PUT /cases/<id>`,
    `GET /cases`) holds what was seen, the revision and run it was seen at, the steps done and the steps left.
