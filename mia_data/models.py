@@ -264,6 +264,7 @@ class MatchResult:
     shapes: dict | None = None  # wire format: recorded histories carry it; unused
     draft: dict | None = None  # needs_snippet: draft_binding, what_fails, tried
     reasons: list[str] = field(default_factory=list)  # matched: the binding's reasons
+    hosts: list[str] = field(default_factory=list)  # blocked: the hosts the agent says its jobs were refused
 
 
 @dataclass

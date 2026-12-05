@@ -98,6 +98,10 @@ DEBUG_NEXT = (
     "A debugging agent looks into this in {minutes} minutes and, if a new round can pass, runs one. Nothing is "
     "needed from you; *Restart now* skips the wait and the debugger."
 )
+RERUN_NEXT = (
+    "A new round starts in {minutes} minutes, and its debugging agent reads what happened here before it matches. "
+    "Nothing is needed from you; *Restart now* skips the wait."
+)
 DEBUGGED = "This round was the re-run after debugging; nothing more is tried automatically."
 LOOK_EVERY = timedelta(minutes=15)  # how often a round that waits for autodev looks at the snippets issue itself
 GO_PATIENCE = timedelta(minutes=30)  # how long the debugger's own go may take to arrive as a signal
@@ -197,6 +201,7 @@ class MiaDataDataset:
         self.limits: RoundLimits | None = None  # read from config at the start of a round
         self.stage_write: Any = None  # the handle of a stage write still running beside the round (see _stage)
         self.failure: str | None = None  # why the round just failed, while its debugging cycle is still to run
+        self.stopped_as = "failed"  # ... and the stage it rests at if that cycle cannot run it again
 
     @workflow.signal
     def go(self, event: LabelEvent) -> None:
@@ -626,22 +631,26 @@ class MiaDataDataset:
                 "issue #%d: could not refuse %s %s: %s", self.state.issue, label, event.event_id, error_message(error)
             )
 
-    async def _finish(self, stage: str, detail: str = "", extra: str = "", debug: bool = True) -> None:
+    async def _finish(
+        self, stage: str, detail: str = "", extra: str = "", debug: bool = True, question: bool = False
+    ) -> None:
         """End the round in a dataset stage, then refuse whatever queued up while it ran. Never raises.
 
-        A round that failed goes to `debugging` instead while a debugging cycle is left (`debug`: unless the
-        caller rules that out): `_guard` then runs `_debug`, which ends in a new round or in a stop stage."""
-        if stage == "failed" and debug and await self._debuggable():
-            self.failure = detail
+        A round that failed, or that stopped on a `question` a debugger may answer (spec advice-step §3.2), goes
+        to `debugging` instead while a debugging cycle is left (`debug`: unless the caller rules that out):
+        `_guard` then runs `_debug`, which ends in a new round or in a stop stage."""
+        if (stage == "failed" or question) and debug and await self._debuggable():
+            self.failure, self.stopped_as = detail, stage
             minutes = (await self._limits()).debug_wait_min
+            said = (RERUN_NEXT if self._advises() else DEBUG_NEXT).format(minutes=minutes)
             if self._results() and self.state.pass_stage:  # the pass that failed says so in its own result
                 self._found(
-                    "\n\n".join(part for part in (self.state.result, f"**failed**: {detail}") if part),
+                    "\n\n".join(part for part in (self.state.result, f"**{stage}**: {detail}") if part),
                     self.state.result_binding,
                 )
-                stage, detail = "debugging", DEBUG_NEXT.format(minutes=minutes)
+                stage, detail = "debugging", said
             else:
-                stage, detail = "debugging", f"{detail}\n\n{DEBUG_NEXT.format(minutes=minutes)}"
+                stage, detail = "debugging", f"{detail}\n\n{said}"
         elif stage == "failed" and self.state.debugs:
             detail = f"{detail}\n\n{DEBUGGED}"
         try:
@@ -667,17 +676,77 @@ class MiaDataDataset:
             await workflow.wait_condition(lambda: bool(self.go_events), timeout=patience)
         return bool(self.go_events)
 
+    def _advises(self) -> bool:
+        """Whether this run's debugger starts a round (`advise-before-match`; spec advice-step §3.1): it reads the
+        dataset's history before the match, and a round that stopped is run again with no agent in between. A
+        history without the patch replays a debugging agent at the stop."""
+        return workflow.patched("advise-before-match")
+
+    async def _advise(self) -> bool:
+        """The debugger's look at the dataset's history before the round matches: its advice is the match
+        agent's briefing (`prepare_match` takes it from the job's workspace). Whether it ended the round: it
+        found that no round can pass. A dataset with no earlier round has no debugger, and a debugger that left
+        no outcome leaves the match without its advice: advice is help, never a gate.
+
+        # ponytail: the debugger and the match are one step for a resume (`resume_step`: `match`), so a round
+        # resumed there pays the debugger again; a result of its own on the state when that cost matters."""
+        state = self.state
+        workspace = await self._act(
+            "prepare_advise", state.issue, state.round_id, state.pins, state.attempt, seconds=600, result_type=str
+        )
+        if not workspace:
+            return False
+        job = await self._job("debug", workspace, workspace_kind="advise")
+        result = await self._act(
+            "read_debug", state.issue, state.round_id, workspace, seconds=300, result_type=DebugResult
+        )
+        if result.outcome == "blocked":
+            needs = f"\n\n**What it needs:** {result.advice}" if result.advice else ""
+            await self._finish("blocked", f"**Debugger:** {result.diagnosis}{needs}", debug=False)
+            return True
+        if result.outcome == "failed":
+            why = result.diagnosis if job_succeeded(job) else describe_failure("debug", job)
+            self._found(f"The debugging agent did not finish, so the match has no advice from it: {why}")
+        else:
+            self._found(f"**Debugger:** {result.diagnosis}")
+        return False
+
+    def _found_too(self, text: str, binding: bool = False) -> None:
+        """What the open pass found besides what it has found already (the debugger's diagnosis before a match)."""
+        self._found("\n\n".join(part for part in (self.state.result, text) if part), binding)
+
+    async def _run_again(self, failure: str) -> None:
+        """Ask for the round after one that stopped with `failure`: a go as the debugger, with no note. The new
+        round's debugger reads the stop. A go that cannot be asked for, or that starts no round, leaves the
+        dataset at the stage the round stopped as."""
+        state = self.state
+        try:
+            if self._results():
+                self._found("A new round follows; its debugging agent reads what happened here first.")
+                await self._flush()
+            await self._act("debug_go", state.issue, state.round_id, "", seconds=120, budget=timedelta(minutes=30))
+        except ActivityError as error:
+            why = f"{failure}\n\nThe new round could not be asked for: {error_message(error)}"
+            return await self._finish(self.stopped_as, why, debug=False)
+        if not await self._go_within(GO_PATIENCE):
+            await self._finish(self.stopped_as, f"{failure}\n\nThe new round did not start.", debug=False)
+
     async def _debug(self, failure: str) -> None:
-        """One debugging cycle of a round that failed with `failure`, at stage `debugging`: wait
-        `limits.debug_wait_min`, run the debugging agent over what the round's jobs left, and act on its outcome.
-        `rerun`: its go starts a new round, whose match agent reads its advice. `blocked`, or a debugger that did
-        not finish: the round stops there, with the failure and what the debugger said. A go that arrives
-        meanwhile (a person's *Restart now*) ends the cycle at once: that round is what runs next."""
+        """One debugging cycle of a round that stopped with `failure`, at stage `debugging`: wait
+        `limits.debug_wait_min`, then ask for a new round (`_run_again`), whose debugger reads the stop. A go
+        that arrives meanwhile (a person's *Restart now*) ends the cycle at once: that round is what runs next.
+
+        A run whose debugger does not start a round (`_advises`) runs the debugging agent here, over what the
+        round's jobs left, and acts on its outcome. `rerun`: its go starts a new round, whose match agent reads
+        its advice. `blocked`, or a debugger that did not finish: the round stops there, with the failure and
+        what the debugger said."""
         state = self.state
         assert state.round_id and state.pins  # _debuggable
         state.debugs += 1
         if await self._go_within(timedelta(minutes=(await self._limits()).debug_wait_min)):
             return
+        if self._advises():
+            return await self._run_again(failure)
         try:
             workspace = await self._act(
                 "prepare_debug",
@@ -1119,6 +1188,8 @@ class MiaDataDataset:
         state = self.state
         assert state.pins and state.seed  # the round is admitted
         await self._stage("matching")
+        if self._advises() and await self._advise():
+            return
 
         # Match: the agent picks a snippet and writes a binding; the worker's crop job is what tests that binding.
         workspace = await self._act(
@@ -1132,7 +1203,7 @@ class MiaDataDataset:
         )  # a history without the patch carries an `ineligible` outcome
         if match.outcome == "needs_snippet":
             fails = (match.draft or {}).get("what_fails")
-            self._found("No existing reader snippet fits this dataset" + (f": {fails}" if fails else "."))
+            self._found_too("No existing reader snippet fits this dataset" + (f": {fails}" if fails else "."))
             if advised and snippet_issue and snippet_pr:
                 if await self._resume_pr(snippet_issue, snippet_pr):
                     return  # the reader it asks for is the open PR's: its head is tested, as a person's go would
@@ -1140,10 +1211,12 @@ class MiaDataDataset:
             return await self._develop(match.draft or {}, snippet_issue)
         if match.outcome not in (("matched",) if no_size_verdict else ("matched", "ineligible")):
             stopped = "failed" if match.outcome == "failed" else "blocked"  # the agent says which of the two
-            return await self._finish(stopped, f"match {stopped}: {match.reason}")
+            # a block that names no host to approve is a question, and the next round's debugger may answer it
+            question = stopped == "blocked" and not match.hosts and self._advises()
+            return await self._finish(stopped, f"match {stopped}: {match.reason}", question=question)
         state.binding, state.binding_hash = match.binding_path, match.binding_hash
         reasons = "\n".join(f"- {reason}" for reason in match.reasons)
-        self._found(
+        self._found_too(
             "Matched: an existing reader snippet fits." + (f" The agent's reasons:\n{reasons}" if reasons else "")
         )
         if not workflow.patched("crop-checks-binding") and await self._smoke(match, no_size_verdict):

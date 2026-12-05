@@ -131,6 +131,15 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   The job runner also reads `<workspace>/transfers` into the record and, where the worker has a registry (an
   autodev with no `service` block has none), into the ledger's `transfers`; nothing stored names what an answer
   meant.
+- **The debugger starts every round on a dataset run before, and nobody else briefs it.** It reads the dataset's
+  timeline and its last rounds' job files, looks at the data, and writes the match agent's one briefing
+  (`_advise` in `mia_data/workflows.py`, `prompts/advise.md`), whoever started the round: a note on a go is
+  history it reads. It also answers what a record leaves open, from the deposit's documents and files, with the
+  evidence it relied on. A round that failed, or whose match stopped `blocked` on a question, is run again once
+  by itself (`limits.debug_cycles`) and the new round's debugger reads the stop: no agent runs where a round
+  stopped, and a stop only a person can lift (a host to approve, the debugger's own `blocked`) rests. Anything
+  new that should tell the next round something writes it to the timeline; a new stop an agent could lift
+  passes `question` to `_finish`, and nothing asks a person for advice.
 - **A round's wait on autodev is timed.** While a dataset round waits for a snippet PR, a new head or a merge it
   looks at the snippets issue itself every 15 minutes (`autodev_look`, `_look` in `mia_data/workflows.py`) and
   ends `blocked` when autodev stopped or `limits.autodev_quiet_hours` passed with no agent round running; the

@@ -22,7 +22,7 @@ from mia_buffers.api import BufferService
 from mia_buffers.ledger import Ledger
 from mia_core.jobrecord import write_finished, write_submitted
 from mia_core.registry import Registry, RegistryError
-from mia_data.activities import Activities, visible_snippets
+from mia_data.activities import Activities, history_text, visible_snippets
 from mia_data.binding import record_gaps
 from mia_data.jobspec import lock_dir
 from mia_data.models import (
@@ -240,6 +240,57 @@ async def test_the_debuggers_go_is_charged_to_the_debugged_rounds_root_and_its_a
     put_action(t, 99, payload={"note": "a person's note is no advice"})
     plain = Path(await t.a.prepare_match(1, ROUND, await t.a.admit(1, "99"), 1))
     assert not (plain / "advice.md").exists() and "advice.md" not in (plain / "prompt.md").read_text()
+
+
+async def test_the_debugger_of_a_round_reads_the_datasets_history_and_briefs_the_match(tmp_path):
+    t = _setup(tmp_path)
+    assert await t.a.prepare_advise(1, "i1-e98", await t.a.admit(1, "98"), 1) == ""  # a first round: no history
+    # the round before: its match stopped on a question, and a person restarted it with a note
+    earlier, _ = await _match_ws(t, {"outcome": "blocked", "reason": "how do the vertex lists split?"})
+    said = "**Result:** `data:matching`\n\nmatch blocked: how do the vertex lists split?"
+    t.ledger.append_entry("dataset", 1, body=said, marker="m1", round_id=ROUND, stage="blocked")
+    t.ledger.append_entry("dataset", 1, body="**Repair agent:** could not repair this", marker="m2")
+    put_action(t, 98, payload={"note": "the readme may say"})
+    pins = await t.a.admit(1, "98")
+    advise = Path(await t.a.prepare_advise(1, "i1-e98", pins, 1))
+    assert advise.name == "advise-1" and advise.parent.name == "i1-e98"
+    timeline = (advise / "history" / "timeline.md").read_text()
+    assert "· blocked · i1-e99\n\n**Result:** `data:matching`" in timeline and "**Repair agent:**" in timeline
+    assert "action `go` by page (sent)\n\nthe readme may say" in timeline
+    left = json.loads((advise / "history" / ROUND / "match-1" / "outcome.json").read_text())
+    assert left["reason"] == "how do the vertex lists split?"
+    assert "minutes per job" in (advise / "limits.md").read_text() and (advise / "record.yaml").is_file()
+    prompt = (advise / "prompt.md").read_text()
+    assert "rec-1" in prompt and "$" not in prompt and (advise / "catalog" / "tiff-zip-member.yaml").is_file()
+    for word in ("history/timeline.md", "limits.md", "--text", "rerun", "blocked", "outcome.json"):
+        assert word in prompt
+    # what it leaves is the match agent's briefing, whatever note the go carried; `blocked` briefs nobody
+    answer = "Each `X_base, Y_base` row starts an outline: 3 header rows in a.csv, 3 closed polygons."
+    (advise / "outcome.json").write_text(json.dumps({"outcome": "rerun", "diagnosis": "d", "advice": answer}))
+    assert await t.a.read_debug(1, "i1-e98", str(advise)) == DebugResult("rerun", "d", answer)
+    match = Path(await t.a.prepare_match(1, "i1-e98", pins, 1))
+    assert (match / "advice.md").read_text() == answer + "\n"
+    assert "This dataset has been run before" in (match / "prompt.md").read_text()
+    (advise / "outcome.json").write_text(json.dumps({"outcome": "blocked", "diagnosis": "d", "advice": "a person"}))
+    match = Path(await t.a.prepare_match(1, "i1-e98", pins, 1))
+    assert not (match / "advice.md").exists() and "advice.md" not in (match / "prompt.md").read_text()
+    again = Path(await t.a.prepare_advise(1, "i1-e98", pins, 2))  # a resumed round's debugger: its own workspace
+    assert again.name == "advise-2" and not (again / "history" / "i1-e98").exists()
+
+
+def test_a_long_timeline_is_given_from_its_end():
+    entries = [{"at": f"2026-11-{day:02d}T00:00:00+00:00", "body": f"entry {day} " + "x" * 400} for day in range(1, 29)]
+    text = history_text({"entries": entries, "actions": []}, 1000)
+    assert text.startswith("(earlier entries are cut)") and text.endswith("x") and "entry 28 " in text
+    assert "entry 1 " not in text and len(text) < 1100
+
+
+async def test_read_match_says_which_hosts_a_blocked_match_names(tmp_path):
+    t = _setup(tmp_path)
+    _, ws = await _match_ws(t, {"outcome": "blocked", "reason": "host", "hosts": ["s3.example.org", 7]})
+    assert (await t.a.read_match(str(ws))).hosts == ["s3.example.org"]
+    (ws / "outcome.json").write_text(json.dumps({"outcome": "blocked", "reason": "which plane is which?"}))
+    assert (await t.a.read_match(str(ws))).hosts == []
 
 
 async def test_read_match_matched_copies_binding(tmp_path):

@@ -65,7 +65,7 @@ export const ACTION_HELP = {
     go: s =>
       s.stage === "debugging"
         ? FROM_SCRATCH +
-          "Run a new round now, without waiting for the debugging agent. Use it when you already know what was wrong and have fixed it."
+          "Run a new round now, without waiting. Its debugging agent reads what happened before it matches."
         : s.stage === "review"
           ? FROM_SCRATCH +
             "The crops under review are dropped unsaved and a new round prepares the dataset again, with a judge's verdict on its crops. If a reader's pull request made these crops, its current head is tested again."
@@ -152,7 +152,7 @@ export const actionWord = (subject, action) =>
       : action === "dropped"
         ? "Files are in place" // a spec's own controls
         : action === "go" && subject.kind === "dataset" && subject.stage === "debugging"
-          ? "Restart now" // or wait: the debugger runs it again itself
+          ? "Restart now" // or wait: the round is run again by itself
           : action === "go" && subject.stage === "new"
             ? subject.kind === "dataset"
               ? subject.again

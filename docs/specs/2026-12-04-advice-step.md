@@ -1,6 +1,6 @@
 # MIA: the advice step — Spec
 
-**Status:** v0.2 · 2026-12-04 · draft, not approved. The direction is the user's (2026-12-04): a dataset that is
+**Status:** v0.3 · 2026-12-05 · approved 2026-12-05 and built. The direction is the user's (2026-12-04): a dataset that is
 run again gets its advice from an agent that reads the history, never from a person; the debugger runs once, at
 the start of the round; it decides what evidence an answer needs; nothing is done about stops from before.
 What is marked *call* is the author's. Rests on the resume-restart spec and the overview-and-needs-human spec.
@@ -85,8 +85,9 @@ All of it is read as untrusted, cut to size and cleaned of credentials. The prom
 - `rerun` with `advice`: the round matches, with this advice. The advice names what earlier rounds tried and
   why each stopped, what to do instead, and each answered question with its evidence.
 - `blocked`: no round can pass. The round ends `blocked` (§3.2).
-- Nothing readable, or the job fails: the round matches without advice (*call*: advice is help, never a gate;
-  the pass's result says the debugger did not finish).
+- Nothing readable, or the job fails: the round matches without the debugger's advice (*call*: advice is help,
+  never a gate; the pass's result says the debugger did not finish). The match agent then gets the note of the
+  round's go when that go is the repair agent's with its diagnosis, as a round with no debugger does.
 
 ### 3.5 Answering a question
 
@@ -104,9 +105,11 @@ timeline shows. The match prompt changes in one place: a point `advice.md` answe
 
 `harness describe <address>`:
 
-- a text file (what `describe` calls `unknown` with `text` today, which keeps 300 characters): `format: text`,
-  its `text` up to 256 KiB, `truncated` when cut, `lines`;
-- a `.docx`: `format: docx`, its paragraphs as `text`, same cap (zipfile and the standard XML parser).
+- a text file: `format: text`, how it starts as `text`, `characters`, `lines`, `truncated`;
+- a `.docx`: `format: docx`, the same of its paragraphs (zipfile and the standard XML parser);
+- `--text FILE` writes the whole text to that file, up to 4 MiB characters. The agent reads and searches it
+  with its file tools: a text of that size does not fit an agent's view of a command's output, and a count
+  over a table ("how many header rows") is a search.
 
 PDF is left out: the harness environment has no PDF library. It is added with the first dataset whose answer
 is in one.
