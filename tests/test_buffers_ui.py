@@ -761,8 +761,36 @@ def test_the_gist_of_an_entry_is_its_sentence_cut_between_words() -> None:
     assert plain["text"].startswith("Refused `data:go`: busy,") and empty == {"text": "", "cut": False}
     (whole,) = run_js("print(input.map(body => gist(body)));", {"markdown.js": "gist"}, bodies[:1])
     assert whole == {"text": "autodev is writing the snippet in issue #84", "cut": False}
-    # the subject's page shows it under the lifecycle, and a cut one links down to the timeline
-    assert has("const said = gist(entries.at(-1)?.body") and has("log.scrollIntoView(")
+    # the subject's page shows it under the lifecycle, with a link down to the timeline
+    assert has("parts.push(latestLine(entries, () => log))") and has("timeline().scrollIntoView(")
+
+
+def test_the_line_at_the_top_of_a_page_links_to_an_entry_its_timeline_shows() -> None:
+    """The top line says what the newest entry of the page's timeline says and links to it there. A buffer's
+    timeline leaves out the entries about one dataset (the Source step lists them), so its top line does too:
+    during sourcing it is the round's newest entry, never a dataset's that the page shows nowhere whole."""
+    marker = "<!-- mia-buffers: {} -->"
+    entries = [
+        {"marker": marker.format("stage r sourcing 1"), "at": "2026-11-23T10:00:00+00:00", "body": "Sourcing 3."},
+        {
+            "marker": marker.format("dataset r a failed"),
+            "at": "2026-11-23T10:05:00+00:00",
+            "body": "`a` failed: stage job exited with code 1: no crop passed the filters",
+        },
+    ]
+    script = (
+        "globalThis.location = { hash: '#buffers/b' };\n"
+        "const went = [], line = latestLine(shownEntries(input), () => ({ scrollIntoView: () => went.push(1) }));\n"
+        "const link = walk(line).find(node => node.tag === 'a');\n"
+        "link.listeners.click[0]({ preventDefault() {} });\n"
+        "print([textOf(line), textOf(link), went.length, latestLine([], () => null)]);"
+    )
+    said, link, went, nothing = run_js(script, {"subjects.js": "latestLine", "flow.js": "shownEntries"}, entries)
+    assert "Sourcing 3." in said and "failed" not in said
+    assert link == "in the timeline" and went == 1 and nothing is None
+    flow = squeezed(FILES["flow.js"])
+    assert has('latestLine(shownEntries(entries), () => $("bufferTimeline"))', flow)
+    assert has("timelineCard(shownEntries(entries),", flow)  # the timeline and the top line show the same entries
 
 
 def test_markdown_never_becomes_html_or_a_script_link() -> None:

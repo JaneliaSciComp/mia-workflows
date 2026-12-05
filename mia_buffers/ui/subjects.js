@@ -191,35 +191,7 @@ export async function viewSubject(kind, key, refresh) {
     row = links || (more.length ? el("div", { class: "links" }) : null);
   if (row) row.append(...more);
   const parts = [el("h2", {}, subject.name || key), row, flowRow(kind, flow)].filter(Boolean);
-  // what the newest entry says, so that nobody scrolls to the timeline to see what is going on
-  const said = gist(entries.at(-1)?.body);
-  if (said.text)
-    parts.push(
-      el(
-        "div",
-        { class: "latest" },
-        when(entries.at(-1).at),
-        " · ",
-        ...mdInline(said.text),
-        ...(said.cut
-          ? [
-              " ",
-              el(
-                "a",
-                {
-                  href: location.hash,
-                  title: "Go to the timeline below, where the newest entry is the first.",
-                  onclick: event => {
-                    event.preventDefault();
-                    log.scrollIntoView({ behavior: "smooth" });
-                  },
-                },
-                "read it all",
-              ),
-            ]
-          : []),
-      ),
-    );
+  parts.push(latestLine(entries, () => log));
   // "working" must be true: a round the registry calls in progress whose workflow is not running is said so
   if (subject.phase === "working" && run && run.status !== "RUNNING")
     parts.push(
@@ -271,7 +243,36 @@ export async function viewSubject(kind, key, refresh) {
     parts.push(card("The request", "As it was filed.", el("pre", { class: "err" }, subject.data.spec)));
   const log = timelineCard(entries);
   parts.push(log);
-  root.replaceChildren(...parts);
+  root.replaceChildren(...parts.filter(Boolean));
+}
+// The line at the top of a subject's page: what the newest of `entries` says, so that nobody scrolls to the
+// timeline to see what is going on, and a link to that entry. `entries` are the ones the page's timeline shows,
+// oldest first, so the entry is the first of the timeline (`timeline()`: its element), where it is whole. Null
+// when there is nothing to say.
+export function latestLine(entries, timeline) {
+  const newest = entries.at(-1),
+    said = gist(newest?.body);
+  if (!said.text) return null;
+  return el(
+    "div",
+    { class: "latest" },
+    when(newest.at),
+    " · ",
+    ...mdInline(said.text),
+    " ",
+    el(
+      "a",
+      {
+        href: location.hash,
+        title: "Go to the timeline below, where this entry is the first.",
+        onclick: event => {
+          event.preventDefault();
+          timeline().scrollIntoView({ behavior: "smooth" });
+        },
+      },
+      said.cut ? "read it all" : "in the timeline",
+    ),
+  );
 }
 // A subject's timeline as a card: what was asked and what each round did, the newest entry first. `skips(entry)`
 // (optional): the blocks of that entry to leave out, as `markdown` takes them.

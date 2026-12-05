@@ -21,7 +21,7 @@ import {
 } from "./dom.js";
 import { api, banner, JSON_HEADERS, load, newKey, S } from "./api.js";
 import { pagedTable, pageOf } from "./table.js";
-import { cropsOf, gist, markdown, mdInline } from "./markdown.js";
+import { cropsOf, markdown } from "./markdown.js";
 import { actionBar, askHosts, BUTTON_HELP, onScreen, sendAction, undelivered } from "./actions.js";
 import { poolTable, servableText, stageOf } from "./buffers.js";
 import { chosenBox, datasetCols } from "./datasets.js";
@@ -41,7 +41,7 @@ import {
   startOver,
   unsavedFor,
 } from "./designer.js";
-import { shelvedNotice, timelineCard } from "./subjects.js";
+import { latestLine, shelvedNotice, timelineCard } from "./subjects.js";
 
 let turn = 0; // the newest load of the page: one that started earlier never paints over it
 
@@ -182,9 +182,7 @@ function strip(subject, step) {
 
 // ---- what a person should know before the step: the newest entry, a round that is not running, a hold
 function notes(subject, entries, run, actions, redraw) {
-  const parts = [];
-  const said = gist(entries.at(-1)?.body);
-  if (said.text) parts.push(el("div", { class: "latest" }, when(entries.at(-1).at), " · ", ...mdInline(said.text)));
+  const parts = [latestLine(shownEntries(entries), () => $("bufferTimeline"))];
   // "working" must be true: a round the registry calls in progress whose workflow is not running is said so
   if (subject.phase === "working" && run && run.status !== "RUNNING")
     parts.push(
@@ -196,7 +194,7 @@ function notes(subject, entries, run, actions, redraw) {
     );
   parts.push(undelivered(subject, actions, redraw));
   if (subject.shelved) parts.push(shelvedNotice(subject.shelved));
-  $("bufferNotes").replaceChildren(...parts);
+  $("bufferNotes").replaceChildren(...parts.filter(Boolean));
 }
 
 // ---- the newest version of a buffer (its newest round's buffer) and that version's datasets
@@ -882,11 +880,8 @@ const DATASET_ROWS = {
   stage: new Set(["table"]),
   result: new Set(["table", "fold", "list"]),
 };
-export const bufferTimeline = entries =>
-  timelineCard(
-    entries.filter(entry => entryKind(entry) !== "dataset"),
-    entry => DATASET_ROWS[entryKind(entry)],
-  );
+export const shownEntries = entries => entries.filter(entry => entryKind(entry) !== "dataset");
+export const bufferTimeline = entries => timelineCard(shownEntries(entries), entry => DATASET_ROWS[entryKind(entry)]);
 
 function draw(subject, step, entries, run, actions, redraw) {
   head(subject, redraw, ["go", "revoke", "approve"]); // each has its own button on a step
