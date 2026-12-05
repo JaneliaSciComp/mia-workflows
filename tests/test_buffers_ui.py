@@ -1575,13 +1575,29 @@ def test_steps_four_to_six_are_the_rounds_own_buttons_and_back_is_a_cancel() -> 
     )
     assert has("nextLink(subject), buttons, );", flow)
     # while sourcing, the step says what it waits for: the datasets still staging or pending
-    assert has("Sourcing ends, and Approve and serve opens, when none is left.", flow)
+    assert has("restLine(board, S.meta.sourcing)", flow)
     assert has("`Sourcing: ${num(staging + queued)} datasets to go.`", flow)
     # the plan is shown as the round wrote it, as text
     assert has("planning ? null : roundPlan(entries)", flow) and has("markdown(plan.body", flow)
     # step 6: the id a training run names, never the buffer's name
     assert has('buffer="${version.id}"', flow) and has("versionsCard(subject)", flow)
     assert count("plan_first: true") == 1  # one place builds a plan's go: step 3 and "Plan a new version" share it
+
+
+def test_the_source_step_counts_every_dataset_that_is_not_on_disk() -> None:
+    """The Source step's sentence counts each dataset that is not on disk by what it does, so the numbers add up
+    to the version's datasets, and names the stage jobs a round runs at once where datasets wait for one. A job
+    on a dataset's row links its record."""
+    statuses = ["servable"] * 2 + ["staging"] * 2 + ["pending"] * 6 + ["waiting-lock", "blocked", "failed"]
+    board = [{"status": status} for status in statuses]
+    body = "print([restLine(input, { parallel: 8, per_source: 3 }), restLine(input), restLine(input.slice(0, 2))]);"
+    limits, bare, none = run_js(body, {"flow.js": "restLine"}, board)
+    assert limits == (
+        " The other 11: 2 being staged, 6 waiting for a stage slot (8 jobs at once, 3 on one host), "
+        "1 waiting for a lock on the raw cache, 1 waiting for room in the raw cache, 1 failed."
+    )
+    assert "6 waiting for a stage slot, 1 waiting" in bare and none == ""
+    assert has('el("a", { href: "#job/" + x.job }, x.job.replace(/^.*\\//, ""))', squeezed(FILES["buffers.js"]))
 
 
 DESIGNER_STUB = """

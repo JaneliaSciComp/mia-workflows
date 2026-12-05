@@ -127,8 +127,8 @@ export function viewBuffers(id, refresh) {
     }),
   );
 }
-// A version's datasets, one row each: on disk (`servable`), staging with its job, blocked by quota,
-// waiting for its files, failed with the reason. `levelsKey`: the folder of its staged pyramids (jobspec.levels_key).
+// A version's datasets, one row each: on disk (`servable`), staging, blocked by quota, waiting for its files,
+// failed with the reason; a row that is on disk or failed links the record of the dataset's last job. `levelsKey`: the folder of its staged pyramids (jobspec.levels_key).
 export const poolTable = (id, levelsKey) =>
   pagedTable("buffer-pool:" + id, {
     source: pageOf(`/buffers/${encodeURIComponent(id)}/datasets`, "datasets"),
@@ -155,7 +155,12 @@ export const poolTable = (id, levelsKey) =>
         cell: x => statePill(x.status),
       },
       { label: "reason", wrap: true, cell: x => x.reason || "" },
-      { key: "job", label: "job", cell: x => (x.job ? el("code", {}, x.job) : "") },
+      {
+        key: "job",
+        label: "job",
+        title: "The record of the last job the dataset ran for this version, once it is on disk or failed.",
+        cell: x => (x.job ? el("a", { href: "#job/" + x.job }, x.job.replace(/^.*\//, "")) : ""),
+      },
       { key: "updated", label: "updated", cell: x => when(x.updated_at) },
     ],
   });
@@ -439,7 +444,7 @@ async function viewBuffer(root, id, refresh) {
       status
         ? card(
             "Dataset pool",
-            "One row per dataset of the plan's pool: servable, staging with its job, blocked by quota, waiting for a drop, failed with the reason.",
+            "One row per dataset of the plan's pool: servable, staging, blocked by quota, waiting for a drop, failed with the reason and its job.",
             poolTable(id, levelsKey),
           )
         : null,

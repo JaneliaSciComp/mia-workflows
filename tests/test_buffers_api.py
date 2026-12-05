@@ -961,6 +961,7 @@ def test_meta_route(tmp_path):
         "roots": {},
         "quota": {},
         "keeper": {},
+        "sourcing": {},
         "lines": {
             "dataset": ["new", "matching", "developing", "testing", "review", "merging", "done"],
             "buffer": ["new", "planning", "plan-review", "sourcing", "staged", "ready", "idle", "retired"],
@@ -974,6 +975,7 @@ def test_meta_route(tmp_path):
     assert set(meta) == set(empty) and meta["buffers_repo"] == cfg.github.buffers_repo
     assert (meta["datasets_repo"], meta["catalog_repo"]) == (cfg.github.datasets_repo, cfg.github.catalog_repo)
     assert meta["service_url"] == cfg.service.url
+    assert meta["sourcing"] == {"parallel": cfg.sourcing.parallel, "per_source": cfg.sourcing.per_source}
     assert meta["datasets_workflow_url"] is None
     cfg.temporal.ui_url = "https://temporal.example.org:8443/"
     repo = quote(cfg.github.datasets_repo, safe="")

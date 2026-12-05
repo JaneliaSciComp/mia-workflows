@@ -739,6 +739,31 @@ function planStep(pane, subject, redraw, _wanted, entries) {
   );
 }
 // ---- step 5: the datasets of this version as they are staged, then the approve that serves it
+// What a dataset that is not on disk does, by its status on the board and in the order a round passes them.
+const DOING = {
+  staging: "being staged",
+  pending: "waiting for a stage slot",
+  "waiting-lock": "waiting for a lock on the raw cache",
+  blocked: "waiting for room in the raw cache",
+  "waiting-drop": "waiting for their files",
+  "waiting-dataset": "waiting for their dataset",
+  failed: "failed",
+  dropped: "left out",
+};
+// The datasets of a board that are not on disk, counted by what they do: with those on disk they add up to the
+// board. `limits`: the stage jobs a round runs at once (`sourcing` of /meta), named where datasets wait for one.
+export function restLine(board, limits) {
+  const rest = board.filter(dataset => dataset.status !== "servable"),
+    counts = {};
+  for (const dataset of rest) counts[dataset.status] = (counts[dataset.status] || 0) + 1;
+  const slots = limits?.parallel
+      ? ` (${num(limits.parallel)} jobs at once, ${num(limits.per_source)} on one host)`
+      : "",
+    parts = [...new Set([...Object.keys(DOING), ...Object.keys(counts)])]
+      .filter(status => counts[status])
+      .map(status => `${num(counts[status])} ${DOING[status] || status}${status === "pending" ? slots : ""}`);
+  return rest.length ? ` The other ${num(rest.length)}: ${parts.join(", ")}.` : "";
+}
 async function sourceStep(pane, subject, redraw, wanted) {
   const { version, board } = await newestVersion(subject);
   if (!wanted()) return;
@@ -756,9 +781,10 @@ async function sourceStep(pane, subject, redraw, wanted) {
       {},
       el("b", {}, `${num(onDisk)} of ${num(board.length)}`),
       " datasets of this version are on disk.",
+      restLine(board, S.meta.sourcing),
       subject.stage === "staged" ? " No job is left to run: it waits for an approve." : "",
       subject.stage === "sourcing"
-        ? ` ${num(staging)} are being staged and ${num(queued)} wait for their turn. Sourcing ends, and Approve and serve opens, when none is left. A dataset that failed, or that waits for its files, for quota or for a lock, does not hold it back.`
+        ? " Sourcing ends, and Approve and serve opens, when none is being staged or waits for a stage slot."
         : "",
     ),
     el("div", { class: "progress" }, bar),
@@ -767,7 +793,7 @@ async function sourceStep(pane, subject, redraw, wanted) {
     version
       ? card(
           "The datasets of this version",
-          "One row per dataset of the plan: on disk (servable), staging with its job, blocked by quota, waiting for its files, or failed with the reason.",
+          "One row per dataset of the plan: on disk (servable), staging, blocked by quota, waiting for its files, or failed with the reason and its job.",
           poolTable(version.id, levelsKeyOf(version)),
         )
       : el("div", { class: "empty" }, "Sourcing has not started."),

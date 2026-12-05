@@ -1312,15 +1312,17 @@ class MiaBuffer:
             self._post(dataset)
 
     def _post(self, dataset: DatasetStatus) -> None:
-        """Write the dataset's row on the buffer's status board without waiting: the board is best effort."""
+        """Write the dataset's row on the buffer's status board without waiting: the board is best effort. A row
+        that is settled names the workspace of the last job the dataset ran."""
         if self.lifecycle_on and self.state.buffer_id:
-            args = (self.state.buffer_id, dataset.record, dataset.status, dataset.reason)
+            job = dataset.jobs[-1] if dataset.jobs and dataset.status in SETTLED else None
+            args = (self.state.buffer_id, dataset.record, dataset.status, dataset.reason, job)
             self.board.append(asyncio.create_task(self._mark(*args)))
 
-    async def _mark(self, buffer_id: str, record: str, status: str, reason: str) -> None:
+    async def _mark(self, buffer_id: str, record: str, status: str, reason: str, job: str | None) -> None:
         try:
             await self._act(
-                "mark_dataset", buffer_id, record, status, reason, budget=timedelta(minutes=10), cleanup=True
+                "mark_dataset", buffer_id, record, status, reason, job, budget=timedelta(minutes=10), cleanup=True
             )
         except ActivityError as error:
             workflow.logger.warning(
