@@ -125,6 +125,12 @@
   or catalog data. After a force stop, the workflow's in-memory results are lost, so a resume starts from the
   beginning.
 </p>
+<p>
+  A dataset round that stops is usually looked at once more without anyone asking. The dataset then shows
+  <code>debugging</code>: after a short wait a debugging agent reads why the round stopped, and a new round runs
+  with its advice if one can pass. <b>Restart now</b> starts a new round without the wait. If that round stops
+  too, nothing more is tried automatically and the timeline says what is needed.
+</p>
 <h3>Review crops</h3>
 <p>
   Preparation makes example crops so that image content, channels and labels can be inspected. A label is an
@@ -354,6 +360,11 @@ splits:
 <p>
   The Serve step lists the included datasets and the buffer version ID to use in training. That ID identifies
   the buffer plan the training job requests. It is not a record of the individual samples the job received.
+</p>
+<p>
+  <b>Next crop</b> on the Serve step shows one sample of the chosen split as a training job would receive it, with
+  every level side by side. <b>Previous crop</b> goes back to those already shown. Looking does not register a
+  consumer and does not count as a draw.
 </p>
 <h3>When another dataset becomes available</h3>
 <p>

@@ -138,6 +138,9 @@ def test_page_holds_no_token_and_calls_only_known_hosts() -> None:
 
 def test_the_docs_are_served_and_link_their_chapters_and_label_their_figures() -> None:
     assert has("send(`/ui/${doc}.html`)") and resolve("GET", "/ui/guide.html") == "read"
+    assert "<code>debugging</code>" in FILES["guide.html"] and "<b>Next crop</b>" in FILES["guide.html"]
+    # a version's page links the buffer whose number its id names, never one whose issue has that number
+    assert has('find(x => x.kind === "buffer" && x.number === Number(n))', squeezed(FILES["buffers.js"]))
     for name in ("guide", "architecture"):
         guide = FILES[f"{name}.html"]
         chapters = re.findall(rf'<h2 id="chapter-{name}-(\d+)">', guide)

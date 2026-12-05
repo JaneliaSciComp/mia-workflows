@@ -262,7 +262,7 @@ async function viewBuffer(root, id, refresh) {
   const retired = evs.find(x => x.kind === "retired");
   const archive = retired && (/archive (\S+)/.exec(retired.detail || "") || [])[1];
   const roots = meta.roots || {},
-    spec = (found?.subjects || []).find(x => x.kind === "buffer");
+    spec = (found?.subjects || []).find(x => x.kind === "buffer" && x.number === Number(n));
   const days = (usage?.days || []).slice().sort((a, b) => (a.day < b.day ? -1 : 1));
   const levelsKey = cfg.patch && cfg.levels?.length ? `p${cfg.patch}-l${cfg.levels.join("-")}` : null; // jobspec.levels_key
   root.replaceChildren(
