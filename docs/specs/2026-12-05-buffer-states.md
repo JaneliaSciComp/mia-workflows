@@ -197,8 +197,9 @@ One `mia restart` carries the change: buffer-api starts first, on the new code, 
   table. A kind that is not in the list is refused by the event route.
 - The rename of stored rows: a ledger with every old word comes out with none, twice in a row.
 - An old word on the stage route and on the event route is stored as the new one.
-- The replay fixtures pass unchanged where only inputs differ. `buffer_history_k.json` (keep) and any fixture
-  with an `idle` or an `approved` write replay through the patched path, and one new fixture records a round
+- The replay fixtures pass unchanged where only inputs differ. `buffer_history_d.json` (ready, idle, a keep,
+  retired) and `buffer_history_k.json` (the staged gate and its approve) replay through the patched path, as
+  does any other fixture with an `idle`, a `keep` or an `approved` write, and one new fixture records a round
   to `serving` on the new path.
 - The keeper: a serving version unused for less than `idle.hours` plus `retire_after_days` gets nothing; one
   unused for longer gets `retire`; a consumer seen in between resets it; no `idle` is ever signalled.
