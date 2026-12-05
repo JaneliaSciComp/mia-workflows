@@ -1929,23 +1929,48 @@ async def test_resume_of_a_closed_pull_request_matches_again(env):
     assert (st.pr, st.binding, st.round_id) == (None, None, "i7-e11")
 
 
-async def test_resume_waits_for_a_new_head_after_a_failing_one(env):
+async def resumed_on_a_failing_head(h, m):
+    """A pull request's head fails its crops, the round stops, and it is resumed with nothing new from autodev:
+    the same head's crops are made again, and pass."""
+    await idle(h, m, "developing")
+    await wake(h, m, head(H1))
+    await until(lambda: statuses(m)[-1:] == [(H1, "failure")])
+    await wake(h, m, head(H1, "closed"))  # something stops the round: here, a pull request closed ...
+    await idle(h, m, "blocked")
+    m.pr_now, m.test_ok_by = head(H1), {}  # ... and reopened; what failed the crops (a host, say) has passed
+    await h.signal(MiaDataDataset.restart, resumed())
+    await idle(h, m, "review")
+
+
+async def test_a_resumed_round_tests_again_the_head_whose_crops_failed(env):
+    m = Mocks(outcome="needs_snippet", test_ok_by={H1: 0})
+    async with started(env, m) as h:
+        await resumed_on_a_failing_head(h, m)
+        st = await h.query(MiaDataDataset.status)
+    assert m.stages[-3:] == ["blocked", "testing", "review"] and not m.of("ask_autodev")
+    assert statuses(m)[-2:] == [(H1, "pending"), (H1, "success")]
+    # the set made again is a set of its own: its job, its id and its report carry the attempt
+    assert [test.ok for test in st.tests] == [False, True] and st.tests[1].test_id == st.tests[0].test_id + "-a2"
+    assert [a[0].rsplit("-", 1)[1] for a in m.of("submit") if a[1] == "crop"] == ["1", "2"]
+    assert not pr_comments(m)[-1].startswith("/revise")
+
+
+async def test_a_head_that_fails_again_on_a_resume_goes_back_to_the_developer(env):
     m = Mocks(outcome="needs_snippet", test_ok_by={H1: 0})
     async with started(env, m) as h:
         await idle(h, m, "developing")
         await wake(h, m, head(H1))
         await until(lambda: statuses(m)[-1:] == [(H1, "failure")])
-        await wake(h, m, head(H1, "closed"))  # something stops the round: here, a pull request closed ...
+        await wake(h, m, head(H1, "closed"))
         await idle(h, m, "blocked")
-        jobs = len(m.of("submit"))
-        m.pr_now = head(H1)  # ... and reopened
+        m.pr_now = head(H1)
         await h.signal(MiaDataDataset.restart, resumed())
-        await until(lambda: m.stages.count("developing") == 2)
-        await idle(h, m, "developing")
-        assert len(m.of("submit")) == jobs and not m.of("ask_autodev")  # the failing head is not tested again
-        await wake(h, m, head(H2))
+        await until(lambda: statuses(m)[-1:] == [(H1, "failure")] and len(statuses(m)) >= 4)
+        await idle(h, m, "testing")
+        revises = [body for body in pr_comments(m) if body.startswith("/revise the crops")]
+        assert len(revises) == 2 and len((await h.query(MiaDataDataset.status)).tests) == 2
+        await wake(h, m, head(H2))  # the developer's next head is tested as any is
         await idle(h, m, "review")
-    assert m.stages[-4:] == ["blocked", "developing", "testing", "review"]
 
 
 async def merge_commits_own_set(h, m):
@@ -2182,6 +2207,8 @@ VERDICT_HISTORY = HISTORY.with_name("dataset_history_v.json")
 DECIDES_HISTORY = HISTORY.with_name("dataset_history_j.json")
 LOOK_HISTORY = HISTORY.with_name("dataset_history_l.json")
 DEBUG_HISTORY = HISTORY.with_name("dataset_history_d.json")
+WAITS_HISTORY = HISTORY.with_name("dataset_history_w.json")
+RETEST_HISTORY = HISTORY.with_name("dataset_history_t.json")
 ADVISE_HISTORIES = [HISTORY.with_name(name) for name in ("dataset_history_a.json", "dataset_history_a2.json")]
 
 
@@ -2261,6 +2288,26 @@ async def test_replay_dataset_history_d():
     """A run whose debugging agent ran where its round failed, and whose go carried the advice: recorded
     without the `advise-before-match` patch, which no new run is. It is never recorded again."""
     history = WorkflowHistory.from_json("mia-debug", DEBUG_HISTORY.read_text())
+    await Replayer(workflows=[MiaDataDataset]).replay_workflow(history)
+
+
+async def test_replay_dataset_history_w():
+    """A run that was resumed on a pull request whose head had failed its crops, and waited for the next head:
+    recorded without the `resume-retests` patch, which no new run is. It is never recorded again."""
+    history = WorkflowHistory.from_json("mia-resume-waits", WAITS_HISTORY.read_text())
+    await Replayer(workflows=[MiaDataDataset]).replay_workflow(history)
+
+
+async def test_replay_dataset_history_t(recorder):
+    """A run under the `resume-retests` patch: resumed on a pull request whose head had failed its crops, it
+    tests that head again. Re-record this one alone:
+    MIA_DATA_RECORD_HISTORY=1 pixi run pytest tests/test_mia_workflows.py -k replay_dataset_history_t"""
+    if os.environ.get("MIA_DATA_RECORD_HISTORY"):
+        m = Mocks(outcome="needs_snippet", test_ok_by={H1: 0})
+        async with started(recorder, m) as h:
+            await resumed_on_a_failing_head(h, m)
+            RETEST_HISTORY.write_text(json.dumps(_scrub((await h.fetch_history()).to_json_dict()), indent=1) + "\n")
+    history = WorkflowHistory.from_json("mia-resume-retests", RETEST_HISTORY.read_text())
     await Replayer(workflows=[MiaDataDataset]).replay_workflow(history)
 
 
