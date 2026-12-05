@@ -274,7 +274,7 @@ class Activities:
         writers = {login for login in logins if await self.gh.permission(login) in WRITE_PERMISSIONS}
         comments = [comment for comment in comments if (comment.get("user") or {}).get("login") in writers]
         (round_dir / "prompt.md").write_text(
-            render_prompt(self.cfg, issue, comments, branch, base_sha, request.pr, request.feedback)
+            render_prompt(self.cfg, issue, comments, branch, base_sha, request.pr, request.feedback, self.bot)
         )
         return Workspace(str(round_dir), base_sha, branch)
 
