@@ -67,6 +67,7 @@ from .jobspec import (
     HostsNotAllowed,
     NoReachableFiles,
     PinMoved,
+    advise_prompt,
     check_hosts_allowed,
     crop_job,
     debug_job,
@@ -149,6 +150,9 @@ ROUND_FILES = (
     "exit_code",
 )
 EVIDENCE_BYTES = 1 << 20
+HISTORY_ROUNDS = 3  # how many earlier rounds' job files the debugger of a round is given
+HISTORY_CHARS = 100_000  # ... and how much of the end of the dataset's timeline
+ADVICE_CHARS = 16000  # what is kept of an advice for the match agent
 LOG_BYTES = 64 << 10  # the end of a job's stdout and stderr
 KIND_RE = re.compile(r"[a-z][a-z0-9-]{0,60}")  # a job kind, optionally with a suffix (crop-<sha>)
 HEX64 = re.compile(r"[0-9a-f]{64}")
@@ -245,6 +249,25 @@ def _fenced(text: str, lang: str = "") -> str:
     return f"{fence}{lang}\n{text.rstrip()}\n{fence}"
 
 
+def history_text(found: dict, limit: int) -> str:
+    """A subject's timeline (`Registry.timeline`) as text for an agent: its entries and the actions sent to it,
+    oldest first, each under a line that says when and at which stage of which round, or who asked for what;
+    the end of it when it is longer than `limit` characters."""
+    items = []
+    for entry in found.get("entries") or ():
+        where = " · ".join(str(part) for part in (entry.get("stage"), entry.get("round")) if part)
+        items.append(
+            (str(entry.get("at")), f"## {entry.get('at')}" + (f" · {where}" if where else ""), entry.get("body"))
+        )
+    for action in found.get("actions") or ():
+        asked = (
+            f"## {action.get('at')} · action `{action.get('action')}` by {action.get('actor')} ({action.get('state')})"
+        )
+        items.append((str(action.get("at")), asked, (action.get("payload") or {}).get("note")))
+    text = "\n\n".join(f"{head}\n\n{body or ''}".rstrip() for _, head, body in sorted(items, key=lambda item: item[0]))
+    return text if len(text) <= limit else "(earlier entries are cut)\n\n" + text[-limit:]
+
+
 def withdrawn_snippets(snapshot_dir: Path) -> dict[str, str]:
     """snippet name -> reason, from the snapshot's WITHDRAWN.yaml."""
     entries = yaml.safe_load(read_untrusted(snapshot_dir, "WITHDRAWN.yaml", 1 << 20) or "") or []
@@ -335,6 +358,7 @@ class Activities:
             self.prepare_match,
             self.prepare_debug,
             self.read_debug,
+            self.prepare_advise,
             self.debug_go,
             self.prepare_job,
             self.submit,
@@ -983,15 +1007,26 @@ class Activities:
     @activity.defn(name="prepare_match")
     @mia_permanent_errors
     async def prepare_match(self, issue: int, round_id: str, pins: Pins, attempt: int = 1) -> str:
-        """Make the match agent's workspace: prompt.md, what `_agent_inputs` writes and, in a round the debugger
-        asked for, its advice as advice.md. Returns its path."""
+        """Make the match agent's workspace: prompt.md, what `_agent_inputs` writes and its advice as advice.md:
+        the briefing this attempt's debugger wrote (spec advice-step §3.1), else the note of the round's go when
+        that is an adviser's. Returns its path."""
         workspace = self._make_workspace(issue, round_id, "match", attempt)
         await self._agent_inputs(workspace, round_id, pins)
-        advice = await self._advice(issue, round_id)
+        briefing = self._briefing(issue, round_id, attempt)
+        advice = briefing or await self._advice(issue, round_id)
+        (workspace / ADVICE_FILE).unlink(missing_ok=True)
         if advice:
             (workspace / ADVICE_FILE).write_text(advice + "\n")
-        (workspace / "prompt.md").write_text(match_prompt(pins, advised=bool(advice)))
+        (workspace / "prompt.md").write_text(match_prompt(pins, advised=bool(advice), briefed=bool(briefing)))
         return str(workspace)
+
+    def _briefing(self, issue: int, round_id: str, attempt: int) -> str:
+        """What the debugger that started this attempt of the round advises its match agent; "" when none ran,
+        it left no readable outcome, or it found that no round can pass."""
+        outcome = _job_json(self._round_workspace(issue, round_id) / f"advise-{attempt}", "outcome.json")
+        if not isinstance(outcome, dict) or outcome.get("outcome") != "rerun":
+            return ""
+        return self._clean(_text(outcome.get("advice"), ADVICE_CHARS))
 
     async def _agent_inputs(self, workspace: Path, round_id: str, pins: Pins) -> None:
         """What an agent reads about the round's dataset, written into its workspace: record.yaml, downloads.json,
@@ -1018,9 +1053,62 @@ class Activities:
         action = await self._action(issue, round_id.split("-e", 1)[1])
         if action is None or action["actor"] not in ADVISERS:
             return ""
-        return self._clean(_text(action["payload"].get("note"), 16000))
+        return self._clean(_text(action["payload"].get("note"), ADVICE_CHARS))
 
-    # --- debugging a failed round ------------------------------------------------------------
+    # --- the debugger: before a round's match, and after a round that failed -------------------
+
+    @activity.defn(name="prepare_advise")
+    @mia_permanent_errors
+    async def prepare_advise(self, issue: int, round_id: str, pins: Pins, attempt: int = 1) -> str:
+        """Make the workspace of the debugging agent that starts a round (spec advice-step §3.3): what the match
+        agent reads, `limits.md`, and `history/`: the dataset's timeline (`timeline.md`, its end when it is long)
+        and `<round>/<job>/` with what each job of its last HISTORY_ROUNDS earlier rounds left, read as
+        `prepare_debug` reads a failed round's. Returns its path, or "" for a dataset no earlier round of which
+        is in its timeline: there is nothing to read, and the round matches at once."""
+        found = await asyncio.to_thread(self.registry.timeline, "dataset", issue) or {}
+        rounds = [entry.get("round") for entry in found.get("entries") or ()]
+        earlier = [name for name in dict.fromkeys(rounds) if isinstance(name, str) and name != round_id]
+        if not earlier:
+            return ""
+        workspace = self._make_workspace(issue, round_id, "advise", attempt)
+        await self._agent_inputs(workspace, round_id, pins)
+        shutil.rmtree(workspace / "history", ignore_errors=True)
+        (workspace / "history").mkdir()
+        (workspace / "history" / "timeline.md").write_text(self._clean(history_text(found, HISTORY_CHARS)) + "\n")
+        kept = [name for name in earlier if ROUND_RE.fullmatch(name) and not TEST_PR_RE.fullmatch(name)]
+        for name in kept[-HISTORY_ROUNDS:]:
+            self._copy_left(self._round_workspace(issue, name), workspace / "history" / name)
+        (workspace / "limits.md").write_text(self._limits_text())
+        (workspace / "prompt.md").write_text(advise_prompt(pins))
+        return str(workspace)
+
+    def _copy_left(self, round_workspace: Path, into: Path, skip: Path | None = None) -> None:
+        """Copy what each job of a round left (ROUND_FILES and the end of its stdout and stderr) from
+        `round_workspace` to `into/<job>/`, read as untrusted, cut to size and cleaned of anything that looks
+        like a credential. `skip` is a job workspace to leave out; a round with no workspace copies nothing."""
+        for job_dir in sorted(round_workspace.iterdir()) if round_workspace.is_dir() else ():
+            if job_dir == skip or job_dir.is_symlink() or not job_dir.is_dir():
+                continue
+            left = {rel: read_untrusted(job_dir, rel, EVIDENCE_BYTES) for rel in ROUND_FILES}
+            jobs = job_dir / ".csub" / "jobs"
+            runs = sorted(entry.name for entry in jobs.iterdir() if entry.name.isdecimal()) if jobs.is_dir() else []
+            for log in ("stdout", "stderr") if runs else ():
+                left[log] = read_untrusted(job_dir, f".csub/jobs/{runs[-1]}/{log}", LOG_BYTES, tail=True)
+            for rel, data in left.items():
+                if data:
+                    (into / job_dir.name / rel).parent.mkdir(parents=True, exist_ok=True)
+                    (into / job_dir.name / rel).write_text(self._clean(data))  # no credential
+
+    def _limits_text(self) -> str:
+        """The limits a round's jobs run under, as the debugger is told them."""
+        limits = self.cfg.limits
+        return (
+            "# The limits its jobs ran under\n\n"
+            f"- Time: {limits.job_walltime_min} minutes per job. A job the cluster kills at this limit ends with exit "
+            "code 140 and writes no report.\n"
+            f"- Data: {int(limits.job_bytes)} bytes fetched per job.\n"
+            "- Your own job runs under the same two limits.\n"
+        )
 
     @activity.defn(name="prepare_debug")
     @mia_permanent_errors
@@ -1042,27 +1130,9 @@ class Activities:
                 raise ValueError(f"binding {binding} is not one of round {round_id}'s")
             shutil.copyfile(binding, workspace / "binding.yaml")
         shutil.rmtree(workspace / "round", ignore_errors=True)
-        for job_dir in sorted(self._round_workspace(issue, round_id).iterdir()):
-            if job_dir == workspace or job_dir.is_symlink() or not job_dir.is_dir():
-                continue
-            left = {rel: read_untrusted(job_dir, rel, EVIDENCE_BYTES) for rel in ROUND_FILES}
-            jobs = job_dir / ".csub" / "jobs"
-            runs = sorted(entry.name for entry in jobs.iterdir() if entry.name.isdecimal()) if jobs.is_dir() else []
-            for log in ("stdout", "stderr") if runs else ():
-                left[log] = read_untrusted(job_dir, f".csub/jobs/{runs[-1]}/{log}", LOG_BYTES, tail=True)
-            for rel, data in left.items():
-                if data:
-                    (workspace / "round" / job_dir.name / rel).parent.mkdir(parents=True, exist_ok=True)
-                    (workspace / "round" / job_dir.name / rel).write_text(self._clean(data))  # no credential
-        limits = self.cfg.limits
-        (workspace / "failure.md").write_text(
-            f"# What stopped the round\n\n{self._clean(_text(failure, 8000))}\n\n"
-            "# The limits its jobs ran under\n\n"
-            f"- Time: {limits.job_walltime_min} minutes per job. A job the cluster kills at this limit ends with exit "
-            "code 140 and writes no report.\n"
-            f"- Data: {int(limits.job_bytes)} bytes fetched per job.\n"
-            "- Your own job runs under the same two limits.\n"
-        )
+        self._copy_left(self._round_workspace(issue, round_id), workspace / "round", skip=workspace)
+        failed = f"# What stopped the round\n\n{self._clean(_text(failure, 8000))}\n\n"
+        (workspace / "failure.md").write_text(failed + self._limits_text())
         (workspace / "prompt.md").write_text(debug_prompt(pins))
         return str(workspace)
 
@@ -1223,7 +1293,13 @@ class Activities:
         kind = outcome.get("outcome")
         await self._note_refused(round_id, outcome.get("hosts"))
         if kind in ("blocked", "failed"):
-            return MatchResult(kind, _text(outcome.get("reason")) or f"the match agent reported {kind}, with no reason")
+            reason = _text(outcome.get("reason")) or f"the match agent reported {kind}, with no reason"
+            hosts = outcome.get("hosts")
+            return MatchResult(
+                kind,
+                reason,
+                hosts=[host for host in hosts if isinstance(host, str)][:20] if isinstance(hosts, list) else [],
+            )
         if kind == "needs_snippet":
             draft = _small_dict({key: outcome.get(key) for key in ("draft_binding", "what_fails", "tried")}, 32768)
             return MatchResult("needs_snippet", draft=draft or {"what_fails": "(the agent's draft was too large)"})

@@ -36,7 +36,10 @@ STAGES = {
     "testing": ("fbca04", "mia-data: making the crops to review"),
     "review": ("1d76db", "mia-data: waiting for review"),
     "merging": ("1d76db", "mia-data: crops approved; autodev is merging the snippet PR"),
-    "debugging": ("fbca04", "mia-data: a round failed; a debugging agent looks at it and runs it again"),
+    "debugging": (
+        "fbca04",
+        "mia-data: a round stopped and is run again; the new round's debugging agent reads why first",
+    ),
     "done": ("5319e7", "mia-data: crops saved"),
     "failed": ("d93f0b", "mia-data: a step failed; running it again may pass"),
     "blocked": ("b60205", "mia-data: stopped until a person decides or changes something"),
@@ -64,7 +67,7 @@ HUMAN_LABELS = {  # the actions a person takes
 PHASES = ("not started", "working", "waiting", "stopped", "done")
 # stage -> (phase, the actions it accepts); "working" means a round is in progress, and a round in progress
 # accepts only `cancel` (spec webapp-actions §5.1). `debugging` is between two rounds, so it also takes the `go`
-# that runs the next one: the debugger's own, or a person's who does not want to wait for it. A verdict is
+# that runs the next one: the one the stopped round asks for as `debugger`, or a person's who does not want to wait. A verdict is
 # taken at `review`, about the set under review, and at `done` as a `reject` of the saved set (spec
 # judge-decides §5.2). buffer-api refuses any other action and a verdict about another set; the page offers only
 # these. The workflow stays the code that carries a round out. `resume` (spec resume-restart §4.3) goes on with a round that
@@ -94,7 +97,7 @@ STAGE_SENTENCES = {
     "testing": "The worker makes the sample crops a reviewer will look at.",
     "review": "The sample crops are ready and wait for a reviewer to approve or reject them.",
     "merging": "The crops are approved; the reader's pull request is being merged.",
-    "debugging": "A debugging agent looks into why the round failed.",
+    "debugging": "The round stopped and is run again shortly; the new round's debugging agent reads why first.",
 }
 
 
@@ -207,8 +210,8 @@ class LimitsCfg(BaseModel):
     agent_max_budget_usd: float = 5
     max_stage_attempts: int = 1
     max_pr_revisions: int = 5
-    debug_cycles: int = 1  # how often a failed round is debugged and run again before it stops as `failed`; 0 = never
-    debug_wait_min: int = 5  # how long a failed round waits before its debugging agent starts
+    debug_cycles: int = 1  # how often a round that stopped is run again by itself before it rests; 0 = never
+    debug_wait_min: int = 5  # how long a round that stopped waits before its new round starts
     autodev_quiet_hours: float = (
         2  # a round waiting for a snippet ends `blocked` after this long without autodev at work
     )

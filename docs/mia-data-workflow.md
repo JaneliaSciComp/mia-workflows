@@ -86,7 +86,7 @@ whose set waits at review (*Restart* sends every one a `go`). It sends nothing t
 shelved or working, nor to a stopped one whose jobs were refused a host nobody has approved. Preparation judges
 nothing about who may use a dataset: licence and size are a buffer spec's filters, so a GPL dataset or one of
 60-pixel images is prepared like any other. A round in progress accepts only *Cancel the round* and, for a run that
-cannot answer one, *Force stop*; `debugging`, between a failed round and its re-run, also takes *Restart now*.
+cannot answer one, *Force stop*; `debugging`, between a stopped round and its re-run, also takes *Restart now*.
 Components: the page, buffer-api, Temporal.
 
 The round pins the record at the catalog's commit: the commit in the catalog's downloads state when the record
@@ -157,9 +157,9 @@ new round: the current head is tested again, and no second snippets issue is ope
 pins: the PR's example binding is adopted whatever catalog commit it names (the round that asked for the reader
 wrote it), and the stored binding names the commits of the round that adopted it. A PR closed or merged by then
 means a new match, and a reader that match asks for gets a new snippets issue: closing a snippet PR is how a person
-has the reader written again. A go that carries advice (the debugger's, and the repair agent's after its diagnosis:
-actor `repair-advice`) matches first even while the PR is open, so that its advice is read; the PR is resumed only
-if that match asks for a reader again. The repair agent (actor `repair`) sends a `resume`, and a `go` only where
+has the reader written again. The go a stopped round asks for (actor `debugger`) and the repair agent's after its
+diagnosis (actor `repair-advice`) match first even while the PR is open, so that the round's debugger and its match
+agent look again; the PR is resumed only if that match asks for a reader again. The repair agent (actor `repair`) sends a `resume`, and a `go` only where
 the remedy needs more than the round's pins hold (a changed record, a pull request it closed). Components: autodev
 (its own namespace; the two workflows interact only through GitHub, and autodev takes `/approve` and `/revise` from
 the worker because its login is in autodev's `github.trusted_bots`), mia-snippets CI, the GitHub client.
@@ -238,29 +238,49 @@ try up to 30 minutes. After the verify report the worker puts the cache's `raw` 
 allowed) ends the round `blocked`, naming the host. A PR head's crop job mounts the cache read-only, writes a
 private one and takes no lock.
 
-## When a round fails
+## The debugger, and when a round stops
 
-A round that fails does not stop at once. While it has a debugging cycle left (`limits.debug_cycles`, default 1,
-counted since the last go that was not the debugger's), its stage is `debugging`, which is a round in progress:
-nothing is asked of a person. After `limits.debug_wait_min` (default 5) the worker submits the **debug job**, a
-Claude agent with the match agent's tools, mounts and budget. Its workspace holds what the match agent reads,
-`failure.md` (what stopped the round and the limits its jobs ran under), the round's checked binding when it got
-that far, and `round/<job>/` with what each job left: its reports, an agent's `claude.json`, its exit code and the
-end of its stdout and stderr, each read as untrusted and cut to size. The agent finds the cause, may test it with
-small `harness smoke`, `harness list` and `harness describe` probes, and writes one of two outcomes:
+Every round that matches on a dataset that has been run before starts with the **debugger** (spec advice-step): a
+Claude agent with the match agent's tools, mounts and budget, run as job `advise` of the `matching` pass. Whoever
+started the round (a person's *Restart*, a *Resume* that starts at the match, the repair agent, a stopped round
+itself), the debugger reads what happened so far and writes the match agent's briefing. Its workspace holds what the
+match agent reads, `limits.md` and `history/`: `timeline.md` (the dataset's timeline, oldest first, its end when
+it is long: stages and their results, actions with their actor and note, the crop judge's findings, the repair
+agent's entries) and `<round>/<job>/` for the three rounds before this one, with what each job left (its reports,
+an agent's `claude.json`, its exit code and the end of its stdout and stderr), each read as untrusted and cut to
+size. It looks at the data with `harness list`, `harness describe` and small `harness smoke` probes, and
+`harness describe <address> --text <file>` gives it the text of a deposit's readme or table to read and search.
+It writes one of two outcomes:
 
-- `rerun`: a new round can pass. The worker posts the diagnosis and sends the dataset a `go` as `debugger` through
-  buffer-api (the debugged round's root, the advice as its note). That go starts a round like any other; its match
-  agent finds the advice as `advice.md` and is told to read it first, as a colleague's notes to check, not
-  instructions. The advice can steer the match to another snippet or other params, or to `needs_snippet`
-  (which, after a develop round, resumes that round's open snippet PR).
+- `rerun`: the round can pass. Its `advice` is the whole briefing, written anew each time from the history and
+  its own analysis: what earlier rounds tried and why each ended, what to do differently, what has changed since,
+  and each question the record leaves open that it answered from the deposit, with the evidence it relied on. A
+  note a person or the repair agent put on the go is history it reads, never passed on beside it. The match agent
+  finds the briefing as `advice.md` and is told to read it first, as a colleague's notes to check, not
+  instructions; a point it answers with evidence is not open, and the binding's `reasons` repeat the answer. The
+  briefing can steer the match to another snippet or other params, or to `needs_snippet` (which, after a develop
+  round, resumes that round's open snippet PR).
 - `blocked`: no round can pass until a person changes something outside a round (a host, a limit, a harness
-  defect, data that is gone). The stage is `blocked`, with the failure, the diagnosis and what it needs.
+  defect, data that is gone, a question the deposit does not answer). The round ends `blocked`, with the
+  diagnosis, what it needs and what was tried.
 
-A debugger that does not run or leaves no readable outcome ends the round `failed`, with both reasons. A re-run
-that fails stops as `failed` too, saying it was the re-run: the cycles are used up. *Restart now* at `debugging`
-ends the cycle and starts a person's round at once, which has its own cycles. A round a person cancelled is never
-debugged. A request that is cancelled cancels the debugger's round like its own.
+A debugger that leaves no readable outcome leaves the round to match without a briefing, and the pass's result says
+so: its advice is help, never a gate. A dataset's first round has no history and no debugger.
+
+A round that fails does not stop at once, and neither does one whose match agent stops `blocked` on a question
+(a block that names hosts to approve rests: only a person's click approves a host). While it has a cycle left
+(`limits.debug_cycles`, default 1, counted since the last go that was not the debugger's), its stage is
+`debugging`, which is a round in progress: nothing is asked of a person. After `limits.debug_wait_min` (default 5)
+the worker sends the dataset a `go` as `debugger` through buffer-api (the stopped round's root, no note). That go
+starts a round like any other, and its debugger reads the stop. A re-run that fails stops as `failed`, saying it
+was the re-run, and one whose match blocks again or whose debugger finds no way on rests `blocked`: the cycles are
+used up. A go that cannot be asked for, or that starts no round, leaves the dataset at the stage its round stopped
+as. *Restart now* at `debugging` ends the wait and starts a person's round at once, which has its own cycles. A
+round a person cancelled is never run again by itself. A request that is cancelled cancels the debugger's round
+like its own.
+
+A run that began before the debugger started rounds keeps its path: a debugging agent runs where its round failed,
+over that round alone, and its go carries the advice as its note.
 
 ## Resume and Restart
 
