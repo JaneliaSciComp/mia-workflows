@@ -60,7 +60,7 @@ from . import catalog
 from . import publish as crop_publish
 from .binding import check_binding, granted_hosts, hosts, network_hosts, record_gaps, record_urls
 from .config import HUMAN_LABELS, STAGE_SENTENCES, STAGES, dataset_state, round_open
-from .gallery import gallery_files, publish_gallery
+from .gallery import crop_facts, crop_json, gallery_files, publish_gallery
 from .jobspec import (
     ADVICE_FILE,
     SHA_RE,
@@ -657,9 +657,10 @@ class Activities:
         tag: str = "",
     ) -> str:
         """Make the crop judge's workspace, `<round workspace>/judge-crops[-<tag>]-<attempt>` (`tag`: the tested
-        commit, so every head of a round keeps its own evidence), with its evidence directory: the question, raw.png
-        and overlay.png of every verified crop, verify.json, the binding without the author's `reasons`, and the
-        record. Nothing from the match agent's workspace. Returns the workspace path."""
+        commit, so every head of a round keeps its own evidence), with its evidence directory: the question, which
+        lists every verified crop with how it was placed and the raw values it holds (`crop_facts`), each crop's
+        raw.png and overlay.png, verify.json, the binding without the author's `reasons`, and the record. Nothing
+        from the match agent's workspace. Returns the workspace path."""
         if gate != "crops":
             raise ValueError(f"prepare_judge knows the crops gate, not {gate!r}")
         workspace = self._make_workspace(issue, round_id, f"judge-{gate}" + (f"-{tag}" if tag else ""), attempt)
@@ -674,7 +675,7 @@ class Activities:
             "binding.yaml": yaml.safe_dump(binding, sort_keys=False).encode(),
             "record.yaml": self._round_dir(round_id) / "record.yaml",
         }
-        crops = "\n".join(f"- `{crop['crop_id']}`" for crop in verified) or "(no verified crop)"
+        crops = await asyncio.to_thread(crop_facts, crop_dir, verified)
         question = f"{prompt_text(gate)}\n# The crops in this set\n\n{crops}\n"
         author = self._round_workspace(issue, round_id) / "match-1"
         await asyncio.to_thread(build_evidence, workspace, question, items, author_workspace=author)
@@ -1393,16 +1394,13 @@ class Activities:
         rows = []
         for crop in verified:
             crop_id = crop["crop_id"]
-            raw = read_untrusted(crop_dir, f"crops/{crop_id}/crop.json", 1 << 20, binary=True)
-            if raw is None or hashlib.sha256(raw).hexdigest() != crop["files"]["crop.json"]:
-                raise ValueError(f"{crop_id}/crop.json is missing or differs from the verified checksum")
-            crop_json = parsed if isinstance(parsed := _loads(raw), dict) else {}
-            placement = crop_json.get("placement")  # a job's word: only the harness's two reach the table
+            said = await asyncio.to_thread(crop_json, crop_dir, crop)
+            placement = said.get("placement")  # a job's word: only the harness's two reach the table
             rows.append(
                 {
                     "crop_id": crop_id,
-                    "plane": crop_json.get("plane") if isinstance(crop_json.get("plane"), dict) else {},
-                    "box": crop_json.get("box") if isinstance(crop_json.get("box"), dict) else {},
+                    "plane": said.get("plane") if isinstance(said.get("plane"), dict) else {},
+                    "box": said.get("box") if isinstance(said.get("box"), dict) else {},
                     "placement": placement if isinstance(placement, str) and placement in PLACED else "",
                     "raw_url": urls[f"{crop_id}/raw.png"],
                     "overlay_url": urls[f"{crop_id}/overlay.png"],

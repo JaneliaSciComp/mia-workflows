@@ -20,6 +20,24 @@ channel meanings or label sources; if the evidence does not say, you say so.
 - `verify.json`: the harness's structural checks per crop (shape, dtype, files). Facts, not opinions.
 - `<crop id>/raw.png`: the raw crop, stretched to 8 bit. `<crop id>/overlay.png`: the same crop with every
   paired label's boundaries drawn in.
+- The list at the end of this page: every crop of the set, and where the crop job said so, how it placed the
+  crop (`on an annotation`: aimed at a labelled spot; `at random`: wherever the sampler drew it) and which raw
+  values the stretch spread over black to white (the crop's 0.1 and 99.9 percentiles).
+
+# Background is not a misread
+
+The stretch spreads each crop's own values over black to white. A crop that holds no sample (blank glass
+beside a tissue section, empty medium, the dark around a specimen) has only a few neighbouring raw values, such
+as 249 to 255 of a uint8 where the crops with sample span most of the range. Stretched, its sensor noise and
+compression blocks become speckle, bars or a grid of rectangles in black, grey and white. That is what empty
+background looks like here, not a wrongly decoded tile: a plane read wrong shows such patterns over a wide
+range of raw values. So read the raw values in the list before you call a `raw.png` noise. The numbers
+explain what you see; they do not replace looking at every crop.
+
+A crop placed at random often lands on background. With no label boundary in it, such a crop is `ok`, however
+noisy it looks: the areas nobody annotated are part of the dataset, and an empty label there is the right
+label. Background is a defect only where the evidence contradicts it: a label that marks structures on a crop
+with no sample, or crops placed on an annotation that hold background too.
 
 # What to answer
 

@@ -183,7 +183,10 @@ question, every verified crop's raw and overlay PNG, `verify.json`, the binding 
 record) and runs a read-only Claude Code job over it, budgeted against the root like the match agent. Its verdict
 is written as an assessment `by: judge` on the same subject the person's verdict will use, and posted as a second
 entry under the crop table (verdict, findings per crop, confidence, model, prompt version, spend, and the line
-what the verdict does). A judge job that fails leaves a one-line entry instead. In shadow the dataset still
+what the verdict does). The question lists each crop with how the crop job placed it (on an annotation, at
+random) and which raw values its stretch to 8 bit spread over black to white: a crop of empty background, a few
+grey levels stretched into blocks and speckle, is told apart from a plane that was read wrong by those numbers,
+and with no label in it the judge takes it as right. A judge job that fails leaves a one-line entry instead. In shadow the dataset still
 waits at `review` for the person, and the Decisions tab shows the agreement. In active an approve the policy takes
 ends the review with no person: the entry says "Approved by the crop judge", the set is saved, or the snippet PR
 head is approved and autodev merges it. A set in which the active judge finds a `suspect` or `bad` crop goes back
