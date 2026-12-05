@@ -1,7 +1,7 @@
 # MIA: one list of states for a buffer and its versions — Spec
 
-**Status:** v0.1 · 2026-12-05 · draft, not approved. The user's rulings so far (2026-12-05): the service, the
-page and the docs use the same words; a buffer serves only in the state `serving`; `idle` is folded into
+**Status:** v0.1 · 2026-12-05 · approved by the user 2026-12-05. The user's rulings (2026-12-05): the service,
+the page and the docs use the same words; a buffer serves only in the state `serving`; `idle` is folded into
 `serving`.
 
 ## 1. Intent
