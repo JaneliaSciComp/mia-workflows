@@ -172,6 +172,7 @@ class RegisterResult:
     registered: list[str] = field(default_factory=list)
     refused: dict[str, str] = field(default_factory=dict)
     short: str = ""  # what staged fewer crops than planned (register.shortfall), to follow the servable line
+    lost: bool = False  # the caller no longer held the record's lock: what was registered is to be looked at again
 
 
 @dataclass

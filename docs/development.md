@@ -728,8 +728,10 @@ no lock behind a slot.
 
 1. **Binding.** `read_binding` copies the prepared binding into the round and names the hosts its job gets: the
    hosts of the binding's urls and what a person approved for the dataset. A pyramid already saved under the same
-   artifact id is registered as it is: no job, no lock, nothing read from the source. A record whose files no
-   job may reach waits here for a person to place them (below).
+   artifact id is registered as it is, with no job and nothing read from the source: it skips the quota wait,
+   takes a stage slot of no source, and is registered under the record's lock (step 4), which the keeper takes
+   before it evicts one. A pyramid the keeper evicted before the lock was taken is staged as any other. A record
+   whose files no job may reach waits here for a person to place them (below).
 2. **Quota wait.** While the raw cache is over `quota.raw_bytes` the dataset is `blocked`, with no stage slot and
    no lock held. The check is about what the cache holds now; the record is charged nothing.
 3. **Stage slot.** One of `sourcing.parallel` in all, and one of `sourcing.per_source` on each host the binding's
@@ -740,7 +742,9 @@ no lock behind a slot.
    the slot back: the dataset is `waiting-lock` until its next try. Once taken, the lock is held until the
    volumes are registered, and the binding is read again: a pyramid the other owner saved meanwhile is registered
    as it is. A dataset that had to wait for its slot or its lock is checked against the quota once more, and
-   gives both back to wait when the cache filled meanwhile.
+   gives both back to wait when the cache filled meanwhile. The registration renews the lease before and after
+   it writes the volumes (`register_dataset`): one that finds the lock gone or another owner's settles nothing,
+   and the dataset is `waiting-lock` until it takes the lock and looks at the disk again.
 5. **Stage job.** `harness stage`, then `harness check-stage`, with the binding's hosts and the record's raw cache
    read-write. The job opens the binding's arrays and reads the planned regions; each read goes where its reader
    sends it (the table below).
@@ -794,7 +798,9 @@ aside as `<key>.stale-<time>`. A wait whose heartbeat finds the lock gone (`mia_
 (`csub kill`) and fails the round; a stale lease is never evidence that its writer stopped. mia-data takes it around
 trusted crop jobs (owner `mia-data <round> crop`); mia-buffers once the record's stage slot is its own, through the
 stage and the registration (owner `mia-buffers <round> <record>`), so a dataset that waits for a slot or for quota holds
-no lock; the keeper takes it (owner `keeper`) before evicting a record's assets and skips a held record. Snapshot
+no lock; the keeper takes it (owner `keeper`) before evicting a record's assets and skips a held record. A round that
+reuses a pyramid on disk registers it under the same lock, so the keeper evicts none between a round's look and its
+reference: whichever takes the lock first decides, and a round that finds the pyramid gone stages it. Snapshot
 extraction uses `snapshot/<sha>`. `GET /locks` lists the holders. A worker waiting for a lock (or for quota) polls after
 `poll_minutes`, doubling each try up to 30 minutes. A buffer round that finds the lock held gives its stage slot back
 until its next try. Hand-run harness commands bypass all of this: run them only on records no round is touching. `assets

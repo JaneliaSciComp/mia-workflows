@@ -1408,8 +1408,18 @@ class Activities:
 
     @activity.defn(name="register_dataset")
     @mia_permanent_errors
-    async def register_dataset(self, round_id: str, record: str, buffer_id: str) -> RegisterResult:
-        """`PUT volumes/<vol>` for every volume the stage job wrote for this record."""
+    async def register_dataset(
+        self, round_id: str, record: str, buffer_id: str, lock: list[str] | None = None
+    ) -> RegisterResult:
+        """`PUT volumes/<vol>` for every volume the stage job wrote for this record.
+
+        `lock` ([kind, key, owner]) is the record's lock the round holds: the keeper takes it before it deletes a
+        pyramid no buffer references, so the references are written under a lease this attempt has just
+        renewed (an attempt is shorter than the lease). A lock that is gone or another owner's, before or after
+        the writes, answers `lost`: the pyramid may have been evicted, and the round looks again."""
+        locks = lock_dir(self.cfg)
+        if lock and not await asyncio.to_thread(locks.heartbeat, *lock):
+            return RegisterResult(lost=True)
         staged = self._staged_dir(round_id, record)
         report = _stage_json(staged)
         if not isinstance(report, dict):
@@ -1433,6 +1443,8 @@ class Activities:
                 result.refused[volume_id] = text(error.message, 500)
             else:
                 result.registered.append(volume_id)
+        if lock and not await asyncio.to_thread(locks.heartbeat, *lock):
+            result.lost = True
         return result
 
     @activity.defn(name="mark_dataset")
