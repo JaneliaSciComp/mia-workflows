@@ -862,8 +862,15 @@ Registration multiplies a volume's weight by staged / wanted (`register.staged_s
 volume is served about as often as any other, and the timeline line that says a record is servable names what
 came up short (`register.shortfall`). Nothing is handed to another volume or record.
 
-**An artifact id is a recipe hash** (`jobspec.artifact_id`): binding hash, levels key, voxel size, harness commit,
-env digest and plan digest. A pyramid on disk is reused only when all of them match. Changing how the harness
+**An artifact id is a recipe hash** (`jobspec.artifact_id`): binding hash, levels key, voxel size, the harness's
+staging version and plan digest. A pyramid on disk is reused only when all of them match. The staging version is
+the content of `harness/src/mia_harness/STAGE_VERSION` at the commit a round pins (`BufferPins.stage_version`,
+read from the commit's snapshot at admission): the harness changes it when its stage job would write other
+arrays, levels or layout for the same inputs, and a test of the harness compares what it stages for a fixture
+with a digest recorded for the version. So a harness commit that leaves the version alone restages nothing; the
+round's jobs still run from the pinned commit, and the staged row and the volume's provenance keep the commit and
+env digest of the job that wrote it. A round pinned to a harness that names no staging version identifies its
+volumes by commit and env digest. Changing how the harness
 derives samples changes plan digests, so every volume restages; a buffer that re-registers a volume under a new
 artifact loses its frozen eval lists by design. A definition's filters are part of the plan rule, so setting,
 changing or dropping one does the same. The plan digest holds the record's crop count, which follows its

@@ -189,7 +189,12 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   `raw_root` or `staged_root` (and takes the record's lock first); buffer-api never deletes.
 - **A staged artifact is saved by the worker's rename and never written again.** Stage jobs write
   `.building-<artifact>-<job key>`; a rebuild lands under the same id through the same rename.
-- **An artifact id is a recipe hash.** Binding, levels key, voxel size, harness commit, env digest and plan digest.
+- **An artifact id is a recipe hash.** Binding, levels key, voxel size, the harness's staging version and plan
+  digest. The staging version is one value in the harness (`STAGE_VERSION` beside `stage.py`), which a round
+  pins with the commit: a harness commit that leaves it alone restages nothing, and a volume's commit and env
+  digest only record what wrote it. A harness change that makes `harness stage` write other arrays, levels or
+  layout for the same inputs changes the staging version, and its guard test (`test_stage_version.py` in the
+  harness) fails until it does; every volume then restages.
   Changing how the harness derives samples (`plan.py`) changes plan digests, so every volume restages; a buffer that
   re-registers a volume under a new artifact loses its frozen eval lists by design. The plan digest holds the
   record's crop count, its weight's share of `sampling.crops` rounded up to a power of two (`plan.crops_for`):
