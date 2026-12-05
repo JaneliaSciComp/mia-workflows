@@ -67,10 +67,12 @@ class Mirror:
         self.path, self.url, self.tokens, self.author = Path(path), url, tokens, author
 
     def sync(self) -> None:
-        """Clone the mirror if it does not exist yet, then fetch every branch from the remote."""
+        """Clone the mirror if it does not exist yet, then fetch every branch from the remote. A mirror that is
+        there follows `url`, whatever repository it was cloned from."""
         if not (self.path / "HEAD").exists():
             self.path.parent.mkdir(parents=True, exist_ok=True)
             git("clone", "-q", "--bare", self.url, str(self.path), token=self.tokens())
+        git("remote", "set-url", "origin", self.url, cwd=self.path)
         git("fetch", "-q", "--prune", "origin", "+refs/heads/*:refs/heads/*", cwd=self.path, token=self.tokens())
 
     def workspace(self, dest: Path, start: str, branch: str, agent_url: str) -> str:

@@ -36,6 +36,22 @@ def test_round_trip_pushes_agent_commits(setup):
     assert run_git("rev-parse", "refs/heads/autodev/issue-7", cwd=origin) == head
 
 
+def test_a_mirror_cloned_from_another_repository_follows_the_configured_one(tmp_path):
+    """The dev installation's mirror was a clone of the repository its snippets repo was forked from: a round
+    asked it for a commit of the fork and got `not a tree object`."""
+    upstream = make_origin(tmp_path / "upstream")
+    path = tmp_path / "state" / "mirror.git"
+    Mirror(path, str(upstream)).sync()
+    fork = tmp_path / "fork.git"
+    run_git("clone", "-q", "--bare", str(upstream), str(fork), cwd=tmp_path)
+    work = tmp_path / "work"
+    run_git("clone", "-q", str(fork), str(work), cwd=tmp_path)
+    head = agent_commit(work, "only-in-the-fork.txt", "x\n", run_git("rev-parse", "HEAD", cwd=work))
+    run_git("push", "-q", "origin", "HEAD:refs/heads/main", cwd=work)
+    Mirror(path, str(fork)).sync()
+    assert run_git("rev-parse", "refs/heads/main", cwd=path) == head
+
+
 def test_workspace_commits_as_the_configured_author(tmp_path):
     author = ("bot[bot]", "1+bot[bot]@users.noreply.github.com")
     m = Mirror(tmp_path / "mirror.git", str(make_origin(tmp_path)), author=author)
