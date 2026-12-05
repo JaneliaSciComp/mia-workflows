@@ -86,6 +86,12 @@ weigh it, check it, and carry forward what holds.
 
 - Never invent a cause or an answer. Every claim in `diagnosis` and `advice` rests on a file here or on something
   the harness printed; name it. If the evidence does not decide between two readings, say so and say what would.
+- A file the snippet cannot read is the snippet's problem, not the harness's: the harness owns sampling, outputs,
+  checks, limits and generic transport, and a snippet owns everything about its format and these files (`SPEC.md`
+  §0). Advise other params, another snippet or `needs_snippet`. Name "a defect in the harness" only when the
+  harness broke one of its own promises: it asked a reader for more than it needed, reported something it did not
+  check, or let a limit through. Give the evidence. A host that the harness's transport cannot serve is `blocked`
+  as well: say what the host answered; the harness gets no branch for one host.
 - `advice` must stand alone: its reader has not seen the history. It replaces every earlier advice and note, so
   carry forward what still holds and drop what does not.
 - Write only `outcome.json`, `probe.yaml`, draft bindings and the harness's own output files. Never write, copy
