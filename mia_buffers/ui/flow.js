@@ -681,11 +681,21 @@ function prepareStep(pane, subject, redraw, wanted) {
   show();
   prepareFoot(subject, null, redraw);
 }
+// An entry's kind is the first word of its marker.
+const entryKind = entry => /^<!-- \S+ (\S+)/.exec(entry.marker || "")?.[1];
+// The plan of the newest round, whose every stage write names it: the newest plan entry of that round, and none
+// when it has not planned (an earlier round's plan is not this round's).
+export const roundPlan = entries => {
+  const newest = [...entries].reverse(),
+    round = newest.find(entry => entry.round)?.round;
+  return newest.find(entry => entry.round === round && entryKind(entry) === "plan");
+};
+
 // ---- step 4: the plan as the round wrote it, and the Run that starts the jobs
 function planStep(pane, subject, redraw, _wanted, entries) {
   const here = stepOf(subject.stage) === "plan",
     planning = subject.stage === "planning";
-  const plan = planning ? null : [...entries].reverse().find(entry => /^\*\*Plan\*\* for /.test(entry.body));
+  const plan = planning ? null : roundPlan(entries);
   pane.replaceChildren(
     planning
       ? el(
@@ -866,8 +876,7 @@ const STEP_VIEWS = {
 
 // ---- the timeline of a buffer says what each round did and how many datasets it concerned, never which: the step
 // above lists them. So an entry about one dataset is left out, the plan and the staged board lose their table, and
-// a result its fold of jobs and its list of what is servable. An entry's kind is the first word of its marker.
-const entryKind = entry => /^<!-- \S+ (\S+)/.exec(entry.marker || "")?.[1];
+// a result its fold of jobs and its list of what is servable.
 const DATASET_ROWS = {
   plan: new Set(["table"]),
   stage: new Set(["table"]),
