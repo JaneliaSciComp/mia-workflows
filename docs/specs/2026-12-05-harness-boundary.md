@@ -1,11 +1,10 @@
 # MIA: the harness boundary — Spec
 
-**Status:** v0.2 · 2026-12-05 · direction and decisions 1 to 4 (§7) approved 2026-12-05; three questions open
-(§8). Built on the branches `harness-boundary` of both repositories, not merged: everything of §4 but the
-deletion of the provenance upgrader, which waits for the check on prod's staged root. The direction is the
-user's (2026-12-05): the harness is simple and low in complexity so that it never causes a failure itself, since
-the workflows cannot develop it; special cases belong to the debugger and the snippet. What is marked *call* is
-the author's. Harness paths are relative to `mia-snippets/harness/src/mia_harness/`.
+**Status:** v0.3 · 2026-12-05 · direction and decisions 1 to 8 (§7) approved 2026-12-05; nothing open. Built:
+everything of §4 but the deletion of the provenance upgrader, which waits for the check on prod's staged root.
+The direction is the user's (2026-12-05): the harness is simple and low in complexity so that it never causes a
+failure itself, since the workflows cannot develop it; special cases belong to the debugger and the snippet.
+What is marked *call* is the author's. Harness paths are relative to `mia-snippets/harness/src/mia_harness/`.
 
 ## 1. Intent
 
@@ -126,21 +125,24 @@ that does not decide them is not finished. *Call:*
 - every ranged read goes back through the address that redirects, and one gateway refuses about one request in
   three. Not a defect, and not one host's quirk either: keeping a redirect target for the life of its link would
   serve every redirected dataset, nothing outside the harness can do it, and it is small and testable with the
-  mock server. Open (§8).
+  mock server. Not built (decision 8): a comment where `io.py` follows redirects says what it costs and what
+  would cure it.
 
-### 4.3 `describe` is frozen (mia-snippets)
+### 4.3 `describe`'s format parsers are deprecated (mia-snippets)
 
 `describe`'s format parsers are the one place the harness reads what a format means. They exist for the match,
-before a binding exists, and §0 says so in one sentence: they get no new format. Bounded generic inspection,
-`--text`, listing and the `describe --binding` measurements stay; the match and advice prompts use them.
+before a binding exists. They are deprecated (decision 6): all of them stay as a fallback, since the snippets
+merged so far do not say what their files offer and cannot be changed, and they get no new format and no new
+key. §0, §2 and §7 of `SPEC.md`, autodev's `CLAUDE.md` and `describe.py` say so. Bounded generic inspection,
+`--text`, listing and the `describe --binding` measurements are not deprecated; the match and advice prompts use
+them.
 
-A parser that needs a change is deleted, not fixed. Which parsers that covers is open (§8); the hand-written
-binary ones (IMOD, PNG, JPEG, about 100 lines) in any case: the IMOD walk repeats what the `imod-model-mask`
-snippet does, and autodev can fix the snippet and cannot fix `describe`. No parser is retired ahead of that.
-
-What replaces a parser needs no harness interface: a snippet given a missing or wrong param fails with an error
-that names the choices (the channels, the object numbers), and the match reads it from `harness smoke`. One line
-in `SPEC.md` §2 and in autodev's `CLAUDE.md`, tried on the next reader issue that needs a file's metadata.
+A new snippet does not rely on the parsers, and what replaces them needs no harness interface: a snippet given
+a missing or wrong param fails with an error that names the choices (the channels, the object numbers), no param
+of it needs a parser to be chosen, and its README does not send a reader to one. The match prompt tries a draft
+binding first and reads the choices from `harness smoke`'s error; `describe` is where it looks when the snippet
+does not say. Nothing checks a new snippet for this but its instructions and its review: the READMEs name
+`describe` for what is not deprecated too, so a rule that matched the words would refuse those.
 
 ### 4.4 Dead code (mia-snippets)
 
@@ -204,8 +206,15 @@ carries Range):
 | Range rejected, whole fetch of a file of several pieces | fails on the 400 | fails on the 400 |
 | Range rejected, a ranged read | raises the 400, not `NeedsFetch` | raises the 400, not `NeedsFetch` |
 
-The cases that fail are in `tests/test_io.py` as they should go, expected to fail and strict, so a change that
-cures one says so. Which of them is a defect is open (§8).
+Decided on these results:
+
+- **The empty file is fixed** (decision 5). Where the size is asked for by range, a 416 whose `Content-Range`
+  names a length of 0 is the size; any other 416 stays the host's refusal.
+- **A host that rejects Range is a snippet's to read** (decision 7), written for it case by case by autodev on
+  the debugger's advice. `io` gets no rule for which 4xx means "no ranges". The tests pin what such a snippet
+  builds on: the ranged read raises the host's answer, and `io.fetch` gets a file of one piece (8 MiB) whose size
+  a HEAD gave. A longer file there, or one whose HEAD is refused as well, no snippet can get: that host is the
+  debugger's finding, and the dataset rests or its files are dropped by hand. §0 says both.
 
 No other change is made to `io.py`. One is made only when a defect demands it, one at a time (probe, retry, zip
 separately), compared with current behaviour for completion, request counts and elapsed time before rollout.
@@ -237,7 +246,7 @@ checks, the loader's refusals, reproducible sampling and provenance.
   channel, a lifetime of one command, a ceiling on the bytes held across keys, one limit constant, annotation
   search kept apart, and decode counts measured on two or three plane readers.
 - **Retiring `describe`'s parsers on a schedule.** Each would need a match case that still succeeds without it,
-  for isolated code that cannot spoil a stage. §4.3 deletes one when it needs a change.
+  for isolated code that cannot spoil a stage. They stay as a deprecated fallback (§4.3).
 - **Sharing `describe`'s report wrapper** with smoke, crop, stage and fetch: it bounds lists and nesting and
   would cut a stage's samples.
 - **Moving check-stage's errors under `verification`:** `read_stage` reads the top-level `errors`, so it is a
@@ -274,13 +283,7 @@ Approved by the user, 2026-12-05:
 3. The cost of the crop fix for planes over the limit is accepted.
 4. The two transport cases get their tests first; whether a failure is fixed or written down as a gap comes back
    to the user with what the tests show.
-
-## 8. Open questions
-
-- **The transport cases that fail** (§4.5): for each row of the table, a defect to fix or a gap that §0 names.
-  *Call:* fix the empty file (one status in the size probe); name the host that rejects Range as a gap, since no
-  dataset has met one and the fix has to tell a refused Range from every other 4xx.
-- **Which `describe` parsers are deleted rather than fixed** when they need a change: all of them, or only the
-  hand-written binary ones (IMOD, PNG, JPEG), while those that rest on a library (TIFF and OME-TIFF, HDF5, MRC,
-  Zarr and N5) take small fixes. *Call:* the latter.
-- **Whether keeping a redirect target passes the three-part test** (§4.2, the third item).
+5. An empty file behind a refused HEAD is a defect, and is fixed.
+6. `describe`'s format parsers stay as a fallback and are deprecated; newer snippets do not rely on them.
+7. A host that rejects Range is developed for in the snippet, by autodev or the debugger, case by case.
+8. Keeping a redirect target is not built; it is documented in the code.
