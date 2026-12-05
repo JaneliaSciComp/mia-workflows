@@ -159,7 +159,7 @@ export const PILL_HELP = {
   "review": "Sample crops are ready; the dataset's page waits for a reviewer to approve or reject them.",
   "merging": "The crops were approved; the reader's pull request is being merged.",
   "debugging":
-    "The round failed. A debugging agent looks into it and, if a new round can pass, runs one; nothing is needed from you.",
+    "The round stopped. A new round starts shortly, and its debugging agent reads what happened first; nothing is needed from you.",
   "done": "The dataset is prepared: its crops and binding are saved.",
   // odds and ends
   "stale": "This consumer has not been seen for longer than expected.",

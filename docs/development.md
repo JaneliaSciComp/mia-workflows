@@ -696,7 +696,8 @@ the round ends `blocked` saying which host to approve (`NoReachableFiles`).
    `stopped`.
 
 **The status board and events.** The workflow writes one row per dataset on every status change
-(`PUT /buffers/<id>/datasets/<record>`, `GET /buffers/<id>/datasets`; the `DatasetStatus` values), and each stage
+(`PUT /buffers/<id>/datasets/<record>`, `GET /buffers/<id>/datasets`; the `DatasetStatus` values; a row that is
+`servable`, `failed` or `dropped` has in `job` the address of the record of the dataset's last job), and each stage
 posts a lifecycle event (`POST`/`GET /buffers/<id>/events`; kinds `created`, `planned`, `sourcing`, `staged`,
 `approved`, `ready`, `idle`, `retired`, `stopped`). Events need no buffer config: `created` and `planned` precede registration.
 `GET /records?ref=` serves the catalog's records (default: the latest synced ref).

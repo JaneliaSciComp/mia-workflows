@@ -340,7 +340,7 @@ class Mocks:
 
         @activity.defn(name="mark_dataset")
         async def mark_dataset(buffer: str, record: str, status: str, reason: str = "", job: str | None = None) -> None:
-            rec("mark_dataset", buffer, record, status, reason)
+            rec("mark_dataset", buffer, record, status, reason, job)
             self.board.append((record, status))
 
         @activity.defn(name="buffer_event")
@@ -1312,6 +1312,8 @@ async def test_a_round_stages_online_with_no_fetch(env):
     assert key == job_key(7, "i7-e11", "u937") and stage.hosts == ["zenodo.org"] and stage.cache_writable is True
     assert [a[2] for a in m.of("await")] == [["raw", "u937", OWNER]]  # the stage job's wait keeps the lock alive
     assert m.board == [("u937", "pending"), ("u937", "staging"), ("u937", "servable")]
+    # the board's row names the job once the dataset is settled: no row of a running stage links an older job
+    assert [a[4] for a in m.of("mark_dataset")] == [None, None, "/w/i7-e11/stage-u937"]
     (servable,) = [c for c in m.of("comment") if c[1].endswith("u937 servable")]
     assert servable[2] == ["/w/i7-e11/stage-u937"]  # the dataset's entry links its job
     assert order(m, "take_lock", "check_quota", "submit", "register_dataset", "release_lock") == [

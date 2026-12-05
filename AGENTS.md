@@ -131,6 +131,15 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   The job runner also reads `<workspace>/transfers` into the record and, where the worker has a registry (an
   autodev with no `service` block has none), into the ledger's `transfers`; nothing stored names what an answer
   meant.
+- **The debugger starts every round on a dataset run before, and nobody else briefs it.** It reads the dataset's
+  timeline and its last rounds' job files, looks at the data, and writes the match agent's one briefing
+  (`_advise` in `mia_data/workflows.py`, `prompts/advise.md`), whoever started the round: a note on a go is
+  history it reads. It also answers what a record leaves open, from the deposit's documents and files, with the
+  evidence it relied on. A round that failed, or whose match stopped `blocked` on a question, is run again once
+  by itself (`limits.debug_cycles`) and the new round's debugger reads the stop: no agent runs where a round
+  stopped, and a stop only a person can lift (a host to approve, the debugger's own `blocked`) rests. Anything
+  new that should tell the next round something writes it to the timeline; a new stop an agent could lift
+  passes `question` to `_finish`, and nothing asks a person for advice.
 - **A round's wait on autodev is timed.** While a dataset round waits for a snippet PR, a new head or a merge it
   looks at the snippets issue itself every 15 minutes (`autodev_look`, `_look` in `mia_data/workflows.py`) and
   ends `blocked` when autodev stopped or `limits.autodev_quiet_hours` passed with no agent round running; the
@@ -186,10 +195,12 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   record's lock, not the row, says a job is writing. Anything new that transfers data is sized by what the planned
   crops touch; the one read beyond them is a filter's test of a draw it rejects, within the same cap.
 - **Only the keeper deletes.** The buffers worker's `MiaCacheKeeper` is the only code that removes anything under
-  `raw_root` or `staged_root` (and takes the record's lock first); buffer-api never deletes. A round registers
-  a pyramid, one it staged or one it found on disk, under the same lock (`_stage_held`), and `register_dataset`
-  renews the lease before and after it writes: a pyramid is never evicted between a round's look and its
-  reference. Anything new that references a staged artifact holds the record's lock while it does.
+  `raw_root` or `staged_root` (and takes the record's lock first); buffer-api never deletes. The one exception: a
+  stage's worker removes its own job's `.building-*` directory when another job saved the same artifact first, a
+  directory nothing else can name. A round registers a pyramid, one it staged or one it found on disk, under the
+  same lock (`_stage_held`), and `register_dataset` renews the lease before and after it writes: a pyramid is
+  never evicted between a round's look and its reference. Anything new that references a staged artifact holds
+  the record's lock while it does.
 - **A staged artifact is saved by the worker's rename and never written again.** Stage jobs write
   `.building-<artifact>-<job key>`; a rebuild lands under the same id through the same rename.
 - **An artifact id is a recipe hash.** Binding, levels key, voxel size, the harness's staging version and plan

@@ -1452,14 +1452,17 @@ class Activities:
     async def mark_dataset(
         self, buffer: str, record: str, status: str, reason: str = "", job: str | None = None
     ) -> None:
-        """Put the dataset's row on the buffer's status board, best effort: an outage is logged, never raised."""
-        registry = self.registry
-        await asyncio.to_thread(
-            best_effort,
-            lambda: registry.put_buffer_dataset(buffer, record, status, reason, job),
-            f"board {buffer} {record}",
-            log,
-        )
+        """Put the dataset's row on the buffer's status board, best effort: an outage is logged, never raised.
+        `job`: the workspace of the dataset's last job; the row names its record's address, if it left one."""
+        registry, work_root = self.registry, self.cfg.paths.work_root
+
+        def put() -> None:
+            where = address(work_root, job) if job else None
+            if where and not record_path(work_root, where).is_file():
+                where = None
+            registry.put_buffer_dataset(buffer, record, status, reason, where)
+
+        await asyncio.to_thread(best_effort, put, f"board {buffer} {record}", log)
 
     @activity.defn(name="missing_records")
     @mia_permanent_errors

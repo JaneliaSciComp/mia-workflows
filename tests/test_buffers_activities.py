@@ -40,7 +40,7 @@ from mia_buffers.models import (
 from mia_buffers.plan import load_records, plan_hash
 from mia_buffers.spec import load_spec
 from mia_buffers.status import render_plan_comment, render_ready, render_staged
-from mia_core.jobrecord import write_submitted
+from mia_core.jobrecord import record_path, write_submitted
 from mia_core.registry import Registry, RegistryError
 from mia_core.untrusted import texts
 from mia_data.catalog import dataset_folder
@@ -1665,10 +1665,15 @@ async def test_mark_dataset_and_retire(acts, server):
     assert buffer["config"]["recipe"]["harness_commit"] == pins.harness_commit
     assert acts.registry.request("GET", f"/buffers/{ROUND}/events")["events"] == []  # create_buffer writes none
     assert await acts.live_buffers(7) == [ROUND] and await acts.live_buffers(70) == []  # this subject's alone
-    await acts.mark_dataset(ROUND, U937, "staging", job="j1")
+    work_root = acts.cfg.paths.work_root
+    await acts.mark_dataset(ROUND, U937, "failed", job=str(work_root / "issue-7" / "stage-gone"))
+    assert acts.registry.buffer_datasets(ROUND)[0]["job"] is None  # that job left no record: nothing to link
+    record_path(work_root, "issue-7/stage-u937").parent.mkdir(parents=True)
+    record_path(work_root, "issue-7/stage-u937").touch()
+    await acts.mark_dataset(ROUND, U937, "servable", job=str(work_root / "issue-7" / "stage-u937"))
     await acts.mark_dataset(ROUND, U937, "exploded")  # refused by the service: logged, not raised
     assert [(row["record"], row["status"], row["job"]) for row in acts.registry.buffer_datasets(ROUND)] == [
-        (U937, "staging", "j1")
+        (U937, "servable", "issue-7/stage-u937")  # the address of the job's record, as the page links it
     ]
     assert await acts.raw_ready(ROUND, U937) is False  # nothing fetched
     await acts.buffer_event(ROUND, "idle", "superseded")  # a superseded buffer's idle, as the workflow writes it

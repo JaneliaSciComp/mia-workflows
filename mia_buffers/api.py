@@ -2731,7 +2731,8 @@ class BufferService:
             "datasets_workflow_url",
             "gallery_branch",
         )
-        return 200, {**dict.fromkeys(names), "roots": {}, "quota": {}, "keeper": {}, "lines": LINES}, {}
+        empty: dict[str, dict] = {"roots": {}, "quota": {}, "keeper": {}, "sourcing": {}}
+        return 200, {**dict.fromkeys(names), **empty, "lines": LINES}, {}
 
     def _usage(self, buffer: str, *, query: dict[str, str], body: bytes) -> Response:
         config = self._config(buffer)
@@ -2872,7 +2873,7 @@ def backup_forever(ledger: Ledger, directory: Path, minutes: int, stop: threadin
 def page_meta(cfg: Config) -> dict:
     """What the page reads from mia.yaml (`GET /meta`): the repos, the service URL, the Temporal UI prefix of a
     dataset's workflow (append the issue number; None without `temporal.ui_url`), each root's browser URL (None when
-    unset), the quota, the keeper's cadence and each kind's lifecycle line."""
+    unset), the quota, the keeper's cadence, the stage jobs a round runs at once and each kind's lifecycle line."""
     github, paths, ui_url = cfg.github, cfg.paths, cfg.temporal.ui_url
     # ponytail: mia-data's namespace is its default; read services.mia-data.temporal.namespace when a deployment renames it
     workflow_prefix = quote(f"mia-data/{github.datasets_repo}/issue-", safe="")
@@ -2890,6 +2891,7 @@ def page_meta(cfg: Config) -> dict:
         "roots": {root: getattr(paths, f"{root}_url") for root in paths.ROOTS},
         "quota": cfg.quota.model_dump(),
         "keeper": cfg.keeper.model_dump(),
+        "sourcing": {"parallel": cfg.sourcing.parallel, "per_source": cfg.sourcing.per_source},
         "lines": LINES,
     }
 
