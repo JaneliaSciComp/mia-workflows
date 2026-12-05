@@ -1240,7 +1240,7 @@ above it in this table, never in a circle:
 | module | |
 |---|---|
 | `spec.js` | the YAML the page writes (a buffer's definition, a preparation request) and reads back into the controls; no DOM |
-| `steps.js` | a buffer's six steps: which step a stage is, which step an address may show, the list's words; no DOM |
+| `steps.js` | a buffer's six steps: which step a stage is, which step an address may show, how far a version's steps go, the list's words; no DOM |
 | `dom.js` | nodes built from text (never parsed HTML), numbers and times, links and addresses, pills, the tooltip, cards, a lifecycle's line |
 | `api.js` | the page's one `fetch`, the banner its errors go to, and what the service said at boot |
 | `table.js` | a table paged by the server, and what the shared column names mean |
@@ -1250,7 +1250,7 @@ above it in this table, never in a circle:
 | `designer.js`, `buffers.js`, `datasets.js`, `operations.js`, `subjects.js` | the views; `designer.js` is steps 1 and 2 of a buffer (its definition and that definition's plan) |
 | `peek.js` | the serve step's peek: one crop as the tensorizer returns it, its levels side by side; imports `dom.js` and `api.js` only |
 | `overview.js` | Overview, the landing page: the system, the counts by status, what needs a human, what is in repair, what is working, the week's repairs and what is shelved, each a section that folds |
-| `flow.js` | a buffer's page: its heading, the strip of steps, the step shown with its way back and forward, steps 3 to 6, the timeline |
+| `flow.js` | a buffer's page: its heading with the menu of its versions, the strip of steps, the step shown with its way back and forward, steps 3 to 6, the timeline |
 | `app.js` | the Docs view, health, the stream, hash routing and boot |
 
 Every file is sent with `Cache-Control: no-cache`, so a browser never runs the modules of two deployments
@@ -1291,10 +1291,19 @@ Each tab is one kind of thing, and each thing has one page:
   request's page lists its datasets (`/catalog/datasets?request=<number>`: the records its stored spec names).
 - **Buffers** reads `/subjects/buffer`: one row per buffer, with its step, what it is doing and the id it serves.
 - **A buffer's page** (`#buffer/<key>`, `#buffer/<key>/<step>`; `#buffers/new` for one that is not saved yet; an old
-  `#specs/<key>` redirects) is `flow.js`: a heading (name, stage, *More* for what is not a step), the strip of six
-  steps, the step shown, and the timeline. `steps.js` says which step a stage is: a stage a round works or waits
-  at is the step of that work, and every stage a buffer rests at is Prepare. An address may ask for a step already
-  passed, never one ahead. Each step draws a footer with the one way back and the one way forward.
+  `#specs/<key>` redirects) is `flow.js`: a heading (name, stage, the menu of its versions, *More* for what is not
+  a step), the strip of six steps, the step shown, and the timeline. `steps.js` says which step a stage is: a stage
+  a round works or waits at is the step of that work, and every stage a buffer rests at is Prepare. An address may
+  ask for a step already passed, never one ahead. Each step draws a footer with the one way back and the one way
+  forward.
+  - The page shows one version of the buffer (`versionShown`), and Plan, Source and Serve are about it. The menu
+    in the heading lists the buffer's versions newest first (`/buffers?spec=<number>`), each with its id, its
+    newest event as a state and when that happened; picking one opens `#buffer/<key>/<version>[/<step>]`. An
+    address that names none shows the version the buffer's stage is about (a round's while it is in progress,
+    else the one being served), then the one being served, then the newest. Only the version the stage is about
+    carries the round's buttons (*Run*, *Approve and serve*, the cancel, *Files are in place*, *Revoke*, *Plan a
+    new version*). Any other opens as far as its own state reached (`versionReach`): Serve when it serves or is
+    idle, Source when it was registered, else Plan. A buffer with no version has no menu.
   - *Define* and *Datasets* are `designer.js`. The definition is one text: what the controls write
     (`toSpecYaml`), or, while the YAML tab holds a text the controls did not write, that text (`TEXT`), read back
     into the controls by `POST /specs/parse`; what it holds that no control shows (`specDiff`) makes the controls
@@ -1314,7 +1323,7 @@ Each tab is one kind of thing, and each thing has one page:
     stay the plan's). It also lists the buffer's requests. Its way
     forward is the one `go` a buffer gets from the page (`planRound`). The bar of a step's buttons at the
     window's lower edge brings up no tooltip (`foot`): a button there keeps its help as `aria-description`.
-  - *Plan* shows the plan entry of the timeline; *Source* the version's datasets (`poolTable`, also on the
+  - *Plan* shows the version's plan entry of the timeline; *Source* the version's datasets (`poolTable`, also on the
     version's page) and *Files are in place*; *Serve* its buttons, then the version's id, the line a training
     script pastes and the version's included datasets (`includedCard`: `/buffers/<id>/datasets?included=1`, the
     rows that are servable or that a `revoke` of the buffer named, each with its plan row's size, splits and

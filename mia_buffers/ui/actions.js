@@ -47,6 +47,9 @@ export const BUTTON_HELP = {
   nextStep: "Go to the step this buffer is on now.",
   backStep: "Back to an earlier step. The buffer stays as it is.",
   more: "What else this buffer takes now: a copy of its definition, and the actions of its stage.",
+  versions:
+    "The version shown: its id, its state and when that changed. Open the list to show another of this buffer's versions, newest first. Steps 4 to 6 are about the version shown.",
+  versionDetails: "The events, volumes, consumers and usage of the version shown.",
 };
 // Shelving is the same for every kind of subject: the service carries it out itself, and a workflow hears only the
 // cancel of a round that was waiting for a verdict.
