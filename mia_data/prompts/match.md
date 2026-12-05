@@ -26,7 +26,9 @@ All in the current directory:
    glob URL, `<dir url>/::<pattern>` (`fnmatch` syntax, e.g. `.../TIFs/::*.tif`), with a snippet whose
    `snippet.yaml` or README takes glob URLs. `harness list <dir url>/::<pattern>` prints the files the glob
    stands for.
-3. What the record leaves open, a file may state. Before you report `blocked` on such a point, ask the file:
+3. What the record leaves open, a file may state. Before you report `blocked` on such a point, ask the file.
+   A snippet that is given a param that does not fit its file says what the file offers (its channels, keys,
+   object numbers) in the error of `harness smoke`: try a draft binding first. Where the snippet does not,
 
        harness describe <url>
 
