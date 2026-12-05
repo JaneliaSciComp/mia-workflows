@@ -21,6 +21,7 @@ class BufferPins:
     harness_commit: str
     env_digest: str
     root: str = ""  # the root request charged for this round (`<repo>#<issue>`); "" in a history that has none
+    stage_version: str = ""  # what the pinned harness names its staged output; "" when it names none
 
 
 @dataclass

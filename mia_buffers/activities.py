@@ -66,7 +66,7 @@ from .config import (
 )
 from .drop import drop_names, merge_manifest, read_manifest
 from .explore import start_gaps
-from .jobspec import PLAN_FILE, VOXEL_FILE, artifact_id, catalog_snapshot, levels_key, stage_job
+from .jobspec import PLAN_FILE, VOXEL_FILE, artifact_id, catalog_snapshot, levels_key, stage_job, stage_version
 from .keeper import evict_path, free_assets, live_bytes, plan_evictions, stale_builds
 from .models import (
     MAX_POLL_MINUTES,
@@ -476,6 +476,7 @@ class Activities:
             pins.harness_commit,
             pins.env_digest,
             row.get("plan_digest", ""),
+            pins.stage_version,
         )
 
     def _staged_dir(self, round_id: str, record: str) -> Path:
@@ -523,13 +524,16 @@ class Activities:
         except SpecError as error:
             raise ValueError(f"spec refused: {error}") from error
         await asyncio.to_thread(catalog_snapshot, self.cfg, spec.catalog.ref, self.gh_catalog.tokens)
+        commit, env_digest = await asyncio.to_thread(harness_pin, self.cfg)
+        snapshot = await asyncio.to_thread(harness_snapshot, self.cfg, commit)  # freeze the source now
         pins = BufferPins(
             hashlib.sha256(spec_path.read_bytes()).hexdigest(),
             spec.catalog.ref,
-            *await asyncio.to_thread(harness_pin, self.cfg),
+            commit,
+            env_digest,
             root=self.cfg.root_of(issue),
+            stage_version=stage_version(snapshot),
         )
-        await asyncio.to_thread(harness_snapshot, self.cfg, pins.harness_commit)  # freeze the source now
         write_atomic(round_dir / "pins.json", json.dumps(dataclasses.asdict(pins)))  # last: marks the round admitted
         return pins
 
@@ -1218,6 +1222,7 @@ class Activities:
             "voxel_size_nm": row.get("voxel_size_nm"),
             "harness_commit": pins.harness_commit,
             "env_digest": pins.env_digest,
+            "stage_version": pins.stage_version,
             "plan_digest": row.get("plan_digest", ""),
         }
 
@@ -1273,6 +1278,7 @@ class Activities:
                 "binding_hash": block["binding_hash"],
                 "harness_commit": block["harness_commit"],
                 "env_digest": block["env_digest"],
+                "stage_version": block["stage_version"],
                 "voxel_size_nm": block["voxel_size_nm"],
                 "plan_digest": block["plan_digest"],
                 "round": round_id,

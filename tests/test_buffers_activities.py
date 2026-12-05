@@ -664,9 +664,39 @@ def staged_dir(acts, record_id):
     voxel = {axis: size for axis, size in row["voxel_size_nm"].items() if size is not None}
     pins = json.loads((round_dir / "pins.json").read_text())
     artifact = artifact_id(
-        binding_hash, "p256-l1-2-4", voxel, pins["harness_commit"], pins["env_digest"], row["plan_digest"]
+        binding_hash,
+        "p256-l1-2-4",
+        voxel,
+        pins["harness_commit"],
+        pins["env_digest"],
+        row["plan_digest"],
+        pins.get("stage_version", ""),
     )
     return acts.cfg.paths.staged_root / "p256-l1-2-4" / record_id / artifact
+
+
+async def test_a_harness_commit_that_keeps_the_staging_version_keeps_the_volume(acts, tmp_path):
+    """A round pins the staging version its harness names, and a record's volume is identified by it: a round
+    pinned to another commit and environment of the same version looks for the same artifact, one pinned to
+    another version or to a harness that names none does not."""
+    named = tmp_path / "hsnap" / "src" / "mia_harness" / "STAGE_VERSION"  # the snapshot of the pinned commit
+    named.parent.mkdir(parents=True)
+    named.write_text("1\n")
+    await planned_and_bound(acts)
+    assert acts._pins(ROUND).stage_version == "1"
+    first = acts._artifact(ROUND, U937)
+    assert staged_dir(acts, U937).name == first
+    pins_file = acts.cfg.paths.state_dir / "rounds" / ROUND / "pins.json"
+    pins = json.loads(pins_file.read_text())
+
+    def pinned(**changed) -> str:
+        pins_file.write_text(json.dumps({**pins, **changed}))
+        return acts._artifact(ROUND, U937)
+
+    assert pinned(harness_commit="i" * 40, env_digest="f" * 64) == first
+    assert pinned(stage_version="2") != first
+    assert pinned(stage_version="") != first
+    assert pinned(stage_version="", harness_commit="i" * 40) != pinned(stage_version="")  # as it was: by the commit
 
 
 async def planned_and_bound(acts, record_id: str = U937) -> None:
