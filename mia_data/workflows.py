@@ -1892,11 +1892,14 @@ class MiaDataDataset:
         """A resumed round that follows a snippets issue (spec resume-restart §4.2): it looks at the pull request
         as it is now and goes on from there, keeping every set made for it.
 
-        A merge is acted on as any round acts on one; an untested head is tested. A head the round has tested
-        is not tested again: a passing one waits at `review` (the crop judge looks first if it never did), an
-        approved one for its merge, a failing one for autodev's next head. If autodev has stopped, it is asked
-        again: for the issue with `snippets:go`, on an open pull request with a revision request. A pull
-        request closed unmerged leaves the round with no reader, and it matches again."""
+        A merge is acted on as any round acts on one; an untested head is tested. A head whose crops passed is
+        not tested again: it waits at `review` (the crop judge looks first if it never did), an approved one for
+        its merge. A head whose crops failed is tested again, as a resumed round makes a matched binding's failed
+        crops again: what failed them may be no fault of the reader's (a host that dropped the job's requests),
+        and then no new head will come. A run without the `resume-retests` patch waits for autodev's next head
+        instead. If autodev has stopped, it is asked again: for the issue with `snippets:go`, on an open pull
+        request with a revision request. A pull request closed unmerged leaves the round with no reader, and it
+        matches again."""
         state = self.state
         look = await self._act("autodev_look", state.snippet_issue, state.pr, result_type=AutodevLook)
         number = look.pr or state.pr
@@ -1933,8 +1936,9 @@ class MiaDataDataset:
             )
             return await self._follow()
         tested = next((test for test in reversed(state.tests) if test.sha == pr.head_sha), None)
-        if tested is None:
-            if not await self._on_pr(pr.pr, pr):
+        retest = tested is not None and not tested.ok and workflow.patched("resume-retests")
+        if tested is None or retest:
+            if not await self._on_pr(pr.pr, pr, again=retest):
                 await self._follow()
             return
         if not tested.ok:
@@ -2143,11 +2147,12 @@ class MiaDataDataset:
             "your comments went to the snippet PR as a revision request; the next head's crops come back for review",
         )
 
-    async def _on_pr(self, pr_number: int, pr: PrUpdate | None = None) -> bool:
+    async def _on_pr(self, pr_number: int, pr: PrUpdate | None = None, again: bool = False) -> bool:
         """Act on the PR as it is now (never on the signal's copy) until nothing is left to do.
 
-        `pr` is the PR as the caller just read it; otherwise it is read here. Returns True when the round ended
-        (merged, closed, needs-human), False when waiting for a new head."""
+        `pr` is the PR as the caller just read it; otherwise it is read here. `again`: its head is tested once
+        more though the round has tested it (a resume, after crops that failed). Returns True when the round
+        ended (merged, closed, needs-human), False when waiting for a new head."""
         state = self.state
         pr = pr or await self._act("pr_state", pr_number, result_type=PrUpdate)
         while pr.snippet_issue == state.snippet_issue:  # else another round's PR
@@ -2160,14 +2165,14 @@ class MiaDataDataset:
             if pr.state == "merged":
                 await self._merged(pr)
                 return True
-            if any(test.sha == pr.head_sha for test in state.tests):
+            if not again and any(test.sha == pr.head_sha for test in state.tests):
                 return False  # tested: its status stands until a new head
             if len(state.tests) >= (await self._limits()).max_pr_revisions:
                 await self._finish(
                     "failed", f"{where}: revision limit, {len(state.tests)} heads tested and none merged"
                 )
                 return True
-            pr = await self._test_head(pr)
+            pr, again = await self._test_head(pr), False
         return False
 
     async def _autodev_said(self, pr: int) -> str:
@@ -2180,7 +2185,7 @@ class MiaDataDataset:
         return f".{said}" if (said := autodev_said(look)) else ""
 
     async def _test_head(self, pr: PrUpdate) -> PrUpdate:
-        """Make the dataset's set at an untested PR head with the example binding the PR ships, posting the
+        """Make the dataset's set at a PR head (`_on_pr` says which) with the example binding the PR ships, posting the
         `mia-data/crops` status. Returns the PR as it is after the test: only a passing result for a head that is
         still current moves the stage to `review` (spec §14); a failing one goes to the PR as `/revise`, so autodev
         fixes it. Pre-§14 histories made `test_n` test crops and moved to `pr-ready`."""

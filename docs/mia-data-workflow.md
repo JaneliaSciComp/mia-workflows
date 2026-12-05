@@ -293,9 +293,10 @@ A dataset takes two actions that run it again.
 - **Resume** (a `resume`) keeps the round id, the pins and every result the round has, and starts at the first
   step with none (`resume_step` in `mia_data/models.py`): the match when there is no binding, the crops when no
   set passed, the judge when it never looked at a passing set, the save when an approved set is not saved; a
-  round that follows a snippets issue looks at its pull request as it is now and goes on from there, and a head
-  it has tested is not tested again. It is accepted where a round stopped (`failed`, `blocked`, `cancelled`) or
-  waits for its verdict (`review`), never after a revoke.
+  round that follows a snippets issue looks at its pull request as it is now and goes on from there: a head
+  whose crops passed is not tested again, and one whose crops failed is, since what failed them may be a host
+  and not the reader. It is accepted where a round stopped (`failed`, `blocked`, `cancelled`) or waits for its
+  verdict (`review`), never after a revoke.
 
 A step that runs again takes the round's next attempt, which names its job key, workspace, test id and timeline
 markers, so an earlier attempt's job record and entries stay as they are. The round's results live in its
