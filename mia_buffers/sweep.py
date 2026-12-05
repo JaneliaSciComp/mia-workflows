@@ -106,15 +106,22 @@ class Sweep:
         self.working = sum(case["state"] == "working" for case in self.cases)
         views = [view for kind in ALL_KINDS for view in await self._ask(registry.subjects, kind)]
         evidence: list[dict] = []
+        again = {(view["kind"], view["number"]): case for view in views if (case := self._given_up(view))}
         for view in views:
-            if view["kind"] not in skipped and self._due(view):
+            if view["kind"] not in skipped and (self._due(view) or (view["kind"], view["number"]) in again):
                 await self._try(view["key"], self._gather(view, skipped, evidence))
         late = evidence_findings(evidence, rules.pend_hours, now, self.cases)
         findings.extend(late)
         skipped |= {kind for finding in late for kind in finding["kinds"]}
         for item in evidence:
-            if item["subject"]["kind"] not in skipped and (found := sighting(item, rules, now)):
-                await self._try(item["subject"]["key"], self._sighted(item, found))
+            subject = item["subject"]
+            if subject["kind"] in skipped:
+                continue
+            found, case = sighting(item, rules, now), again.get((subject["kind"], subject["number"]))
+            if case is not None and (found or {}).get("rule") != "fixed since":
+                await self._try(subject["key"], self._looked(case, item))  # the new code is not what it waits for
+            elif found:
+                await self._try(subject["key"], self._sighted(item, found))
         if not any(finding["id"].startswith(("restart ", "worker ")) for finding in findings):
             await self._try("open runs", self._unrunnable())  # a worker on old code does not know every type
         for view in views:
@@ -182,6 +189,33 @@ class Sweep:
         )
         return old and not seen
 
+    def _worker(self, kind: str) -> dict:
+        """What the worker that runs subjects of `kind` said it started on: {commit, since, ...}; {} when unknown."""
+        queue = self.cfg.datasets_pipeline.task_queue if kind == "dataset" else self.cfg.task_queue
+        return self.workers.get(queue) or {}
+
+    def _given_up(self, view: dict) -> dict | None:
+        """The case that gave up on the stopped subject as it stands, when the subject's worker runs a commit
+        the agent has not looked at it under: a stop of the worker's own may be fixed by now (`fixed since`),
+        and nothing else brings a subject that does not move back to the agent. None otherwise."""
+        commit = self._worker(view["kind"]).get("commit")
+        cases = [
+            case
+            for case in self._cases_of(view["kind"], view["number"])
+            if case["data"].get("revision") == view["revision"]
+        ]
+        last = max(cases, key=lambda case: case["id"], default=None)
+        if standing(view) != "stopped" or not commit or last is None or last["state"] != "gave-up":
+            return None
+        if any(commit in (case["data"].get("commit"), case["data"].get("looked")) for case in cases):
+            return None
+        return last
+
+    async def _looked(self, case: dict, item: dict) -> None:
+        """The given-up case was looked at again under the worker's commit and stays as it ended."""
+        case["data"]["looked"] = self._worker(item["subject"]["kind"]).get("commit")
+        case.update(await self._ask(self.registry.update_case, case["id"], state=case["state"], data=case["data"]))
+
     async def _gather(self, view: dict, skipped: set[str], evidence: list[dict]) -> None:
         timeline = await self._ask(self.registry.timeline, view["kind"], view["number"])
         if timeline is not None:
@@ -199,8 +233,7 @@ class Sweep:
             item["jobs"] = await self._jobs(number, item["round"])
         if standing(view) == "working" or kind in ("prep", "dataset"):
             item["party"] = await self._party(item, skipped)
-        queue = self.cfg.datasets_pipeline.task_queue if kind == "dataset" else self.cfg.task_queue
-        item |= {"worker": self.workers.get(queue), "retry_hours": self.rules.retry_hours}
+        item |= {"worker": self._worker(kind) or None, "retry_hours": self.rules.retry_hours}
         item["earlier"] = self._cases_of(kind, number)
         return item
 
@@ -337,8 +370,8 @@ class Sweep:
         }
         if (item.get("party") or {}).get("issue"):  # the snippets issue and pull request a remedy may name
             data["party"] = {"issue": item["party"]["issue"], "pr": item["party"].get("pr")}
-        if found["rule"] == "fixed since":
-            data["commit"] = (item.get("worker") or {}).get("commit")
+        if commit := (item.get("worker") or {}).get("commit"):
+            data["commit"] = commit  # the code the subject's worker ran when the agent looked (`_given_up`)
         if found["rule"] == "record gap":
             data["record"] = await self._record_digest(subject["key"])
         await self._open(kind, number, subject["key"], found["rule"] or "diagnosis", data)

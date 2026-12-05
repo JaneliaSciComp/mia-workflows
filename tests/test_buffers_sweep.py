@@ -518,6 +518,32 @@ def test_a_passing_cause_is_run_again_after_the_retry_time(world):
     assert repair_actions(world, number) == ["resume"]
 
 
+def test_a_dataset_given_up_over_a_worker_fault_is_resumed_once_its_worker_runs_new_code(world, monkeypatch):
+    """Dataset 27657457: its round stopped on the worker's own `GitError`, the agent found a defect it could not
+    repair and gave up, the fix was deployed, and nothing looked at the dataset again."""
+    worker(world.service, "PUT", "/workers/mia-data", {"commit": "a" * 40, "code": "b" * 16})
+    number, other = world.dataset(run=False), world.dataset("rec-b", run=False)
+    world.stage("dataset", number, "blocked", "GitError: git archive bbdffbc: fatal: not a tree object: bbdffbc")
+    world.stage("dataset", other, "blocked", "match blocked: Someone has to decide what class the label arrays mark")
+    world.sweep()
+    assert len(world.submitted) == 1  # no rule names the worker's stop: a diagnosis; the other waits for its record
+    world.answer("no JSON here")
+    world.sweep()
+    assert [case["state"] for case in world.cases()] == ["gave-up", "gave-up"]
+    world.sweep()
+    assert len(world.cases()) == 2 and repair_actions(world, number) == []  # the same code: nothing new
+    monkeypatch.setattr(sweep_module, "code_digest", lambda: "d" * 16)  # the fix is deployed and the worker restarted
+    worker(world.service, "PUT", "/workers/mia-data", {"commit": "c" * 40, "code": "d" * 16})
+    world.sweep()
+    fixed, *gave_up = world.cases()
+    assert fixed["rule"] == "fixed since" and fixed["number"] == number and repair_actions(world, number) == ["resume"]
+    (stays,) = [case for case in gave_up if case["number"] == other]
+    assert stays["state"] == "gave-up" and stays["data"]["looked"] == "c" * 40
+    assert repair_actions(world, other) == []  # new code is not what that stop waits for
+    world.sweep()
+    assert len(world.cases()) == 3 and repair_actions(world, number) == ["resume"]  # once per commit
+
+
 def test_a_record_gap_waits_for_a_person_and_runs_again_once_the_record_changed(world):
     number = world.dataset(run=False)
     world.stage("dataset", number, "blocked", "match blocked: Someone has to decide what class the label arrays mark")
