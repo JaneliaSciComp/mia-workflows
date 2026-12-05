@@ -1,8 +1,8 @@
-// A buffer's page: its name and state, the strip of its six steps, the step being shown, and its timeline.
-import { editable, STEP_TITLES, STEPS, stepOf, stepToShow, stripOf } from "./steps.js";
+// A buffer's page: its name and state, the version shown, the strip of its six steps, the step being shown, and
+// its timeline.
+import { editable, STEP_TITLES, STEPS, stepOf, stepToShow, stripOf, versionReach } from "./steps.js";
 import {
   $,
-  bufferLink,
   card,
   datasetLink,
   el,
@@ -23,7 +23,7 @@ import { api, banner, JSON_HEADERS, load, newKey, S } from "./api.js";
 import { pagedTable, pageOf } from "./table.js";
 import { cropsOf, markdown } from "./markdown.js";
 import { actionBar, askHosts, BUTTON_HELP, onScreen, sendAction, undelivered } from "./actions.js";
-import { poolTable, servableText, stageOf } from "./buffers.js";
+import { poolTable, stageOf } from "./buffers.js";
 import { chosenBox, datasetCols } from "./datasets.js";
 import { peekPanel } from "./peek.js";
 import {
@@ -45,8 +45,36 @@ import { latestLine, shelvedNotice, timelineCard } from "./subjects.js";
 
 let turn = 0; // the newest load of the page: one that started earlier never paints over it
 
-// The address of a step: of a saved buffer under its key, of one that is not saved yet under New buffer.
-const stepHash = (subject, step) => (subject ? `${SUBJECT_HASH.buffer(subject.key)}/${step}` : `#buffers/new/${step}`);
+// What the page shows of the buffer's versions, set by each load: the version steps 4 to 6 are about, whether the
+// buffer's stage is about it (`live`: only then do those steps carry the round's buttons), the furthest step that
+// version opens (`far`; undefined: the stage's) and the version the address names, which every step's address keeps.
+const shown = { version: null, live: false, far: undefined, named: null };
+// The id of the newest round a timeline names.
+const newestRound = entries => [...entries].reverse().find(entry => entry.round)?.round;
+// Which version a buffer's page shows. `versions`: the buffer's, newest first. `named`: the id the address names,
+// if any. `round`: the newest round of the timeline. Named none, it is the version the stage is about (a round in
+// progress, else the one being served), then the one being served, then the newest.
+export function versionShown(subject, versions, named, round) {
+  const at = stepOf(subject.stage),
+    liveId = at === "prepare" ? null : at === "serve" ? subject.serving : round,
+    pick = id => (id ? versions.find(version => version.id === id) : null),
+    version = pick(named) || pick(liveId) || pick(subject.serving) || versions[0] || null,
+    live = !!version && version.id === liveId;
+  return {
+    version,
+    live,
+    far: !version || live ? undefined : versionReach(stageOf(version.latest_event), !!version.config),
+    named: version && version.id === named ? named : null,
+  };
+}
+// The address of a version of a buffer: the buffer's page with that version shown.
+const versionHash = (subject, id) => `${SUBJECT_HASH.buffer(subject.key)}/${encodeURIComponent(id)}`;
+// The address of a step: of a saved buffer under its key and the version the address names, of one that is not
+// saved yet under New buffer.
+const stepHash = (subject, step) =>
+  subject
+    ? `${shown.named ? versionHash(subject, shown.named) : SUBJECT_HASH.buffer(subject.key)}/${step}`
+    : `#buffers/new/${step}`;
 const goTo = (subject, step) => {
   location.hash = stepHash(subject, step);
 };
@@ -124,13 +152,43 @@ const standing = subject =>
         { b: subject.stage, t: stageHelp(subject.stage) },
       ])
     : stagePill(subject.stage);
-function head(subject, redraw, skip) {
+// A version as a list names it: its id, its newest event as a state, and when that happened.
+const versionLine = version => [
+  el("span", { class: "mono" }, version.id),
+  ...(version.latest_event
+    ? [statePill(stageOf(version.latest_event)), when(version.latest_event.at)]
+    : [el("span", { class: "small" }, "no events")]),
+];
+// The buffer's versions, newest first, as a menu that says which one is shown: picking one shows it.
+const versionMenu = (subject, versions) =>
+  el(
+    "details",
+    { class: "more versions" },
+    el("summary", { class: "btn", title: BUTTON_HELP.versions }, ...versionLine(shown.version), "▾"),
+    el(
+      "div",
+      { class: "actions" },
+      ...versions.map(version =>
+        el(
+          "a",
+          { href: versionHash(subject, version.id), "aria-current": version === shown.version ? "true" : null },
+          ...versionLine(version),
+        ),
+      ),
+    ),
+  );
+function head(subject, versions, redraw, skip) {
   const name = subject ? subject.name || subject.key : "New buffer";
   const parts = [
     el(
       "div",
       { class: "viewhead" },
-      el("h2", {}, name, " ", subject ? standing(subject) : pill("not saved", "")),
+      el(
+        "div",
+        { class: "titled" },
+        el("h2", {}, name, " ", subject ? standing(subject) : pill("not saved", "")),
+        shown.version ? versionMenu(subject, versions) : null,
+      ),
       subject
         ? el(
             "details",
@@ -147,6 +205,13 @@ function head(subject, redraw, skip) {
           // a name is a label and may repeat: the key is what tells two buffers apart
           subject.name && subject.name !== subject.key ? el("span", { class: "mono" }, subject.key) : null,
           subject.issue ? ghIcon(S.meta.buffers_repo, subject.issue, true) || `#${subject.issue}` : null,
+          shown.version
+            ? el(
+                "a",
+                { href: "#buffers/" + encodeURIComponent(shown.version.id), title: BUTTON_HELP.versionDetails },
+                "version details",
+              )
+            : null,
         )
       : null,
   ];
@@ -156,7 +221,7 @@ function head(subject, redraw, skip) {
 // ---- the strip: the step shown, the steps that can be opened, the steps not reached
 function strip(subject, step) {
   $("bufferSteps").replaceChildren(
-    ...stripOf(subject?.stage, step).map(item =>
+    ...stripOf(subject?.stage, step, shown.far).map(item =>
       el(
         "li",
         { class: item.state, "aria-current": item.state === "here" ? "step" : null },
@@ -197,20 +262,14 @@ function notes(subject, entries, run, actions, redraw) {
   $("bufferNotes").replaceChildren(...parts.filter(Boolean));
 }
 
-// ---- the newest version of a buffer (its newest round's buffer) and that version's datasets
-const versionOf = async subject => ((await load(`/buffers?limit=1&spec=${subject.number}`))?.buffers || [])[0] || null;
+// ---- the version shown and its datasets
 // the folder of a version's staged pyramids (jobspec.levels_key), or null when its config does not say
 const levelsKeyOf = version => {
   const cfg = version?.config || {};
   return cfg.patch && cfg.levels?.length ? `p${cfg.patch}-l${cfg.levels.join("-")}` : null;
 };
-async function newestVersion(subject) {
-  const version = await versionOf(subject);
-  const board = version
-    ? (await load(`/buffers/${encodeURIComponent(version.id)}/datasets`, true))?.datasets || []
-    : [];
-  return { version, board };
-}
+const boardOf = async version =>
+  version ? (await load(`/buffers/${encodeURIComponent(version.id)}/datasets`, true))?.datasets || [] : [];
 // a dataset whose files a person copies in by hand: the round waits until it is told they are in place
 const droppedNotices = (subject, board, redraw) =>
   !subject.actions.includes("dropped")
@@ -283,9 +342,10 @@ function includedCard(subject, version, redraw) {
       source: pageOf(`/buffers/${encodeURIComponent(version.id)}/datasets`, "datasets", () => ({ included: 1 })),
       sort: "dataset",
       empty: "No dataset is being served.",
-      select: subject.actions.includes("revoke")
-        ? { chosen, id: x => x.record, onchange: show, can: x => x.status === "servable" }
-        : null,
+      select:
+        shown.live && subject.actions.includes("revoke")
+          ? { chosen, id: x => x.record, onchange: show, can: x => x.status === "servable" }
+          : null,
       cols: [
         { key: "dataset", label: "dataset", cell: x => datasetLink(x.record) },
         {
@@ -343,47 +403,6 @@ function includedCard(subject, version, redraw) {
     }),
   );
 }
-// every version of the buffer, the newest first: each round that reached its plan made one, under its own id
-const versionsCard = subject =>
-  card(
-    "Versions",
-    "Newest first. A training run names a version by its id; open one for its events, datasets, volumes, consumers and usage.",
-    pagedTable("buffer-versions:" + subject.key, {
-      source: pageOf("/buffers", "buffers", () => ({ spec: subject.number })),
-      search: false,
-      empty: "No version yet.",
-      cols: [
-        {
-          key: "buffer",
-          label: "id",
-          title: "The version's id: what a training run names.",
-          cell: b => bufferLink(b.id),
-        },
-        {
-          key: "updated",
-          label: "state",
-          title: "The version's newest event, and when it happened.",
-          cell: b =>
-            b.latest_event
-              ? el("span", {}, statePill(stageOf(b.latest_event)), " ", when(b.latest_event.at))
-              : "no events",
-        },
-        {
-          key: "volumes",
-          label: "volumes",
-          title: "How many volumes the version has registered.",
-          num: true,
-          cell: b => num(b.volumes),
-        },
-        {
-          label: "servable",
-          title: "The volumes crops can be drawn from now, per split.",
-          cell: b => servableText(b.servable),
-        },
-      ],
-    }),
-  );
-
 // ---- the steps. Each draws its pane; `turnOf()` tells a step that loaded something whether it is still wanted.
 // the footer of a step: on the left the way back, on the right a line on where things stand and the way forward.
 // `bar`: where it is drawn; a step whose pane ends in a long table gives one of its own, above that table.
@@ -471,13 +490,16 @@ function planRound(subject, redraw) {
   const go = { action: "go", plan_first: true, revision: subject.revision, key: newKey() };
   sendAction(subject, go, redraw);
 }
-// On a step the buffer has passed: the way on is the step of its stage.
-const nextLink = subject =>
-  el(
+// On a step the buffer has passed: the way on is the furthest step of the version shown, which is the step of
+// the buffer's stage when the stage is about that version.
+function nextLink(subject) {
+  const far = shown.far || stepOf(subject.stage);
+  return el(
     "a",
-    { class: "btn primary", title: BUTTON_HELP.nextStep, href: SUBJECT_HASH.buffer(subject.key) },
-    `Next: ${STEP_TITLES[stepOf(subject.stage)].toLowerCase()}`,
+    { class: "btn primary", title: BUTTON_HELP.nextStep, href: stepHash(subject, far) },
+    `Next: ${STEP_TITLES[far].toLowerCase()}`,
   );
+}
 const backLink = (subject, step) =>
   el("a", { class: "btn", title: BUTTON_HELP.backStep, href: stepHash(subject, step) }, `← ${STEP_TITLES[step]}`);
 // The way back from a round in progress: it asks, then cancels the round, and the buffer rests where it can change.
@@ -681,19 +703,16 @@ function prepareStep(pane, subject, redraw, wanted) {
 }
 // An entry's kind is the first word of its marker.
 const entryKind = entry => /^<!-- \S+ (\S+)/.exec(entry.marker || "")?.[1];
-// The plan of the newest round, whose every stage write names it: the newest plan entry of that round, and none
-// when it has not planned (an earlier round's plan is not this round's).
-export const roundPlan = entries => {
-  const newest = [...entries].reverse(),
-    round = newest.find(entry => entry.round)?.round;
-  return newest.find(entry => entry.round === round && entryKind(entry) === "plan");
-};
+// The plan of a round (`round`: its id; none: the newest round), whose every stage write names it: the newest
+// plan entry of that round, and none when it has not planned (an earlier round's plan is not this round's).
+export const roundPlan = (entries, round = newestRound(entries)) =>
+  [...entries].reverse().find(entry => entry.round === round && entryKind(entry) === "plan");
 
 // ---- step 4: the plan as the round wrote it, and the Run that starts the jobs
 function planStep(pane, subject, redraw, _wanted, entries) {
-  const here = stepOf(subject.stage) === "plan",
-    planning = subject.stage === "planning";
-  const plan = planning ? null : roundPlan(entries);
+  const here = shown.live && stepOf(subject.stage) === "plan",
+    planning = here && subject.stage === "planning";
+  const plan = planning ? null : roundPlan(entries, shown.version?.id);
   pane.replaceChildren(
     planning
       ? el(
@@ -704,10 +723,10 @@ function planStep(pane, subject, redraw, _wanted, entries) {
       : plan
         ? card(
             "The plan",
-            "As the round wrote it: the datasets in this version, their weights and crops.",
+            "As the version's round wrote it: the datasets in this version, their weights and crops.",
             el("div", { class: "md" }, ...markdown(plan.body, cropsOf(plan.body, {}))),
           )
-        : el("div", { class: "empty" }, "This round's plan is not in the timeline."),
+        : el("div", { class: "empty" }, "This version's plan is not in the timeline."),
   );
   let checking = false; // a click while the host check or its dialog is open starts nothing
   foot(
@@ -735,7 +754,9 @@ function planStep(pane, subject, redraw, _wanted, entries) {
           },
           subject.asked?.action === "approve" ? "Starting…" : "Run: stage",
         )
-      : nextLink(subject),
+      : shown.far === "plan"
+        ? null
+        : nextLink(subject),
   );
 }
 // ---- step 5: the datasets of this version as they are staged, then the approve that serves it
@@ -765,9 +786,10 @@ export function restLine(board, limits) {
   return rest.length ? ` The other ${num(rest.length)}: ${parts.join(", ")}.` : "";
 }
 async function sourceStep(pane, subject, redraw, wanted) {
-  const { version, board } = await newestVersion(subject);
+  const version = shown.version,
+    board = await boardOf(version);
   if (!wanted()) return;
-  const here = stepOf(subject.stage) === "source",
+  const here = shown.live && stepOf(subject.stage) === "source",
     count = status => board.filter(d => d.status === status).length,
     onDisk = count("servable"),
     staging = count("staging"),
@@ -782,13 +804,13 @@ async function sourceStep(pane, subject, redraw, wanted) {
       el("b", {}, `${num(onDisk)} of ${num(board.length)}`),
       " datasets of this version are on disk.",
       restLine(board, S.meta.sourcing),
-      subject.stage === "staged" ? " No job is left to run: it waits for an approve." : "",
-      subject.stage === "sourcing"
+      here && subject.stage === "staged" ? " No job is left to run: it waits for an approve." : "",
+      here && subject.stage === "sourcing"
         ? " Sourcing ends, and Approve and serve opens, when none is being staged or waits for a stage slot."
         : "",
     ),
     el("div", { class: "progress" }, bar),
-    ...droppedNotices(subject, board, redraw),
+    ...(here ? droppedNotices(subject, board, redraw) : []),
     buttons,
     version
       ? card(
@@ -820,21 +842,22 @@ async function sourceStep(pane, subject, redraw, wanted) {
           },
           subject.asked?.action === "approve" ? "Approving…" : "Approve and serve",
         )
-      : nextLink(subject),
+      : shown.far === "source"
+        ? null
+        : nextLink(subject),
     buttons,
   );
 }
-// ---- step 6: the version being served, by the id a training run names
-async function serveStep(pane, subject, redraw, wanted) {
-  // the version consumers draw from, which a newer round that is not approved yet leaves in place
-  const versions = subject.serving ? (await load(`/buffers?limit=200&spec=${subject.number}`))?.buffers || [] : [];
-  const version = versions.find(row => row.id === subject.serving) || null;
-  if (!wanted()) return;
+// ---- step 6: a version that serves or served, by the id a training run names. The step opens only for such a
+// version (`versionShown`): a newer round that is not approved yet leaves the one being served in place.
+function serveStep(pane, subject, redraw) {
+  const version = shown.version,
+    serving = !!version && version.id === subject.serving;
   const url = S.meta.service_url || location.origin,
     buttons = el("div", { class: "stepfoot above" }); // above the cards, where a long table cannot hide them
   const parts = [
     buttons,
-    subject.stage === "idle"
+    shown.live && subject.stage === "idle"
       ? el(
           "div",
           { class: "notice" },
@@ -843,7 +866,7 @@ async function serveStep(pane, subject, redraw, wanted) {
       : null,
     version
       ? card(
-          "The version being served",
+          serving ? "The version being served" : "An earlier version",
           "A training run names this id. The buffer's name is a label: nothing looks a buffer up by it.",
           el(
             "p",
@@ -870,8 +893,8 @@ async function serveStep(pane, subject, redraw, wanted) {
   pane.replaceChildren(...parts.filter(Boolean));
   foot(
     backLink(subject, "source"),
-    "Serving.",
-    subject.actions.includes("go")
+    serving ? "Serving." : null,
+    shown.live && subject.actions.includes("go")
       ? el(
           "button",
           {
@@ -911,8 +934,8 @@ const DATASET_ROWS = {
 export const shownEntries = entries => entries.filter(entry => entryKind(entry) !== "dataset");
 export const bufferTimeline = entries => timelineCard(shownEntries(entries), entry => DATASET_ROWS[entryKind(entry)]);
 
-function draw(subject, step, entries, run, actions, redraw) {
-  head(subject, redraw, ["go", "revoke", "approve"]); // each has its own button on a step
+function draw(subject, step, entries, run, actions, redraw, versions = []) {
+  head(subject, versions, redraw, ["go", "revoke", "approve"]); // each has its own button on a step
   strip(subject, step);
   if (subject) notes(subject, entries, run, actions, redraw);
   else $("bufferNotes").replaceChildren();
@@ -927,18 +950,21 @@ function draw(subject, step, entries, run, actions, redraw) {
     () => drawn === turn,
     entries,
   );
-  // under every step: the buffer's versions (also when it rests after a round that failed) and its timeline
-  $("bufferTimeline").replaceChildren(...(subject ? [versionsCard(subject), bufferTimeline(entries)] : []));
+  $("bufferTimeline").replaceChildren(...(subject ? [bufferTimeline(entries)] : [])); // under every step
 }
 
-// `key`: the buffer's, or null for one that is not saved yet. `asked`: the step the address names, if any.
-export async function viewFlow(key, asked, refresh) {
+// `key`: the buffer's, or null for one that is not saved yet. `rest`: what the address says after it, a version's
+// id, a step, both in that order, or neither.
+export async function viewFlow(key, rest = [], refresh) {
   const hash = location.hash,
     mine = ++turn,
-    redraw = () => viewFlow(key, asked, true);
+    redraw = () => viewFlow(key, rest, true),
+    named = rest.length && !STEPS.includes(rest[0]) ? rest[0] : null,
+    asked = named ? rest[1] : rest[0];
   onScreen.redraw = redraw;
   if (!key) {
     onScreen.subject = null;
+    Object.assign(shown, { version: null, live: false, far: undefined, named: null });
     return draw(null, stepToShow(null, asked), [], null, [], redraw);
   }
   // what the stream refetches: this buffer's changes
@@ -955,10 +981,17 @@ export async function viewFlow(key, asked, refresh) {
     return;
   }
   onScreen.subject.number = subject.number;
-  const [timeline, run] = await Promise.all([
+  const [timeline, run, listed] = await Promise.all([
     load(`/timeline/buffer/${subject.number}`),
     api(`/run/buffer/${subject.number}`).catch(() => null),
+    // ponytail: the 200 newest versions; page the menu when a buffer has more
+    load(`/buffers?limit=200&spec=${subject.number}`),
   ]);
   if (location.hash !== hash || mine !== turn) return;
-  draw(subject, stepToShow(subject.stage, asked), timeline?.entries || [], run, timeline?.actions || [], redraw);
+  const entries = timeline?.entries || [],
+    versions = listed?.buffers || [];
+  Object.assign(shown, versionShown(subject, versions, named, newestRound(entries)));
+  // a buffer opens at the step of its stage; a version picked from the menu at the furthest step of its own
+  const step = stepToShow(subject.stage, asked || (shown.named ? null : stepOf(subject.stage)), shown.far);
+  draw(subject, step, entries, run, timeline?.actions || [], redraw, versions);
 }

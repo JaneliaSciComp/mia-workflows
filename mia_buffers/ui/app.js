@@ -115,7 +115,7 @@ function route() {
   const arg = decoded(rest.join("/"));
   // #specs/<key> is another address of a buffer's page
   if (name === "specs" && rest.length) return location.replace(SUBJECT_HASH.buffer(arg));
-  // a buffer's page: #buffer/<key>[/<step>], and #buffers/new[/<step>] for one that is not saved yet
+  // a buffer's page: #buffer/<key>[/<version>][/<step>], and #buffers/new[/<step>] for one that is not saved yet
   const fresh = name === "buffers" && rest[0] === "new",
     flow = fresh || (name === "buffer" && !!rest[0]);
   const kind = arg ? SUBJECT_VIEWS[name] : null; // #datasets/<record>, #requests/<key>: its own page
@@ -135,7 +135,7 @@ function route() {
   onScreen.view = view;
   if (flow) {
     refreshTimer = setInterval(() => onScreen.redraw?.(), REFRESH_MS);
-    return viewFlow(fresh ? null : decoded(rest[0]), rest[1]);
+    return viewFlow(fresh ? null : decoded(rest[0]), rest.slice(1).map(decoded));
   }
   if (kind) return viewSubject(kind, arg);
   if (view === "subject") return viewFind(arg);

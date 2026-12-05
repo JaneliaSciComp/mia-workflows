@@ -550,10 +550,13 @@ def test_a_buffer_that_is_served_says_so_on_every_step() -> None:
     flow = squeezed(FILES["flow.js"])
     assert has('stepOf(subject.stage) === "serve" ? pill(subject.stage === "idle" ? "serving, idle" : "serving"', flow)
     assert has("subject ? standing(subject) : pill(", flow)  # the heading, which every step shows
-    serve = flow[flow.index("asyncfunctionserveStep(") : flow.index("constSTEP_VIEWS")]
+    serve = flow[flow.index("functionserveStep(") : flow.index("constSTEP_VIEWS")]
     assert serve.index("buttons,") < serve.index('"Theversionbeingserved"')  # the step's buttons are above its cards
     assert has("version ? includedCard(subject, version, redraw) : null", serve)
-    assert has("versions.find(row => row.id === subject.serving) || null", serve)  # never a round not yet approved
+    # the step is about the version shown, and says so of one that is not the one being served
+    assert has("const version = shown.version, serving = !!version && version.id === subject.serving;", serve)
+    assert has('serving ? "The version being served" : "An earlier version"', serve)
+    assert has('shown.live && subject.actions.includes("go")', serve)  # a new version is planned from the live one
     assert has('can: x => x.status === "servable"', flow) and has("() => ({ included: 1 })", flow)
 
 
@@ -1506,7 +1509,8 @@ def test_a_buffer_is_one_page_and_the_tabs_name_no_spec_and_no_preparation() -> 
     assert has('buffer: key => "#buffer/" + encodeURIComponent(key)')
     assert "/#buffer/" in (UI_DIR.parent / "mirror.py").read_text()
     # the strip, and what is not a step
-    assert has("stripOf(subject?.stage, step)", flow) and has("stepToShow(subject.stage, asked)", flow)
+    assert has("stripOf(subject?.stage, step, shown.far)", flow)
+    assert has("stepToShow(subject.stage, asked || (shown.named ? null : stepOf(subject.stage)), shown.far)", flow)
     assert has('el("summary", { class: "btn", title: BUTTON_HELP.more }, "Actions…")', flow) and has(
         "actionBar(subject, redraw, ", flow
     )
@@ -1575,16 +1579,20 @@ def test_steps_four_to_six_are_the_rounds_own_buttons_and_back_is_a_cancel() -> 
     assert has("droppedNotices(subject, board, redraw)", flow) and has("poolTable(version.id", flow)
     # step 5's buttons are drawn above its datasets table, in the pane
     assert has(
-        '...droppedNotices(subject, board, redraw), buttons, version ? card("The datasets of this version"', flow
+        '...(here ? droppedNotices(subject, board, redraw) : []), buttons, version ? card("The datasets of this version"',
+        flow,
     )
     assert has("nextLink(subject), buttons, );", flow)
     # while sourcing, the step says what it waits for: the datasets still staging or pending
     assert has("restLine(board, S.meta.sourcing)", flow)
     assert has("`Sourcing: ${num(staging + queued)} datasets to go.`", flow)
     # the plan is shown as the round wrote it, as text
-    assert has("planning ? null : roundPlan(entries)", flow) and has("markdown(plan.body", flow)
+    assert has("planning ? null : roundPlan(entries, shown.version?.id)", flow) and has("markdown(plan.body", flow)
+    # the round's buttons are on the version the buffer's stage is about, never on another one
+    assert has('const here = shown.live && stepOf(subject.stage) === "plan"', flow)
+    assert has('const here = shown.live && stepOf(subject.stage) === "source"', flow)
     # step 6: the id a training run names, never the buffer's name
-    assert has('buffer="${version.id}"', flow) and has("versionsCard(subject)", flow)
+    assert has('buffer="${version.id}"', flow)
     assert count("plan_first: true") == 1  # one place builds a plan's go: step 3 and "Plan a new version" share it
 
 
@@ -1714,15 +1722,71 @@ def test_yaml_typed_into_one_buffer_never_lands_in_the_next_one_opened() -> None
     assert shown == [True, False]
 
 
-def test_prepare_plans_what_is_stored_and_the_versions_are_under_every_step() -> None:
+def test_prepare_plans_what_is_stored_and_the_versions_are_a_menu_in_the_heading() -> None:
     """Step 3's numbers and its way forward are of the stored definition, which is what the round will run, not of
-    a change that was made on steps 1 and 2 and not saved. A buffer's versions are listed under every step: after a
-    round that failed or was cancelled the buffer rests at Prepare, and its versions are still one click away."""
+    a change that was made on steps 1 and 2 and not saved. A buffer's versions are a menu in the heading, which
+    every step shows: after a round that failed or was cancelled the buffer rests at Prepare, and its versions are
+    still one click away. No step lists them again."""
     flow = squeezed(FILES["flow.js"])
     prepare = flow[flow.index("functionprepareStep(") : flow.index("//----step4")]
     assert has("JSON.stringify({ spec: subject.data.spec, page })", prepare) and "definition()" not in prepare
     assert "ensureDefinition" not in prepare
-    assert has("[versionsCard(subject), bufferTimeline(entries)]", flow) and count("versionsCard(subject)", flow) == 1
+    assert has("shown.version ? versionMenu(subject, versions) : null", flow) and "versionsCard" not in flow
+    # a row of the menu: the id, the state as a pill and when it changed; it opens the buffer's page at that version
+    assert has("[statePill(stageOf(version.latest_event)), when(version.latest_event.at)]", flow)
+    assert has("href: versionHash(subject, version.id)", flow)
+    assert has("load(`/buffers?limit=200&spec=${subject.number}`)", flow)
+    assert has("viewFlow(fresh ? null : decoded(rest[0]), rest.slice(1).map(decoded))")
+
+
+def test_the_version_shown_is_the_rounds_or_the_served_one_until_another_is_picked() -> None:
+    """A buffer's page shows one of its versions. Named none, that is the version the buffer's stage is about (a
+    round in progress, else the one being served), which carries the round's buttons (`live`). Another one, picked
+    from the menu, opens as far as its own state reached: Serve for one that serves or idles while a newer round
+    plans, Source for one that was registered and then retired, Plan for one that only planned."""
+    event = lambda kind: {"kind": kind, "at": 1}  # noqa: E731
+    versions = [
+        {"id": "i7-e3", "latest_event": event("planned"), "config": None},
+        {"id": "i7-e2", "latest_event": event("ready"), "config": {}},
+        {"id": "i7-e1", "latest_event": event("retired"), "config": {}},
+        {"id": "i7-e0", "latest_event": event("retired"), "config": None},
+    ]
+    planning = {"stage": "plan-review", "serving": "i7-e2"}
+    cases = [
+        [planning, versions, None, "i7-e3"],  # the round in progress
+        [planning, versions, "i7-e2", "i7-e3"],  # the one being served, picked while a newer round waits
+        [planning, versions, "i7-e1", "i7-e3"],
+        [planning, versions, "i7-e0", "i7-e3"],
+        [planning, versions, "i9-e9", "i7-e3"],  # an id the buffer has no version of
+        [{"stage": "ready", "serving": "i7-e2"}, versions[1:], None, "i7-e2"],
+        [{"stage": "cancelled", "serving": "i7-e2"}, versions, None, "i7-e3"],  # resting: the one being served
+        [{"stage": "cancelled", "serving": None}, versions, None, "i7-e3"],  # resting, none served: the newest
+        [{"stage": "new", "serving": None}, [], None, None],
+    ]
+    body = (
+        "print([input.cases.map(c => versionShown(...c)).map(s => [s.version?.id ?? null, s.live, s.far ?? null, s.named]),\n"
+        "  stepToShow('plan-review', null, 'serve'), stepToShow('plan-review', 'serve', 'source'),\n"
+        "  stepToShow('cancelled', 'prepare', 'serve'),\n"
+        "  stripOf('plan-review', 'serve', 'serve').map(item => item.state).join(' ')]);"
+    )
+    shown, opened, ahead, resting, strip = run_js(
+        body, {"flow.js": "versionShown", "steps.js": "stepToShow, stripOf"}, {"cases": cases}
+    )
+    assert shown == [
+        ["i7-e3", True, None, None],
+        ["i7-e2", False, "serve", "i7-e2"],
+        ["i7-e1", False, "source", "i7-e1"],
+        ["i7-e0", False, "plan", "i7-e0"],
+        ["i7-e3", True, None, None],
+        ["i7-e2", True, None, None],
+        ["i7-e2", False, "serve", None],
+        ["i7-e3", False, "plan", None],
+        [None, False, None, None],
+    ]
+    # a picked version opens at its furthest step, an address asks for none ahead of it, a resting buffer opens at
+    # Prepare whichever version is shown, and the strip reaches as far as the version does
+    assert [opened, ahead, resting] == ["serve", "source", "prepare"]
+    assert strip == "done done done done done here"
 
 
 def test_a_spec_that_says_why_it_excludes_is_more_than_the_ticks_can_hold() -> None:

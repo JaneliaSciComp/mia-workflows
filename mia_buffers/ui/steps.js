@@ -21,17 +21,21 @@ const STEP_OF = {
 export const stepOf = stage => STEP_OF[stage] || "prepare";
 // The furthest step a buffer may show: its stage's, or Datasets while it is not saved (it has no stage yet).
 const reach = stage => (stage == null ? "datasets" : stepOf(stage));
+// The furthest step of a version the buffer's stage is not about: the step of the version's own stage, else Source
+// for one whose datasets were registered and Plan for one that only planned.
+export const versionReach = (stage, registered) => STEP_OF[stage] || (registered ? "source" : "plan");
 // The step to show when the address asks for one: a step already passed, never one ahead. Asked for none, or for
-// one ahead, a saved buffer shows the step of its stage and an unsaved one its first.
-export function stepToShow(stage, asked) {
-  const home = stage == null ? "define" : stepOf(stage);
-  return STEPS.includes(asked) && STEPS.indexOf(asked) <= STEPS.indexOf(reach(stage)) ? asked : home;
+// one ahead, a saved buffer shows the furthest step and an unsaved one its first. `far`: the furthest step, which
+// is the stage's unless the version shown has its own (`versionReach`).
+export function stepToShow(stage, asked, far = reach(stage)) {
+  const home = stage == null ? "define" : far;
+  return STEPS.includes(asked) && STEPS.indexOf(asked) <= STEPS.indexOf(far) ? asked : home;
 }
 // The strip: each step as the one shown (`here`), one that can be opened (`done`) or one not reached (`ahead`).
-export const stripOf = (stage, shown) =>
+export const stripOf = (stage, shown, far = reach(stage)) =>
   STEPS.map((step, index) => ({
     step,
-    state: step === shown ? "here" : index <= STEPS.indexOf(reach(stage)) ? "done" : "ahead",
+    state: step === shown ? "here" : index <= STEPS.indexOf(far) ? "done" : "ahead",
   }));
 // Whether the definition can change: an unsaved buffer (no subject), or a stage that takes `edit`.
 export const editable = subject => !subject || subject.actions.includes("edit");
