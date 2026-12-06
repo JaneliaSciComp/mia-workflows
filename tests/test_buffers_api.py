@@ -1469,6 +1469,7 @@ def test_stream_over_http_and_a_reader_that_leaves(tmp_path):
     try:
         with httpx.stream("GET", url + "/stream", timeout=5) as response:
             assert response.headers["content-type"] == "text/event-stream"
+            assert response.headers["x-accel-buffering"] == "no"  # a proxy must not hold events back
             assert httpx.put(url + "/subjects/dataset/234", json={"key": "rec-a"}).status_code == 200
             assert next(response.iter_lines()) == 'data: {"kind": "dataset", "number": 234}'
         # the reader is gone: the next change must not take the service down
