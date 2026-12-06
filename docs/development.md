@@ -19,7 +19,10 @@ sets `MIA_SERVICE` for you.
 
 - **`paths.local_root`** is needed by the mia-data and mia-buffers services and must be host-local disk, not NFS
   (`mia up` refuses otherwise). It holds `locks/` and buffer-api's SQLite ledger,
-  `<local_root>/service/buffers.sqlite`, which is backed up on a timer under `<state_dir>/backups/`.
+  `<local_root>/service/buffers.sqlite`, which is backed up on a timer under `<state_dir>/backups/`. The path is
+  used as written, links unfollowed (on an image-mode host `/opt` is a link to `var/opt`): `mia up` binds
+  `locks/` into each worker's sandbox at that path, the same directory for every worker, and a worker that finds
+  no `locks/` there refuses to take a lock.
 - **`service`** names buffer-api (`url`). mia-data and mia-buffers both need it: every stage, timeline entry and
   action of a round lives there, and a worker without it refuses to start.
 - **`service.token_file`** (mode 600; `mia init-token` creates it) holds the buffer-api worker token and is mounted

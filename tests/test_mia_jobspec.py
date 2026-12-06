@@ -198,6 +198,14 @@ def test_two_threads_share_one_harness_extraction_under_a_local_lock_file(tmp_pa
     assert not list(cfg.paths.work_root.glob("_harness/.*.lock"))  # no lock file beside the destination
 
 
+def test_a_worker_makes_no_lock_directory_of_its_own(tmp_path):
+    cfg = _cfg(tmp_path)
+    cfg.paths.local_root = tmp_path / "not-bound-here"
+    with pytest.raises(RuntimeError, match="does not exist here"):
+        jobspec.lock_dir(cfg)
+    assert not cfg.paths.local_root.exists()
+
+
 def test_snapshots_need_a_local_root(tmp_path):
     cfg = _cfg(tmp_path)
     cfg.paths.local_root = None

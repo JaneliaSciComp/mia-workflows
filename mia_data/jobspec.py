@@ -195,10 +195,14 @@ SNAPSHOT_LOCK_TIMEOUT_S = 3600
 
 
 def lock_dir(cfg: Config) -> LockDir:
-    """The lock files on this host's local disk: `<paths.local_root>/locks/<kind>/<key>`."""
+    """The lock files on this host's local disk: `<paths.local_root>/locks/<kind>/<key>`. `mia up` makes the
+    directory and binds it into each worker's sandbox; a worker that finds none refuses, because one it made
+    itself would hold locks no other worker sees."""
     if cfg.paths.local_root is None:
         raise RuntimeError("paths.local_root is not set: locks need host-local disk")
-    return LockDir(cfg.paths.local_root / "locks")
+    if not (locks := cfg.paths.local_root / "locks").is_dir():
+        raise RuntimeError(f"{locks} does not exist here: `mia up` makes it and binds it into the worker's sandbox")
+    return LockDir(locks)
 
 
 def _snapshot_lock(cfg: Config, key: str) -> AbstractContextManager[None]:

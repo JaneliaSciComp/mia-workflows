@@ -90,6 +90,15 @@ def test_local_root_and_service_are_optional(tmp_path):
     assert cfg.paths.local_root is None and cfg.service is None
 
 
+def test_local_root_is_kept_as_written_through_a_link(tmp_path):
+    """A host whose /opt is a link to var/opt: the worker's sandbox has no such link, so a local_root followed
+    through it names a directory the sandbox binds elsewhere, and the worker's locks land on a tmpfs of its own."""
+    (tmp_path / "var" / "opt").mkdir(parents=True)
+    (tmp_path / "opt").symlink_to("var/opt")
+    cfg = make_cfg(tmp_path, paths={"local_root": str(tmp_path / "opt" / "x" / ".." / "mia")})
+    assert cfg.paths.local_root == tmp_path / "opt" / "mia"
+
+
 def test_shared_agent_hosts_still_refused_by_mia_data(tmp_path):
     with pytest.raises(ValidationError, match="agent.allow_hosts is not used by mia-data"):
         make_cfg(tmp_path, agent={"allow_hosts": ["pypi.org"]})

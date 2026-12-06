@@ -14,6 +14,7 @@ from mia_data.config import Config
 def make_cfg(tmp_path: Path, **overrides) -> Config:
     harness = tmp_path / "harness"
     harness.mkdir(exist_ok=True)
+    (tmp_path / "local" / "locks").mkdir(parents=True, exist_ok=True)  # `mia up` makes it before a worker starts
     data = {
         "github": {"data_repo": "o/data", "snippets_repo": "o/snippets", "catalog_repo": "o/catalog"},
         "paths": {

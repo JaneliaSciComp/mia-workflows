@@ -373,6 +373,7 @@ def test_assets_sync_runs_one_keeper_pass(tmp_path, monkeypatch, capsys):
     assert cli.main(["assets", "sync", "--dry-run"]) == 0  # a dry run anywhere
     out = capsys.readouterr().out.splitlines()
     assert out[0] == "scanned: 3" and "evicted: ['staged a']" in out and "errors: []" in out
+    (tmp_path / "local" / "locks").rmdir()
     assert cli.main(["assets", "sync"]) == 2 and passes == [True]  # no lock directory here: not the workers' host
     err = capsys.readouterr().err
     assert "refusing to evict on" in err and "`mia up`" in err and "local/locks does not exist" in err
