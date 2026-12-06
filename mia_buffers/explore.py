@@ -355,18 +355,13 @@ def plan_view(
     levels_key: str,
     page: Page,
     *,
-    fit_only: bool = False,
-    prepared_only: bool = False,
-    raw_cached: bool = False,
-    staged_geom: bool = False,
-    no_needs_human: bool = False,
     preparation: str | None = None,
 ) -> dict:
     """{rows, total, summary} of a plan (`Plan.to_dict` with states). `datasets` maps a record to its dataset_row.
-    The four registry toggles narrow the rows and the summary's numbers; the funnel is the plan's own and
-    ignores them. `fit_only`, `preparation` (one of `PREPARATIONS`: only the rows that stand there) and the page's
-    search narrow only the rows.
-    A row whose record lacks what a plan needs (`RECORD_LACKS_GROUPS`) is counted (`record_lacks`) and never listed."""
+    The rows are the datasets that fit the definition; the summary is over the whole plan. `preparation` (one of
+    `PREPARATIONS`: only the rows that stand there) and the page's search narrow the rows and leave the summary.
+    A dataset the definition keeps out is counted in the funnel, one whose record lacks what a plan needs
+    (`RECORD_LACKS_GROUPS`) also as `record_lacks`: neither is listed."""
     rows = []
     for row in sorted(plan["rows"], key=lambda row: row["path"]):
         known = datasets.get(row["id"]) or {}
@@ -387,14 +382,6 @@ def plan_view(
             "in_pool": bool(row["admitted"] and _fits(row)),
             "decision": decision_of(row),
         }
-        if prepared_only and row.get("prepared") != "prepared":
-            continue
-        if raw_cached and (joined["raw"] or {}).get("state") != "ready":
-            continue
-        if staged_geom and not joined["staged_here"]:
-            continue
-        if no_needs_human and joined["state"] == "needs human":
-            continue
         rows.append(joined)
     fitting = [row for row in rows if row["fits"]]
     pool = [row for row in rows if row["in_pool"]]
@@ -408,15 +395,15 @@ def plan_view(
     groups: dict[str, int] = {}
     for rule, n in (plan.get("excluded") or {}).items():
         groups[rule_group(rule)] = groups.get(rule_group(rule), 0) + n
-    for row in plan["rows"]:  # the plan's own rows: the toggles do not move the funnel
-        if (group := decision_of(row)["group"]) != POOL:
+    for row in rows:
+        if (group := row["decision"]["group"]) != POOL:
             groups[group] = groups.get(group, 0) + 1
     remaining = plan.get("n_seen") or 0
     funnel: list[dict] = []
     for label, value in sorted(groups.items(), key=lambda item: rule_rank(item[0])):
         remaining -= value
         funnel.append({"label": label, "value": value, "remaining": remaining})
-    funnel.append({"label": "in the pool", "value": sum(1 for row in plan["rows"] if row["admitted"] and _fits(row))})
+    funnel.append({"label": "in the pool", "value": len(pool)})
     heaviest = sorted(pool, key=lambda row: -(row.get("weight") or 0))[:8]
     summary = {
         "fitting": len(fitting),
@@ -439,8 +426,7 @@ def plan_view(
             for row in heaviest
         ],
     }
-    listed = [row for row in rows if row["decision"]["group"] not in RECORD_LACKS_GROUPS]
-    summary["record_lacks"] = len(rows) - len(listed)
-    shown = [row for row in listed if (row["fits"] or not fit_only) and preparation in (None, preparation_of(row))]
+    summary["record_lacks"] = sum(1 for row in rows if row["decision"]["group"] in RECORD_LACKS_GROUPS)
+    shown = [row for row in fitting if preparation in (None, preparation_of(row))]
     found, matched = paged(shown, page, PLAN_SORTS, _plan_haystack)
     return {"rows": found, "total": matched, "summary": summary}

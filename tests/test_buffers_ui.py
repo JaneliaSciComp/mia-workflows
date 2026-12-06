@@ -1574,7 +1574,6 @@ def test_step_three_prepares_for_the_buffer_and_goes_on_with_what_is_prepared() 
     buffer filed. A request filed there names the buffer and leaves the person on the step. The way forward plans
     over whatever is prepared now, and always stops at the plan."""
     flow, actions = squeezed(FILES["flow.js"]), squeezed(FILES["actions.js"])
-    assert has("fit_only: true", flow) and not has("to_prepare: true", flow)
     assert has('pageOf("/subjects/prep", "subjects", () => ({ buffer: subject.number }))', flow)
     assert has("...(owner == null ? {} : { buffer: owner })", actions)
     assert has('if (owner == null) location.hash = "#find/" + action.number;', actions)
@@ -1731,10 +1730,11 @@ def test_a_redraw_leaves_a_number_being_typed_alone() -> None:
     assert typed == "25000"
 
 
-def test_step_two_lists_the_datasets_that_fit_and_the_others_only_when_asked() -> None:
-    """Step 1 counts the datasets that fit, and step 2's table is those datasets. A dataset the patch does not fit,
-    or whose record has no array shape, is counted where datasets leave and is listed only once the person asks."""
-    asked, shown = designer(
+def test_step_two_lists_the_datasets_that_fit_and_nothing_narrows_them() -> None:
+    """Step 1 counts the datasets that fit, and step 2's table is those datasets: the page asks for the plan's
+    rows with no filter of its own, so the numbers of both steps are those of the buffer that is saved. A dataset
+    the patch does not fit, or whose record has no array shape, is counted where datasets leave and not listed."""
+    asked = designer(
         "const pages = [];\n"
         "const service = globalThis.fetch;\n"
         "globalThis.fetch = async (path, options) => {\n"
@@ -1742,13 +1742,10 @@ def test_step_two_lists_the_datasets_that_fit_and_the_others_only_when_asked() -
         "  return service(path, options);\n"
         "};\n"
         "showDesigner(); await later(50);\n"
-        "const others = walk(document.getElementById('planTable')).find(node => node.tag === 'input' && node.attrs.type === 'checkbox');\n"
-        "others.checked = true; others.fire('change'); await later(50);\n"
-        "print([pages.map(page => page.fit_only), textOf(document.getElementById('planTable'))]);",
+        "print(pages.map(page => Object.keys(page).sort()));",
         _definitions(),
     )
-    assert asked == [True, False]
-    assert "also list the datasets that do not fit" in shown
+    assert asked == [["dir", "limit", "offset", "q", "sort"]]
     assert "The datasets that fit this definition" in FILES["index.html"]
 
 
@@ -1766,6 +1763,28 @@ def test_yaml_typed_into_one_buffer_never_lands_in_the_next_one_opened() -> None
         _definitions(),
     )
     assert shown == [True, False]
+
+
+def test_step_three_checks_every_unprepared_dataset_whatever_page_shows_it() -> None:
+    """Check all unprepared takes the datasets that fit and are unprepared from the plan, a page of 200 at a time,
+    so that one Resume prepares them: 450 of them are three questions, each from where the last one ended."""
+    body = (
+        "const asked = [];\n"
+        "globalThis.fetch = async (path, options) => {\n"
+        "  const { spec, page } = JSON.parse(options.body);\n"
+        "  asked.push([path, spec, page.offset, page.limit, page.preparation]);\n"
+        "  const rows = input.ids.slice(page.offset, page.offset + page.limit).map(id => ({ id }));\n"
+        "  return { ok: true, status: 200, text: async () => JSON.stringify({ rows, total: input.ids.length }) };\n"
+        "};\n"
+        "const ids = await unpreparedIds('the spec');\n"
+        "print([asked, ids.length, ids[0], ids[449]]);"
+    )
+    asked, found, first, last = run_js(body, {"flow.js": "unpreparedIds"}, {"ids": [f"d{n}" for n in range(450)]})
+    assert asked == [["/plan", "the spec", offset, 200, "unprepared"] for offset in (0, 200, 400)]
+    assert (found, first, last) == (450, "d0", "d449")
+    flow = squeezed(FILES["flow.js"])
+    assert has("for (const id of await unpreparedIds(subject.data.spec)) chosen.add(id);", flow)
+    assert has("checkAll.disabled = !m.unprepared;", flow) and has("chosen.clear(); table.reload();", flow)
 
 
 def test_prepare_plans_what_is_stored_and_the_versions_are_a_menu_in_the_heading() -> None:
@@ -2389,13 +2408,10 @@ def test_previous_crop_steps_back_through_the_crops_the_panel_showed() -> None:
 
 
 def test_the_lists_of_a_buffers_datasets_are_narrowed_by_their_preparation() -> None:
-    """Step 2 can leave out the datasets that stopped, beside its other registry toggles. Step 3 lists all that
-    fit, or the unprepared, those being prepared or the prepared: toggle buttons, and the server narrows."""
-    index, designer, flow = FILES["index.html"], squeezed(FILES["designer.js"]), squeezed(FILES["flow.js"])
-    assert 'id="noNeedsHuman"> hide needs human' in index
-    assert has('for (const id of ["preparedOnly", "noNeedsHuman", "rawCached", "stagedGeom"])', designer)
-    assert has("...(C.noNeedsHuman ? { no_needs_human: true } : {})", designer)
-    assert has("fit_only: true, ...(preparation ? { preparation } : {})", flow) and not has('"select"', flow)
+    """Step 3 lists all the datasets that fit, or the unprepared, those being prepared or the prepared: toggle
+    buttons, and the server narrows."""
+    flow = squeezed(FILES["flow.js"])
+    assert has("...(preparation ? { preparation } : {})", flow) and not has('"select"', flow)
     for value in ("unprepared", "in-progress", "prepared"):  # the values the service takes (PlanPage)
         assert has(f'["{value}", "', flow), value
     assert has('"aria-pressed": String(value === preparation)', flow) and has("table.reload(true)", flow)

@@ -205,18 +205,13 @@ class RecordsBody(_Strict):
 
 
 class PlanPage(_Strict):
-    """The page of a plan's rows the designer asks for, with the toggles that narrow them (explore.plan_view)."""
+    """The page of a plan's rows the designer asks for (explore.plan_view)."""
 
     limit: int = 50
     offset: int = 0
     sort: str | None = None
     dir: str = "asc"
     q: str = ""
-    fit_only: bool = False
-    prepared_only: bool = False
-    raw_cached: bool = False
-    staged_geom: bool = False
-    no_needs_human: bool = False
     preparation: Literal["unprepared", "in-progress", "prepared"] | None = None
 
 
@@ -2398,18 +2393,7 @@ class BufferService:
         assert page is not None
         datasets = {row["id"]: row for row in self._dataset_rows()[1]}
         staged_as = levels_key(int((spec.patch_for("2D") or {}).get("y") or 0), spec.sampling.levels)
-        view = plan_view(
-            plan,
-            datasets,
-            staged_as,
-            page,
-            fit_only=asked.fit_only,
-            prepared_only=asked.prepared_only,
-            raw_cached=asked.raw_cached,
-            staged_geom=asked.staged_geom,
-            no_needs_human=asked.no_needs_human,
-            preparation=asked.preparation,
-        )
+        view = plan_view(plan, datasets, staged_as, page, preparation=asked.preparation)
         return 200, {**plan, **view}, {}
 
     def _sync_datasets(self, *, query: dict[str, str], body: bytes) -> Response:

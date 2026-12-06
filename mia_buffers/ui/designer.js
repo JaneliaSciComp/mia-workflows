@@ -1,6 +1,6 @@
 // Steps 1 and 2 of a buffer: its definition as controls and as YAML, the plan of that definition as numbers,
 // charts and a table, and the check that takes a dataset out.
-import { DIMS, fromSpec, levelsKey, levelsOf, LIC, SRC, specDiff, toSpecYaml } from "./spec.js";
+import { DIMS, fromSpec, levelsOf, LIC, SRC, specDiff, toSpecYaml } from "./spec.js";
 import {
   $,
   assetPill,
@@ -93,10 +93,6 @@ const defaults = () => ({
   filterLabelled: false, // skip crops that hold no annotation
   holdout: "",
   exclude: new Set(), // the datasets unchecked on step 2
-  preparedOnly: false,
-  noNeedsHuman: false,
-  rawCached: false,
-  stagedGeom: false,
 });
 const C = defaults();
 let TEXT = null; // the definition as text, while it is not what the controls write
@@ -263,7 +259,6 @@ const PLAN_COLS = [
     label: "selected",
     title: "Uncheck a dataset that fits to take it out of this buffer. It is then listed above the table.",
     cell: x => {
-      if (!x.fits) return ""; // a rule of the definition keeps it out: there is nothing to check
       const input = el("input", {
         type: "checkbox",
         "aria-label": "selected: " + x.id,
@@ -292,7 +287,7 @@ const PLAN_COLS = [
     key: "decision",
     label: "decision",
     title:
-      "Whether the definition takes the dataset, and if not, the rule that keeps it out. Hover a decision for the reason.",
+      "Whether the dataset is in the plan's pool, or fits and is not prepared yet. Hover a decision for the reason.",
     cell: x =>
       pill(
         x.decision.group,
@@ -351,8 +346,7 @@ function chips(container, values, set, onchange) {
 }
 let planTimer = 0,
   planSeq = 0,
-  planTable = null,
-  fitOnly = true; // step 2 lists the datasets that fit; the ones that do not, only when asked
+  planTable = null;
 function schedulePlan(ms) {
   clearTimeout(planTimer);
   planTimer = setTimeout(() => {
@@ -371,11 +365,6 @@ async function planPage(state) {
     dir: state.dir,
     q: state.q,
     ...(state.sort ? { sort: state.sort } : {}),
-    fit_only: fitOnly,
-    prepared_only: C.preparedOnly,
-    ...(C.noNeedsHuman ? { no_needs_human: true } : {}),
-    raw_cached: C.rawCached,
-    staged_geom: C.stagedGeom,
   };
   let out = null,
     error = null;
@@ -442,9 +431,6 @@ export function bindControls() {
   bind("filterContent", "filterContent", null, touched);
   bind("filterLabelled", "filterLabelled", null, touched);
   bind("holdout", "holdout", text, touched);
-  // what the registry knows narrows the table: the same definition, fewer rows
-  for (const id of ["preparedOnly", "noNeedsHuman", "rawCached", "stagedGeom"])
-    bind(id, id, null, () => schedulePlan(0));
   // the two tabs of the definition
   const tabs = { tabControls: "paneControls", tabYaml: "paneYaml" };
   for (const [tab, pane] of Object.entries(tabs))
@@ -529,7 +515,6 @@ function renderDesigner() {
   $("footprint").textContent =
     `footprint ${num(F)} px = ${C.patch} × ${C.level} · levels ${levelsOf(C.level).join(", ")}`;
   $("tVal").textContent = C.T.toFixed(2);
-  $("levelsKey").textContent = levelsKey(C);
   renderPlanMessages();
   const plan = S.plan,
     m = plan?.summary || {},
@@ -567,7 +552,6 @@ function renderDesigner() {
     tile("Capacity", fmt(m.capacity || 0), "non-overlapping coarsest crops in the fitting datasets"),
     tile("Top dataset share", m.pool ? pct(m.top_share) : "—", "of the crops drawn from the prepared datasets"),
   );
-  // the funnel is the plan's own: it ignores the registry toggles
   const steps = (m.funnel || []).map(step => ({
     label: step.label,
     value: step.value,
@@ -665,31 +649,12 @@ export function showDesigner() {
   showText();
   showLock();
   if (planTable) return planTable.reload();
-  const others = el("input", { type: "checkbox" });
-  others.checked = !fitOnly;
-  others.addEventListener("change", () => {
-    fitOnly = !others.checked;
-    planTable.reload(true);
-  });
   planTable = pagedTable("plan", {
     source: planPage,
     cols: PLAN_COLS,
     sort: "decision",
     search: "search id, title, modality, licence",
-    tools: [
-      el(
-        "label",
-        {
-          class: "inline",
-          title:
-            "Also list the datasets the filters admit whose arrays the patch does not fit. They are counted under Where datasets leave.",
-        },
-        others,
-        " also list the datasets that do not fit",
-      ),
-    ],
     empty: "No dataset fits this definition.",
-    rowAttrs: x => ({ class: x.fits ? "" : "out" }),
   });
   $("planTable").replaceChildren(planTable);
 }

@@ -451,7 +451,9 @@ function datasetsFoot(subject) {
       { type: "button", class: "btn", title: BUTTON_HELP.toDefinition, onclick: () => goTo(subject, "define") },
       lockReason(subject) ? "← The definition" : "← Change the definition",
     ),
-    subject ? savedHint(subject) : problem() || "Saving creates the buffer; nothing runs yet.",
+    subject
+      ? savedHint(subject)
+      : problem() || "Saving creates the buffer and runs nothing; the next step prepares its datasets.",
     el(
       "button",
       {
@@ -580,12 +582,60 @@ const PREPARATIONS = [
   ["prepared", "Prepared", "List only the prepared datasets."],
 ];
 let preparation = "";
+const ASK = 200; // the most rows one page of a list may ask for (mia_buffers.explore.PAGE_LIMIT)
+// The id of every dataset that fits the definition `spec` and is unprepared, whatever the table lists: the plan is
+// asked for them a page at a time.
+export async function unpreparedIds(spec) {
+  const ids = [];
+  for (let total = 1; ids.length < total; ) {
+    const page = { limit: ASK, offset: ids.length, sort: "dataset", preparation: "unprepared" };
+    const out = await api("/plan", { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ spec, page }) });
+    if (!out.rows.length) break; // the list shrank while it was read
+    total = out.total;
+    ids.push(...out.rows.map(row => row.id));
+  }
+  return ids;
+}
 function prepareStep(pane, subject, redraw, wanted) {
   if (ticked.key !== subject.key) Object.assign(ticked, { key: subject.key, chosen: new Set() });
   const chosen = ticked.chosen;
   const counts = el("p", {}, "planning…"),
     bar = el("i");
   const { box, show } = chosenBox(chosen, redraw, subject.number);
+  const checkAll = el(
+    "button",
+    {
+      type: "button",
+      class: "btn",
+      title: BUTTON_HELP.checkUnprepared,
+      disabled: true,
+      onclick: async () => {
+        checkAll.disabled = true;
+        try {
+          for (const id of await unpreparedIds(subject.data.spec)) chosen.add(id);
+        } catch (e) {
+          banner(`The unprepared datasets were not read (${e.status || "network error"}): ${e.message}`);
+        }
+        table.reload();
+      },
+    },
+    "Check all unprepared",
+  );
+  box.append(
+    el(
+      "button",
+      {
+        type: "button",
+        class: "btn",
+        title: BUTTON_HELP.uncheckAll,
+        onclick: () => {
+          chosen.clear();
+          table.reload();
+        },
+      },
+      "Uncheck all",
+    ),
+  );
   const fitting = async state => {
     // the plan of the stored definition, which is what a round runs, narrowed to the datasets that fit; its
     // summary is over the whole plan
@@ -596,7 +646,6 @@ function prepareStep(pane, subject, redraw, wanted) {
       dir: state.dir,
       q: state.q,
       ...(state.sort ? { sort: state.sort } : {}),
-      fit_only: true,
       ...(preparation ? { preparation } : {}),
     };
     try {
@@ -618,6 +667,8 @@ function prepareStep(pane, subject, redraw, wanted) {
         ` datasets that fit are prepared; ${num(m.in_progress || 0)} are being prepared now.`,
       );
       bar.style.width = `${m.fitting ? (100 * (m.prepared || 0)) / m.fitting : 0}%`;
+      checkAll.textContent = `Check all ${num(m.unprepared || 0)} unprepared`;
+      checkAll.disabled = !m.unprepared;
     }
     show();
     if (wanted() && page.out) prepareFoot(subject, page.out, redraw);
@@ -668,8 +719,8 @@ function prepareStep(pane, subject, redraw, wanted) {
     el("div", { class: "progress" }, bar),
     card(
       "Datasets that fit",
-      "Every dataset that fits this definition. Check any of them: preparing the checked is one request, filed for this buffer, and each gets a new run, also one that is prepared or waits at review. The buffer waits here meanwhile.",
-      el("div", { class: "actions" }, box),
+      "Every dataset that fits this definition. Check any of them, or all the unprepared at once. Resume prepares the checked in one request, filed for this buffer, and leaves a prepared one as it is; Restart runs each from scratch. The buffer waits here meanwhile.",
+      el("div", { class: "actions" }, checkAll, box),
       table,
     ),
     card(
