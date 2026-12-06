@@ -45,7 +45,7 @@ cryptography = "*"
 [tool.pixi.pypi-dependencies]
 mia-workflows = { path = ".", editable = true }
 temporalio = ">=1.7"
-csub = { git = "https://github.com/saalfeldlab/csub", rev = "b95b0696d4a1c01fbcfb59985600b26647eadb1b" }
+csub = { git = "https://github.com/saalfeldlab/csub", branch = "main" }
 
 [tool.pixi.feature.test.dependencies]
 pytest = "*"
