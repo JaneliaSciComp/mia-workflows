@@ -1,5 +1,6 @@
 """The repair agent's rules against the incidents they come from (spec cleaner §2, §4.3 to §4.5)."""
 
+import json
 from datetime import UTC, datetime
 
 from mia_buffers.config import RepairCfg
@@ -577,3 +578,76 @@ def test_a_dataset_a_person_just_acted_on_or_with_a_case_in_work_is_left():
     assert sighted(actions=[{"actor": "repair", "at": at(30)}]) is not None
     for state in ("open", "working", "waiting"):
         assert sighted(earlier=[{"state": state, "updated": NOW, "data": {"job": "other"}}]) is None
+
+
+def _stage_answer(cause, remedies, needs=""):
+    return {"diagnosis": "d", "cause": cause, "remedies": remedies, "needs": needs}
+
+
+def test_a_failed_stages_diagnosis_keeps_one_go_with_its_note_for_the_cause_data():
+    from mia_buffers.diagnose import reduce_stage_outcome
+
+    kept = reduce_stage_outcome(_stage_answer("data", [{"do": "go", "note": "Failed to stage."}]))
+    assert kept["plan"] == [{"do": "go", "note": "Failed to stage."}]
+    assert kept["cause"] == "data" and kept["diagnosis"] == "d" and kept["needs"] == ""
+
+
+def test_a_go_beside_another_cause_or_a_needs_is_not_kept():
+    from mia_buffers.diagnose import reduce_stage_outcome
+
+    go = {"do": "go", "note": "n"}
+    for outcome in (
+        _stage_answer("passing", [go]),
+        _stage_answer("data", [go], needs="a person looks"),
+        _stage_answer("data", [{"do": "go"}]),
+        _stage_answer("data", [{"do": "go"}, go]),
+        _stage_answer("data", [{"do": "resume"}, {"do": "cancel"}, {"do": "close"}]),
+    ):
+        assert reduce_stage_outcome(outcome)["plan"] == []
+    two = reduce_stage_outcome(_stage_answer("data", [go, {"do": "go", "note": "m"}]))
+    assert two["plan"] == [go]
+
+
+def test_the_cause_definition_is_kept_and_an_unknown_one_is_unknown():
+    from mia_buffers.diagnose import reduce_stage_outcome
+
+    assert reduce_stage_outcome(_stage_answer("definition", []))["cause"] == "definition"
+    assert reduce_stage_outcome(_stage_answer("made-up", []))["cause"] == "unknown"
+
+
+def test_the_stage_evidence_is_written_and_says_when_the_report_is_gone(tmp_path):
+    from mia_buffers.diagnose import write_stage_evidence
+
+    stage = {
+        "job": {"job_id": "7", "logs": {"stderr": "boom"}},
+        "report": '{"errors": ["x"]}',
+        "binding": "reasons: none\n",
+        "row": {"plan_rule": {"patch": 64}, "voxel_size_nm": [8, 8, 8], "weight": 1},
+        "dataset": {"id": "d"},
+        "boards": [{"buffer": "b"}],
+    }
+    write_stage_evidence(tmp_path, stage)
+    folder = tmp_path / "evidence" / "stage"
+    assert sorted(path.name for path in folder.iterdir()) == [
+        "binding.yaml",
+        "boards.json",
+        "dataset.json",
+        "job.json",
+        "plan-row.json",
+        "rule.json",
+        "stage.json",
+    ]
+    assert (folder / "stage.json").read_text() == '{"errors": ["x"]}'
+    assert json.loads((folder / "rule.json").read_text()) == {"plan_rule": {"patch": 64}, "voxel_size_nm": [8, 8, 8]}
+    assert json.loads((folder / "job.json").read_text())["logs"] == {"stderr": "boom"}
+    gone = tmp_path / "gone"
+    write_stage_evidence(gone, {**stage, "report": None})
+    assert not (gone / "evidence" / "stage" / "stage.json").exists()
+    assert len(list((gone / "evidence" / "stage").iterdir())) == 6
+
+
+def test_the_stage_question_tells_the_agent_what_it_cannot_know():
+    from mia_buffers.diagnose import STAGE_QUESTION
+
+    assert "stage/stage.json" in STAGE_QUESTION and "`definition`" in STAGE_QUESTION
+    assert "remedy it suggests is a claim" in STAGE_QUESTION
