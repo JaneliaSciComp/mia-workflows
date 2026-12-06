@@ -149,6 +149,24 @@ def test_buffer_lifecycle_calls():
     assert all(request.headers["authorization"] == "Bearer t" for request in seen)
 
 
+@pytest.mark.parametrize(
+    ("total", "offsets"),
+    [(3, [0, 2]), (5, [0, 2, 4])],  # it holds the total; a total that is too large ends on an empty page
+)
+def test_buffers_names_each_buffer_once_though_a_page_repeats_a_row(total, offsets):
+    pages = {0: [{"id": "b"}, {"id": "a"}], 2: [{"id": "b"}, {"id": "c"}]}  # a buffer registered between the pages
+    asked = []
+
+    def handler(request):
+        offset = int(request.url.params["offset"])
+        asked.append(offset)
+        return httpx.Response(200, json={"buffers": pages.get(offset, []), "total": total})
+
+    reg = Registry("http://svc", "t", transport=httpx.MockTransport(handler))
+    assert [row["id"] for row in reg.buffers()] == ["a", "b", "c"]
+    assert asked == offsets
+
+
 def test_put_keeper():
     seen = []
     reg = Registry("http://svc", "t", transport=transport(seen, body={"evicted": [], "at": 1.0}))
