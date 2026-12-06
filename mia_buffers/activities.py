@@ -485,6 +485,29 @@ class Activities:
         staged = self._staged_dir(round_id, record)
         return staged.parent / f".building-{staged.name}-{job_key(_issue_of(round_id), round_id, record, rebuild)}"
 
+    def failed_stage(self, round_id: str, record: str, job_key: str) -> dict | None:
+        """What the round's own files hold about one record's stage, for the repair agent: the artifact id, the binding
+        copy and its hash, the plan row, and the text of the stage job's stage.json (untrusted job output, cut to
+        STAGE_JSON_LIMIT; None when its build directory is gone). None when the round holds no plan, binding copy
+        or plan row for the record, or when `job_key` is not a plain name."""
+        binding_path = self._binding_path(round_id, record)
+        if not binding_path.is_file() or not (self._round_dir(round_id) / "plan.json").is_file():
+            return None
+        try:
+            row = self._row(round_id, record)
+            artifact = self._artifact(round_id, record)
+        except ValueError:
+            return None
+        binding = binding_path.read_bytes()
+        building = self._staged_dir(round_id, record).parent / f".building-{artifact}-{job_key}"
+        return {
+            "artifact": artifact,
+            "binding_hash": hashlib.sha256(binding).hexdigest(),
+            "binding": binding.decode(errors="replace"),
+            "row": row,
+            "report": None if "/" in job_key else read_untrusted(building, "stage.json", STAGE_JSON_LIMIT),
+        }
+
     def _cache_dir(self, record: str) -> Path:
         if not ID_RE.fullmatch(record):
             raise ValueError(f"bad record id {record!r}")

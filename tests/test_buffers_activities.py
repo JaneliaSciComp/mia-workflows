@@ -765,6 +765,39 @@ def test_voxel_size_json_names_each_axis_source():
     assert voxel_size_json({**lm_other, "assumed": ["y"]})["y"]["basis"] == "lm family median"
 
 
+def build_dir(acts, job_key: str) -> Path:
+    return staged_dir(acts, U937).parent / f".building-{staged_dir(acts, U937).name}-{job_key}"
+
+
+async def test_failed_stage_gives_the_rounds_binding_hash_artifact_and_report(acts):
+    await planned_and_bound(acts)
+    building = build_dir(acts, "buf-7-stage")
+    building.mkdir(parents=True)
+    (building / "stage.json").write_text('{"ok": false, "errors": ["boom"]}')
+    held = acts.failed_stage(ROUND, U937, "buf-7-stage")
+    binding = acts._binding_path(ROUND, U937)
+    assert held["binding_hash"] == hashlib.sha256(binding.read_bytes()).hexdigest()
+    assert held["artifact"] == acts._artifact(ROUND, U937)
+    assert held["binding"] == binding.read_text()
+    assert held["row"] == acts._row(ROUND, U937)
+    assert held["report"] == '{"ok": false, "errors": ["boom"]}'
+
+
+async def test_failed_stage_without_its_build_has_no_report(acts):
+    await planned_and_bound(acts)
+    held = acts.failed_stage(ROUND, U937, "buf-7-stage")
+    assert held["report"] is None and held["artifact"] == acts._artifact(ROUND, U937)
+    assert acts.failed_stage(ROUND, U937, "../escape")["report"] is None
+
+
+async def test_failed_stage_of_a_record_the_round_does_not_hold_is_none(acts):
+    await planned_and_bound(acts)
+    assert acts.failed_stage(ROUND, "12345678", "buf-7-stage") is None
+    (acts._round_dir(ROUND) / "bindings" / f"{U937}.yaml").unlink()
+    assert acts.failed_stage(ROUND, U937, "buf-7-stage") is None
+    assert acts.failed_stage("i9-e99", U937, "buf-7-stage") is None
+
+
 async def test_read_stage_reduces_report(acts, server):  # read_stage registers what it read
     await planned_and_bound(acts)
     assert (await acts.read_stage(ROUND, U937)).errors == ["stage.json is missing, unreadable or not a JSON object"]
