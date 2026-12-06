@@ -884,7 +884,7 @@ def test_an_asked_action_holds_the_buttons_until_its_workflow_answers() -> None:
     button that would send an action is disabled, and a reload that started earlier never paints over a later one."""
     # the bar, a drop, a revoke, a new plan; the forward and back buttons of a step add the stage to theirs
     assert count("disabled: !!subject.asked") == 4 and has("disabled: !!x.asked")
-    assert count("|| !!subject.asked") == 4  # the plan of step 3, Run, Approve and serve, the way back
+    assert count("|| !!subject.asked") == 4  # the plan of step 2, Run, Approve and serve, the way back
     assert has("waiting for its workflow to answer")
     assert has("turn !== subjectTurn")
 
@@ -1354,14 +1354,14 @@ def test_any_dataset_can_be_ticked_and_the_ticked_prepared_or_made_a_spec() -> N
 
 def test_the_datasets_list_flags_and_filters_what_a_record_lacks() -> None:
     """A dataset whose record lacks something every buffer needs (an array shape, a voxel size, a data URL) says so
-    in its row, and the list filters by one of them or by any. An address can name the filter: a buffer's step 2
+    in its row, and the list filters by one of them or by any. An address can name the filter: a buffer's step 1
     links there for the datasets its plan could not place."""
     datasets = squeezed(FILES["datasets.js"])
     assert has('const DS_FILTER = { state: "", modality: "", dims: "", licence: "", lacks: "" };', datasets)
     assert has('(x.lacks || []).map(name => pill(`no ${name}`, "warn"))', datasets)  # every lack is marked
     assert has('name === "lacks" ? "lacks…"', datasets)
     assert ("GET", "/catalog/datasets") in requested_paths()
-    # step 2 of a buffer counts them and sends the person to Datasets; it never lists them
+    # step 1 of a buffer counts them and sends the person to Datasets; it never lists them
     assert has('href: "#datasets?lacks=anything"', squeezed(FILES["designer.js"]))
     assert has("m.record_lacks", squeezed(FILES["designer.js"]))
 
@@ -1515,11 +1515,11 @@ def test_the_controls_are_filled_from_a_spec_and_say_what_they_cannot_hold() -> 
 
 
 def test_a_buffer_is_one_page_and_the_tabs_name_no_spec_and_no_preparation() -> None:
-    """The Buffers tab lists buffers, each opening its own page of six steps; there is no list of specs, no list
+    """The Buffers tab lists buffers, each opening its own page of five steps; there is no list of specs, no list
     of every round's buffer and no Preparation tab. The requests stay reachable from Datasets."""
     index, flow = FILES["index.html"], squeezed(FILES["flow.js"])
     assert 'data-tab="preparation"' not in index and 'data-view="designer"' not in index
-    assert all(f'data-step="{step}"' in index for step in ("define", "datasets", "prepare", "plan", "source", "serve"))
+    assert all(f'data-step="{step}"' in index for step in ("define", "prepare", "plan", "source", "serve"))
     assert has('el("a", { href: "#preparation"', squeezed(FILES["datasets.js"]))
     assert count('pageOf("/subjects/buffer", "subjects")') == 1 and not has('source: pageOf("/buffers", "buffers"),')
     assert has('class: "btn primary", href: "#buffers/new",') and has('"New buffer"')
@@ -1541,11 +1541,13 @@ def test_a_buffer_is_one_page_and_the_tabs_name_no_spec_and_no_preparation() -> 
 
 
 def test_the_definition_is_controls_and_yaml_over_one_text() -> None:
-    """Steps 1 and 2. The definition is one text with two views: the Controls tab writes it, the YAML tab is read
-    back into the controls by the service. Nothing is saved before step 2's button, and a saved buffer's change is
-    an `edit`."""
+    """Step 1. The definition is one text with two views: the Controls tab writes it, the YAML tab is read back
+    into the controls by the service. Under it is its plan, as a summary or as its datasets. Nothing is saved
+    before the step's button, and a saved buffer's change is an `edit`."""
     index, designer, flow = FILES["index.html"], squeezed(FILES["designer.js"]), squeezed(FILES["flow.js"])
-    assert all(f'id="{name}"' in index for name in ("tabControls", "tabYaml", "specText", "controlsLock", "kpisFit"))
+    assert all(f'id="{name}"' in index for name in ("tabControls", "tabYaml", "specText", "controlsLock"))
+    assert all(f'id="{name}"' in index for name in ("tabSummary", "tabList", "paneSummary", "paneList", "kpis"))
+    assert 'data-step="datasets"' not in index
     assert 'id="filterBox"' not in index and not has("Create buffer", designer) and not has("designFrom")
     # one text: what the YAML tab holds while that is not what the controls write, else what they write
     assert has("export const definition = () => TEXT ?? toSpecYaml(C, S.ref, S.meta.catalog_repo);", designer)
@@ -1561,15 +1563,15 @@ def test_the_definition_is_controls_and_yaml_over_one_text() -> None:
     assert has("the controls do not show", designer)
     # a redraw the stream asked for leaves a definition someone is changing alone
     assert has("if (changed()) return;", designer)
-    # the four numbers of step 1, and the check of step 2 that takes a dataset out
-    assert has('$("kpisFit").replaceChildren(tile("Datasets that fit"', designer)
+    # the numbers of the summary, and the check of the list that takes a dataset out
+    assert has('$("kpis").replaceChildren(tile("Datasets that fit"', designer)
     assert has("C.exclude.add(x.id);", designer) and has("C.exclude.delete(id);", designer)
     # saving: a new subject and no action; a saved buffer's change is an edit that names the revision it was made at
     assert has("body: JSON.stringify({ spec: definition() })", flow) and has('api("/specs", {', flow)
     assert has('{ action: "edit", spec: definition(), revision: baseRevision(), key: newKey() }', flow)
 
 
-def test_step_three_prepares_for_the_buffer_and_goes_on_with_what_is_prepared() -> None:
+def test_the_prepare_step_prepares_for_the_buffer_and_goes_on_with_what_is_prepared() -> None:
     """Prepare lists the datasets that fit, each with a check as on the Datasets list, and the requests this
     buffer filed. A request filed there names the buffer and leaves the person on the step. The way forward plans
     over whatever is prepared now, and always stops at the plan."""
@@ -1596,7 +1598,7 @@ def test_steps_four_to_six_are_the_rounds_own_buttons_and_back_is_a_cancel() -> 
     assert has('disabled: subject.stage !== "staged" || !!subject.asked', flow)  # Approve and serve
     assert has('sendAction(subject, { action: "cancel", key: newKey() }, redraw)', flow) and has("if (!confirm(", flow)
     assert has("droppedNotices(subject, board, redraw)", flow) and has("poolTable(version.id", flow)
-    # step 5's buttons are drawn above its datasets table, in the pane
+    # step 4's buttons are drawn above its datasets table, in the pane
     assert has(
         '...(here ? droppedNotices(subject, board, redraw) : []), buttons, version ? card("The datasets of this version"',
         flow,
@@ -1610,9 +1612,9 @@ def test_steps_four_to_six_are_the_rounds_own_buttons_and_back_is_a_cancel() -> 
     # the round's buttons are on the version the buffer's stage is about, never on another one
     assert has('const here = shown.live && stepOf(subject.stage) === "plan"', flow)
     assert has('const here = shown.live && stepOf(subject.stage) === "source"', flow)
-    # step 6: the id a training run names, never the buffer's name
+    # step 5: the id a training run names, never the buffer's name
     assert has('buffer="${version.id}"', flow)
-    assert count("plan_first: true") == 1  # one place builds a plan's go: step 3 and "Plan a new version" share it
+    assert count("plan_first: true") == 1  # one place builds a plan's go: step 2 and "Plan a new version" share it
 
 
 def test_the_source_step_counts_every_dataset_that_is_not_on_disk() -> None:
@@ -1730,9 +1732,30 @@ def test_a_redraw_leaves_a_number_being_typed_alone() -> None:
     assert typed == "25000"
 
 
-def test_step_two_lists_the_datasets_that_fit_and_nothing_narrows_them() -> None:
-    """Step 1 counts the datasets that fit, and step 2's table is those datasets: the page asks for the plan's
-    rows with no filter of its own, so the numbers of both steps are those of the buffer that is saved. A dataset
+def test_the_plan_of_a_definition_is_a_summary_or_its_datasets() -> None:
+    """Under the definition its plan has two tabs: Summary (the numbers and charts) and Datasets that fit (the list, where
+    a dataset is taken out). One shows at a time, and the list's tab says how many datasets fit."""
+    panes, label = designer(
+        "const service = globalThis.fetch;\n"
+        "globalThis.fetch = async (path, options) => path === '/plan'\n"
+        "  ? { ok: true, status: 200, text: async () => JSON.stringify({ rows: [], total: 0, summary: { fitting: 186 } }) }\n"
+        "  : service(path, options);\n"
+        "const pane = id => document.getElementById(id);\n"
+        "const shown = () => ['paneSummary', 'paneList', 'paneControls'].map(id => !pane(id).hidden);\n"
+        "showDesigner(); await later(50);\n"
+        "pane('tabList').fire('click');\n"
+        "const list = shown();\n"
+        "pane('tabSummary').fire('click');\n"
+        "print([[list, shown()], pane('tabList').textContent]);",
+        _definitions(),
+    )
+    assert panes == [[False, True, True], [True, False, True]]  # the definition's own tabs stay as they were
+    assert label == "Datasets that fit (186)"
+
+
+def test_the_list_is_the_datasets_that_fit_and_nothing_narrows_it() -> None:
+    """The summary counts the datasets that fit, and the list is those datasets: the page asks for the plan's
+    rows with no filter of its own, so the numbers are those of the buffer that is saved. A dataset
     the patch does not fit, or whose record has no array shape, is counted where datasets leave and not listed."""
     asked = designer(
         "const pages = [];\n"
@@ -1765,7 +1788,7 @@ def test_yaml_typed_into_one_buffer_never_lands_in_the_next_one_opened() -> None
     assert shown == [True, False]
 
 
-def test_step_three_checks_every_unprepared_dataset_whatever_page_shows_it() -> None:
+def test_the_prepare_step_checks_every_unprepared_dataset_whatever_page_shows_it() -> None:
     """Check all unprepared takes the datasets that fit and are unprepared from the plan, a page of 200 at a time,
     so that one Resume prepares them: 450 of them are three questions, each from where the last one ended."""
     body = (
@@ -1788,12 +1811,12 @@ def test_step_three_checks_every_unprepared_dataset_whatever_page_shows_it() -> 
 
 
 def test_prepare_plans_what_is_stored_and_the_versions_are_a_menu_in_the_heading() -> None:
-    """Step 3's numbers and its way forward are of the stored definition, which is what the round will run, not of
-    a change that was made on steps 1 and 2 and not saved. A buffer's versions are a menu in the heading, which
+    """The Prepare step's numbers and its way forward are of the stored definition, which is what the round will
+    run, not of a change that was made on step 1 and not saved. A buffer's versions are a menu in the heading, which
     every step shows: after a round that failed or was cancelled the buffer rests at Prepare, and its versions are
     still one click away. No step lists them again."""
     flow = squeezed(FILES["flow.js"])
-    prepare = flow[flow.index("functionprepareStep(") : flow.index("//----step4")]
+    prepare = flow[flow.index("functionprepareStep(") : flow.index("//----step3")]
     assert has("JSON.stringify({ spec: subject.data.spec, page })", prepare) and "definition()" not in prepare
     assert "ensureDefinition" not in prepare
     assert "versionsCard" not in flow
@@ -1851,7 +1874,7 @@ def test_the_version_shown_is_the_rounds_or_the_served_one_until_another_is_pick
     # a picked version opens at its furthest step, an address asks for none ahead of it, a resting buffer opens at
     # Prepare whichever version is shown, and the strip reaches as far as the version does
     assert [opened, ahead, resting] == ["serve", "source", "prepare"]
-    assert strip == "done done done done done here"
+    assert strip == "done done done done here"
 
 
 def test_a_spec_that_says_why_it_excludes_is_more_than_the_ticks_can_hold() -> None:
@@ -1902,7 +1925,7 @@ def test_the_page_has_one_list_of_states_for_a_buffer_and_its_versions() -> None
 
 
 def test_a_stage_opens_at_its_step() -> None:
-    """A buffer is six steps. A stage a round works or waits at is the step of that work; every other stage is
+    """A buffer is five steps. A stage a round works or waits at is the step of that work; every other stage is
     Prepare, where a saved buffer rests. A hash may ask for a step already passed, never one ahead."""
     from mia_buffers.config import STAGE_ACTIONS
 
@@ -1920,7 +1943,6 @@ def test_a_stage_opens_at_its_step() -> None:
                 ["serving", "bogus"],
                 ["new", None],
                 [None, "prepare"],
-                [None, "datasets"],
                 [None, None],
             ],  # fmt: skip
             "strips": [["plan-review", "plan"], ["plan-review", "define"], [None, "define"], ["serving", "serve"]],
@@ -1935,18 +1957,18 @@ def test_a_stage_opens_at_its_step() -> None:
             ],
         },
     )
-    assert steps == ["define", "datasets", "prepare", "plan", "source", "serve"]
+    assert steps == ["define", "prepare", "plan", "source", "serve"]
     assert at == {
         "new": "prepare", "planning": "plan", "plan-review": "plan", "sourcing": "source", "staged": "source",
         "serving": "serve", "retired": "prepare", "stopped": "prepare", "cancelled": "prepare",
     }  # fmt: skip
     for stage, (status, _actions) in STAGE_ACTIONS.items():  # a round in progress is never shown as resting
         assert (at[stage] == "prepare") == (status not in ("working", "waiting") and stage != "serving"), stage
-    # a buffer that is not saved (no stage) has its first two steps and opens at the first
-    assert shown == ["plan", "define", "serve", "prepare", "define", "datasets", "define"]
+    # a buffer that is not saved (no stage) has its first step alone
+    assert shown == ["plan", "define", "serve", "prepare", "define", "define"]
     assert strips == [
-        "done done done here ahead ahead", "here done done done ahead ahead", "here done ahead ahead ahead ahead",
-        "done done done done done here",
+        "done done here ahead ahead", "here done done ahead ahead", "here ahead ahead ahead ahead",
+        "done done done done here",
     ]  # fmt: skip
     assert words == [
         "saved, not started", "needs human", "working", "serving", "in repair", "retired", "shelved",
@@ -2429,7 +2451,7 @@ def test_previous_crop_steps_back_through_the_crops_the_panel_showed() -> None:
 
 
 def test_the_lists_of_a_buffers_datasets_are_narrowed_by_their_preparation() -> None:
-    """Step 3 lists all the datasets that fit, or the unprepared, those being prepared or the prepared: toggle
+    """The Prepare step lists all the datasets that fit, or the unprepared, those being prepared or the prepared: toggle
     buttons, and the server narrows."""
     flow = squeezed(FILES["flow.js"])
     assert has("...(preparation ? { preparation } : {})", flow) and not has('"select"', flow)

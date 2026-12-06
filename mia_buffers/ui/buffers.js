@@ -63,7 +63,7 @@ export function viewBuffers(id, refresh) {
     el(
       "p",
       { class: "small" },
-      "A buffer is defined, its datasets are prepared, and it is planned, sourced and served: six steps, and a row opens the buffer at the one it is on.",
+      "A buffer is defined, its datasets are prepared, and it is planned, sourced and served: five steps, and a row opens the buffer at the one it is on.",
     ),
     pagedTable("buffers", {
       source: pageOf("/subjects/buffer", "subjects"),
@@ -94,7 +94,7 @@ export function viewBuffers(id, refresh) {
         {
           key: "stage",
           label: "step",
-          title: "Which of its six steps the buffer is on.",
+          title: "Which of its five steps the buffer is on.",
           cell: x => `${STEPS.indexOf(stepOf(x.stage)) + 1} · ${STEP_TITLES[stepOf(x.stage)]}`,
         },
         {

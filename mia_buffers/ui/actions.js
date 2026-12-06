@@ -30,7 +30,7 @@ export const BUTTON_HELP = {
   prepareRestart:
     "Prepare every selected dataset from scratch, also one that is prepared or waits for review: its crops are dropped and made again on today's catalog, readers and harness. One whose round is running is left to it.",
   specFrom:
-    "Open New buffer on a definition that selects exactly these datasets. Only the prepared ones are in a plan; step 2 there says which fit.",
+    "Open New buffer on a definition that selects exactly these datasets. Only the prepared ones are in a plan; the list under the definition there has the ones that fit.",
   sendReject: "Send the rejection with this feedback to the agent that fixes the dataset's reader.",
   cancelReject: "Close this without sending anything.",
   sendShelve: "Shelve it with this reason. Unshelve on its page takes it back.",
@@ -40,10 +40,8 @@ export const BUTTON_HELP = {
     "Start with the policy as it is. A dataset on one of these hosts stops and needs a human; a buffer waits for that dataset's files to be copied in by hand, or refuses its job.",
   cancelHosts: "Close this without starting anything.",
   showChange: "Redraw the page with what changed; what you typed here is dropped.",
-  nextDatasets: "Go on to step 2: the datasets this definition takes.",
-  toDefinition: "Back to step 1: the definition.",
-  toDatasets: "Back to step 2: the datasets this definition takes.",
-  nextPrepare: "Go on to step 3: prepare the datasets.",
+  toDefinition: "Back to step 1: the definition and the datasets it takes.",
+  nextPrepare: "Go on to step 2: prepare the datasets.",
   checkUnprepared:
     "Check every dataset that fits and is neither prepared nor being prepared, on every page of the list. Resume then prepares them.",
   uncheckAll: "Uncheck every dataset, on every page of the list.",
@@ -51,7 +49,7 @@ export const BUTTON_HELP = {
   backStep: "Back to an earlier step. The buffer stays as it is.",
   more: "What else this buffer takes now: a copy of its definition, and the actions of its stage.",
   versions:
-    "The version shown: its id, its state and when that changed. Open the list to show another of this buffer's versions, newest first. Steps 4 to 6 are about the version shown.",
+    "The version shown: its id, its state and when that changed. Open the list to show another of this buffer's versions, newest first. Steps 3 to 5 are about the version shown.",
   versionDetails: "The events, volumes, consumers and usage of the version shown.",
 };
 // Shelving is the same for every kind of subject: the service carries it out itself, and a workflow hears only the

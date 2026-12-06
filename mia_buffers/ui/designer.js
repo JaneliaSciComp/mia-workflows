@@ -1,4 +1,4 @@
-// Steps 1 and 2 of a buffer: its definition as controls and as YAML, the plan of that definition as numbers,
+// Step 1 of a buffer: its definition as controls and as YAML, the plan of that definition as numbers,
 // charts and a table, and the check that takes a dataset out.
 import { DIMS, fromSpec, levelsOf, LIC, SRC, specDiff, toSpecYaml } from "./spec.js";
 import {
@@ -92,7 +92,7 @@ const defaults = () => ({
   filterContent: true, // skip blank crops
   filterLabelled: false, // skip crops that hold no annotation
   holdout: "", // the datasets held out for test; no control either
-  exclude: new Set(), // the datasets unchecked on step 2
+  exclude: new Set(), // the datasets unchecked in the list of step 1
 });
 const C = defaults();
 let TEXT = null; // the definition as text, while it is not what the controls write
@@ -116,7 +116,6 @@ export const problem = () =>
       : S.planError?.status === 422
         ? `the service refused this definition: ${S.planError.message.split("\n")[0]}`
         : null;
-export const planSummary = () => S.plan?.summary || null;
 // Why the pool of a plan (what POST /plan answered) holds no dataset, or null when it holds one. An empty pool
 // is a result the numbers show, so the page says it in their words and never as an error.
 export function emptyPool(plan) {
@@ -429,16 +428,19 @@ export function bindControls() {
     bind(id, key, count, touched);
   bind("filterContent", "filterContent", null, touched);
   bind("filterLabelled", "filterLabelled", null, touched);
-  // the two tabs of the definition
-  const tabs = { tabControls: "paneControls", tabYaml: "paneYaml" };
-  for (const [tab, pane] of Object.entries(tabs))
-    $(tab).addEventListener("click", () => {
-      for (const [other, shown] of Object.entries(tabs)) {
-        $(other).setAttribute("aria-selected", String(other === tab));
-        $(shown).hidden = shown !== pane;
-      }
-      showText();
-    });
+  // two pairs of tabs: the definition as controls or as YAML, and its plan as a summary or as its datasets
+  for (const tabs of [
+    { tabControls: "paneControls", tabYaml: "paneYaml" },
+    { tabSummary: "paneSummary", tabList: "paneList" },
+  ])
+    for (const [tab, pane] of Object.entries(tabs))
+      $(tab).addEventListener("click", () => {
+        for (const [other, shown] of Object.entries(tabs)) {
+          $(other).setAttribute("aria-selected", String(other === tab));
+          $(shown).hidden = shown !== pane;
+        }
+        showText();
+      });
   // the YAML tab: after a pause in typing the service reads the text, and the controls follow
   $("specText").addEventListener("input", () => {
     clearTimeout(typing);
@@ -519,17 +521,14 @@ function renderDesigner() {
     dims = m.dims || [],
     // what the two cards over the prepared datasets say when they have none to show
     none = `${emptyPool(plan) || "No prepared dataset fits yet"}.`;
-  // step 1: the two numbers beside the two cards
-  $("kpisFit").replaceChildren(
+  $("tabList").textContent = plan ? `Datasets that fit (${num(m.fitting)})` : "Datasets that fit";
+  $("kpis").replaceChildren(
     tile(
       "Datasets that fit",
       plan ? num(m.fitting) : "—",
       plan ? `of ${plural(plan.n_seen, "record")} at ${short(plan.catalog_ref, 8)}` : "no plan yet",
     ),
-    tile("Prepared", num(m.prepared || 0), `${num(m.in_progress || 0)} more in progress`),
-  );
-  // step 2: the rest
-  $("kpis").replaceChildren(
+    tile("Prepared", num(m.prepared || 0), "a plan takes these"),
     tile("In progress", num(m.in_progress || 0), "a preparation round is open for them"),
     tile(
       "Unprepared",
@@ -559,7 +558,7 @@ function renderDesigner() {
   hbars($("funnel"), steps, {
     labelW: 165,
     aria: "Records removed per rule",
-    empty: S.planError ? "no plan: see the message on step 1" : "planning…",
+    empty: S.planError ? "no plan: see the message above" : "planning…",
   });
   hbars($("bymod"), m.by_modality || [], {
     labelW: 140,
@@ -637,7 +636,7 @@ function renderDesigner() {
   );
   onDesign();
 }
-// Draw steps 1 and 2 (the page shows one of them): the table is the one thing that asks for the plan.
+// Draw step 1: the table is the one thing that asks for the plan.
 export function showDesigner() {
   $("dsEmpty").hidden = !!S.ref;
   $("dsBody").hidden = !S.ref;

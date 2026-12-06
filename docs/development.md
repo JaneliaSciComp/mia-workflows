@@ -544,7 +544,7 @@ the reason.
 | subject | routes | actions |
 |---|---|---|
 | dataset (`#datasets/<record>`) | `POST /datasets/<record>/actions` | `go` (*Start*, *Restart*, at `debugging` *Restart now*), `resume` (*Resume*), `approve`, `reject` with `note` (*Reject…* opens a dialog for it), `revoke`, `cancel` |
-| buffer (`#buffer/<key>`) | `POST /specs`, `POST /specs/<key>/actions` | `edit` with `spec`, `go` (*Continue* on step 3, *Plan a new version*), `approve` (*Run* at the plan, *Approve and serve* at `staged`), `retire`, `revoke` with `records`, `dropped` with `record` (*Files are in place*), `cancel` (also the way back from steps 4 and 5), `stop` |
+| buffer (`#buffer/<key>`) | `POST /specs`, `POST /specs/<key>/actions` | `edit` with `spec`, `go` (*Continue* on the Prepare step, *Plan a new version*), `approve` (*Run* at the plan, *Approve and serve* at `staged`), `retire`, `revoke` with `records`, `dropped` with `record` (*Files are in place*), `cancel` (also the way back from the Plan and Source steps), `stop` |
 | preparation request (`#requests/<key>`) | `POST /prep`, `POST /prep/<number>/actions` | `go` (*Restart*), `resume` (*Resume*), `cancel`, `stop` |
 
 `POST /specs` with `{spec}` saves a buffer as a new subject, every time, at `new`: the `name` in its definition
@@ -1332,17 +1332,17 @@ above it in this table, never in a circle:
 | module | |
 |---|---|
 | `spec.js` | the YAML the page writes (a buffer's definition, a preparation request) and reads back into the controls; no DOM |
-| `steps.js` | a buffer's six steps: which step a stage is, which step an address may show, how far a version's steps go, the list's words; no DOM |
+| `steps.js` | a buffer's five steps: which step a stage is, which step an address may show, how far a version's steps go, the list's words; no DOM |
 | `dom.js` | nodes built from text (never parsed HTML), numbers and times, links and addresses, pills, the tooltip, cards, a lifecycle's line |
 | `api.js` | the page's one `fetch`, the banner its errors go to, and what the service said at boot |
 | `table.js` | a table paged by the server, and what the shared column names mean |
 | `markdown.js` | a timeline entry's markdown as DOM nodes, and its gist as one line |
 | `actions.js` | what each button says and does, the dialogs before a send, a subject's action bar, the Prepare button |
 | `job.js` | a job's record, every value of it inserted as text |
-| `designer.js`, `buffers.js`, `datasets.js`, `operations.js`, `subjects.js` | the views; `designer.js` is steps 1 and 2 of a buffer (its definition and that definition's plan) |
+| `designer.js`, `buffers.js`, `datasets.js`, `operations.js`, `subjects.js` | the views; `designer.js` is step 1 of a buffer (its definition and that definition's plan) |
 | `peek.js` | the serve step's peek: one crop as the tensorizer returns it, its levels side by side; imports `dom.js` and `api.js` only |
 | `overview.js` | Overview, the landing page: the system, the counts by status, what needs a human, what is in repair, what is working, the week's repairs and what is shelved, each a section that folds |
-| `flow.js` | a buffer's page: its heading with the menu of its versions, the strip of steps, the step shown with its way back and forward, steps 3 to 6, the timeline |
+| `flow.js` | a buffer's page: its heading with the menu of its versions, the strip of steps, the step shown with its way back and forward, the steps after the first, the timeline |
 | `app.js` | the Docs view, health, the stream, hash routing and boot |
 
 Every file is sent with `Cache-Control: no-cache`, so a browser never runs the modules of two deployments
@@ -1384,7 +1384,7 @@ Each tab is one kind of thing, and each thing has one page:
 - **Buffers** reads `/subjects/buffer`: one row per buffer, with its step, what it is doing and the id it serves.
 - **A buffer's page** (`#buffer/<key>`, `#buffer/<key>/<step>`; `#buffers/new` for one that is not saved yet; an old
   `#specs/<key>` redirects) is `flow.js`: a heading (name, stage, the menu of its versions, *More* for what is not
-  a step), the strip of six steps, the step shown, and the timeline. `steps.js` says which step a stage is: a stage
+  a step), the strip of five steps, the step shown, and the timeline. `steps.js` says which step a stage is: a stage
   a round works or waits at is the step of that work, and every stage a buffer rests at is Prepare. An address may
   ask for a step already passed, never one ahead. Each step draws a footer with the one way back and the one way
   forward.
@@ -1396,17 +1396,19 @@ Each tab is one kind of thing, and each thing has one page:
     carries the round's buttons (*Run*, *Approve and serve*, the cancel, *Files are in place*, *Revoke*, *Plan a
     new version*). Any other opens as far as its own state reached (`versionReach`): Serve when it serves,
     Source when it was registered, else Plan. A buffer with no version has no menu.
-  - *Define* and *Datasets* are `designer.js`. The definition is one text: what the controls write
+  - *Define* is `designer.js`: the definition, and under it that definition's plan. The definition is one text: what the controls write
     (`toSpecYaml`), or, while the YAML tab holds a text the controls did not write, that text (`TEXT`), read back
     into the controls by `POST /specs/parse`; what it holds that no control shows (`specDiff`) makes the controls
     read-only. It is run through `POST /plan` with `page` (debounced 300 ms) for the numbers, the charts and one
-    page of rows. Step 2's table is the rows that fit, which is the number step 1 counts, and nothing
-    on the step narrows it, so its numbers are those of the buffer that is saved. The rows the selection admits
+    page of rows, which the pane under the definition shows on two tabs: *Summary* (the tiles and the four
+    charts) and *Datasets that fit* (the table). The table is the rows that fit, which is the number the summary counts,
+    and nothing on the step narrows it, so its numbers are those of the buffer that is saved. The rows the
+    selection admits
     but the patch does not fit are counted under *Where datasets leave* and not listed; those the planner could
     not place because of their record (`RECORD_LACKS_GROUPS`) are also counted as `summary.record_lacks`, with a
     link to `#datasets?lacks=anything`. Unchecking a
-    dataset adds its id to `select.exclude.ids`. Step 2's button saves a new
-    buffer (`POST /specs`, no action); leaving steps 1 and 2 of a saved buffer with a changed definition sends
+    dataset in the table adds its id to `select.exclude.ids` of the text. The step's button saves a new
+    buffer (`POST /specs`, no action); leaving the step of a saved buffer with a changed definition sends
     `edit` with the revision the page read. A redraw (the stream, the 30 s poll) never replaces a definition
     someone is changing (`ensureDefinition`).
   - *Prepare* lists the plan's rows that fit as the Datasets list lists datasets: the same
