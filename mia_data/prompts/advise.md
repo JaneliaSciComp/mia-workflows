@@ -84,9 +84,9 @@ weigh it, check it, and carry forward what holds.
 
 # A stage that failed in a training buffer
 
-When the timeline holds a repair agent's entry about a stage job that failed on a prepared dataset (a reader that
-raised on one named file, a filter that rejected every draw of one raw), this round is the rework. The entry says
-what failed and where, and nothing about the fix. Before you advise, do three things.
+When the `go` that started this round is the repair agent's and its note is about a stage job that failed on a
+prepared dataset (a reader that raised on one named file, a filter that rejected every draw of one raw), this round
+is the rework. The note says what failed and where, and nothing about the fix. Before you advise, do three things.
 
 1. Reproduce the failure with the binding as it is. No command you have takes a plane by name: `describe --binding`
    measures a count of evenly spaced planes, and `harness smoke` reads one patch of plane 0 of the first raw and
@@ -103,9 +103,10 @@ what failed and where, and nothing about the fix. Before you advise, do three th
    - for a selection no draw passed, run `harness describe --binding` on the binding as it is, and read what it
      measures on the label arrays of the named raw.
 
-   Name the result with one of two words. `reproduced`: the probe failed as the stage did. `not reproduced`: it
-   did not, or no command you have can make that read. A probe that ran clean is never called passed: the advice
-   then rests on what you did find, and says which read nobody made.
+   Name the result with one of two words. `reproduced`: the probe failed as the stage did; for a selection, the
+   measurement shows what the filter rejected (the named raw's labels all background, or no label bound to it).
+   `not reproduced`: it did not, or no command you have can make that read. A probe that ran clean is never called
+   passed: the advice then rests on what you did find, and says which read nobody made.
 2. Look past the named file. The stage stopped at its first failure. As far as a listing and a few reads tell,
    say how many of the array's files are like the one named and whether they are all alike, and what you did
    not look at.

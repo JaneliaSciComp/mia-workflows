@@ -343,9 +343,9 @@ def test_match_prompt_names_pins_and_outcomes(tmp_path):
 def test_the_debugger_prompt_says_how_a_failed_stage_is_reproduced():
     prompts = Path(__file__).parent.parent / "mia_data" / "prompts"
     advise = (prompts / "advise.md").read_text()
-    for needle in ("--planes 2", "not reproduced", "plane 0"):
+    for needle in ("--planes 2", "not reproduced", "plane 0 of the first raw"):
         assert needle in advise
-    assert "the briefing's read" in (prompts / "match.md").read_text()
+    assert "If the debugging agent's notes name a read that failed before" in (prompts / "match.md").read_text()
 
 
 def test_judge_job_is_read_only_and_short(tmp_path):

@@ -210,6 +210,7 @@ const STEP_WORDS = {
   stop: "force-stop the run",
   kill_jobs: "end the round's cluster jobs",
   go: "run it again",
+  leave: "leave the dataset as it is",
   recheck: "tell the request to look at its datasets again",
   terminate: "terminate the run",
   kill_job: "kill the job",
@@ -288,6 +289,10 @@ const RULE_HELP = {
     "Cause not known",
     "No rule covers this stop, or the rule's remedy did not help. A read-only agent reads the subject's timeline and job records and proposes what to do. The repair agent carries out only what is on its own list of steps and leaves the rest to a person.",
   ],
+  "stage failed": [
+    "Stage job failed",
+    "A prepared dataset's stage job failed in a buffer round, which went on without it. A read-only agent diagnoses the failure. Where the dataset is the cause, the repair agent runs it again from the beginning with the diagnosis as its note; otherwise it leaves the dataset as it is, still prepared.",
+  ],
   "unrunnable run": [
     "Run no worker can run",
     "An open workflow run of a type no worker registers: it logs an error on every task and never ends. The repair agent terminates it.",
@@ -308,7 +313,7 @@ const CASE_STATUS = {
   "waiting": ["waiting", "", "The steps are done; the repair agent is watching whether the subject moves on."],
   "gave-up": ["gave up", "warn", "The repair agent could not repair it; the case says what it takes."],
   "resolved": ["resolved", "pool", "The subject moved on, or the left-over thing is gone."],
-  "dropped": ["dropped", "", "Somebody acted on the subject, so the repair agent let go of it."],
+  "dropped": ["dropped", "", "Somebody acted on the subject, or the repair agent ran nothing and let go of it."],
 };
 const stepWords = step => STEP_WORDS[step.do] || step.do;
 // a job's record under its job's name; one of autodev's on a snippets issue (`<owner>__<repo>/issue-<n>/…`) says so

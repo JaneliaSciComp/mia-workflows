@@ -137,9 +137,9 @@ failed, not every read that would fail. A remedy it suggests is a claim, and nob
 
 ## What can be done
 
-Propose `go` with a `note`, or nothing. A `go` runs the dataset again from the beginning, and its `note` is
-handed to the agent that matches the dataset to a reader, as advice. It is kept only for the cause `data`, with a
-note, and with `needs` empty. Nothing else can be carried out.
+Propose `go` with a `note`, or nothing. A `go` runs the dataset again from the beginning, and the agent that starts
+the dataset's next round reads its `note` on the timeline, looks at the data, and writes the advice. It is kept only
+for the cause `data`, with a note, and with `needs` empty. Nothing else can be carried out.
 
 ## The note
 
