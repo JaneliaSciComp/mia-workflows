@@ -1,12 +1,15 @@
 // A job's record (`#job/<address>`): what ran and how it ended, an agent's prompt and conversation, the script,
 // what the cluster was asked and what it answered, and the ends of stdout and stderr. A record holds what a
 // sandboxed job printed: every value of it is inserted as a text node, never parsed as HTML or as markdown.
-import { $, ago, card, el, KIND_WORDS, kv, SUBJECT_HASH } from "./dom.js";
+import { $, ago, card, el, fmtBytes, KIND_WORDS, kv, num, SUBJECT_HASH } from "./dom.js";
 import { api, banner } from "./api.js";
 
 const STILL_RUNNING = "This job is still running, or its end was not recorded.";
 const NO_RECORD = "No record for this job."; // a job that ran before records were kept has none
 const PREVIEW_CHARS = 120; // how much of a tool call's input its one line shows
+const TRANSFERS_SUB =
+  "What the job fetched from each host, as its harness counted it per clock minute (UTC). A minute with no " +
+  "request has no row, and a rate is over the minutes that have one.";
 // what LSF says a job used, in the order shown
 const USAGE_LABELS = [
   ["max_mem", "peak memory"],
@@ -94,6 +97,128 @@ function turnNode(turn) {
   );
 }
 
+// ---- transfers: the rows the job runner read from the job's transfer files, one per host and clock minute
+const count = value => (Number(value) > 0 && Number.isFinite(Number(value)) ? Number(value) : 0);
+const added = (minutes, name) => minutes.reduce((sum, minute) => sum + count(minute[name]), 0);
+const perSecond = (bytes, seconds) => (seconds > 0 ? fmtBytes(Math.round(bytes / seconds)) + "/s" : "—");
+const failedAnswer = outcome => !/^[23]\d\d$/.test(outcome); // anything but a 2xx or 3xx status
+// a map of outcomes as "206 ×7, dropped ×1"; `only` picks the outcomes counted
+const outcomes = (map, only = () => true) =>
+  Object.entries(part(map))
+    .filter(([outcome, times]) => only(outcome) && count(times))
+    .map(([outcome, times]) => `${outcome} ×${num(count(times))}`)
+    .join(", ") || "—";
+function addedOutcomes(minutes, name) {
+  const total = {};
+  for (const minute of minutes)
+    for (const [outcome, times] of Object.entries(part(minute[name])))
+      total[outcome] = (total[outcome] || 0) + count(times);
+  return total;
+}
+function minuteStamp(minute) {
+  const at = new Date(count(minute) * 60000);
+  return Number.isNaN(at.getTime()) ? text(minute) : at.toISOString().slice(0, 16).replace("T", " ");
+}
+const waited = minutes =>
+  num(Math.round(added(minutes, "asked_wait_seconds") + added(minutes, "backoff_seconds"))) + " s";
+// a table of text cells; `numeric` names the columns set as numbers
+const grid = (heads, numeric, lines) =>
+  el(
+    "div",
+    { class: "tablewrap" },
+    el(
+      "table",
+      { class: "plain" },
+      el("thead", {}, el("tr", {}, ...heads.map(head => el("th", { class: numeric.has(head) ? "num" : null }, head)))),
+      el(
+        "tbody",
+        {},
+        ...lines.map(line =>
+          el("tr", {}, ...line.map((cell, at) => el("td", { class: numeric.has(heads[at]) ? "num" : null }, cell))),
+        ),
+      ),
+    ),
+  );
+const HOST_HEADS = ["host", "minutes", "fetched", "per second", "per connection", "most connections", "requests"];
+const MINUTE_HEADS = ["minute", "fetched", "", "connections", "requests", "answers", "waited"];
+const NUMERIC = new Set([
+  "minutes",
+  "fetched",
+  "per second",
+  "per connection",
+  "most connections",
+  "connections",
+  "requests",
+  "waited",
+]);
+
+function transfersCard(record) {
+  // per host what the job moved and how fast, which attempts failed and which requests were given up, then
+  // each minute folded: its bytes as a bar against the host's best minute
+  const found = Array.isArray(record.transfers) ? record.transfers.map(part).filter(row => shown(row.host)) : [];
+  const left = count(record.transfers_dropped);
+  const notes = [
+    shown(record.transfers_refused)
+      ? `The job's transfer files were not read: ${text(record.transfers_refused)}.`
+      : null,
+    left
+      ? `${num(left)} line(s) of the job's transfer files were left out: not a row, or not of a host the job was allowed.`
+      : null,
+  ].filter(Boolean);
+  if (!found.length && !notes.length) return null;
+  const hosts = new Map();
+  for (const row of found) hosts.set(text(row.host), [...(hosts.get(text(row.host)) || []), row]);
+  const byBytes = [...hosts].sort(([, one], [, other]) => added(other, "bytes") - added(one, "bytes"));
+  return card(
+    "Transfers",
+    TRANSFERS_SUB,
+    ...notes.map(note => el("div", { class: "notice" }, note)),
+    found.length
+      ? grid(
+          [...HOST_HEADS, "failed attempts", "given up", "waited"],
+          NUMERIC,
+          byBytes.map(([host, minutes]) => [
+            host,
+            num(minutes.length),
+            fmtBytes(added(minutes, "bytes")),
+            perSecond(added(minutes, "bytes"), 60 * minutes.length),
+            perSecond(added(minutes, "bytes"), added(minutes, "connection_seconds")),
+            num(Math.max(...minutes.map(minute => count(minute.peak)))),
+            num(added(minutes, "requests")),
+            outcomes(addedOutcomes(minutes, "answers"), failedAnswer),
+            outcomes(addedOutcomes(minutes, "final")),
+            waited(minutes),
+          ]),
+        )
+      : null,
+    ...byBytes.map(([host, minutes]) => {
+      const most = Math.max(...minutes.map(minute => count(minute.bytes)), 1);
+      return el(
+        "details",
+        { class: "turn" },
+        el("summary", {}, `${host} by minute`),
+        grid(
+          MINUTE_HEADS,
+          NUMERIC,
+          minutes.map(minute => [
+            minuteStamp(minute.minute),
+            fmtBytes(count(minute.bytes)),
+            el(
+              "div",
+              { class: "meter", "aria-hidden": "true" },
+              el("i", { style: `width:${(count(minute.bytes) / most) * 100}%` }),
+            ),
+            num(count(minute.peak)),
+            num(count(minute.requests)),
+            outcomes(minute.answers),
+            waited([minute]),
+          ]),
+        ),
+      );
+    }),
+  );
+}
+
 export function subjectOf(record, address) {
   // whose round a job ran in, from its address (`issue-<number>/<round>/…`): mia-data's rounds are a dataset's,
   // of the others an `i…` round is a buffer spec's and a `p…` round a preparation request's. null: no round's job
@@ -125,6 +250,7 @@ export function jobView(record, address, subject) {
       ),
     whole.outcome ? null : el("div", { class: "notice" }, STILL_RUNNING),
     kv(summaryRows(whole)),
+    transfersCard(whole),
     agent &&
       card(
         "Conversation",

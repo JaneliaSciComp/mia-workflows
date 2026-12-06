@@ -1370,10 +1370,11 @@ Each tab is one kind of thing, and each thing has one page:
   `paths.work_root`, slashes included, and buffer-api answers with the file `<work_root>/_jobs/<address>.json.gz`
   as it is on disk (`Content-Encoding: gzip`; the browser inflates it). Every segment of the address is a plain
   name, no symlink is followed, and a file over 16 MB is refused. The view shows how the job ended and what it
-  used, an agent's prompt and conversation (the prompt, the thinking and each tool call folded), the script, what
-  the cluster was asked and what csub answered, and the ends of stdout and stderr. A record holds what a job
-  printed, so all of it is text: none is read as HTML or as markdown. A job without a record is a 404, and the
-  view says so; no tab lists jobs.
+  used, what it fetched from each host (the record's transfer rows: a row per host with its rates, the host's
+  minutes folded), an agent's prompt and conversation (the prompt, the thinking and each tool call folded), the
+  script, what the cluster was asked and what csub answered, and the ends of stdout and stderr. A record holds
+  what a job printed, so all of it is text: none is read as HTML or as markdown. A job without a record is a
+  404, and the view says so; no tab lists jobs.
 - **Cache** reads `/assets/raw|staged`, `/locks`, `/keeper` and the quotas from `/meta`.
 - **Decisions** reads `/decisions` (newest first, by gate, with the judge/human agreement); a human approve that a
   later reject overrules is marked by the server.

@@ -180,6 +180,7 @@ dialog.ask textarea{display:block;width:100%;box-sizing:border-box;margin:10px 0
 .job .turn{border-top:1px solid var(--grid);padding:6px 0;font-size:13.5px}
 .job .said{white-space:pre-wrap;overflow-wrap:anywhere}
 .job .subagent{margin-left:24px}
+.job td .meter{min-width:140px;margin:0}
 .job summary{cursor:pointer;color:var(--fg2);overflow-wrap:anywhere}
 .job pre{white-space:pre-wrap;overflow-wrap:anywhere;font-family:var(--mono);font-size:12.5px;margin:6px 0;padding:8px 10px;border:1px solid var(--grid);border-radius:6px;max-height:480px;overflow:auto}
 

@@ -2058,6 +2058,41 @@ def test_a_jobs_record_is_shown_as_text_never_as_markup() -> None:
     assert '"./markdown.js"' not in FILES["job.js"]  # nothing of a record is read as markdown
 
 
+def test_a_jobs_record_shows_what_it_fetched_per_host_and_minute() -> None:
+    """The record's transfer rows are a card: a row per host (most bytes first) with its rates over the minutes it
+    has rows for and the attempts that failed, then each host's minutes in a closed fold. A host's name stays text,
+    a refusal and the lines left out are said, and a record with none of it has no card."""
+    minute = {"host": "a.example", "requests": 4, "peak": 2, "connection_seconds": 100.0, "backoff_seconds": 1.0}
+    rows = [
+        {**minute, "minute": 29942794, "bytes": 3_000_000, "answers": {"206": 3, "dropped": 1}, "final": {}},
+        {**minute, "minute": 29942795, "bytes": 9_000_000, "answers": {"206": 4}, "final": {"timeout": 1}},
+        {"host": PLANTED, "minute": 29942794, "bytes": 5, "requests": 1, "peak": 1, "answers": {"404": 1}},
+        "not a row",
+    ]
+    full, refused, bare = run_js(
+        JOB_SHOWN
+        + "print(input.map(record => shownOf(el('div', {}, ...jobView(record, 'issue-12/i12-e345/stage-x')))));",
+        {"dom.js": "el", "job.js": "jobView"},
+        [{"transfers": rows, "transfers_dropped": 2}, {"transfers_refused": "too many rows"}, {"outcome": {}}],
+    )
+    assert "<h2>Transfers</h2>" in full["html"] and "script" not in full["tags"]
+    summary = (
+        '<td>a.example</td><td class="num">2</td><td class="num">12.0 MB</td><td class="num">100.0 KB/s</td>'
+        '<td class="num">60.0 KB/s</td><td class="num">2</td><td class="num">8</td><td>dropped ×1</td>'
+        '<td>timeout ×1</td><td class="num">2 s</td>'
+    )
+    assert summary in full["html"]
+    assert full["html"].index("<td>a.example</td>") < full["html"].index(PLANTED.replace("<", "&lt;"))
+    assert "<td>404 ×1</td><td>—</td>" in full["html"]  # the second host: a failed attempt, nothing given up
+    assert [fold["summary"] for fold in full["folds"]] == ["a.example by minute", f"{PLANTED} by minute"]
+    assert not any(fold["open"] for fold in full["folds"])
+    assert '<td>2026-12-06 14:34</td><td class="num">3.0 MB</td>' in full["html"] and "width:100%" in full["html"]
+    assert "206 ×3, dropped ×1" in full["folds"][0]["body"]
+    assert "2 line(s) of the job's transfer files were left out" in full["text"]
+    assert "were not read: too many rows." in refused["text"] and "<table" not in refused["html"]
+    assert "Transfers" not in bare["text"]
+
+
 def test_a_jobs_record_is_read_from_its_address_and_a_job_without_one_says_so() -> None:
     """`#job/<address>` is the whole remainder after `#job/`, slashes and all, and the page reads `/jobs/<address>`
     (a read route); a 404 is a job that left no record. A round's job links the subject its round is of: the
