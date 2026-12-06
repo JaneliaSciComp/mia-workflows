@@ -2237,6 +2237,27 @@ def test_the_filters_are_written_only_when_set() -> None:
     assert "sampling.filters" not in differs
 
 
+def test_a_new_buffer_skips_blank_crops_and_the_controls_carry_what_only_the_yaml_holds() -> None:
+    """A new definition has the content filter on. The paths and the datasets held out for test have no control:
+    they are written on the YAML tab, and a control that is changed afterwards keeps them."""
+    typed = yaml.safe_load((Path(__file__).parent / "fixtures" / "buffers" / "spec.yaml").read_text())
+    typed["select"]["paths"] = ["datasets/3D/**"]
+    typed["splits"]["holdout_ids"] = ["u937", "bcss"]
+    fresh, kept = designer(
+        "const fresh = definition();\n"
+        "await ensureDefinition({ key: 'a', revision: 1, actions: ['edit'], data: { spec: input.texts.typed } });\n"
+        "const name = document.getElementById('specName');\n"
+        "name.value = 'renamed'; name.fire('change');\n"
+        "print([fresh, definition()]);",
+        {"typed": yaml.safe_dump(typed)},
+    )
+    assert "  filters: [{name: content}]\n" in fresh
+    assert "name: renamed\n" in kept and "  paths: [datasets/3D/**]\n" in kept
+    assert "  holdout_ids: [u937, bcss]\n" in kept
+    index = FILES["index.html"]
+    assert 'id="paths"' not in index and 'id="holdout"' not in index
+
+
 def test_the_designer_has_the_filter_controls() -> None:
     ui = Path(__file__).parent.parent / "mia_buffers" / "ui"
     index, designer = (ui / "index.html").read_text(), (ui / "designer.js").read_text()

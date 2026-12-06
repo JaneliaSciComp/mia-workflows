@@ -45,7 +45,6 @@
   <fieldset class="lock" id="controlsLock">
   <section class="filters" aria-label="The buffer's definition">
     <fieldset><legend>Name (a label; it need not be unique)</legend><input type="text" id="specName" size="26" aria-label="the buffer's name"></fieldset>
-    <fieldset><legend>Paths (glob)</legend><input type="text" id="paths" size="18" aria-label="paths glob"></fieldset>
     <fieldset><legend>Dimensionality</legend><div class="chips" id="dims"></div></fieldset>
     <fieldset><legend>Licence allowlist</legend><div class="chips" id="lic"></div>
       <label class="inline" style="margin-top:4px"><input type="checkbox" id="allowUnknown"> allow unknown</label></fieldset>
@@ -72,7 +71,6 @@
       <label class="inline"><input type="checkbox" id="filterContent"> skip blank crops</label>
       <label class="inline"><input type="checkbox" id="filterLabelled"> skip crops without annotation</label>
       <div class="small">tested when a dataset is staged, so it may stage fewer crops than planned · one annotated pixel is enough, and a dataset with no label stages nothing</div></fieldset>
-    <fieldset><legend>Held out for test (dataset ids)</legend><input type="text" id="holdout" size="22" aria-label="dataset ids held out for test"></fieldset>
   </section>
   </fieldset>
     </div>

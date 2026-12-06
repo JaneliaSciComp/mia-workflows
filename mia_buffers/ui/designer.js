@@ -73,7 +73,7 @@ function hbars(container, items, opts) {
 // once a control is changed, the definition is what the controls write.
 const defaults = () => ({
   name: "microscopy-2d-gray",
-  paths: "datasets/**",
+  paths: "datasets/**", // no control: written on the YAML tab, and carried by the controls
   dims: new Set(["2D"]),
   lic: new Set(["CC0-1.0", "CC-BY-3.0", "CC-BY-4.0", "MIT", "BSD-3-Clause"]),
   allowUnknown: false,
@@ -89,9 +89,9 @@ const defaults = () => ({
   cropsVal: 2000,
   cropsTest: 2000,
   maxCrops: 1024,
-  filterContent: false, // skip blank crops
+  filterContent: true, // skip blank crops
   filterLabelled: false, // skip crops that hold no annotation
-  holdout: "",
+  holdout: "", // the datasets held out for test; no control either
   exclude: new Set(), // the datasets unchecked on step 2
 });
 const C = defaults();
@@ -412,7 +412,6 @@ export function bindControls() {
     int = v => +v,
     count = v => Math.max(1, Math.floor(+v) || 1);
   bind("specName", "name", text, touched);
-  bind("paths", "paths", text, touched);
   bind("allowUnknown", "allowUnknown", null, touched);
   bind("annRequired", "annRequired", null, touched);
   bind("minVox", "minVox", int, touched);
@@ -430,7 +429,6 @@ export function bindControls() {
     bind(id, key, count, touched);
   bind("filterContent", "filterContent", null, touched);
   bind("filterLabelled", "filterLabelled", null, touched);
-  bind("holdout", "holdout", text, touched);
   // the two tabs of the definition
   const tabs = { tabControls: "paneControls", tabYaml: "paneYaml" };
   for (const [tab, pane] of Object.entries(tabs))
