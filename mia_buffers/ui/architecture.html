@@ -247,8 +247,8 @@
 <table><thead><tr><th>Buffer stage</th><th>Meaning for the next operation</th></tr></thead><tbody>
 <tr><td><code>new</code></td><td>The buffer definition exists. No cluster work follows merely from saving it.</td></tr>
 <tr><td><code>planning</code> → <code>plan-review</code></td><td>The worker resolves the pool before asking whether to spend resources staging it. The page requests this review. A start without <code>plan_first</code> proceeds directly to staging.</td></tr>
-<tr><td><code>sourcing</code> → <code>staged</code></td><td>The worker stages records concurrently. Once jobs settle it reports group coverage, split counts and outstanding waits. Staged and ready are distinct.</td></tr>
-<tr><td><code>ready</code> ↔ <code>idle</code></td><td>The approved buffer version can serve. The keeper detects inactivity. Keep returns an idle buffer to ready.</td></tr>
+<tr><td><code>sourcing</code> → <code>staged</code></td><td>The worker stages records concurrently. Once jobs settle it reports group coverage, split counts and outstanding waits. Staged and serving are distinct.</td></tr>
+<tr><td><code>serving</code></td><td>The approved buffer version hands out crops, and it is the only state in which a version does. It keeps serving while nobody draws; the keeper retires it after a long time without use.</td></tr>
 <tr><td><code>cancelled</code>, <code>stopped</code> or <code>retired</code></td><td>The timeline records why work ended. A new buffer plan produces a new buffer version ID rather than editing the old training history.</td></tr>
 </tbody></table>
 <p>
@@ -421,7 +421,7 @@
 </figure>
 <p>
   Revocation is different from eviction. A revoked artifact is quarantined for <code>autonomy.quarantine_days</code>
-  rather than immediately reused or removed. The keeper also reports missing pyramids. A ready workflow rechecks the
+  rather than immediately reused or removed. The keeper also reports missing pyramids. The workflow of a serving buffer rechecks the
   report and can rebuild under the original recipe. An unresolved loss below the accepted group floor can leave the
   buffer waiting for human action.
 </p>

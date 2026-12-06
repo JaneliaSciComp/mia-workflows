@@ -50,13 +50,12 @@ def test_labels_ids_and_markers(tmp_path):
         "plan-review",
         "sourcing",
         "staged",
-        "ready",
-        "idle",
+        "serving",
         "retired",
         "stopped",
         "cancelled",
     }
-    assert set(HUMAN_LABELS) == {"go", "plan", "approve", "keep", "retire", "revoke"}
+    assert set(HUMAN_LABELS) == {"go", "plan", "approve", "retire", "revoke"}
 
 
 def test_roots_accept_path_and_url_form(tmp_path):
@@ -209,7 +208,7 @@ def test_every_buffer_and_prep_stage_has_a_rule():
     }  # plan is an option of go (§4.2); edit is settled by buffer-api and is no signal; resume is a request's
     for status, actions in [*STAGE_ACTIONS.values(), *PREP_STAGE_ACTIONS.values()]:
         assert status in PHASES and actions <= vocabulary
-    assert STAGE_ACTIONS["idle"] == ("waiting", frozenset({"keep", "retire", "go", "revoke", "stop"}))
+    assert STAGE_ACTIONS["serving"] == ("done", frozenset({"go", "revoke", "retire", "dropped", "stop"}))
     assert PREP_STAGE_ACTIONS["requested"] == ("working", frozenset({"cancel", "stop"}))
     # a request is resumed wherever it can be run again (spec resume-restart §5); a buffer takes no resume
     reruns = {stage for stage, (_, actions) in PREP_STAGE_ACTIONS.items() if "go" in actions} - {"new"}
@@ -219,7 +218,7 @@ def test_every_buffer_and_prep_stage_has_a_rule():
     resting = {"new", "retired", "stopped", "cancelled"}
     assert {stage for stage, (_, actions) in STAGE_ACTIONS.items() if "edit" in actions} == resting
     # stop is offered exactly where closing the issue retired a buffer when a poller watched for that
-    live = {"planning", "plan-review", "sourcing", "staged", "ready", "idle"}
+    live = {"planning", "plan-review", "sourcing", "staged", "serving"}
     assert {stage for stage, (_, actions) in STAGE_ACTIONS.items() if "stop" in actions} == live
     # a round in progress takes cancel and nothing that starts or ends something else; a serving buffer no cancel
     assert {stage for stage, (_, actions) in STAGE_ACTIONS.items() if "cancel" in actions} == set(CANCELLABLE)
@@ -231,5 +230,5 @@ def test_every_buffer_and_prep_stage_has_a_rule():
     assert {stage for stage, (_, actions) in STAGE_ACTIONS.items() if "dropped" in actions} == {
         "sourcing",
         "staged",
-        "ready",
+        "serving",
     }

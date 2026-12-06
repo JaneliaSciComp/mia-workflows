@@ -3,7 +3,7 @@
 `MiaBuffer` lives as long as the spec's subject does. Each `go` starts a round: the spec text the action
 carries is planned against the catalog (a `plan` round waits there for an approve), then every dataset of the
 pool is sourced in parallel (a stage job, or a manual drop first) and registered with buffer-api as it becomes
-servable; the round is `staged` when no job is left, a human approves the board, and the buffer is `ready`
+servable; the round is `staged` when no job is left, a human approves the board, and the buffer is `serving`
 once every weighting group reaches the spec's `ready.min_fraction`, while the rest keep joining. A dataset
 with no approved binding fails: `MiaPrep` follows a preparation request, which sends each of its datasets a
 `go` through buffer-api and polls the registry until each is prepared (spec §12). The `e-prep` patch marker
@@ -67,7 +67,7 @@ NOT_REVIEW = "an approve counts only while the spec is at `plan-review`, for the
 # the staged gate (spec §15)
 NOT_GATE = "an approve counts only while the spec is at `plan-review` or `staged`."
 STAGED_NEXT = "approve to serve it as it is, or edit the spec and run it again"
-NOT_READY_YET = "the buffer is staged, not ready: `{label}` is refused until it serves"
+NOT_READY_YET = "the buffer is staged, not serving: `{label}` is refused until it serves"
 STALE_STAGED = "it is older than the staged board; approve again"
 MAX_ROUNDS_PER_EXECUTION = 20  # roll the history over between rounds at the latest after this many
 # dataset statuses that wait on a human, on mia-data or on quota: dropped at the timeout, abandoned by a new go
@@ -81,13 +81,22 @@ NO_ROUND = "there is no round in progress to cancel"
 ROUND_ENDED = "the round ended before the cancel reached it"
 CANCEL_PATIENCE = timedelta(minutes=15)  # how long a cancel waits for the activities in flight to answer
 RETIRED_WHILE = "abandoned: the buffer was retired"
-NO_BUFFER = "this spec has no ready or idle buffer"
+NO_BUFFER = "this buffer has no serving version"
 SOURCING = "{count} datasets still sourcing; ask for `{label}` again once they settle"
-NOT_IDLE = "the buffer is ready, not idle"
+NO_KEEP = "a version nobody draws from stays serving: there is nothing to keep"
 AUTO_APPROVE = "plan.auto_approve: sourcing starts without review"
-IDLE = (
-    "No consumer for {hours:g} hours: idle. Keep returns it to ready; Retire or {days:g} days of idleness retires it."
-)
+# What a run from before `serving-state` wrote when the keeper said `idle`: such a run replays it.
+IDLE = "No consumer for {hours:g} hours. It stays serving; {days:g} more days without one retire it."
+# The patch under which a run takes the one list of states (spec buffer-states): it writes no `approved` event
+# before `serving`, drops the keeper's `idle` and refuses a `keep`. A run whose history holds one of those the
+# old way replays it that way until it rolls over; what such a run still writes under an old word buffer-api
+# stores under the new one.
+SERVING_STATE = "serving-state"
+# The result of an `idle` pass a run takes over open from one that wrote `idle` as a stage.
+STAYS_SERVING = "It serves: a version nobody draws from stays serving until it is retired."
+# The patch under which a run acts on the keeper's retire of a version it never saw idle. It is asked only where
+# such a retire arrives, so a run from before `serving-state` takes it too: the keeper sends no `idle` first.
+KEEPER_RETIRES = "keeper-retires-serving"
 RETIRED = "Retired: refs released; draws archived to {path}"
 RETIRED_BY = "Retired by {actor}: {what}."
 ALREADY_RETIRED = "the buffer is already retired"
@@ -231,7 +240,7 @@ def _pass_begun(state: BufferState | PrepState, stage: str, opened: bool, carrie
 
 @workflow.defn(name="MiaBuffer")
 class MiaBuffer:
-    """One buffer issue: go → planning → plan-review → (approve) → sourcing → ready, or stopped."""
+    """One buffer issue: go → planning → plan-review → (approve) → sourcing → staged → serving, or stopped."""
 
     @workflow.init
     def __init__(self, state: BufferState) -> None:
@@ -243,7 +252,7 @@ class MiaBuffer:
         self.limits: SourcingLimits | None = None
         self.timed_out = False  # the round's day limit fired: a dataset that turns blocked now is dropped (c-cache)
         self.held: set[str] = set()  # owners of the raw-cache locks this run holds (c-cache)
-        self.lifecycle: list[tuple[str, Any, str]] = []  # (idle|keep|retire|degraded, event or signal, buffer)
+        self.lifecycle: list[tuple[str, Any, str]] = []  # (retire|degraded|revoke…, event or signal, buffer)
         self.lifecycle_on = False  # this run takes the d-lifecycle path, decided once at its start
         self.gate_on = False  # this run stages before it asks (staged-gate, spec §15), decided once at its start
         self.gate_mark = 0  # at the staged gate: the progress count the board last showed
@@ -274,8 +283,8 @@ class MiaBuffer:
 
     @workflow.signal
     def cancel(self, event: LabelEvent) -> None:
-        """End the round in progress now (spec webapp-actions §5): see `_guard`. A buffer that is ready or idle
-        keeps serving and the cancel is refused."""
+        """End the round in progress now (spec webapp-actions §5): see `_guard`. A buffer that serves keeps
+        serving and the cancel is refused."""
         self.cancel_events.append(event)
 
     @workflow.signal
@@ -310,18 +319,20 @@ class MiaBuffer:
 
     @workflow.signal
     def idle(self, event: LabelEvent | None = None, buffer: str = "") -> None:
-        """The keeper saw no consumer of `buffer` for the spec's idle.hours."""
+        """What a keeper of before `serving-state` sent for a version nobody drew from. It is dropped where it is
+        read (`_on_lifecycle`): such a version stays serving."""
         self.lifecycle.append(("idle", _label(event), buffer))
 
     @workflow.signal
     def keep(self, event: LabelEvent) -> None:
-        """`buffer:keep`: an idle buffer goes back to ready."""
+        """The answer to `idle` of before `serving-state`. No stage takes the action now, and one that still
+        arrives is refused (`_on_lifecycle`)."""
         self.lifecycle.append(("keep", event, ""))
 
     @workflow.signal
     def retire(self, event: LabelEvent | None = None, buffer: str = "") -> None:
         """A person's retire (an event): every version of the buffer is released, wherever it is. Or the keeper's
-        (`buffer`) after retire_after_days of idleness, about that one version."""
+        (`buffer`), about that one version, which nobody drew from for idle.hours and retire_after_days."""
         label = _label(event)
         if label is not None and workflow.patched("retire-anywhere"):
             if label.event_id not in self.state.handled:  # a redelivery ends no round and retires nothing
@@ -340,7 +351,7 @@ class MiaBuffer:
         self.gate_on = workflow.patched("staged-gate")
         if state.stage == "plan-review":  # rolled over while waiting for an approve
             await self._guard(self._from_review())
-        elif self.lifecycle_on and state.stage in ("ready", "idle") and state.buffer_id:  # rolled over serving
+        elif self.lifecycle_on and state.stage == "serving" and state.buffer_id:  # rolled over serving
             await self._guard(self._steady())
         while True:
             await workflow.wait_condition(lambda: self._queued() or self._roll_due())
@@ -424,7 +435,7 @@ class MiaBuffer:
         """Run a step of the round; any failure ends the round in `stopped` instead of failing the workflow.
 
         The step runs as a task so a `cancel` can end it wherever it waits (spec webapp-actions §5). A cancel
-        counts only while a round is in progress or at a gate (`CANCELLABLE`): a buffer that is ready or idle is
+        counts only while a round is in progress or at a gate (`CANCELLABLE`): a buffer that serves is
         being served, so there the cancel is refused and the step goes on. A person's retire ends a round the
         same way, and where there is none the step that serves or rests acts on it."""
         await self._refuse_cancels()  # sent before this step began: not aimed at it
@@ -583,8 +594,8 @@ class MiaBuffer:
         self.state.stage = stage
         carried = len(self.state.pass_jobs)  # sourcing tasks may submit jobs while the write runs
         await self._act("set_stage", self.state.issue, stage, self.state, detail, extra, budget=budget)
-        if _results():
-            _pass_begun(self.state, stage, stage_pass(stage), carried)
+        if _results():  # `idle`: the pass a run from before `serving-state` opened there, which it replays
+            _pass_begun(self.state, stage, stage_pass(stage) or stage == "idle", carried)
 
     def _found(self, text: str) -> None:
         """What the open pass found, for its result entry; the next stage write, or `_flush`, writes it."""
@@ -593,7 +604,7 @@ class MiaBuffer:
 
     def _ran(self, workspace: str, record: str) -> None:
         """A job was submitted in `workspace` for `record`: the open pass's result and the dataset's own entries
-        link its record. A job submitted while the buffer rests (a straggler or a rebuild at `ready`) belongs to no
+        link its record. A job submitted while the buffer rests (a straggler or a rebuild at `serving`) belongs to no
         pass."""
         state = self.state
         if _results() and state.pass_stage and workspace not in state.pass_jobs:
@@ -659,7 +670,7 @@ class MiaBuffer:
         return self.lifecycle_on and bool(self.lifecycle)
 
     async def _refuse_lifecycle(self, reason: str = NO_BUFFER, count: int = 0) -> None:
-        """d-lifecycle: refuse the queued lifecycle signals, for there is no ready or idle buffer to apply them to
+        """d-lifecycle: refuse the queued lifecycle signals, for there is no serving version to apply them to
         (`reason` may name `{label}` and `{count}`). A label is refused with a comment; the keeper's own signals
         are only logged, but for a retire of a superseded buffer."""
         if not self._lifecycle():
@@ -674,9 +685,9 @@ class MiaBuffer:
                 workflow.logger.info("issue #%d: %s ignored: %s", self.state.issue, kind, why)
 
     async def _superseded(self, kind: str, buffer: str, payload: Any = None) -> bool:
-        """A keeper signal about a buffer a go left serving (`state.superseded`): its idle writes the `idle` event on
-        that buffer (so the keeper's retire rule runs from it), its retire releases it, its `revoked` unregisters the
-        named records (it still serves); anything else is logged. False: not a superseded buffer."""
+        """A keeper signal about a buffer a go left serving (`state.superseded`): its retire releases it, its
+        `revoked` unregisters the named records (it still serves); anything else is logged. False: not a
+        superseded buffer."""
         if not buffer or buffer not in self.state.superseded:
             return False
         if kind == "revoked" and isinstance(payload, RevokedSignal):
@@ -690,11 +701,12 @@ class MiaBuffer:
                         "issue #%d: revoked on %s: %s", self.state.issue, buffer, error_message(error)
                     )
             return True
-        if kind == "idle":  # best effort: the keeper says it again on its next pass until the event is there
-            try:
-                await self._act("buffer_event", buffer, "idle", "superseded", budget=timedelta(minutes=10))
-            except ActivityError as error:
-                workflow.logger.warning("issue #%d: idle of %s: %s", self.state.issue, buffer, error_message(error))
+        if kind == "idle":  # dropped: the version stays serving. A run from before `serving-state` wrote an event
+            if not workflow.patched(SERVING_STATE):
+                try:
+                    await self._act("buffer_event", buffer, "idle", "superseded", budget=timedelta(minutes=10))
+                except ActivityError as error:
+                    workflow.logger.warning("issue #%d: idle of %s: %s", self.state.issue, buffer, error_message(error))
             return True
         if kind != "retire":
             workflow.logger.info("issue #%d: %s of superseded buffer %s ignored", self.state.issue, kind, buffer)
@@ -726,7 +738,7 @@ class MiaBuffer:
         # a staged round a go supersedes is retired like a failed one (a cancelled round retired its own already)
         over = state.stage in ("stopped", "staged")
         failed = state.buffer_id if over and state.buffer_id and not state.retired else None
-        if _results() and state.pass_stage:  # left open by the round before: a go at plan-review, staged or idle
+        if _results() and state.pass_stage:  # left open by the round before: a go at plan-review or staged
             self._found(state.result or NEW_ROUND)
             await self._flush()
         state.round_id = f"i{state.issue}-e{event.event_id}"
@@ -1072,8 +1084,8 @@ class MiaBuffer:
         await asyncio.gather(*[task for task, dataset in pairs if not task.done()], return_exceptions=True)
 
     async def _approve_at_gate(self, limits: SourcingLimits) -> None:
-        """The human (or auto_approve) says serve this: each group's fraction becomes its floor, the `approved`
-        event is written, the buffer is ready. No job runs from here to `ready`."""
+        """The human (or auto_approve) says serve this: each group's fraction becomes its floor and the buffer
+        serves. No job runs from here to `serving`, whose stage write is what lets consumers draw."""
         state = self.state
         assert state.round_id and state.buffer_id
         self._found(f"Approved by {state.approved_by or 'plan.auto_approve'}: the buffer serves what is staged.")
@@ -1099,20 +1111,26 @@ class MiaBuffer:
         groups = self._groups()
         state.accepted = {group: servable / total for group, (servable, total) in groups.items()}
         short = [f"{g} {s}/{t}" for g, (s, t) in sorted(groups.items()) if s / t < state.min_fraction]
-        try:
-            await self._act("buffer_event", state.buffer_id, "approved", "", budget=timedelta(minutes=10))
-        except ActivityError as error:  # best effort: the ready event follows and the page reads the stage
-            workflow.logger.warning("issue #%d: approved event: %s", state.issue, error_message(error))
-        await self._refuse_lifecycle()  # they came while there was no ready buffer
+        if not workflow.patched(SERVING_STATE):  # a run from before it wrote an event of its own for the approve
+            try:
+                await self._act("buffer_event", state.buffer_id, "approved", "", budget=timedelta(minutes=10))
+            except ActivityError as error:  # best effort: the stage write follows and the page reads the stage
+                workflow.logger.warning("issue #%d: approved event: %s", state.issue, error_message(error))
+        await self._refuse_lifecycle()  # they came while there was no serving version
         await self._announce_ready(limits, short)
 
-    # --- serving: the ready-state loop (d-lifecycle) ---------------------------------------------
+    # --- serving: the loop of a buffer that serves (d-lifecycle) ----------------------------------
 
     async def _steady(self) -> None:
-        """The buffer is ready or idle: act on lifecycle signals until a go (the main loop plans again; this buffer
+        """The buffer serves: act on lifecycle signals until a go (the main loop plans again; this buffer
         stays registered), a retire, or a rebuild that leaves a group below the floor (`stopped`). A rebuild runs
         alongside: a go or a retire abandons it. An approve is refused; a quiet history rolls over (never while a
         rebuild runs) and the next run comes back here."""
+        if self.state.pass_stage == "idle" and workflow.patched(SERVING_STATE):
+            # taken over from a run that wrote `idle` as a stage: that pass ends here, saying the version serves
+            self.state.idle_since = None
+            self._found(STAYS_SERVING)
+            await self._flush()
         while True:
             await workflow.wait_condition(
                 lambda: (
@@ -1126,7 +1144,7 @@ class MiaBuffer:
                     return
                 continue
             if not (self.lifecycle or self.go_events or self.approve_events or self.retire_events):
-                workflow.continue_as_new(self.state)  # stage ready or idle: run() comes back here
+                workflow.continue_as_new(self.state)  # stage serving: run() comes back here
             if retire := self._retire_asked():  # a person's: this version and every other one still registered
                 await self._cancel_rebuild(RETIRED_WHILE)
                 return await self._retire_all(retire)
@@ -1149,26 +1167,34 @@ class MiaBuffer:
                     return
 
     async def _on_lifecycle(self, kind: str, payload: Any) -> bool:
-        """One lifecycle signal while ready or idle; False when the round is over (retired, stopped)."""
+        """One lifecycle signal while the buffer serves; False when the round is over (retired, stopped).
+
+        A version nobody draws from stays serving (spec buffer-states §3.3): the keeper's `idle` is dropped, a
+        `keep` is refused, and the keeper's retire is acted on (`KEEPER_RETIRES`). `state.idle_since` is set only
+        in a run from before `serving-state` that took an `idle` the old way, and says that its buffer was idle
+        then."""
         state = self.state
         assert state.round_id and state.buffer_id
-        if kind == "idle" and state.stage == "ready":
-            state.idle_since = workflow.now().isoformat()
-            await self._stage("idle", IDLE.format(hours=state.idle_hours, days=state.retire_after_days))
+        if kind == "idle":
+            if state.idle_since is None and not workflow.patched(SERVING_STATE):  # as that run wrote it
+                state.idle_since = workflow.now().isoformat()
+                await self._stage("idle", IDLE.format(hours=state.idle_hours, days=state.retire_after_days))
+                state.stage = "serving"
         elif kind == "keep":
-            if state.stage != "idle":
-                await self._refuse("buffer:keep", NOT_IDLE, payload)
+            if state.idle_since is None or workflow.patched(SERVING_STATE):
+                await self._refuse("buffer:keep", NO_KEEP, payload)
                 return True
-            state.idle_since = None
+            state.idle_since = None  # as a run from before `serving-state` took the keep of its idle buffer
             carried = _results() and state.pass_stage == "idle"  # the keep is the result of the idle pass
             if carried:
                 self._found(f"Kept by {payload.actor}.")
-            await self._stage("ready")
+            await self._stage("serving")
             if not carried:
                 await self._comment("kept", f"keep {state.round_id} {payload.event_id}")
         elif kind == "retire":
-            if payload is None and state.stage != "idle":  # the keeper's, sent before a keep made it ready again
-                workflow.logger.info("issue #%d: the keeper's retire ignored: the buffer is ready", state.issue)
+            if payload is None and state.idle_since is None and not workflow.patched(KEEPER_RETIRES):
+                # a run that replays a keeper's retire it once ignored: its buffer was not idle then
+                workflow.logger.info("issue #%d: the keeper's retire ignored: the buffer serves", state.issue)
                 return True
             await self._cancel_rebuild(RETIRED_WHILE)
             retired = await self._act("retire_buffer", state.round_id, state.buffer_id, seconds=900, result_type=dict)
@@ -1181,7 +1207,7 @@ class MiaBuffer:
             return await self._revoked(payload)
         elif kind == "revoke" and workflow.patched("l-revoke"):
             return await self._revoke_label(payload)
-        return True  # an idle while idle: the keeper says it again each pass
+        return True
 
     async def _revoke_label(self, event: LabelEvent) -> bool:
         """`buffer:revoke`: the records the actor named in `/revoke` lines (within the pool) have their artifacts
@@ -1374,8 +1400,8 @@ class MiaBuffer:
             await workflow.sleep(_backoff(limits.poll_minutes, tries))
 
     async def _await_stragglers(self, tasks: list[asyncio.Task]) -> bool:
-        """After ready: wait for the remaining datasets, answering labels meanwhile. An approve is refused (nothing
-        is under review); a go abandons the stragglers that are waiting for a drop and ends the round (False) so it
+        """After the approve: wait for the remaining datasets, answering labels meanwhile. An approve is refused
+        (nothing is under review); a go abandons the stragglers that are waiting for a drop and ends the round (False) so it
         can be planned again, but only once no stage job is in flight (a new round would write the same staged
         directories)."""
 
@@ -1415,7 +1441,7 @@ class MiaBuffer:
         if state.pass_stage == "sourcing":  # a run without the staged gate: ready ends the sourcing pass
             self._found(self._sourced())
         extra = render_ready(state.buffer_id or "", limits.service_url, servable, short or [], state.min_fraction)
-        await self._stage("ready", detail, extra=extra)
+        await self._stage("serving", detail, extra=extra)
 
     def _slots(self, limits: SourcingLimits) -> StageSlots:
         """The stage slots of a round or a rebuild: by source too, in a run that began with that limit."""

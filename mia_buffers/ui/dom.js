@@ -139,8 +139,7 @@ export const PILL_HELP = {
   "planning": "Resolving the definition against the catalog.",
   "plan-review": "The plan is in the timeline; the round waits here for Run, and no job has run yet.",
   "sourcing": "Staging the pool's datasets, several at a time.",
-  "ready": "Serving: consumers can draw crops.",
-  "idle": "No consumer has drawn for a while; Keep returns it to ready, otherwise the keeper retires it later.",
+  "serving": "Consumers can draw crops from it. It serves until it is retired, also while nobody draws.",
   "retired": "Its references are released; consumers get 410, and the keeper may reclaim the space.",
   "superseded": "A newer version of the same buffer replaced this one.",
   // a dataset of a buffer's pool during sourcing (the board)
@@ -177,7 +176,7 @@ export const pill = (text, kind, extra) => {
   const lines = [...(help ? [{ b: text, t: help }] : []), ...(extra || [])];
   return lines.length ? tipOn(node, lines) : node;
 };
-const GOOD = new Set(["prepared", "ready", "servable", "pool", "cached"]);
+const GOOD = new Set(["prepared", "serving", "servable", "pool", "cached"]);
 const BAD = new Set([
   "failed",
   "needs human",
@@ -195,7 +194,6 @@ const STAGE_HELP = {
   "review":
     "The sample crops are ready for a verdict. While the status is working the crop judge is looking at them; otherwise they wait for a person to approve or reject them.",
   "plan-review": "The plan is in the timeline and waits for an approval; no job has run yet.",
-  "idle": "No consumer has drawn for a while: Keep returns it to ready, otherwise the keeper retires it.",
   "stopped": "The round stopped; the newest entry of the timeline says why.",
   "staged": "No job is left to run and the step lists what is on disk; the round waits for Approve.",
   "requested": "The request's datasets are handed to the preparation pipeline; it follows them until each has settled.",

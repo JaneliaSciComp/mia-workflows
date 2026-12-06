@@ -50,8 +50,8 @@ class PlanResult:
     patch: int = 0
     auto_approve: bool = False  # spec plan.auto_approve: sourcing starts without a review
     plan_hash: str = ""  # sha256 of the round's plan.json text, as the buffer config records it
-    idle_hours: float = 72  # spec idle.hours, for the idle comment
-    retire_after_days: float = 365  # spec retire_after_days, for the idle comment
+    idle_hours: float = 72  # spec idle.hours and retire_after_days: how long nobody draws before the keeper
+    retire_after_days: float = 365  # retires the version
 
 
 @dataclass
@@ -241,9 +241,9 @@ class BufferState:
     timeout_days: float = 14
     levels: list[int] = field(default_factory=list)
     patch: int = 0
-    idle_since: str | None = None  # when the buffer went idle; None while ready
+    idle_since: str | None = None  # set only by a run from before `serving-state`: when its buffer went idle
     retired: bool = False  # the round's buffer was retired: refs released, draws archived
-    idle_hours: float = 72  # spec idle.hours and retire_after_days, for the idle comment
+    idle_hours: float = 72  # spec idle.hours and retire_after_days, as the plan held them
     retire_after_days: float = 365
     superseded: list[str] = field(default_factory=list)  # buffers a go left serving, until the keeper retires them
     # the staged gate (spec §15): the plan's auto_approve, the staged comment's time (an approve must be newer), and

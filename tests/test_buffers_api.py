@@ -88,8 +88,8 @@ def call(s, method, path, query=None, payload=None):
 
 
 def approve(s, buffer="b"):
-    """Authorize the buffer to serve: consumers are refused until its latest event is approved, ready or idle."""
-    return worker(s, "POST", f"/buffers/{buffer}/events", {"kind": "approved"})
+    """Authorize the buffer to serve: consumers are refused until its state is `serving`."""
+    return worker(s, "POST", f"/buffers/{buffer}/events", {"kind": "serving"})
 
 
 def test_register_and_draw(tmp_path):
@@ -268,7 +268,7 @@ def test_over_http(tmp_path):
         auth = {"Authorization": "Bearer t"}
         assert httpx.put(f"{base}/buffers/b", json=CFG).status_code == 401
         assert httpx.put(f"{base}/buffers/b", json=CFG, headers=auth).status_code == 200
-        assert httpx.post(f"{base}/buffers/b/events", json={"kind": "approved"}, headers=auth).status_code == 200
+        assert httpx.post(f"{base}/buffers/b/events", json={"kind": "serving"}, headers=auth).status_code == 200
         assert httpx.put(f"{base}/buffers/b/volumes/a", json=body(), headers=auth).status_code == 200
         cid = httpx.post(f"{base}/buffers/b/consumers", json=CONSUMER).json()["consumer_id"]
         r = httpx.get(f"{base}/buffers/b/next", params={"n": 2, "consumer": cid})
@@ -298,7 +298,7 @@ def test_consumer_and_read_routes_are_open(tmp_path):
     s = BufferService(Ledger(tmp_path / "l.sqlite"), token="secret")
     ok = {"Authorization": "Bearer secret"}
     s.handle("PUT", "/buffers/b", {}, json.dumps(CFG).encode(), ok)
-    s.handle("POST", "/buffers/b/events", {}, json.dumps({"kind": "approved"}).encode(), ok)
+    s.handle("POST", "/buffers/b/events", {}, json.dumps({"kind": "serving"}).encode(), ok)
     assert call(s, "POST", "/buffers/b/consumers", payload=CONSUMER)[0] == 201
     assert call(s, "GET", "/buffers/b/status")[0] == 200
     assert call(s, "GET", "/assets/raw")[0] == 200
@@ -739,19 +739,19 @@ def test_status_board_routes(tmp_path):
     assert [(row["record"], row["status"], row["reason"], row["job"]) for row in rows] == [
         ("rec", "failed", "boom", None)
     ]
-    assert call(s, "POST", "/buffers/b/events", payload={"kind": "created"})[0] == 401
-    status, out, _ = worker(s, "POST", "/buffers/b/events", {"kind": "created", "issue": 3, "event_id": "e1"})
+    assert call(s, "POST", "/buffers/b/events", payload={"kind": "planning"})[0] == 401
+    status, out, _ = worker(s, "POST", "/buffers/b/events", {"kind": "planning", "issue": 3, "event_id": "e1"})
     assert status == 200 and out["seq"] == 1 and out["detail"] == "" and out["issue"] == 3
     # a stage write scheduled before the event was renamed sends it as `needs-human`: it is stored as `stopped`
     worker(s, "POST", "/buffers/b/events", {"kind": "needs-human", "detail": "why"})
     status, out, _ = worker(s, "POST", "/buffers/b/events", {"kind": "exploded"})
     assert status == 422 and "kind must be one of" in out["error"]
     events = call(s, "GET", "/buffers/b/events")[1]["events"]
-    assert [(event["seq"], event["kind"]) for event in events] == [(1, "created"), (2, "stopped")]
+    assert [(event["seq"], event["kind"]) for event in events] == [(1, "planning"), (2, "stopped")]
     assert call(s, "GET", "/buffers")[1]["buffers"][0]["latest_event"]["kind"] == "stopped"
-    # a round's `created` and `planned` come before its buffer config: the events routes need none
-    assert worker(s, "POST", "/buffers/early/events", {"kind": "created"})[0] == 200
-    assert [event["kind"] for event in call(s, "GET", "/buffers/early/events")[1]["events"]] == ["created"]
+    # a round's `planning` and `plan-review` come before its buffer config: the events routes need none
+    assert worker(s, "POST", "/buffers/early/events", {"kind": "planning"})[0] == 200
+    assert [event["kind"] for event in call(s, "GET", "/buffers/early/events")[1]["events"]] == ["planning"]
 
 
 def test_retire_route_archives_and_frees_refs(tmp_path):
@@ -782,14 +782,14 @@ def test_events_accept_sourcing_and_staged(tmp_path):
 
 
 def test_only_an_approved_buffer_serves(tmp_path):
-    """Serving needs an affirmative authorization (spec autonomous-gates §3): the latest event must be
-    `approved`, `ready` or `idle`. Anything else is 409 with a reason; `retired` stays 410; no events is 409."""
+    """Serving needs an affirmative authorization (spec autonomous-gates §3): the version's state must be
+    `serving` (spec buffer-states §3.2). Anything else is 409 with a reason; `retired` is 410; no events is 409."""
     s = BufferService(Ledger(tmp_path / "l.sqlite"))
     call(s, "PUT", "/buffers/b", payload=CFG)
     call(s, "PUT", "/buffers/b/volumes/a", payload=body())
     no_events = (409, {"error": "buffer has no approved event"})
     assert call(s, "POST", "/buffers/b/consumers", payload=CONSUMER)[:2] == no_events
-    for kind in ("created", "planned", "sourcing", "staged"):
+    for kind in ("planning", "plan-review", "sourcing", "staged"):
         worker(s, "POST", "/buffers/b/events", {"kind": kind})
         waiting = (409, {"error": "buffer not approved"})
         assert call(s, "GET", "/buffers/b/next", {"consumer": "x"})[:2] == waiting, kind
@@ -799,11 +799,8 @@ def test_only_an_approved_buffer_serves(tmp_path):
     needs = (409, {"error": "buffer stopped"})
     assert call(s, "POST", "/buffers/b/consumers", payload=CONSUMER)[:2] == needs
     assert call(s, "GET", "/buffers/b/status")[0] == 200 and call(s, "GET", "/buffers/b/events")[0] == 200
-    worker(s, "POST", "/buffers/b/events", {"kind": "approved"})
+    worker(s, "POST", "/buffers/b/events", {"kind": "serving"})
     cid = call(s, "POST", "/buffers/b/consumers", payload=CONSUMER)[1]["consumer_id"]
-    worker(s, "POST", "/buffers/b/events", {"kind": "ready"})
-    assert call(s, "GET", "/buffers/b/next", {"consumer": cid})[0] == 200
-    worker(s, "POST", "/buffers/b/events", {"kind": "idle"})  # a returning consumer still draws
     assert call(s, "GET", "/buffers/b/next", {"consumer": cid})[0] == 200
     worker(s, "POST", "/buffers/b/events", {"kind": "stopped", "detail": "degraded"})
     assert call(s, "GET", "/buffers/b/next", {"consumer": cid})[:2] == needs
@@ -815,7 +812,7 @@ def test_a_retired_buffer_serves_no_consumer(tmp_path):
     s = BufferService(Ledger(tmp_path / "l.sqlite"))
     call(s, "PUT", "/buffers/b", payload=CFG)
     call(s, "PUT", "/buffers/b/volumes/a", payload=body())
-    call(s, "POST", "/buffers/b/events", payload={"kind": "approved"})
+    call(s, "POST", "/buffers/b/events", payload={"kind": "serving"})
     cid = call(s, "POST", "/buffers/b/consumers", payload=CONSUMER)[1]["consumer_id"]
     call(s, "POST", "/buffers/b/events", payload={"kind": "retired"})
     gone = (410, {"error": "buffer retired"})
@@ -964,7 +961,7 @@ def test_meta_route(tmp_path):
         "sourcing": {},
         "lines": {
             "dataset": ["new", "matching", "developing", "testing", "review", "merging", "done"],
-            "buffer": ["new", "planning", "plan-review", "sourcing", "staged", "ready", "idle", "retired"],
+            "buffer": ["new", "planning", "plan-review", "sourcing", "staged", "serving", "retired"],
             "prep": ["new", "requested", "done"],
         },
     }
@@ -1412,7 +1409,7 @@ def test_adopt_then_read_a_subject(tmp_path):
 
 def test_a_subject_key_with_spaces_a_slash_and_an_accent_round_trips(tmp_path):
     s, key = _subjects(tmp_path), "EM pool / v2 é"
-    call(s, "PUT", "/subjects/buffer/8", payload={"key": key, "stage": "ready", "data": {"spec": "name: x"}})
+    call(s, "PUT", "/subjects/buffer/8", payload={"key": key, "stage": "serving", "data": {"spec": "name: x"}})
     status, row, _ = call(s, "GET", "/subjects/buffer/" + quote(key, safe=""))
     assert (status, row["key"], row["data"]) == (200, key, {"spec": "name: x"})
 
@@ -2315,6 +2312,32 @@ def test_a_stage_written_under_its_old_name_is_stored_under_the_new_one(tmp_path
     assert call(s, "PUT", "/datasets/rec", payload={"state": "waiting"})[0] == 422
 
 
+def test_a_buffers_old_state_words_are_stored_as_the_one_they_are_now(tmp_path):
+    """spec buffer-states §3.6: a run that began before a buffer and its versions had one list of states still
+    writes `ready`, `idle`, `approved`, `created` and `planned`. The stage route and the events route take each,
+    store the word it is now and never give the old one back; a version written so serves."""
+    s = _subjects(tmp_path)
+    call(s, "PUT", "/subjects/buffer/1", payload={"key": "k1"})
+    call(s, "PUT", "/buffers/b", payload=CFG)
+    call(s, "PUT", "/buffers/b/volumes/a", payload=body())
+    words = (
+        ("created", "planning"),
+        ("planned", "plan-review"),
+        ("approved", "serving"),
+        ("ready", "serving"),
+        ("idle", "serving"),
+    )
+    for old, now in words:
+        assert call(s, "POST", "/buffers/b/events", payload={"kind": old})[1]["kind"] == now
+        assert call(s, "GET", "/buffers")[1]["buffers"][0]["latest_event"]["kind"] == now
+    assert call(s, "POST", "/buffers/b/consumers", payload=CONSUMER)[0] == 201  # written as `idle`, it serves
+    for old in ("ready", "idle"):
+        written = call(s, "POST", "/timeline/buffer/1", payload={"stage": old, "body": "it serves", "marker": old})[1]
+        assert written["subject"]["stage"] == written["entry"]["stage"] == "serving"
+        view = call(s, "GET", "/subjects/buffer/k1")[1]
+        assert (view["stage"], view["phase"]) == ("serving", "done") and "keep" not in view["actions"]
+
+
 def test_a_dataset_the_judge_is_looking_at_is_working(tmp_path):
     """spec overview §3.5: at `review`, while the round says the crop judge owes its verdict on the set under
     review, automation has the next move. The phase stays `waiting`, and so do the verdict's buttons: a person
@@ -2379,7 +2402,7 @@ def test_a_go_takes_a_changed_text_after_a_buffer_was_built_unless_it_serves(tmp
     assert (subject["number"], subject["name"]) == (number, "another-name") and "frozen" not in subject
     assert subject["data"] == {"spec": renamed, "name": "another-name"}
     worker(s, "PUT", f"/buffers/i{number}-e3", CFG)  # the round was approved: its buffer exists
-    _stage(s, "buffer", number, "ready")
+    _stage(s, "buffer", number, "serving")
     sent = len(gateway.sent)
     status, out, _ = act(s, SPEC_ACTIONS, {"action": "go", "spec": renamed + "# again\n"})
     assert status == 409 and "serving" in out["error"] and len(gateway.sent) == sent  # a serving buffer is fixed
@@ -2460,15 +2483,15 @@ def test_the_buffers_list_names_the_version_being_served(tmp_path):
     listed = lambda: {row["number"]: row["serving"] for row in call(s, "GET", "/subjects/buffer")[1]["subjects"]}  # noqa: E731
     assert listed() == {number: None, other: None}
     for version, kinds in (
-        (f"i{number}-e3", ["created", "approved", "retired"]),
-        (f"i{number}-e7", ["created", "ready"]),
+        (f"i{number}-e3", ["planning", "serving", "retired"]),
+        (f"i{number}-e7", ["planning", "serving"]),
     ):
         worker(s, "PUT", f"/buffers/{version}", CFG)
         for kind in kinds:
             worker(s, "POST", f"/buffers/{version}/events", {"kind": kind})
     assert listed() == {number: f"i{number}-e7", other: None}
     # a newer round that is only planned has no config and serves nothing: the buffer's own page names e7 too
-    worker(s, "POST", f"/buffers/i{number}-e9/events", {"kind": "planned"})
+    worker(s, "POST", f"/buffers/i{number}-e9/events", {"kind": "plan-review"})
     (key,) = [row["key"] for row in call(s, "GET", "/subjects/buffer")[1]["subjects"] if row["number"] == number]
     assert listed()[number] == call(s, "GET", f"/subjects/buffer/{key}")[1]["serving"] == f"i{number}-e7"
     worker(s, "POST", f"/buffers/i{number}-e7/events", {"kind": "retired"})
@@ -2493,20 +2516,20 @@ def test_buffer_actions_follow_the_stage_table(tmp_path):
         status == 202 and action["payload"] == {"spec": SPEC_TEXT} and gateway.sent[-1][:3] == ("buffer", number, "go")
     )
     _stage(s, "buffer", number, "sourcing")
-    for refused in ("go", "approve", "revoke", "keep"):
+    for refused in ("go", "approve", "revoke"):
         assert act(s, SPEC_ACTIONS, {"action": refused, "revision": 1, "records": ["rec-a"]})[0] == 409, refused
     assert act(s, SPEC_ACTIONS, {"action": "retire"})[0] == 202  # a retire ends a round in progress too
     revision = _stage(s, "buffer", number, "staged")
     assert act(s, SPEC_ACTIONS, {"action": "approve", "revision": revision - 1})[0] == 409  # an older board
     assert act(s, SPEC_ACTIONS, {"action": "approve", "revision": revision})[0] == 202
-    _stage(s, "buffer", number, "ready")
+    _stage(s, "buffer", number, "serving")
     assert act(s, SPEC_ACTIONS, {"action": "cancel"})[0] == 409  # a serving buffer is not a round in progress
     assert act(s, SPEC_ACTIONS, {"action": "revoke"})[0] == 422  # which records?
     status, action, _ = act(s, SPEC_ACTIONS, {"action": "revoke", "records": ["rec-a", "rec-b"]})
     assert status == 202 and action["payload"] == {"records": ["rec-a", "rec-b"]}
-    _stage(s, "buffer", number, "idle")
-    assert act(s, SPEC_ACTIONS, {"action": "keep"})[0] == 202 and act(s, SPEC_ACTIONS, {"action": "retire"})[0] == 202
-    assert [sent[2] for sent in gateway.sent] == ["go", "retire", "approve", "revoke", "keep", "retire"]
+    assert act(s, SPEC_ACTIONS, {"action": "keep"})[0] == 422  # a version nobody draws from stays serving
+    assert act(s, SPEC_ACTIONS, {"action": "retire"})[0] == 202
+    assert [sent[2] for sent in gateway.sent] == ["go", "retire", "approve", "revoke", "retire"]
     _stage(s, "buffer", number, "retired")
     assert act(s, SPEC_ACTIONS, {"action": "retire"})[0] == 409  # nothing is left to retire
     assert act(s, "/specs/nope/actions", {"action": "go"})[0] == 404
@@ -2532,7 +2555,7 @@ def test_files_are_in_place_is_refused_while_a_copy_is_still_writing(tmp_path):
     os.utime(incoming / "a.tif", (old, old))
     assert act(s, SPEC_ACTIONS, dropped)[0] == 202 and gateway.sent == [("buffer", number, "dropped", "rec-a")]
     assert act(s, SPEC_ACTIONS, {"action": "dropped"})[0] == 422  # which record?
-    _stage(s, "buffer", number, "ready")  # approved while the dataset waited: it joins when its files land
+    _stage(s, "buffer", number, "serving")  # approved while the dataset waited: it joins when its files land
     assert act(s, SPEC_ACTIONS, dropped)[0] == 202
     assert act(s, SPEC_ACTIONS, {"action": "dropped", "record": "../x"})[0] == 422
 
@@ -2543,14 +2566,14 @@ def test_stop_terminates_the_run_retires_the_subjects_buffers_and_says_what_it_l
     mine, other = f"i{number}-e5", "i999-e1"
     for buffer in (mine, other):
         worker(s, "PUT", f"/buffers/{buffer}", CFG)
-        worker(s, "POST", f"/buffers/{buffer}/events", {"kind": "approved"})
+        worker(s, "POST", f"/buffers/{buffer}/events", {"kind": "serving"})
     assert act(s, SPEC_ACTIONS, {"action": "stop"})[0] == 409  # nothing live at `new`
-    _stage(s, "buffer", number, "ready")
+    _stage(s, "buffer", number, "serving")
     assert act(s, SPEC_ACTIONS, {"action": "stop"})[0] == 202
     assert gateway.terminated == [("buffer", number)]
     assert call(s, "GET", f"/subjects/buffer/{quote(SPEC_NAME, safe='')}")[1]["stage"] == "retired"
     latest = {row["id"]: (row["latest_event"] or {}).get("kind") for row in call(s, "GET", "/buffers")[1]["buffers"]}
-    assert latest == {mine: "retired", other: "approved"}
+    assert latest == {mine: "retired", other: "serving"}
     said = call(s, "GET", f"/timeline/buffer/{number}")[1]["entries"][-1]["body"]
     assert "workflow stopped" in said and f"`{mine}`" in said and "cluster job" in said
 
@@ -2693,7 +2716,7 @@ def test_needs_lists_a_buffer_whose_dataset_waits_for_its_files(tmp_path):
     worker(s, "PUT", f"/buffers/{buffer}/datasets/rec-b", {"status": "staging", "reason": "", "job": None})
     (waiting,) = call(s, "GET", "/subjects")[1]["subjects"]
     assert (waiting["key"], waiting["status"], waiting["drops"]) == (SPEC_NAME, "working", ["rec-a"])
-    _stage(s, "buffer", number, "ready")  # approved as it is: the waiting dataset joins when its files land
+    _stage(s, "buffer", number, "serving")  # approved as it is: the waiting dataset joins when its files land
     (waiting,) = call(s, "GET", "/subjects")[1]["subjects"]
     assert (waiting["status"], waiting["drops"]) == ("done", ["rec-a"])
     _stage(s, "buffer", number, "retired")
@@ -3076,11 +3099,11 @@ def test_buffers_paged_name_their_spec_and_which_round_is_newest(tmp_path):
 def test_a_buffers_events_pool_volumes_and_consumers_paged(tmp_path):
     s = svc(tmp_path)
     call(s, "PUT", "/buffers/b", payload=CFG)
-    for kind in ("created", "sourcing", "approved"):
+    for kind in ("planning", "sourcing", "serving"):
         call(s, "POST", "/buffers/b/events", payload={"kind": kind})
-    assert [e["kind"] for e in call(s, "GET", "/buffers/b/events")[1]["events"]] == ["created", "sourcing", "approved"]
+    assert [e["kind"] for e in call(s, "GET", "/buffers/b/events")[1]["events"]] == ["planning", "sourcing", "serving"]
     out = call(s, "GET", "/buffers/b/events", {"limit": "2"})[1]
-    assert [e["kind"] for e in out["events"]] == ["approved", "sourcing"] and out["total"] == 3  # newest first
+    assert [e["kind"] for e in out["events"]] == ["serving", "sourcing"] and out["total"] == 3  # newest first
     call(s, "PUT", "/datasets/rec", payload={"state": "prepared", "issue": 4, "folder": "f", "previews": ["c0"]})
     call(s, "PUT", "/buffers/b/datasets/rec", payload={"status": "servable"})
     call(s, "PUT", "/buffers/b/datasets/other", payload={"status": "failed", "reason": "no data"})
@@ -3131,7 +3154,7 @@ def test_a_versions_included_datasets_carry_the_plans_row_their_sizes_and_what_a
     (tmp_path / "rounds" / "b").mkdir(parents=True)
     (tmp_path / "rounds" / "b" / "plan.json").write_text(json.dumps({"rows": plan}))
     worker(s, "PUT", "/buffers/b", CFG)
-    worker(s, "POST", "/buffers/b/events", {"kind": "created", "issue": 3})
+    worker(s, "POST", "/buffers/b/events", {"kind": "planning", "issue": 3})
     for record, status in (("rec-a", "servable"), ("rec-b", "failed"), ("rec-c", "failed")):
         worker(s, "PUT", f"/buffers/b/datasets/{record}", {"status": status})
     worker(s, "PUT", "/assets/raw/rec-a", {"state": "ready", "bytes": 10})

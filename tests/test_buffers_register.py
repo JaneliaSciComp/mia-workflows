@@ -254,7 +254,7 @@ def test_register_end_to_end(tmp_path, spec_2d, token_server):  # noqa: F811
         "test": 20,
     }
     events = httpx.get(f"{token_server}/buffers/demo/events").json()["events"]
-    assert [event["kind"] for event in events] == ["approved", "ready"] and out["events"] == ["approved", "ready"]
+    assert [event["kind"] for event in events] == ["serving"] and out["events"] == ["serving"]
     consumer = httpx.post(
         f"{token_server}/buffers/demo/consumers", json={"name": "n", "host": "h", "pid": 1, "split": "train"}
     )

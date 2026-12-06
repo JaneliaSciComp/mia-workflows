@@ -102,8 +102,9 @@ JSON_NULL: tuple[bytes, dict[str, str]] = (b"null", {"Content-Type": "applicatio
 Response = tuple[int, dict | bytes | Iterator[bytes] | None, dict[str, str]]
 # kind of subject -> its stage table: stage -> (phase, the actions it accepts) (spec webapp-actions §5.1)
 SUBJECT_RULES = {"dataset": mia_data_config.STAGE_ACTIONS, "buffer": STAGE_ACTIONS, "prep": PREP_STAGE_ACTIONS}
-# kind of subject -> a stage as it is called now: a write that was scheduled before `needs-human` was renamed
-# still says it, so every route that writes a stage takes it and stores the new word (spec overview §3.3)
+# kind of subject -> a stage as it is called now: a write that was scheduled before a stage was renamed still
+# says the old word, so every route that writes a stage takes it and stores the new one (spec overview §3.3,
+# spec buffer-states §3.6)
 STAGE_WORD = {"dataset": mia_data_config.stage_word, "buffer": stage_word, "prep": stage_word}
 # where a round can go from any step: not steps of a lifecycle themselves
 OFF_LINE = ("debugging", "failed", "blocked", "stopped", "cancelled")
@@ -125,8 +126,8 @@ RETRY_WINDOW_S = 120
 # long, then the stage's own again (a worker that is away must not hold a subject's buttons for ever).
 ASKED_WAIT_S = 60
 
-SERVING = ("approved", "ready", "idle")  # latest events under which consumers draw
-UNAPPROVED = ("created", "planned", "sourcing", "staged")  # a round not yet approved: only picks the 409 message
+SERVING = ("serving",)  # the states of a version under which consumers draw (spec buffer-states §3.2)
+UNAPPROVED = ("planning", "plan-review", "sourcing", "staged")  # a round not yet approved: picks the 409 message
 
 
 class _Strict(BaseModel):
@@ -309,7 +310,6 @@ class ActionBody(_Strict):
         "approve",
         "reject",
         "revoke",
-        "keep",
         "retire",
         "dropped",
         "cancel",
@@ -792,9 +792,10 @@ class BufferService:
         return BufferConfig.model_validate(config)
 
     def _serving(self, buffer: str) -> BufferConfig:
-        """The config of a buffer consumers may use. An allowlist (spec autonomous-gates §3): the latest event must
-        be `approved`, `ready` or `idle`. `retired` is 410; a round not yet approved, a `stopped`, or no event
-        at all (a hand registration that never authorized the buffer) is 409 with the reason."""
+        """The config of a buffer consumers may use. An allowlist (spec autonomous-gates §3): the version's state,
+        which is the kind of its latest event, must be `serving`. `retired` is 410; a round not yet approved, a
+        `stopped`, or no event at all (a hand registration that never authorized the buffer) is 409 with the
+        reason."""
         config = self._config(buffer)
         kind = (self.ledger.latest_event(buffer) or {}).get("kind")
         if kind == "retired":
@@ -1637,7 +1638,7 @@ class BufferService:
 
     def _buffer_action(self, key: str, parsed: ActionBody, headers: dict[str, str]) -> Response:
         """An action on the buffer with this key. A `go` runs the text the buffer holds, or the `spec` sent with
-        it, which is stored (with the name in it) once the stage takes the go. A serving buffer (`ready`, `idle`)
+        it, which is stored (with the name in it) once the stage takes the go. A serving buffer
         is fixed: a go there runs the stored text and refuses another. An `edit` stores a new text and runs
         nothing (`_edit`)."""
         actor = self._actor(headers, parsed)
@@ -1653,7 +1654,7 @@ class BufferService:
             if not text:
                 raise HttpError(422, f"buffer {key!r} has no definition to run: send one as `spec`")
             name = self._spec_name(text)
-            if text != stored and subject["stage"] in ("ready", "idle"):
+            if text != stored and subject["stage"] in SERVING:
                 raise HttpError(409, f"buffer {key!r} is serving and does not change: clone it")
             self._accepts(subject, parsed)
             self._check_hosts(parsed, None, "buffer", subject["number"])  # a go: no `needed`
@@ -2518,9 +2519,9 @@ class BufferService:
         }
 
     def _add_event(self, buffer: str, *, query: dict[str, str], body: bytes) -> Response:
-        # no config check: `created` and `planned` precede the buffer's config (create_buffer runs at sourcing)
+        # no config check: `planning` and `plan-review` precede the buffer's config (create_buffer runs at sourcing)
         event = _parse(EventBody, body)
-        kind = stage_word(event.kind)  # a stage write from before the rename sends the event under its old name
+        kind = stage_word(event.kind)  # a stage write from before a rename sends the event under its old name
         if kind not in EVENT_KINDS:
             raise HttpError(422, f"kind must be one of {list(EVENT_KINDS)}, got {event.kind!r}")
         added = self.ledger.add_event(buffer, kind, issue=event.issue, event_id=event.event_id, detail=event.detail)

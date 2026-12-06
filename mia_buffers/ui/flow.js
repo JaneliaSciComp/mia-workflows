@@ -22,7 +22,7 @@ import { api, banner, JSON_HEADERS, load, newKey, S } from "./api.js";
 import { pagedTable, pageOf } from "./table.js";
 import { cropsOf, markdown } from "./markdown.js";
 import { actionBar, askHosts, BUTTON_HELP, onScreen, sendAction, undelivered } from "./actions.js";
-import { poolTable, stageOf } from "./buffers.js";
+import { poolTable, stateOf } from "./buffers.js";
 import { chosenBox, datasetCols } from "./datasets.js";
 import { peekPanel } from "./peek.js";
 import {
@@ -62,7 +62,7 @@ export function versionShown(subject, versions, named, round) {
   return {
     version,
     live,
-    far: !version || live ? undefined : versionReach(stageOf(version.latest_event), !!version.config),
+    far: !version || live ? undefined : versionReach(stateOf(version), !!version.config),
     named: version && version.id === named ? named : null,
   };
 }
@@ -144,12 +144,12 @@ function menu(subject, redraw, skip) {
 }
 
 // ---- the heading: the name, the version shown, its links, and what can be asked of it that is not a step
-// A version as a list names it: its id, its newest event as a state, and when that happened.
+// A version as a list names it: its id, its state, and when it came to that state.
 const versionLine = version => [
   "Version: ",
   el("span", { class: "mono" }, version.id),
   ...(version.latest_event
-    ? [statePill(stageOf(version.latest_event)), when(version.latest_event.at)]
+    ? [statePill(stateOf(version)), when(version.latest_event.at)]
     : [el("span", { class: "small" }, "no events")]),
 ];
 // The buffer's versions, newest first, as a menu that says which one is shown: picking one shows it.
@@ -842,25 +842,18 @@ async function sourceStep(pane, subject, redraw, wanted) {
     buttons,
   );
 }
-// ---- step 6: a version that serves or served, by the id a training run names. The step opens only for such a
-// version (`versionShown`): a newer round that is not approved yet leaves the one being served in place.
+// ---- step 6: a version that serves, by the id a training run names. The step opens only for such a version
+// (`versionShown`): a newer round that is not approved yet leaves it serving, and so does a newer version.
 function serveStep(pane, subject, redraw) {
   const version = shown.version,
-    serving = !!version && version.id === subject.serving;
+    newer = version && subject.serving && subject.serving !== version.id ? subject.serving : null;
   const url = S.meta.service_url || location.origin,
     buttons = el("div", { class: "stepfoot above" }); // above the cards, where a long table cannot hide them
   const parts = [
     buttons,
-    shown.live && subject.stage === "idle"
-      ? el(
-          "div",
-          { class: "notice" },
-          "No consumer has drawn for a while. Keep, under Actions, returns it to ready; otherwise the keeper retires it.",
-        )
-      : null,
     version
       ? card(
-          serving ? "The version being served" : "An earlier version",
+          "This version",
           "A training run names this id. The buffer's name is a label: nothing looks a buffer up by it.",
           el(
             "p",
@@ -875,6 +868,20 @@ function serveStep(pane, subject, redraw) {
             ),
           ),
           el(
+            "p",
+            { class: "small" },
+            version.consumers_seen
+              ? ["A training run last drew from it ", when(version.consumers_seen), "."]
+              : "No training run has drawn from it yet.",
+            newer
+              ? [
+                  " The buffer has a newer serving version: ",
+                  el("a", { href: versionHash(subject, newer) }, el("span", { class: "mono" }, newer)),
+                  ".",
+                ]
+              : null,
+          ),
+          el(
             "pre",
             { class: "snippet" },
             `from mia_buffers.client import BufferDataset\ntrain = BufferDataset("${url}", buffer="${version.id}", split="train")`,
@@ -887,7 +894,7 @@ function serveStep(pane, subject, redraw) {
   pane.replaceChildren(...parts.filter(Boolean));
   foot(
     backLink(subject, "source"),
-    serving ? "Serving." : null,
+    "Serving.",
     shown.live && subject.actions.includes("go")
       ? el(
           "button",

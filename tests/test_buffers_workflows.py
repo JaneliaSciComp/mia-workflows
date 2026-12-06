@@ -43,7 +43,7 @@ from mia_buffers.models import (
     StageResult,
     job_key,
 )
-from mia_buffers.workflows import MiaBuffer
+from mia_buffers.workflows import NO_KEEP, MiaBuffer
 from mia_data.models import JobDone, LabelEvent, LockTaken, Reservation
 
 PINS = BufferPins("s" * 64, "c" * 40, "h" * 40, "d" * 64, root="o/buffers#7")
@@ -514,9 +514,16 @@ READY_IDS = iter(range(130, 199))
 
 
 async def ready(h, m, eid=None):
-    """Through the staged gate to `ready` (a fresh approve event id each call)."""
+    """Through the staged gate to `serving` (a fresh approve event id each call)."""
     await approve_staged(h, m, eid or str(next(READY_IDS)))
-    await idle(h, m, "ready")
+    await idle(h, m, "serving")
+
+
+async def still_serves(h, m, eid="90"):
+    """The run is in its serving loop and has read every signal sent before: a `keep` that reaches it there is
+    refused with what only that loop says."""
+    await h.signal(MiaBuffer.keep, ev("keep", eid))
+    await until(lambda: ("buffer:keep", NO_KEEP, eid) in m.of("refuse_label"), m=m)
 
 
 def dataset(state, record):
@@ -535,7 +542,7 @@ async def test_go_plan_approve_sourcing_ready(env):
         await h.signal(MiaBuffer.dropped, "bcss")
         await ready(h, m)
         state = await h.query(MiaBuffer.status)
-    assert m.stages == ["planning", "plan-review", "sourcing", "staged", "ready"]
+    assert m.stages == ["planning", "plan-review", "sourcing", "staged", "serving"]
     assert m.of("create_buffer") == [("i7-e11",)] and state.buffer_id == "i7-e11" and state.ready
     assert sorted(a[0] for a in m.of("register_dataset")) == ["bcss", "u937"]
     assert [a[0] for a in m.of("comment_drop")] == ["bcss"] and m.of("verify_drop") == [("bcss",)]
@@ -567,7 +574,7 @@ async def test_lowered_fraction_no_longer_opens_ready_early(env):
         m.gate.set()
         await ready(h, m)
         state = await h.query(MiaBuffer.status)
-    assert m.stages == ["planning", "plan-review", "sourcing", "staged", "ready"]
+    assert m.stages == ["planning", "plan-review", "sourcing", "staged", "serving"]
     assert dataset(state, "b").status == "servable" and state.accepted == {"TEM": 1.0}
 
 
@@ -660,7 +667,7 @@ async def test_drop_with_missing_files_keeps_waiting(env):
         assert dataset(state, "bcss").status == "waiting-drop" and m.of("comment_drop")[1] == ("bcss", ["a.zip"])
         await h.signal(MiaBuffer.dropped, "bcss")
         await ready(h, m)
-    assert m.of("verify_drop") == [("bcss",), ("bcss",)] and m.stages[-1] == "ready"
+    assert m.of("verify_drop") == [("bcss",), ("bcss",)] and m.stages[-1] == "serving"
 
 
 # a real-time day limit of ~5 s (a long env.sleep on the shared time-skipping server can hang it)
@@ -687,7 +694,7 @@ async def test_timeout_after_ready_changes_nothing(env):
         await ready(h, m)
         await asyncio.sleep(SHORT_DAYS * 86400 + 1)  # b is still waiting for its drop past the day limit
         state = await h.query(MiaBuffer.status)
-    assert m.stages == ["planning", "plan-review", "sourcing", "staged", "ready"] and state.ready
+    assert m.stages == ["planning", "plan-review", "sourcing", "staged", "serving"] and state.ready
     assert dataset(state, "b").status == "waiting-drop" and not m.of("verify_drop")
 
 
@@ -706,7 +713,7 @@ async def test_rollover_in_plan_review_then_approve(env, monkeypatch):
         await approve(h, m)
         await ready(h, m)
     assert (await h.describe()).run_id != h.first_run_id
-    assert m.stages == ["planning", "plan-review", "sourcing", "staged", "ready"] and len(m.of("admit")) == 1
+    assert m.stages == ["planning", "plan-review", "sourcing", "staged", "serving"] and len(m.of("admit")) == 1
 
 
 async def test_a_pyramid_staged_earlier_is_registered_without_a_stage_job(env):
@@ -752,11 +759,11 @@ async def test_go_stages_then_waits_at_staged_and_approve_serves(env):
         await idle(h, m, "staged")
         submits = len(m.of("submit"))
         await approve_staged(h, m)
-        await idle(h, m, "ready")
+        await idle(h, m, "serving")
         state = await h.query(MiaBuffer.status)
-    assert m.stages == ["planning", "sourcing", "staged", "ready"] and state.ready
+    assert m.stages == ["planning", "sourcing", "staged", "serving"] and state.ready
     assert state.accepted == {"confocal": 1.0, "histology-WSI": 1.0} and state.staged_at
-    assert m.of("buffer_event") == [("i7-e11", "approved", "")] and len(m.of("submit")) == submits
+    assert not m.of("buffer_event") and len(m.of("submit")) == submits  # `serving` is the stage write's event
     assert m.of("staged_summary") == [("i7-e11",)] * 2 and not m.of("refuse_label")  # the board, then the board again
 
 
@@ -768,23 +775,23 @@ async def test_partial_approve_sets_the_floor_and_a_rebuild_respects_it(env):
         await idle(h, m, "staged")
         assert "`SEM` 0/1 **below**" in m.of("set_stage")[-1][2]
         await approve_staged(h, m)
-        await idle(h, m, "ready")
+        await idle(h, m, "serving")
         state = await h.query(MiaBuffer.status)
         assert state.accepted == {"TEM": 1.0, "SEM": 0.0}
         assert "below ready.min_fraction 1: SEM 0/1, approved" in m.of("set_stage")[-1][2]
         await h.signal(MiaBuffer.degraded, DegradedSignal(["a"], "pyramid missing", "i7-e11"))
         await until(lambda: any(c[0] == "rebuilt a" for c in m.of("comment")), m=m)
         state = await h.query(MiaBuffer.status)
-    assert state.stage == "ready" and "stopped" not in m.stages and dataset(state, "a").rebuilds == 1
+    assert state.stage == "serving" and "stopped" not in m.stages and dataset(state, "a").rebuilds == 1
 
 
 async def test_auto_approve_full_set_reaches_ready_without_a_label(env):
     m = Mocks(plan=replace(ONLY_U937, auto_approve=True))
     async with started(env, m, signal="go") as h:
-        await idle(h, m, "ready")
+        await idle(h, m, "serving")
         state = await h.query(MiaBuffer.status)
-    assert m.stages == ["planning", "sourcing", "staged", "ready"] and state.accepted == {"confocal": 1.0}
-    assert m.of("buffer_event") == [("i7-e11", "approved", "")]
+    assert m.stages == ["planning", "sourcing", "staged", "serving"] and state.accepted == {"confocal": 1.0}
+    assert not m.of("buffer_event")
 
 
 async def test_auto_approve_short_set_waits_at_staged(env):
@@ -804,9 +811,9 @@ async def test_auto_approve_fires_when_a_late_dataset_completes_the_set(env):
         await asyncio.sleep(0.3)
         assert m.stages == ["planning", "sourcing", "staged"] and not m.of("buffer_event")
         await h.signal(MiaBuffer.dropped, "bcss")
-        await idle(h, m, "ready")
+        await idle(h, m, "serving")
         state = await h.query(MiaBuffer.status)
-    assert m.of("buffer_event") == [("i7-e11", "approved", "")] and state.accepted == {
+    assert not m.of("buffer_event") and state.accepted == {
         "confocal": 1.0,
         "histology-WSI": 1.0,
     }
@@ -848,7 +855,7 @@ async def test_approve_while_sourcing_is_refused_and_not_reused(env):
         await asyncio.sleep(0.3)
         assert m.stages == ["planning", "sourcing", "staged"]
         await ready(h, m)
-    assert m.stages[-1] == "ready"
+    assert m.stages[-1] == "serving"
 
 
 async def test_gate_waits_while_a_drop_is_pending(env):
@@ -925,13 +932,13 @@ async def test_each_pass_result_is_carried_by_the_stage_write_that_ends_it(env):
         await approve(h, m)
         await ready(h, m)
     # a round started with `plan` waits twice, at the plan and at the staged gate, and refuses nothing on the way
-    assert m.stages == ["planning", "plan-review", "sourcing", "staged", "ready"] and not m.of("refuse_label")
+    assert m.stages == ["planning", "plan-review", "sourcing", "staged", "serving"] and not m.of("refuse_label")
     planned, reviewed, sourced, staged = m.of("result")
     assert [(r[0], r[2]) for r in m.of("result")] == [
         ("planning", "plan-review"),
         ("plan-review", "sourcing"),
         ("sourcing", "staged"),
-        ("staged", "ready"),  # `ready` is where the spec rests: the gate's result is the entry that says so
+        ("staged", "serving"),  # `serving` is where the spec rests: the gate's result is the entry that says so
     ]
     assert planned[1].startswith("Planned: 1 dataset(s) in the pool") and planned[3] == []
     assert reviewed[1] == "Approved by alice: sourcing starts." and reviewed[3] == []
@@ -1001,6 +1008,7 @@ LIFECYCLE_HISTORY = HISTORY.with_name("buffer_history_d.json")
 REBUILD_HISTORY = HISTORY.with_name("buffer_history_d_rebuild.json")
 GATE_HISTORY = HISTORY.with_name("buffer_history_k.json")
 RESULTS_HISTORY = HISTORY.with_name("buffer_history_r.json")
+SERVING_HISTORY = HISTORY.with_name("buffer_history_serving.json")
 SOURCES_HISTORY = HISTORY.with_name("buffer_history_m.json")
 SLOT_FIRST_HISTORY = HISTORY.with_name("buffer_history_s.json")
 REUSE_HISTORY = HISTORY.with_name("buffer_history_reuse.json")
@@ -1059,21 +1067,30 @@ async def test_replay_buffer_history_k(recorder):
     await Replayer(workflows=[MiaBuffer]).replay_workflow(history)
 
 
-async def test_replay_buffer_history_r(recorder):
-    """A run under the `stage-results` patch (each stage pass writes a start and a result): a `go` round
-    stages u937 and is approved to `ready`, the buffer goes idle, and a new go writes the idle pass's result before
-    its own round stages again. Re-record this one alone, so the older fixtures keep their paths:
-    MIA_BUFFERS_RECORD_HISTORY=1 pixi run pytest tests/test_buffers_workflows.py -k replay_buffer_history_r"""
+async def test_replay_buffer_history_serving(recorder):
+    """A run under `serving-state` and `keeper-retires-serving` (spec buffer-states): a `go` round stages u937 and
+    is approved to `serving` with no event beside its stage write, an `idle` is dropped, a `keep` is refused, and
+    the keeper's retire of the serving version retires it. Re-record this one alone, so the older fixtures keep
+    their paths:
+    MIA_BUFFERS_RECORD_HISTORY=1 pixi run pytest tests/test_buffers_workflows.py -k replay_buffer_history_serving"""
     if os.environ.get("MIA_BUFFERS_RECORD_HISTORY"):
         m = Mocks(plan=ONLY_U937)
         async with started(recorder, m, signal="go") as h:
             await ready(h, m)
-            await h.signal(MiaBuffer.idle, args=[None, "i7-e11"])  # as the keeper sends it
-            await idle(h, m, "idle")
-            await h.signal(MiaBuffer.go, ev("go", "15"))
-            await until(lambda: m.stages.count("staged") == 2, m=m)
-            await idle(h, m, "staged")
-            RESULTS_HISTORY.write_text(json.dumps(_scrub((await h.fetch_history()).to_json_dict()), indent=1) + "\n")
+            await h.signal(MiaBuffer.idle, args=[None, "i7-e11"])
+            await still_serves(h, m)
+            await h.signal(MiaBuffer.retire, args=[None, "i7-e11"])  # as the keeper sends it
+            await idle(h, m, "retired")
+            SERVING_HISTORY.write_text(json.dumps(_scrub((await h.fetch_history()).to_json_dict()), indent=1) + "\n")
+    history = WorkflowHistory.from_json("buffers-serving-state", SERVING_HISTORY.read_text())
+    await Replayer(workflows=[MiaBuffer]).replay_workflow(history)
+
+
+async def test_replay_buffer_history_r():
+    """A run under the `stage-results` patch (each stage pass writes a start and a result) and without
+    `serving-state`: a `go` round stages u937 and is approved to `ready`, the keeper says `idle` and the run
+    writes that stage, and a new go writes the idle pass's result before its own round stages again. Today's
+    MiaBuffer replays it and records no such run: the keeper's `idle` is dropped (spec buffer-states §3.6)."""
     history = WorkflowHistory.from_json("buffers-stage-results", RESULTS_HISTORY.read_text())
     await Replayer(workflows=[MiaBuffer]).replay_workflow(history)
 
@@ -1177,7 +1194,7 @@ async def test_go_after_ready_with_a_straggler_starts_a_new_round(env):
         await idle(h, m, "plan-review")
         state = await h.query(MiaBuffer.status)
     assert m.of("refuse_label")[0][0] == "buffer:approve" and "plan-review" in m.of("refuse_label")[0][1]
-    assert m.stages[-3:] == ["ready", "planning", "plan-review"] and state.round_id == "i7-e15"
+    assert m.stages[-3:] == ["serving", "planning", "plan-review"] and state.round_id == "i7-e15"
     assert not m.of("verify_drop")  # the straggler was abandoned, not dropped
 
 
@@ -1220,7 +1237,7 @@ async def test_timeout_lets_a_staging_job_finish_then_announces_ready(env):
         m.gate.set()
         await ready(h, m)
         state = await h.query(MiaBuffer.status)
-    assert dataset(state, "u937").status == "servable" and state.ready and m.stages[-1] == "ready"
+    assert dataset(state, "u937").status == "servable" and state.ready and m.stages[-1] == "serving"
 
 
 # --- the raw-cache lock, the quota wait, the stage ---------------------------------------
@@ -1753,9 +1770,9 @@ async def test_auto_approve_does_not_skip_the_plan_gate_of_a_plan_round(env):
     m = Mocks(plan=replace(ONLY_U937, auto_approve=True))
     async with started(env, m) as h:  # a plan round
         await approve(h, m)
-        await idle(h, m, "ready")  # the staged gate is auto-approved
-    assert m.stages == ["planning", "plan-review", "sourcing", "staged", "ready"] and not m.of("refuse_label")
-    assert m.of("buffer_event") == [("i7-e11", "approved", "")]
+        await idle(h, m, "serving")  # the staged gate is auto-approved
+    assert m.stages == ["planning", "plan-review", "sourcing", "staged", "serving"] and not m.of("refuse_label")
+    assert not m.of("buffer_event")
 
 
 async def test_board_is_written_on_every_status_change(env):
@@ -1768,47 +1785,41 @@ async def test_board_is_written_on_every_status_change(env):
     assert {args[0] for args in m.of("mark_dataset")} == {"i7-e11"}
 
 
-async def test_idle_keep_and_retire(env):
+async def test_a_version_nobody_draws_from_stays_serving_until_it_is_retired(env):
+    """spec buffer-states §3.3: `serving` is the one state a version serves in. An `idle` that still arrives is
+    dropped and a `keep` is refused: neither writes a stage. A person's retire ends it."""
     m = Mocks(plan=ONLY_U937)
     async with started(env, m) as h:
         await approve(h, m)
         await ready(h, m)
         await h.signal(MiaBuffer.idle)
-        await idle(h, m, "idle")
-        assert (await h.query(MiaBuffer.status)).idle_since
-        await h.signal(MiaBuffer.idle)  # the keeper says it again: nothing changes
-        await h.signal(MiaBuffer.keep, ev("keep", "31"))
-        await idle(h, m, "ready")  # kept: back to ready, no gate
+        await h.signal(MiaBuffer.idle, args=[None, "i7-e11"])
+        await still_serves(h, m, "31")
         state = await h.query(MiaBuffer.status)
-        assert state.idle_since is None and state.stage == "ready"
+        assert state.idle_since is None and state.stage == "serving"
         await h.signal(MiaBuffer.retire, ev("retire", "32"))
         await idle(h, m, "retired")
         state = await h.query(MiaBuffer.status)
-    assert m.stages == ["planning", "plan-review", "sourcing", "staged", "ready", "idle", "ready", "retired"]
+    assert m.stages == ["planning", "plan-review", "sourcing", "staged", "serving", "retired"]
     assert m.of("retire_buffer") == [("i7-e11",)] and state.retired and state.stage == "retired"
-    idle_detail = m.of("set_stage")[5][1]  # planning, plan-review, sourcing, staged, ready, idle
-    assert idle_detail.startswith("No consumer for 72 hours: idle.") and "365 days of idleness" in idle_detail
-    # idle is a pass: the keep is its result, carried by the write that returns the buffer to `ready`
-    assert m.of("result")[-1] == ("idle", "Kept by alice.", "ready", []) and "kept" not in [
-        c[0] for c in m.of("comment")
-    ]
-    # a buffer at `ready` rests: no pass is open, so `retired` is an entry of its own
+    assert not m.of("buffer_event")  # no event of the workflow's beside its stage writes
+    # a buffer at `serving` rests: no pass is open, so `retired` is an entry of its own
     assert m.of("set_stage")[-1][1] == f"Retired by alice: released `i7-e11` (draws archived to {archive('i7-e11')})."
-    assert not m.of("refuse_label")
+    assert m.of("refuse_label") == [("buffer:keep", NO_KEEP, "31")]
 
 
-async def test_a_lifecycle_label_without_a_ready_buffer_is_refused(env):
-    """`buffer:keep` on an issue whose workflow had finished starts a fresh run with that signal: refused. (A
+async def test_a_lifecycle_label_without_a_serving_version_is_refused(env):
+    """`buffer:revoke` on an issue whose workflow had finished starts a fresh run with that signal: refused. (A
     retire is not: it is acted on wherever the buffer is.)"""
     m = Mocks()
-    async with started(env, m, first=ev("keep", "21"), signal="keep") as h:
+    async with started(env, m, first=ev("revoke", "21"), signal="revoke") as h:
         await until(lambda: m.of("refuse_label"), m=m)
         await h.signal(MiaBuffer.revoke, ev("revoke", "22"))
         await until(lambda: len(m.of("refuse_label")) == 2, m=m)
         assert (await h.describe()).status.name == "RUNNING"
     assert m.of("refuse_label") == [
-        ("buffer:keep", "this spec has no ready or idle buffer", "21"),
-        ("buffer:revoke", "this spec has no ready or idle buffer", "22"),
+        ("buffer:revoke", "this buffer has no serving version", "21"),
+        ("buffer:revoke", "this buffer has no serving version", "22"),
     ]
     assert not m.of("admit") and not m.of("retire_buffer")
 
@@ -1833,8 +1844,8 @@ async def test_degraded_rebuilds_from_the_raw_cache(env):
         state = await h.query(MiaBuffer.status)
     assert len(m.of("read_binding")) == 4  # staged=True on both of the rebuild's reads, and staged anyway
     u937 = dataset(state, "u937")
-    assert (u937.status, u937.rebuilds) == ("servable", 1) and state.stage == "ready"
-    assert m.stages == ["planning", "plan-review", "sourcing", "staged", "ready"]
+    assert (u937.status, u937.rebuilds) == ("servable", 1) and state.stage == "serving"
+    assert m.stages == ["planning", "plan-review", "sourcing", "staged", "serving"]
     assert not m.of("raw_ready") and m.of("prepare_stage") == [("u937",), ("u937", 1)]  # it reads upstream again
     assert [args[0] for args in m.of("submit")] == [job_key(7, "i7-e11", "u937"), job_key(7, "i7-e11", "u937", 1)]
     assert m.of("submit")[1][1].rebuild == 1 and m.of("read_stage") == [("u937",), ("u937", 1)]
@@ -1924,7 +1935,7 @@ async def test_degraded_without_dropped_files_is_stopped_only_below_the_floor(en
             dataset(state, "a").status == "failed"
             and dataset(state, "a").reason == "pyramid missing and raw cache gone"
         )
-        assert state.stage == "ready" and m.of("raw_ready") == [("a",)]
+        assert state.stage == "serving" and m.of("raw_ready") == [("a",)]
         await h.signal(MiaBuffer.degraded, DegradedSignal(["a", "b"], "pyramid missing: a/v0.zarr, b/v0.zarr"))
         await idle(h, m, "stopped")
         state = await h.query(MiaBuffer.status)
@@ -1993,42 +2004,26 @@ async def test_ticker_stops_with_the_round(env):
     assert len(timers) >= 2 and ticker_timers_pending(events) == []
 
 
-async def test_replay_buffer_history_d(recorder):
-    """The run under `d-lifecycle` and `d-tick`: the plan auto-approves, u937 waits one tick for its raw lock, the
-    buffer goes ready, idle, back to ready and is retired; as test_replay_buffer_history. Re-record this one alone:
-    MIA_BUFFERS_RECORD_HISTORY=1 pixi run pytest tests/test_buffers_workflows.py -k "replay_buffer_history_d and not rebuild"
-    """
-    if os.environ.get("MIA_BUFFERS_RECORD_HISTORY"):
-        m = Mocks(plan=replace(ONLY_U937, auto_approve=True), locks={"u937": [HELD, LockTaken(True)]})
-        async with started(recorder, m, signal="go") as h:  # a go round with auto_approve stops at no gate
-            await until(lambda: m.of("take_lock"), m=m)
-            await waits_on_lock(h, "u937")
-            await recorder.sleep(timedelta(minutes=3))
-            await idle(h, m, "ready")
-            await h.signal(MiaBuffer.idle, args=[None, "i7-e11"])  # as the keeper sends it
-            await idle(h, m, "idle")
-            await h.signal(MiaBuffer.keep, ev("keep", "31"))
-            await idle(h, m, "ready")
-            await h.signal(MiaBuffer.retire, ev("retire", "32"))
-            await idle(h, m, "retired")
-            LIFECYCLE_HISTORY.write_text(json.dumps(_scrub((await h.fetch_history()).to_json_dict()), indent=1) + "\n")
+async def test_replay_buffer_history_d():
+    """The run under `d-lifecycle` and `d-tick` and without `serving-state`: the plan auto-approves, u937 waits
+    one tick for its raw lock, the buffer goes `ready`, `idle` when the keeper says so, back to `ready` on a keep
+    and is retired. Today's MiaBuffer replays it and records no such run: it drops the keeper's `idle` and
+    refuses a keep (spec buffer-states §3.6)."""
     history = WorkflowHistory.from_json("buffers-d-lifecycle", LIFECYCLE_HISTORY.read_text())
     await Replayer(workflows=[MiaBuffer]).replay_workflow(history)
 
 
 async def test_a_keeper_signal_about_another_buffer_is_ignored(env):
-    """After a go from the ready loop the earlier buffer stays registered and ready; the keeper's signals about it
-    carry its id and must not idle or retire this round's buffer."""
+    """After a go from the serving loop the earlier version stays registered and serving; the keeper's signals
+    about it carry its id and must not retire or rebuild this round's version."""
     m = Mocks(plan=ONLY_U937)
     async with started(env, m) as h:
         await approve(h, m)
         await ready(h, m)
-        await h.signal(MiaBuffer.idle, args=[None, "i7-e3"])
         await h.signal(MiaBuffer.retire, args=[None, "i7-e3"])
         await h.signal(MiaBuffer.degraded, DegradedSignal(["u937"], "pyramid missing: u937/v0.zarr", "i7-e3"))
-        await h.signal(MiaBuffer.idle, args=[None, "i7-e11"])  # about this round's buffer
-        await idle(h, m, "idle")
-    assert m.stages[-2:] == ["ready", "idle"] and not m.of("retire_buffer") and not m.of("missing_records")
+        await still_serves(h, m)
+    assert m.stages[-1] == "serving" and not m.of("retire_buffer") and not m.of("missing_records")
 
 
 async def test_retire_abandons_a_rebuild_that_waits(env):
@@ -2060,21 +2055,21 @@ async def test_go_abandons_a_rebuild_that_waits(env):
         await h.signal(MiaBuffer.plan, ev("plan", "15"))
         await idle(h, m, "plan-review")
         state = await h.query(MiaBuffer.status)
-    assert state.round_id == "i7-e15" and m.stages[-3:] == ["ready", "planning", "plan-review"]
+    assert state.round_id == "i7-e15" and m.stages[-3:] == ["serving", "planning", "plan-review"]
 
 
-async def test_lifecycle_labels_outside_the_ready_loop_are_refused_at_once(env):
-    """In plan-review (where a rollover would lose them) and while stragglers still source after ready."""
+async def test_lifecycle_labels_outside_the_serving_loop_are_refused_at_once(env):
+    """In plan-review (where a rollover would lose them) and while stragglers still source after the approve."""
     m = Mocks(plan=ONE_GROUP)
     async with started(env, m) as h:
         await idle(h, m, "plan-review")
-        await h.signal(MiaBuffer.keep, ev("keep", "21"))
+        await h.signal(MiaBuffer.revoke, ev("revoke", "21"))
         await until(lambda: m.of("refuse_label"), m=m)
         await approve(h, m)
         await ready(h, m)  # a servable, b waits for its drop
-        await h.signal(MiaBuffer.keep, ev("keep", "22"))
+        await h.signal(MiaBuffer.revoke, ev("revoke", "22"))
         await until(lambda: len(m.of("refuse_label")) == 2, m=m)
-    assert [(a[0], a[2]) for a in m.of("refuse_label")] == [("buffer:keep", "21"), ("buffer:keep", "22")]
+    assert [(a[0], a[2]) for a in m.of("refuse_label")] == [("buffer:revoke", "21"), ("buffer:revoke", "22")]
     assert not m.of("retire_buffer")
 
 
@@ -2101,23 +2096,23 @@ async def test_a_rebuild_another_buffer_finished_while_this_one_waited_is_reused
     assert m.of("read_stage") == [("u937",), ("u937", 1)] and len(m.of("register_dataset")) == 2
     servable = [c[0] for c in m.of("comment") if c[1] == "dataset i7-e11 u937 servable"]
     assert servable[-1].endswith("rebuilt by mia-buffers i9-e9 rec while this buffer waited and reused.")
-    assert dataset(state, "u937").status == "servable" and state.stage == "ready"
+    assert dataset(state, "u937").status == "servable" and state.stage == "serving"
 
 
-async def test_the_keepers_retire_of_a_ready_buffer_is_ignored(env):
-    """The keeper sent retire for the idle buffer, then a keep made it ready: the keeper's retire is stale. A
-    `buffer:retire` label still retires a ready buffer."""
+async def test_the_keepers_retire_of_a_serving_version_retires_it(env):
+    """spec buffer-states §3.3: the keeper retires a version nobody drew from for idle.hours and then
+    retire_after_days. It says nothing first, and the run acts on its retire from `serving`."""
     m = Mocks(plan=ONLY_U937)
     async with started(env, m) as h:
         await approve(h, m)
         await ready(h, m)
         await h.signal(MiaBuffer.retire, args=[None, "i7-e11"])
-        await h.signal(MiaBuffer.idle, args=[None, "i7-e11"])
-        await idle(h, m, "idle")
-        assert not m.of("retire_buffer")
-        await h.signal(MiaBuffer.retire, args=[None, "i7-e11"])
         await idle(h, m, "retired")
-    assert m.of("retire_buffer") == [("i7-e11",)] and m.stages[-3:] == ["ready", "idle", "retired"]
+        state = await h.query(MiaBuffer.status)
+    assert m.of("retire_buffer") == [("i7-e11",)] and m.stages[-2:] == ["serving", "retired"]
+    assert (
+        state.retired and m.of("set_stage")[-1][1] == f"Retired: refs released; draws archived to {archive('i7-e11')}"
+    )
 
 
 async def test_a_go_after_a_stopped_round_retires_the_failed_rounds_buffer(env):
@@ -2137,8 +2132,8 @@ async def test_a_go_after_a_stopped_round_retires_the_failed_rounds_buffer(env):
 
 
 async def test_a_superseded_buffer_is_retired_by_the_keeper(env):
-    """A go from the ready loop leaves the buffer registered: the keeper's idle about it writes the `idle` event on
-    it (so the keeper's retire rule can fire), its retire releases it and says so; the new round is untouched."""
+    """A go from the serving loop leaves the version registered and serving: the keeper's retire about it releases
+    it and says so; the new round is untouched."""
     m = Mocks(plan=ONLY_U937)
     async with started(env, m) as h:
         await approve(h, m)
@@ -2146,11 +2141,8 @@ async def test_a_superseded_buffer_is_retired_by_the_keeper(env):
         await h.signal(MiaBuffer.plan, ev("plan", "15"))
         await idle(h, m, "plan-review")
         assert (await h.query(MiaBuffer.status)).superseded == ["i7-e11"]
-        await h.signal(MiaBuffer.idle, args=[None, "i7-e11"])
-        events = lambda: [e for e in m.of("buffer_event") if e[1] != "approved"]  # noqa: E731
-        await until(events, m=m)
-        assert events() == [("i7-e11", "idle", "superseded")] and not m.of("retire_buffer")
-        await h.signal(MiaBuffer.retire, args=[None, "i7-e11"])  # retire_after_days later
+        await h.signal(MiaBuffer.idle, args=[None, "i7-e11"])  # what a keeper of before sent: dropped
+        await h.signal(MiaBuffer.retire, args=[None, "i7-e11"])  # nobody drew from it for long enough
         await until(lambda: m.of("retire_buffer"), m=m)
         await h.signal(MiaBuffer.retire, args=[None, "i7-e11"])  # the next keeper pass, before it saw the event
         await until(lambda: any(c[1] == "retired i7-e11" for c in m.of("comment")), m=m)
@@ -2158,7 +2150,7 @@ async def test_a_superseded_buffer_is_retired_by_the_keeper(env):
         state = await h.query(MiaBuffer.status)
     assert m.of("retire_buffer") == [("i7-e11",)] and state.superseded == [] and state.round_id == "i7-e15"
     assert ("superseded buffer `i7-e11` retired: refs released", "retired i7-e11") in m.of("comment")
-    assert m.stages[-2:] == ["planning", "plan-review"] and not m.of("refuse_label")
+    assert m.stages[-2:] == ["planning", "plan-review"] and not m.of("refuse_label") and not m.of("buffer_event")
 
 
 async def test_a_lifecycle_label_while_sourcing_is_refused_at_once(env):
@@ -2166,12 +2158,12 @@ async def test_a_lifecycle_label_while_sourcing_is_refused_at_once(env):
     async with started(env, m) as h:
         await approve(h, m)
         await until(lambda: m.of("await"), m=m)  # the stage job runs: sourcing, not ready
-        await h.signal(MiaBuffer.keep, ev("keep", "31"))
+        await h.signal(MiaBuffer.revoke, ev("revoke", "31"))
         await until(lambda: m.of("refuse_label"), m=m)
         m.gate.set()
         await ready(h, m)
     assert m.of("refuse_label") == [
-        ("buffer:keep", "1 datasets still sourcing; ask for `buffer:keep` again once they settle", "31")
+        ("buffer:revoke", "1 datasets still sourcing; ask for `buffer:revoke` again once they settle", "31")
     ]
 
 
@@ -2670,7 +2662,7 @@ async def test_paused_stops_a_buffer_round_and_a_prep_round(env):
 # --- the gate approve is assessed per artifact ------------------------------------
 
 
-async def test_the_gate_approve_is_assessed_per_artifact_before_the_approved_event(env):
+async def test_the_gate_approve_is_assessed_per_artifact_before_the_version_serves(env):
     m = Mocks()
     async with started(env, m, signal="go") as h:
         await idle(h, m, "staged")
@@ -2678,10 +2670,11 @@ async def test_the_gate_approve_is_assessed_per_artifact_before_the_approved_eve
         await until(lambda: any("`bcss` | servable" in c[0] for c in staged_comments(m)), m=m)
         await idle(h, m, "staged")
         await approve_staged(h, m)
-        await idle(h, m, "ready")
+        await idle(h, m, "serving")
         state = await h.query(MiaBuffer.status)
     assert m.of("assess_board") == [("i7-e11", "approve", "human:alice")] and state.approved_by == "human:alice"
-    assert m.names().index("assess_board") < m.names().index("buffer_event")
+    serving = len(m.names()) - 1 - m.names()[::-1].index("set_stage")  # the stage write that lets consumers draw
+    assert m.stages[-1] == "serving" and m.names().index("assess_board") < serving and not m.of("buffer_event")
 
 
 async def test_a_refused_artifact_is_unregistered_and_its_dataset_fails_at_the_approve(env):
@@ -2689,7 +2682,7 @@ async def test_a_refused_artifact_is_unregistered_and_its_dataset_fails_at_the_a
     async with started(env, m, signal="go") as h:
         await idle(h, m, "staged")
         await approve_staged(h, m)
-        await idle(h, m, "ready")  # TWO's min_fraction is 0.5: b alone keeps the group at its floor
+        await idle(h, m, "serving")  # TWO's min_fraction is 0.5: b alone keeps the group at its floor
         state = await h.query(MiaBuffer.status)
     assert m.of("unregister_volumes") == [("i7-e11", "a")]
     assert dataset(state, "a").status == "failed"
@@ -2709,7 +2702,7 @@ async def test_every_artifact_refused_is_stopped_not_ready(env):
 async def test_auto_approve_writes_no_assessment(env):
     m = Mocks(plan=replace(ONLY_U937, auto_approve=True))
     async with started(env, m, signal="go") as h:
-        await idle(h, m, "ready")
+        await idle(h, m, "serving")
         state = await h.query(MiaBuffer.status)
     assert "assess_board" not in m.names() and state.approved_by == ""
 
@@ -2741,7 +2734,7 @@ async def test_a_revoked_signal_unregisters_the_record_and_serves_on_at_the_floo
         state = await h.query(MiaBuffer.status)
     assert m.of("unregister_volumes") == [("i7-e11", "a")]
     assert dataset(state, "a").status == "failed" and dataset(state, "a").reason == "revoked: quarantined: a/v0.zarr"
-    assert state.stage == "ready" and any("serving without `a`" in c[0] for c in m.of("comment"))
+    assert state.stage == "serving" and any("serving without `a`" in c[0] for c in m.of("comment"))
 
 
 async def test_a_revoked_signal_below_the_floor_is_stopped(env):
@@ -2769,7 +2762,7 @@ async def test_buffer_revoke_label_quarantines_the_named_records_and_degrades_th
     assert m.of("revoke_targets") == [("alice", "2030-01-01T00:00:00Z")]
     assert m.of("revoke_artifacts") == [("i7-e11", ["a"], "human:alice")]  # zz is not in the pool: dropped
     assert m.of("unregister_volumes") == [("i7-e11", "a")] and dataset(state, "a").status == "failed"
-    assert dataset(state, "a").reason == "revoked: buffer:revoke by alice" and state.stage == "ready"
+    assert dataset(state, "a").reason == "revoked: buffer:revoke by alice" and state.stage == "serving"
 
 
 async def test_buffer_revoke_without_revoke_lines_is_refused(env):
@@ -2898,8 +2891,7 @@ async def test_a_cancel_that_reaches_a_serving_buffer_is_refused_and_it_keeps_se
         await h.signal(MiaBuffer.cancel, ev("cancel", "50"))
         await until(lambda: m.of("refuse_label"), m=m)
         assert m.of("refuse_label")[0][0] == "buffer:cancel" and "no round" in m.of("refuse_label")[0][1]
-        await h.signal(MiaBuffer.idle)  # the buffer is still served by this run: the keeper's idle reaches it
-        await idle(h, m, "idle")
+        await still_serves(h, m)  # the buffer is still served by this run
     assert "cancelled" not in m.stages and not m.of("kill_job") and not m.of("retire_buffer")
 
 
@@ -3122,7 +3114,7 @@ async def test_retire_of_a_ready_buffer_whose_late_dataset_still_waits_ends_that
         state = await h.query(MiaBuffer.status)
     assert m.of("retire_buffer") == [("i7-e11",)] and state.retired and not m.of("refuse_label")
     assert dataset(state, "bcss").reason == "abandoned: the buffer was retired"
-    assert dataset(state, "u937").status == "servable" and m.stages[-2:] == ["ready", "retired"]
+    assert dataset(state, "u937").status == "servable" and m.stages[-2:] == ["serving", "retired"]
 
 
 async def test_a_redelivered_retire_does_not_end_a_later_round(env):
@@ -3152,9 +3144,8 @@ async def test_a_redelivered_retire_is_dropped(env):
         await until(lambda: m.stages[-1:] == ["sourcing"], m=m)
         await ready(h, m)
         await h.signal(MiaBuffer.retire, ev("retire", "21"))
-        await h.signal(MiaBuffer.idle)  # the keeper's idle reaches a buffer that is still served
-        await idle(h, m, "idle")
-    assert m.of("retire_buffer") == [("i7-e11",)] and m.stages[-2:] == ["ready", "idle"]
+        await still_serves(h, m)
+    assert m.of("retire_buffer") == [("i7-e11",)] and m.stages[-2:] == ["staged", "serving"]
 
 
 async def test_replay_buffer_history_retire(recorder):
@@ -3259,6 +3250,25 @@ async def test_replay_a_request_history_that_holds_the_old_stage_word():
     today's MiaPrep, which looks again at `stopped`."""
     history = WorkflowHistory.from_json("prep-needs-human", PREP_OLD_WORD_HISTORY.read_text())
     await Replayer(workflows=[workflows.MiaPrep]).replay_workflow(history)
+
+
+@pytest.mark.parametrize(("stage", "idle_since"), [("ready", None), ("idle", "2026-12-01T00:00:00+00:00")])
+async def test_a_run_that_carries_an_old_serving_word_serves(env, stage, idle_since):
+    """spec buffer-states §3.6: a run continued from one that began before a buffer had one list of states has
+    `ready` or `idle` in the state it takes over. Either is `serving`: the run comes up in its serving loop, where
+    a keep is refused and the keeper's retire is acted on. An `idle` pass it takes over open ends with a result."""
+    m = Mocks(plan=ONLY_U937)
+    carried = BufferState(7, round_id="i7-e11", stage=stage, buffer_id="i7-e11", pins=PINS, idle_since=idle_since)
+    if stage == "idle":
+        carried.passes, carried.pass_stage = {"sourcing": 1, "staged": 1, "idle": 1}, "idle"
+    async with started(env, m, first=ev("keep", "21"), signal="keep", state=carried) as h:
+        await until(lambda: m.of("refuse_label") == [("buffer:keep", NO_KEEP, "21")], m=m)
+        state = await h.query(MiaBuffer.status)
+        assert (state.stage, state.pass_stage, state.idle_since) == ("serving", "", None) and not m.stages
+        assert m.of("result") == ([("idle", workflows.STAYS_SERVING, None, [])] if stage == "idle" else [])
+        await h.signal(MiaBuffer.retire, args=[None, "i7-e11"])
+        await idle(h, m, "retired")
+    assert m.of("retire_buffer") == [("i7-e11",)]
 
 
 async def test_a_run_that_carries_the_old_stage_word_reads_it_as_stopped(env):

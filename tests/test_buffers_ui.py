@@ -546,7 +546,7 @@ def test_a_buffers_timeline_says_how_many_datasets_never_which() -> None:
     ]
 
 
-def test_the_heading_says_the_state_of_the_version_shown_and_the_serve_step_which_one_is_served() -> None:
+def test_the_heading_says_the_state_of_the_version_shown_and_the_serve_step_is_about_it() -> None:
     flow = squeezed(FILES["flow.js"])
     # the heading, which every step shows: the state beside the name is the buffer's only while it has no version
     assert has('!subject ? pill("not saved", "") : shown.version ? null : stagePill(subject.stage)', flow)
@@ -554,11 +554,13 @@ def test_the_heading_says_the_state_of_the_version_shown_and_the_serve_step_whic
     # the menu of versions is at the right, before Actions…
     assert has('{ class: "headright" }, shown.version ? versionMenu(subject, versions) : null, el( "details"', flow)
     serve = flow[flow.index("functionserveStep(") : flow.index("constSTEP_VIEWS")]
-    assert serve.index("buttons,") < serve.index('"Theversionbeingserved"')  # the step's buttons are above its cards
+    assert serve.index("buttons,") < serve.index('"Thisversion"')  # the step's buttons are above its cards
     assert has("version ? includedCard(subject, version, redraw) : null", serve)
-    # the step is about the version shown, and says so of one that is not the one being served
-    assert has("const version = shown.version, serving = !!version && version.id === subject.serving;", serve)
-    assert has('serving ? "The version being served" : "An earlier version"', serve)
+    # the step is about the version shown: when a training run last drew from it, and the buffer's newer serving
+    # version when there is one. Its state is the pill in the heading: the step names no state of its own
+    assert has("newer = version && subject.serving && subject.serving !== version.id ? subject.serving : null", serve)
+    assert has('["A training run last drew from it ", when(version.consumers_seen), "."]', serve)
+    assert has('el("a", { href: versionHash(subject, newer) }', serve) and "idle" not in serve
     assert has('shown.live && subject.actions.includes("go")', serve)  # a new version is planned from the live one
     assert has('can: x => x.status === "servable"', flow) and has("() => ({ included: 1 })", flow)
 
@@ -1145,8 +1147,8 @@ def test_retire_asks_first_and_says_what_it_does_to_this_buffer() -> None:
         {"kind": "buffer", "stage": "sourcing"},
         {"kind": "buffer", "stage": "staged"},
         {"kind": "buffer", "stage": "plan-review"},
-        {"kind": "buffer", "stage": "ready", "serving": "i7-e11"},
-        {"kind": "buffer", "stage": "idle"},
+        {"kind": "buffer", "stage": "serving", "serving": "i7-e11"},
+        {"kind": "buffer", "stage": "serving"},
         {"kind": "buffer", "stage": "cancelled", "shelved": {"reason": "later"}},
         {"kind": "buffer", "stage": "stopped"},
     ]
@@ -1157,7 +1159,7 @@ def test_retire_asks_first_and_says_what_it_does_to_this_buffer() -> None:
     assert said[0].startswith("Its round in progress is cancelled first: its cluster jobs are killed")
     assert said[1] == "The round at its approval gate is ended and what it staged is released."
     assert said[2] == "The plan under review is dropped; no job has run for it."
-    assert said[3] == "Version i7-e11 stops serving." and said[4] == "The version being served stops serving."
+    assert said[3] == "Version i7-e11 stops serving." and said[4] == "Its serving version stops serving."
     assert said[5] == said[6] and said[5].startswith("No round is open: this marks the buffer retired")
     assert ["It comes off the shelf." in text for text in texts] == [False] * 5 + [True, False]
     assert has("retire: retireConfirm,") and has("!confirm(actionConfirm(subject, action))")
@@ -1736,7 +1738,7 @@ def test_prepare_plans_what_is_stored_and_the_versions_are_a_menu_in_the_heading
     assert "ensureDefinition" not in prepare
     assert "versionsCard" not in flow
     # a row of the menu: the id, the state as a pill and when it changed; it opens the buffer's page at that version
-    assert has("[statePill(stageOf(version.latest_event)), when(version.latest_event.at)]", flow)
+    assert has("[statePill(stateOf(version)), when(version.latest_event.at)]", flow)
     assert has("href: versionHash(subject, version.id)", flow)
     assert has("load(`/buffers?limit=200&spec=${subject.number}`)", flow)
     assert has("viewFlow(fresh ? null : decoded(rest[0]), rest.slice(1).map(decoded))")
@@ -1749,8 +1751,8 @@ def test_the_version_shown_is_the_rounds_or_the_served_one_until_another_is_pick
     plans, Source for one that was registered and then retired, Plan for one that only planned."""
     event = lambda kind: {"kind": kind, "at": 1}  # noqa: E731
     versions = [
-        {"id": "i7-e3", "latest_event": event("planned"), "config": None},
-        {"id": "i7-e2", "latest_event": event("ready"), "config": {}},
+        {"id": "i7-e3", "latest_event": event("plan-review"), "config": None},
+        {"id": "i7-e2", "latest_event": event("serving"), "config": {}},
         {"id": "i7-e1", "latest_event": event("retired"), "config": {}},
         {"id": "i7-e0", "latest_event": event("retired"), "config": None},
     ]
@@ -1761,7 +1763,7 @@ def test_the_version_shown_is_the_rounds_or_the_served_one_until_another_is_pick
         [planning, versions, "i7-e1", "i7-e3"],
         [planning, versions, "i7-e0", "i7-e3"],
         [planning, versions, "i9-e9", "i7-e3"],  # an id the buffer has no version of
-        [{"stage": "ready", "serving": "i7-e2"}, versions[1:], None, "i7-e2"],
+        [{"stage": "serving", "serving": "i7-e2"}, versions[1:], None, "i7-e2"],
         [{"stage": "cancelled", "serving": "i7-e2"}, versions, None, "i7-e3"],  # resting: the one being served
         [{"stage": "cancelled", "serving": None}, versions, None, "i7-e3"],  # resting, none served: the newest
         [{"stage": "new", "serving": None}, [], None, None],
@@ -1815,6 +1817,30 @@ def test_a_spec_that_says_why_it_excludes_is_more_than_the_ticks_can_hold() -> N
     assert ids == ["x"] and differs == ["select.exclude.reasons.x"]
 
 
+def test_the_page_has_one_list_of_states_for_a_buffer_and_its_versions() -> None:
+    """spec buffer-states §3.5: a version's state is the kind of its newest event, shown as it is stored, and a
+    buffer's stage is one of the same words. The page maps no state to another word, and names none of the words
+    a state had before; an asset's `ready` is the cache's and is shown as `cached`."""
+    import re
+
+    from mia_buffers.config import OLD_WORDS, STAGE_ACTIONS, VERSION_STATES
+
+    scripts = "\n".join(text for name, text in FILES.items() if name.endswith(".js"))
+    assert has('export const stateOf = version => version?.latest_event?.kind || "";') and "STAGE_OF" not in scripts
+    old = "|".join(word for word in OLD_WORDS if word != "needs-human")
+    named = re.findall(
+        rf"""["'`]({old})["'`]|\b({old}):""", "\n".join(line for line in scripts.splitlines() if "asset" not in line)
+    )
+    assert named == [] and not re.search(r"""\bkeep:|["']keep["']""", scripts)
+    helps, steps = run_js(
+        "print([input.map(stageHelp), input.map(stepOf)]);",
+        {"dom.js": "stageHelp", "steps.js": "stepOf"},
+        list(VERSION_STATES),
+    )
+    assert all(helps), dict(zip(VERSION_STATES, helps, strict=True))  # every state has its sentence
+    assert set(VERSION_STATES) < set(STAGE_ACTIONS) and steps[VERSION_STATES.index("serving")] == "serve"
+
+
 def test_a_stage_opens_at_its_step() -> None:
     """A buffer is six steps. A stage a round works or waits at is the step of that work; every other stage is
     Prepare, where a saved buffer rests. A hash may ask for a step already passed, never one ahead."""
@@ -1831,19 +1857,18 @@ def test_a_stage_opens_at_its_step() -> None:
             "asks": [
                 ["plan-review", "serve"],
                 ["plan-review", "define"],
-                ["ready", "bogus"],
+                ["serving", "bogus"],
                 ["new", None],
                 [None, "prepare"],
                 [None, "datasets"],
                 [None, None],
             ],  # fmt: skip
-            "strips": [["plan-review", "plan"], ["plan-review", "define"], [None, "define"], ["ready", "serve"]],
+            "strips": [["plan-review", "plan"], ["plan-review", "define"], [None, "define"], ["serving", "serve"]],
             "subjects": [
                 {"stage": "new", "status": "not started", "actions": ["edit", "go"]},
                 {"stage": "plan-review", "status": "needs human", "actions": ["approve"]},
                 {"stage": "sourcing", "status": "working", "actions": ["cancel"]},
-                {"stage": "ready", "status": "done", "actions": ["go"]},
-                {"stage": "idle", "status": "needs human", "actions": ["keep"]},
+                {"stage": "serving", "status": "done", "actions": ["go"]},
                 {"stage": "stopped", "status": "in repair", "actions": ["edit", "go"]},
                 {"stage": "retired", "status": "done", "actions": ["edit", "go"]},
                 {"stage": "cancelled", "status": "shelved", "actions": ["unshelve"], "shelved": {"reason": "later"}},
@@ -1853,10 +1878,10 @@ def test_a_stage_opens_at_its_step() -> None:
     assert steps == ["define", "datasets", "prepare", "plan", "source", "serve"]
     assert at == {
         "new": "prepare", "planning": "plan", "plan-review": "plan", "sourcing": "source", "staged": "source",
-        "ready": "serve", "idle": "serve", "retired": "prepare", "stopped": "prepare", "cancelled": "prepare",
+        "serving": "serve", "retired": "prepare", "stopped": "prepare", "cancelled": "prepare",
     }  # fmt: skip
     for stage, (status, _actions) in STAGE_ACTIONS.items():  # a round in progress is never shown as resting
-        assert (at[stage] == "prepare") == (status not in ("working", "waiting") and stage not in ("ready",)), stage
+        assert (at[stage] == "prepare") == (status not in ("working", "waiting") and stage != "serving"), stage
     # a buffer that is not saved (no stage) has its first two steps and opens at the first
     assert shown == ["plan", "define", "serve", "prepare", "define", "datasets", "define"]
     assert strips == [
@@ -1864,9 +1889,9 @@ def test_a_stage_opens_at_its_step() -> None:
         "done done done done done here",
     ]  # fmt: skip
     assert words == [
-        "saved, not started", "needs human", "working", "serving", "serving", "in repair", "retired", "shelved",
+        "saved, not started", "needs human", "working", "serving", "in repair", "retired", "shelved",
     ]  # fmt: skip
-    assert can == [True, False, False, False, False, True, True, False, True]  # an unsaved buffer is editable
+    assert can == [True, False, False, False, True, True, False, True]  # an unsaved buffer is editable
 
 
 def test_a_datasets_page_lists_every_address_of_its_catalog_record_in_its_links_card() -> None:

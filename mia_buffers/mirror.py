@@ -10,14 +10,14 @@ from urllib.parse import quote
 
 from mia_data.mirror import Describe, read_only_line
 
-from .config import OLD_STOPPED, PREP_STAGES, STAGES, Config
+from .config import OLD_STAGES, OLD_STOPPED, PREP_STAGES, STAGES, Config
 from .spec import SpecError, load_prep_text
 
 
 def stage_labels(cfg: Config) -> dict[str, tuple[Callable[[str], str], Iterable[str]]]:
     """Kind of subject -> (stage -> its label's name, the stages that have a label), as the mirror takes them.
-    The stage's old name is among them, so its label is taken off an issue that still has it."""
-    return {"buffer": (cfg.label, (*STAGES, OLD_STOPPED)), "prep": (cfg.prep_label, (*PREP_STAGES, OLD_STOPPED))}
+    A stage's old names are among them, so their labels are taken off an issue that still has one."""
+    return {"buffer": (cfg.label, (*STAGES, *OLD_STAGES)), "prep": (cfg.prep_label, (*PREP_STAGES, OLD_STOPPED))}
 
 
 def spec_page(cfg: Config) -> Callable[[dict], str]:

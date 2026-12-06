@@ -30,7 +30,7 @@ import { S } from "./api.js";
 import { COLUMN_HELP, pagedTable, pageOf, TABLE_STATE } from "./table.js";
 import { BUTTON_HELP, prepareButton } from "./actions.js";
 import { specFromDatasets } from "./designer.js";
-import { stageOf } from "./buffers.js";
+import { stateOf } from "./buffers.js";
 
 // ---- datasets: every dataset of the catalog with what the registry knows about it, one page at a time
 // `lacks`: what the catalog record lacks whatever buffer asks for it (an array shape, a voxel size, a data URL)
@@ -528,8 +528,7 @@ export function datasetCards(d) {
             key: "updated",
             label: "buffer state",
             title: "The version's newest event, and when it happened.",
-            cell: b =>
-              b.latest_event ? el("span", {}, statePill(stageOf(b.latest_event)), " ", when(b.latest_event.at)) : "",
+            cell: b => (b.latest_event ? el("span", {}, statePill(stateOf(b)), " ", when(b.latest_event.at)) : ""),
           },
         ],
       }),

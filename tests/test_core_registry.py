@@ -131,9 +131,9 @@ def test_buffer_lifecycle_calls():
     reg.put_buffer_dataset("b 1", "rec/x", "fetching", job="j1")
     assert seen[1].method == "PUT" and seen[1].url.raw_path == b"/buffers/b%201/datasets/rec%2Fx"
     assert json.loads(seen[1].read()) == {"status": "fetching", "reason": "", "job": "j1"}
-    reg.event("b", "ready", issue=2, detail="2 of 2")
+    reg.event("b", "serving", issue=2, detail="2 of 2")
     assert seen[2].method == "POST" and seen[2].url.path == "/buffers/b/events"
-    assert json.loads(seen[2].read()) == {"kind": "ready", "issue": 2, "detail": "2 of 2"}
+    assert json.loads(seen[2].read()) == {"kind": "serving", "issue": 2, "detail": "2 of 2"}
     assert reg.buffers() == [{"id": "b"}] and seen[3].url.path == "/buffers"
     assert reg.buffer_datasets("b") == [{"r": 1}] and seen[4].url.path == "/buffers/b/datasets"
     assert reg.retire("b") == reply and seen[5].method == "DELETE" and seen[5].url.path == "/buffers/b/refs"
@@ -174,10 +174,10 @@ def test_assessment_budget_and_volume_paths():
 def test_subject_calls():
     seen = []
     reg = Registry("http://svc", "tok", transport=transport(seen))
-    reg.adopt_subject("buffer", 8, "EM pool/2", stage="ready", data={"spec": "s"})
+    reg.adopt_subject("buffer", 8, "EM pool/2", stage="serving", data={"spec": "s"})
     reg.subject("buffer", "EM pool/2")
     assert (seen[0].method, seen[0].url.raw_path) == ("PUT", b"/subjects/buffer/8")
-    assert json.loads(seen[0].content) == {"key": "EM pool/2", "stage": "ready", "data": {"spec": "s"}}
+    assert json.loads(seen[0].content) == {"key": "EM pool/2", "stage": "serving", "data": {"spec": "s"}}
     assert (seen[1].method, seen[1].url.raw_path) == ("GET", b"/subjects/buffer/EM%20pool%2F2")
     assert Registry("http://svc", "t", transport=transport([], 404, {"error": "no"})).subject("buffer", "x") is None
 

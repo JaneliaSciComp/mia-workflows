@@ -14,14 +14,13 @@ const STEP_OF = {
   "plan-review": "plan",
   sourcing: "source",
   staged: "source",
-  ready: "serve",
-  idle: "serve",
+  serving: "serve",
 };
 // The step a saved buffer is on. Every stage it rests at is Prepare: that is where it waits for the person.
 export const stepOf = stage => STEP_OF[stage] || "prepare";
 // The furthest step a buffer may show: its stage's, or Datasets while it is not saved (it has no stage yet).
 const reach = stage => (stage == null ? "datasets" : stepOf(stage));
-// The furthest step of a version the buffer's stage is not about: the step of the version's own stage, else Source
+// The furthest step of a version the buffer's stage is not about: the step of the version's own state, else Source
 // for one whose datasets were registered and Plan for one that only planned.
 export const versionReach = (stage, registered) => STEP_OF[stage] || (registered ? "source" : "plan");
 // The step to show when the address asks for one: a step already passed, never one ahead. Asked for none, or for
@@ -43,10 +42,8 @@ export const editable = subject => !subject || subject.actions.includes("edit");
 export const statusWord = subject =>
   subject.shelved
     ? "shelved"
-    : stepOf(subject.stage) === "serve"
-      ? "serving"
-      : subject.status === "not started"
-        ? "saved, not started"
-        : subject.status === "done"
-          ? subject.stage
-          : subject.status;
+    : subject.status === "not started"
+      ? "saved, not started"
+      : subject.status === "done"
+        ? subject.stage
+        : subject.status;
