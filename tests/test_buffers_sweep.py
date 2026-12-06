@@ -1068,6 +1068,29 @@ def test_a_failed_row_is_never_sighted_after_thirty_days(world):
     assert world.cases() == []
 
 
+def test_a_failed_row_whose_case_ended_is_not_read_again(world):
+    world.failed_row()
+    world.sweep()
+    world.answer(stage_answer("passing"))
+    world.sweep()
+    assert world.cases()[0]["state"] == "resolved"
+    held, asked = world.activities.failed_stage, []
+    world.activities.failed_stage = lambda *about: asked.append(about) or held(*about)
+    world.sweep(6.0)
+    assert asked == []
+
+
+def test_a_damaged_round_older_than_thirty_days_adds_no_error(world):
+    world.failed_row()
+
+    def damaged(round_id, record, job_key):
+        raise RuntimeError("the round's plan cannot be read")
+
+    world.activities.failed_stage = damaged
+    report = world.sweep(31 * 24.0)
+    assert report["errors"] == [] and world.cases() == []
+
+
 # --- a failed stage's case carried out (spec stage-failure-repair §5.2–§5.4) ---
 
 NOTE = "Failed to stage for buffer i1-e1 (filters labelled). The reader raised on gt/055_gt.tif: samples differ."
@@ -1166,6 +1189,7 @@ def test_an_unreadable_answer_about_a_failed_stage_drops_the_case(world):
     assert (case["state"], case["data"]["note"]) == ("dropped", "the diagnosis left no answer that can be read")
     assert "needs" not in case["data"] and dataset_status(world) == "done"
     assert not any("could not repair this" in body for body in repair_entries(world, number))
+    assert "Nothing was run: the diagnosis left no answer that can be read." in repair_entries(world, number)[-1]
 
 
 def test_a_go_the_dataset_no_longer_takes_drops_the_case(world):
@@ -1183,6 +1207,19 @@ def test_a_go_the_dataset_no_longer_takes_drops_the_case(world):
     assert not any("could not repair this" in body for body in repair_entries(world, number))
 
 
+def test_a_go_nothing_takes_up_drops_the_case_and_the_dataset_stays_done(world):
+    number = world.failed_row()
+    world.sweep()
+    world.answer(stage_answer("data", [{"do": "go", "note": NOTE}]))
+    world.sweep()
+    assert world.cases()[0]["state"] == "waiting" and repair_actions(world, number) == ["go"]
+    world.sweep(6.0)  # three hours after the go, and no round wrote a stage
+    (case,) = world.cases()
+    assert (case["state"], case["data"]["note"]) == ("dropped", "nothing changed in 2 h after the `go`")
+    assert "Nothing was run: nothing changed in 2 h after the `go`." in repair_entries(world, number)[-1]
+    assert dataset_status(world) == "done"
+
+
 def test_a_round_cancelled_before_the_diagnosis_takes_its_case_with_it(tmp_path, monkeypatch):
     world = World(tmp_path, monkeypatch, max_usd_per_day=0)  # no diagnosis can be paid for: it waits
     number = world.failed_row()
@@ -1194,6 +1231,7 @@ def test_a_round_cancelled_before_the_diagnosis_takes_its_case_with_it(tmp_path,
     (case,) = world.cases()
     assert (case["state"], case["data"]["note"]) == ("dropped", "the round it failed in is over")
     assert world.submitted == [] and repair_actions(world, number) == []
+    assert "Nothing was run: the round it failed in is over." in repair_entries(world, number)[-1]
 
 
 def test_a_round_cancelled_during_the_diagnosis_sends_no_go(world):
@@ -1208,6 +1246,7 @@ def test_a_round_cancelled_during_the_diagnosis_sends_no_go(world):
     (case,) = world.cases()
     assert (case["state"], case["data"]["note"]) == ("dropped", "the round it failed in is over")
     assert repair_actions(world, number) == []
+    assert "Nothing was run: the round it failed in is over." in repair_entries(world, number)[-1]
 
 
 def test_a_dataset_somebody_ran_before_the_agent_acted_resolves_the_case(world):

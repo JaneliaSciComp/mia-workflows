@@ -431,11 +431,16 @@ class Sweep:
     async def _failed_row(self, version: dict, spec: int, row: dict, datasets: dict[str, dict]) -> None:
         """One failed row: what `stage_sighting` reads about it, and a case about its dataset when it sights one.
         A row whose job left no record, whose dataset has no subject or that the round's files hold nothing about
-        is passed over."""
+        is passed over, and so, before anything is read, is a row too old to be sighted or whose job a case holds."""
         record, subject = row["record"], datasets.get(row["record"])
+        if subject is None or self.now - row["updated_at"] >= CASE_DAYS * 86400:
+            return
+        earlier = self._cases_of("dataset", subject["number"])
+        if any(case["data"].get("job") == row["job"] for case in earlier):
+            return
         records = await asyncio.to_thread(round_records, self.cfg.paths.work_root, f"issue-{spec}/{version['id']}")
         job = records.get(row["job"])
-        if job is None or subject is None:
+        if job is None:
             return
         held = await asyncio.to_thread(self.activities.failed_stage, version["id"], record, job["key"])
         if held is None:
@@ -449,7 +454,7 @@ class Sweep:
             "dataset": await self._ask(self.registry.dataset, record),
             "subject": subject,
             "actions": timeline["actions"],
-            "earlier": self._cases_of("dataset", subject["number"]),
+            "earlier": earlier,
         }
         found = stage_sighting(item, self.rules, self.now)
         if found is None:
@@ -635,21 +640,22 @@ class Sweep:
                 return
             self.working += 1
         state, told, note = "working", False, ""  # told: an entry says already what a person must do
-        stage = case["rule"] == STAGE_FAILED  # its endings that ran nothing are `dropped`: the dataset stays prepared
+        stage_case = case["rule"] == STAGE_FAILED  # its endings that ran nothing are `dropped`: it stays prepared
         while data["plan"]:
             step, failure = data["plan"][0], None
             try:
                 if step["do"] in STARTS_WORK and (tried := self._remedies(case)) >= self.rules.max_remedies:
                     raise Refused(f"the repair agent has started work on this subject {tried} times in seven days")
                 # a failed stage's case says what it is about before its diagnosis
-                first = stage and not data["steps"] and "diagnosis_job" not in data
+                first = stage_case and not data["steps"] and "diagnosis_job" not in data
                 if first or (not _acted(data) and step["do"] not in QUIET_STEPS and "diagnosis" not in data):
                     await self._say(case, f"{data['seen']}. Doing: {plan_words(data['plan'])}.", "start")
                 result = await self._do(case, step, timeline)
             except Refused as refused:
                 data["steps"].append({**step, "at": self.now, "result": f"refused: {refused}"})
-                if stage:
+                if stage_case:
                     state, note = "dropped", str(refused)
+                    await self._say(case, f"Nothing was run: {note}.", "nothing run")
                 else:
                     data["needs"] = f"{plan_words([step])} was refused: {refused}"
                     state = "gave-up"
@@ -663,8 +669,9 @@ class Sweep:
                 elif self.now - waiting["since"] > STEP_WAIT_S and (failure or not _patient(case, step)):
                     hours = STEP_WAIT_S // 3600
                     why = f"kept failing for {hours} h: {failure}" if failure else f"was not possible for {hours} h"
-                    if stage:
+                    if stage_case:
                         state, note = "dropped", f"{plan_words([step])} {why}"
+                        await self._say(case, f"Nothing was run: {note}.", "nothing run")
                     else:
                         data["needs"] = f"{plan_words([step])} {why}"
                         state = "gave-up"
@@ -700,10 +707,14 @@ class Sweep:
     async def _outcome(self, case: dict, view: dict) -> None:
         """A case whose remedy is done: resolved when the subject came to rest somewhere good, not helped when
         it stopped again. A subject that has not moved since the remedy's last action has not answered it yet:
-        that is "not helped" only after the time a step may take."""
+        that is "not helped" only after the time a step may take, and a failed stage's case then ran nothing."""
         went = case["data"].get("went")
         if went and view["revision"] == went["revision"]:
-            if self.now - went["at"] > STEP_WAIT_S:
+            if self.now - went["at"] > STEP_WAIT_S and case["rule"] == STAGE_FAILED:  # the dataset stays prepared
+                note = f"nothing changed in {STEP_WAIT_S // 3600} h after the `go`"
+                await self._say(case, f"Nothing was run: {note}.", "nothing run")
+                await self._save(case, "dropped", note)
+            elif self.now - went["at"] > STEP_WAIT_S:
                 await self._not_helped(case, f"nothing changed in {STEP_WAIT_S // 3600} h")
             return
         if standing(view) == "stopped":
@@ -830,7 +841,7 @@ class Sweep:
             earlier = [other for other in self._cases_of(case["kind"], case["number"]) if other["updated"] >= week]
             if sum("diagnosis" in other["data"] for other in earlier) >= self.rules.max_remedies:
                 raise Refused(f"it was diagnosed {self.rules.max_remedies} times in seven days")
-            stage = await self._stage_evidence(case) if case["rule"] == STAGE_FAILED else None
+            stage_evidence = await self._stage_evidence(case) if case["rule"] == STAGE_FAILED else None
             attempt = len(data["steps"])
             root = f"repair-{datetime.fromtimestamp(self.now, UTC).date().isoformat()}"
             reservation = f"case-{case['id']}-{attempt}"
@@ -845,11 +856,11 @@ class Sweep:
             data["round"], data["run_id"] = item["round"], (item.get("run") or {}).get("run_id")
             under = f"issue-{case['number']}/{item['round']}"
             records = await asyncio.to_thread(round_records, self.cfg.paths.work_root, under) if item["round"] else {}
-            question = QUESTION if stage is None else STAGE_QUESTION
+            question = QUESTION if stage_evidence is None else STAGE_QUESTION
             findings = self.report["findings"]
             await asyncio.to_thread(write_evidence, workspace, case, item, findings, records, question=question)
-            if stage is not None:
-                await asyncio.to_thread(write_stage_evidence, workspace, stage)
+            if stage_evidence is not None:
+                await asyncio.to_thread(write_stage_evidence, workspace, stage_evidence)
             job_id = await jobs.submit(f"repair-case-{case['id']}-{attempt}", diagnose_job(self.cfg, workspace))
             data["diagnosis_job"] = {
                 "id": job_id,
@@ -869,15 +880,15 @@ class Sweep:
         outcome = parse_outcome(answer)
         if outcome is None:
             raise Refused("the diagnosis left no answer that can be read")
-        stage = case["rule"] == STAGE_FAILED
-        kept = reduce_stage_outcome(outcome) if stage else reduce_outcome(outcome, case["kind"], data.get("party"))
+        stage_case = case["rule"] == STAGE_FAILED
+        kept = reduce_stage_outcome(outcome) if stage_case else reduce_outcome(outcome, case["kind"], data.get("party"))
         plan = kept.pop("plan")
         record = address(self.cfg.paths.work_root, job["workspace"])
         data["diagnosis"], data["diagnosed"] = {**kept, "job": record}, True
         text = kept["needs"] or "the diagnosis proposes no remedy"
         said = f"Diagnosis ({kept['cause']}): {kept['diagnosis']}"
         needs: list[dict] = []
-        if stage:  # a go with its note, or the dataset left as it is (spec stage-failure-repair §5.4)
+        if stage_case:  # a go with its note, or the dataset left as it is (spec stage-failure-repair §5.4)
             if plan:
                 said += " Doing: run it again from the beginning."
             elif kept["cause"] in ("passing", "definition"):
@@ -889,7 +900,7 @@ class Sweep:
             needs = [{"do": "needs", "text": text, "told": True}]
         if kept["defect"]:
             plan.insert(0, {"do": "report_defect", **kept["defect"]})
-        if plan and not stage:
+        if plan and not stage_case:
             said += f" Doing: {plan_words(plan)}."
         if needs:
             said += f" What it takes: {text}"
@@ -914,8 +925,8 @@ class Sweep:
 
     async def _stage_evidence(self, case: dict) -> dict:
         """What `write_stage_evidence` writes for a failed stage's case: the job's record, the report kept when the
-        case opened, the binding and plan row the round holds, the dataset's row and the record's other boards.
-        Refused when the worker no longer holds the round's files."""
+        case opened (else the one the round holds), the binding and plan row the round holds, the dataset's row and
+        the record's other boards. Refused when the worker no longer holds the round's files."""
         data, record = case["data"], case["key"]
         records = await asyncio.to_thread(round_records, self.cfg.paths.work_root, data["job"].rsplit("/", 1)[0])
         job = records.get(data["job"])
@@ -923,7 +934,7 @@ class Sweep:
         if not held:
             raise Refused("the worker no longer holds the files of the round it failed in")
         kept = case_dir(self.cfg, case["id"]) / "stage.json"
-        report = await asyncio.to_thread(kept.read_text) if kept.is_file() else None
+        report = await asyncio.to_thread(kept.read_text) if kept.is_file() else held["report"]
         boards = await self._ask(self.registry.buffers, record=record)
         return {
             "job": job,
