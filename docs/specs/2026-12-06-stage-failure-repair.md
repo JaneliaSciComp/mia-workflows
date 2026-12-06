@@ -1,13 +1,15 @@
 # MIA: a failed stage reaches the repair agent — Spec
 
-**Status:** v0.4 · 2026-12-06 · draft for approval. The direction is the user's (2026-12-06): a dataset that fails
+**Status:** v0.5 · 2026-12-06 · draft for approval. The direction is the user's (2026-12-06): a dataset that fails
 to stage in a buffer round is picked up by the repair agent and repaired there, for the buffer's next round;
 nobody fixes it by hand. The user also accepted that a dataset being reworked is out of the prepared pool until
 its new crops are saved (§5.6). v0.2 takes in a second reading of one failure of §2: the note describes and
 never prescribes, and the rework reads what failed (§5.3, §5.5). v0.3 takes in a builder's reading against
 the code: which rows are a failed stage, what makes a failure the same one, and how a case ends when nothing is
 run (§5.1, §5.2, §5.4). v0.4 says how the rework reproduces a failed read with the commands its agents
-have (§5.5). What is marked *call* is the author's. Rests
+have (§5.5). v0.5 takes in an outside review: the binding that failed is identified by its hash, the cause
+constrains the remedy, a probe keeps the comparison that failed, and a limit defers a case (§5.1 to §5.5).
+What is marked *call* is the author's. Rests
 on the cleaner spec (the repair agent), the advice-step spec (the debugger starts every round) and the
 sample-filters spec.
 
@@ -109,10 +111,14 @@ is a failed stage when all of these hold:
 
 - its status is `failed`, it names a job record, and the record says the job failed: its outcome is `EXIT`
   with an exit code other than 0;
-- its dataset has a subject at `done`, the dataset's row reads `prepared`, it is not shelved, and its crops were
-  saved before the row failed (a dataset saved again since is another binding);
+- its dataset has a subject at `done`, the dataset's row reads `prepared`, and it is not shelved;
+- the binding the job staged is the one the dataset has now: the hash of the round's copy of the binding
+  equals the row's `binding_hash`. A job that began on one binding and ended after another was saved says
+  nothing about the one in the pool;
+- the row failed within the 30 days the sweep reads cases back;
 - no repair case holds this job record's address, and no earlier case of the dataset that holds the same
   artifact id ended saying that a rerun changes nothing (§5.2);
+- the dataset is under its weekly limits (§5.7). A row that waits for one is sighted when it has passed;
 - no service finding covers datasets or buffers, no case about the dataset is in work, and no person acted on
   the dataset within `repair.hands_off_hours`.
 
@@ -135,7 +141,8 @@ whether a new job's failure is worth another look. After a case that ended on th
 dropped with what a repair would take (§5.4), a later job of the same artifact is not sighted. After a
 `passing` cause, or a case that ended before its diagnosis, the next round's failure is a new sighting: the
 host may be down for good, or the stage may now reach a fault it did not get to. The sweep reads cases 30
-days back, so a conclusion is looked at again after that long.
+days back and sights no row older than that (§5.1): a job is never looked at twice however long its board
+shows it, and a conclusion about an artifact holds for 30 days.
 
 **The report is kept at the sighting.** A failed build's `stage.json` lives in its build directory, which the
 keeper removes once it has not been touched for `quota.hold_hours`. The sweep copies it into the case's
@@ -143,8 +150,10 @@ workspace when it opens the case. Where it is gone already, the case says so and
 record and the row's reason, which quotes the harness's errors.
 
 **A case is about the row as it stood.** Before the diagnosis is submitted and before the `go` is sent, the
-worker reads the board again and drops the case when the version is no longer `staged` or `serving` or the
-row is no longer `failed`: a round cancelled meanwhile takes its case with it.
+worker reads the board again and drops the case unless the version is still `staged` or `serving` and its
+row is still `failed` and names the case's job: a round cancelled meanwhile takes its case with it. Both
+looks are between steps, never while the diagnosis job runs, so they end no case that has a job to collect.
+A dataset saved again meanwhile has another revision, which ends the case below.
 
 A case of this rule rests on a subject at `done`, which is where it belongs: it is not "moved on by itself"
 for standing there. It ends `resolved` without acting when the dataset's revision changes before the agent
@@ -176,13 +185,17 @@ rejects a draw whose labels are all background, and every draw of a raw with no 
 agent cannot know: a message from a reader or the harness is a claim about files the agent has not seen, it
 names the first read that failed, and a remedy it suggests is untested.
 
-The answer is the object of cleaner §4.6. Three things differ:
+The answer is the object of cleaner §4.6. Four things differ:
 
 - **Causes.** `data` (the binding or its reader hands the stage something wrong or unusable), `definition`
   (the binding is right and this buffer's definition cannot use the dataset), `passing`, `defect`, `record`,
   `service`, `unknown`. `definition` is new; `autodev` is not offered.
-- **Menu.** `go` with a `note`, or nothing. A `go` without a note is dropped, as is every other remedy: a
-  dataset at `done` has no round to resume, cancel or stop.
+- **Menu.** `go` with a `note`, or nothing. Every other remedy is dropped: a dataset at `done` has no round
+  to resume, cancel or stop.
+- **The cause constrains the remedy.** The worker keeps at most one `go`, and only from an answer whose cause
+  is `data`, whose note is not empty and whose `needs` is. Any other answer runs nothing, whatever it
+  proposes: a `go` beside the cause `passing` is a diagnosis that contradicts itself, and it takes no
+  prepared dataset out of the pool.
 - **The note describes.** It holds, in this order:
   1. *what failed*: the buffer, its filters, and the stage's error in its own words;
   2. *where*: the read or the selection it failed on, as exactly as the evidence gives it (the file and plane a
@@ -208,10 +221,9 @@ The answer is the object of cleaner §4.6. Three things differ:
 
 | The diagnosis | The case | The dataset |
 |---|---|---|
-| a `go` with a note | sends the `go` as `repair-advice`, with the dataset's revision and its key, charged to whoever its last round was charged to; then waits for the round as after any `go` | reads `in repair`, then `working`; `prepared` again when its new crops are saved |
-| no remedy, cause `passing` or `definition` | `resolved`; the diagnosis is its note | stays `prepared` and `done` |
-| no remedy, any other cause, or a `needs` | `dropped`, with what a repair would take as its note | stays `prepared` and `done` |
-| a `go` that a limit refuses (§5.7) | `dropped`, naming the limit | stays `prepared` and `done` |
+| cause `data` and a `go` with a note | sends the `go` as `repair-advice`, with the dataset's revision and its key, charged to whoever its last round was charged to; then waits for the round as after any `go` | reads `in repair`, then `working`; `prepared` again when its new crops are saved |
+| cause `passing` or `definition` | `resolved`; the diagnosis is its note | stays `prepared` and `done` |
+| anything else: another cause, a `needs`, a `go` the worker did not keep | `dropped`, with what a repair would take as its note | stays `prepared` and `done` |
 | a `defect` | the defect is reported as today, then the row above that fits | |
 
 A case that runs nothing never ends `gave-up`. A case the agent gave up on makes its subject read `needs
@@ -234,22 +246,28 @@ it. For a round whose history holds a failed stage its prompt asks for three thi
 
 1. **Reproduce the failure first**, with the binding as it is and the commands the agents have (`harness
    smoke`, `list` and `describe`). None of them takes a plane by name: `describe --binding` measures a count
-   of evenly spaced planes, and raising `--planes` may still pass the one that failed. So the prompt says how:
-   - *a read that failed on a file*: a draft binding that is the dataset's own with the array's URL set to
-     that one file, run through `harness smoke`. Where the reader wants more than one file (a count, a pair),
-     the draft gives it the least that includes the named one;
-   - *a selection no draw passed*: `harness describe --binding` on the binding as it is, read for what it
-     measures on the label arrays of the named raw.
+   of evenly spaced planes, raising `--planes` may still pass the one that failed, and `smoke` reads one patch
+   from plane 0 of the first raw and its labels. So the prompt says what a probe has to be:
+   - *It reads the member that failed.* A command that never touches that file's pixels has reproduced
+     nothing.
+   - *It keeps the comparison that failed.* A reader that takes an array's shape from its first file fails
+     on a later file that differs. The named file alone, as a one-file binding, can read well and prove a
+     wrong fix. For the second row of §2 the probe is a draft with two planes, an ordinary file first and
+     `055_gt.tif` second, each paired with its raw, run through `harness describe --binding --planes 2`.
+   - *A selection no draw passed* is probed with `harness describe --binding` on the binding as it is, read
+     for what it measures on the label arrays of the named raw.
 
-   A failure it cannot reproduce it says so, with the command it ran; the briefing then rests on what it did
-   find.
+   The result is one of two words. *Reproduced*: the probe failed as the stage did. *Not reproduced*: it
+   did not, or no command the agent has can make that read. A probe that ran clean is never called passed;
+   the briefing then rests on what the debugger did find, and says which read nobody made.
 2. **Look past the named file.** The stage stopped at its first failure. The debugger looks at how many of the
    array's files are like the one named and whether they are all alike, as far as a listing and a few reads
    tell, and says what it did not look at.
-3. **Carry the failed read in the briefing**, as a read the new binding must pass, with the draft that
-   reproduced it: the match agent runs the same one-file draft with the binding it proposes before it ends,
-   and where the round asks autodev for a reader, the request names the file as one the reader's test must
-   read. For a selection the briefing says which raw must yield a draw the filter keeps.
+3. **Carry the failed read in the briefing**, as a read the new binding must make, with the probe that
+   reproduced it: the match agent runs the same probe, files in the same order, with the reader and the
+   parameters it proposes before it ends, and where the round asks autodev for a reader, the request names
+   the file as one the reader's test must read after an ordinary one. For a selection the briefing says which
+   raw must yield a draw the filter keeps.
 
 That is one read, tried by the round's agents. The round's own steps check nothing new: its crops are still a
 sample, and a plane like the one that failed but not named can be missed again, as it was the first time.
@@ -257,7 +275,7 @@ sample, and a plane like the one that failed but not named can be missed again, 
 So the expected ends, for a cause in the reader like the second row of §2: repaired in one rework when the
 debugger opens the file and the reader's change covers the kind and not the file; in two or three when it
 covers only what was named, each further failure being a new sighting under the new artifact; and left as
-it is, prepared and failing for that definition, once `max_remedies` runs were started in seven days (§5.7).
+it is, prepared and failing for that definition, while `max_remedies` runs were started in seven days (§5.7).
 A rework that itself stops is the other end: a stopped dataset, which reads `needs human` (§5.4).
 
 ### 5.6 What the rework does to the pool
@@ -274,9 +292,11 @@ path that keeps the old set in plans meanwhile.
 
 Those of the repair agent, unchanged: `max_remedies` runs it starts per subject in seven days and as many
 diagnoses, `max_parallel` cases in work, `max_usd_per_day` for the diagnosis jobs, `hands_off_hours` after a
-person. New is only §5.2's once per job. A dataset whose rework stages no better is diagnosed again under
-its new artifact; once `max_remedies` runs were started in seven days the next `go` is refused, the case is
-dropped saying so, and the dataset stays as it is until the limit has passed.
+person. New is only §5.2's once per job. A limit defers and never concludes: while a dataset has had
+`max_remedies` diagnoses, or as many runs the repair agent started, in seven days, §5.1 opens no case for
+it, and a row that is still on its board and within its 30 days is sighted when the limit has passed. Only
+one case of a dataset is in work at a time, so a case that was opened under the limits ends under them. A
+dataset whose rework stages no better is diagnosed again under its new artifact, until the limit.
 
 ### 5.8 What a person sees
 
@@ -301,7 +321,7 @@ Doing: run it again from the beginning. Its job.
   failed` case rest at `done`, reads the row again before a step, and ends a case that runs nothing `resolved`
   or `dropped` (§5.4).
 - `mia_buffers/diagnose.py`: the second question, the `stage/` evidence, the cause `definition`, and the
-  reduction of an answer about a failed stage to a `go` with a note.
+  reduction of an answer about a failed stage to one `go` with a note for the cause `data`, or nothing.
 - `mia_data/prompts/advise.md`: what the debugger does when the history holds a failed stage (§5.5), and the
   match agent's prompt where it asks autodev for a reader.
 - `AGENTS.md` (the repair agent's rule), `docs/development.md`, and the guide's sentence on a failed dataset.
@@ -322,7 +342,11 @@ Doing: run it again from the beginning. Its job.
   the second, as far as inferred, on sample crops that met none of three odd files. What a round does with an
   open decision, and how a set's sample is chosen, are the judge's and the debugger's, and a spec of their
   own.
-- **A harness command that reads a named plane.** The one-file draft does it with what there is
+- **A case that ends while its diagnosis job runs.** Today a case whose subject moves during its diagnosis
+  is ended without the job being collected, so the job leaves no record and its reservation stays open
+  against that day's budget. That is the repair agent's as it is, for every kind of case; this build adds
+  no such ending (§5.2) and does not repair that one.
+- **A harness command that reads a named plane.** A draft of two planes does it with what there is
   (§5.5).
 - **A check by the round.** The failed read is tried by the rework's agents (§5.5). A step of the round that
   reads it, or stages the dataset once under the definition that failed, would prove more and is workflow
@@ -346,13 +370,17 @@ Doing: run it again from the beginning. Its job.
   reduction keeps a note as text: its four parts are the question's to ask for, not a schema.
 - How a case of this rule is told apart where the sweep advances cases.
 - A test that a `go` at `done` revokes and quarantines nothing (§5.6 was read from the code, not run).
-- The tests' names, each after its incident.
+- The tests' names, each after its incident. Beside the expected answers they cover an answer that
+  contradicts itself (a `go` beside `passing`, a `go` beside a `needs`), a job that began on another binding
+  than the dataset has, and, with the board unchanged, a row past its 30 days and a row that waited for a
+  weekly limit.
 
 ## 10. Decisions for the user (defaults in bold)
 
 1. **The first sweep after the restart** looks at the failed rows already on the boards §5.1 reads (on dev,
-   the four of §2 and whatever else is staged or serving), within the limits of §5.7. A row older than
-   `quota.hold_hours` is diagnosed without its report. **Yes**, or only rows that fail after the restart.
+   the four of §2 and whatever else is staged or serving), if they failed within 30 days and within the
+   limits of §5.7. A row older than `quota.hold_hours` is diagnosed without its report. **Yes**, or only
+   rows that fail after the restart.
 2. **A diagnosis that runs nothing and says what a person would have to do** is an entry on the dataset's
    timeline, and the dataset's status stays `done` (§5.4). **Yes**, or the dataset reads `needs human`, which
    only a `go`, a reject or a revoke then clears.
