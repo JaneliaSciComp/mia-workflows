@@ -777,7 +777,7 @@ export function restLine(board, limits) {
     parts = [...new Set([...Object.keys(DOING), ...Object.keys(counts)])]
       .filter(status => counts[status])
       .map(status => `${num(counts[status])} ${DOING[status] || status}${status === "pending" ? slots : ""}`);
-  return rest.length ? ` The other ${num(rest.length)}: ${parts.join(", ")}.` : "";
+  return rest.length ? ` ${parts.join(", ")}.` : "";
 }
 async function sourceStep(pane, subject, redraw, wanted) {
   const version = shown.version,
@@ -799,9 +799,6 @@ async function sourceStep(pane, subject, redraw, wanted) {
       " datasets of this version are on disk.",
       restLine(board, S.meta.sourcing),
       here && subject.stage === "staged" ? " No job is left to run: it waits for an approve." : "",
-      here && subject.stage === "sourcing"
-        ? " Sourcing ends, and Approve and serve opens, when none is being staged or waits for a stage slot."
-        : "",
     ),
     el("div", { class: "progress" }, bar),
     ...(here ? droppedNotices(subject, board, redraw) : []),
