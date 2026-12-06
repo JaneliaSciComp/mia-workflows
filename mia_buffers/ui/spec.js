@@ -18,7 +18,6 @@ export const LIC = [
 export const SRC = ["manual", "proofread", "automatic", "mixed", "unknown"];
 const LEVELS = [1, 2, 4, 8, 16, 32];
 export const levelsOf = coarsest => LEVELS.filter(l => l <= coarsest);
-export const levelsKey = c => `p${c.patch}-l${levelsOf(c.level).join("-")}`; // mia_buffers.jobspec.levels_key
 
 // A YAML scalar: plain when YAML reads it back as the same string, double-quoted (JSON is valid YAML) otherwise.
 function yq(value) {

@@ -1400,15 +1400,16 @@ Each tab is one kind of thing, and each thing has one page:
     (`toSpecYaml`), or, while the YAML tab holds a text the controls did not write, that text (`TEXT`), read back
     into the controls by `POST /specs/parse`; what it holds that no control shows (`specDiff`) makes the controls
     read-only. It is run through `POST /plan` with `page` (debounced 300 ms) for the numbers, the charts and one
-    page of rows. Step 2's table asks for the rows that fit (`page.fit_only`), which is the number step 1 counts; the
-    rows the selection admits but the patch does not fit are listed only on request, and the rows the planner could
-    not place because of their record (`RECORD_LACKS_GROUPS`) never: the step counts them (`summary.record_lacks`)
-    and links to `#datasets?lacks=anything`. Unchecking a
+    page of rows. Step 2's table is the rows that fit, which is the number step 1 counts, and nothing
+    on the step narrows it, so its numbers are those of the buffer that is saved. The rows the selection admits
+    but the patch does not fit are counted under *Where datasets leave* and not listed; those the planner could
+    not place because of their record (`RECORD_LACKS_GROUPS`) are also counted as `summary.record_lacks`, with a
+    link to `#datasets?lacks=anything`. Unchecking a
     dataset adds its id to `select.exclude.ids`. Step 2's button saves a new
     buffer (`POST /specs`, no action); leaving steps 1 and 2 of a saved buffer with a changed definition sends
     `edit` with the revision the page read. A redraw (the stream, the 30 s poll) never replaces a definition
     someone is changing (`ensureDefinition`).
-  - *Prepare* lists the plan's rows that fit (`page.fit_only`) as the Datasets list lists datasets: the same
+  - *Prepare* lists the plan's rows that fit as the Datasets list lists datasets: the same
     columns (`datasetCols`; `plan_view` gives a row those fields), a check per row, and the box of the checked
     (`chosenBox`), whose *Prepare* files the request with `buffer` and `again`. Toggle buttons narrow the list
     to the unprepared, those being prepared or the prepared (`page.preparation`, rows only: the numbers above

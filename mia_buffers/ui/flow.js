@@ -598,7 +598,6 @@ function prepareStep(pane, subject, redraw, wanted) {
       dir: state.dir,
       q: state.q,
       ...(state.sort ? { sort: state.sort } : {}),
-      fit_only: true,
       ...(preparation ? { preparation } : {}),
     };
     try {
