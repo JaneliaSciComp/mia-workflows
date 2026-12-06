@@ -57,7 +57,6 @@ class Facts:
     voxel_size_nm: dict[str, float | None]
     n_items: int
     size_bytes: int | None
-    download_method: str | None
     download_host: str | None
     doi: str | None
     folder: str | None = None  # mia-data's dataset folder; None where mia-data could not place the dataset
@@ -130,7 +129,6 @@ def facts(path: str, record: dict) -> Facts:
         voxel_size_nm=dict(imaging.get("voxel_size_nm") or {}),
         n_items=int(data.get("n_items") or 1),
         size_bytes=data.get("size_bytes"),
-        download_method=data.get("download_method"),
         download_host=urlparse(url).hostname if url else None,
         doi=record.get("doi"),
         folder=folder,

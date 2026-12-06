@@ -17,7 +17,7 @@ def test_bcss_samples_axis_is_channels():
     raw = f.largest_raw
     assert raw is not None
     assert (raw.extent_y, raw.extent_x, raw.channels, raw.planes) == (2467, 3394, 3, 1) and raw.shape_varies
-    assert f.family == "lm" and f.modality_group == "histology-WSI" and f.download_method == "other"
+    assert f.family == "lm" and f.modality_group == "histology-WSI"
     assert f.download_host == "drive.google.com" and f.n_items == 151 and f.license_spdx == "CC0-1.0"
 
 
