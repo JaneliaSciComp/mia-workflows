@@ -116,7 +116,10 @@ STAGE_SENTENCES = {
     "planning": "The spec is resolved against the catalog into a plan: the pool of datasets and their weights.",
     "plan-review": "The plan is in the timeline; the round waits here for an approve, and no job has run yet.",
     "sourcing": "The pool's datasets are staged and registered with the buffer, several at a time.",
-    "staged": "No job is left to run and the board is in the timeline; the round waits for an approve.",
+    "staged": (
+        "Enough has finished to decide and the board is in the timeline; the round waits for an approve. "
+        "Stage jobs may still run."
+    ),
 }
 PREP_STAGE_SENTENCES = {
     "requested": "The request's datasets are handed to mia-data; the request follows them until each has settled.",

@@ -2450,6 +2450,9 @@ class BufferService:
         self._config(buffer)
         page = self._page_of(query, BOARD_SORTS)
         board = self.ledger.buffer_datasets(buffer)
+        plan = self._plan_rows(buffer)
+        for row in board:  # the plan's weight: what the shares at the staged gate are taken over
+            row["weight"] = (plan.get(row["record"]) or {}).get("weight")
         if page is None:
             return 200, {"buffer": buffer, "datasets": board}, {}
         # the page's row names its dataset: its issue, its crops, the staged artifact this buffer draws from, what
@@ -2462,7 +2465,7 @@ class BufferService:
         }
         raw = {asset["key"]: asset["data"] or {} for asset in self.ledger.assets("raw")}
         issues = self._dataset_issues()
-        plan, revoked = self._plan_rows(buffer), self._revoked(buffer)
+        revoked = self._revoked(buffer)
         for row in board:
             record = row["record"]
             known, pyramid, planned = datasets.get(record) or {}, staged.get(record), plan.get(record) or {}

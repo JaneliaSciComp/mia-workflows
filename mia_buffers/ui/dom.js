@@ -195,7 +195,8 @@ const STAGE_HELP = {
     "The sample crops are ready for a verdict. While the status is working the crop judge is looking at them; otherwise they wait for a person to approve or reject them.",
   "plan-review": "The plan is in the timeline and waits for an approval; no job has run yet.",
   "stopped": "The round stopped; the newest entry of the timeline says why.",
-  "staged": "No job is left to run and the step lists what is on disk; the round waits for Approve.",
+  "staged":
+    "Enough has finished to decide and the step lists what is on disk; the round waits for Approve. Stage jobs may still run: their datasets join as they land.",
   "requested": "The request's datasets are handed to the preparation pipeline; it follows them until each has settled.",
   "cancelled": "A person cancelled the round.",
   "failed":

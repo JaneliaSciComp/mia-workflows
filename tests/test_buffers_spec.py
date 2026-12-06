@@ -73,13 +73,16 @@ def test_spec_hash_is_file_sha256():
 def test_ready_and_sourcing_defaults():
     spec = load_spec(FIXTURES / "spec.yaml")
     assert spec.ready.min_fraction == 1.0 and spec.sourcing.dataset_timeout_days == 14
+    assert spec.ready.finished_weight == 0.9  # spec finished-weight §5.4: a definition that says nothing gets 0.9
 
 
-@pytest.mark.parametrize("edit", [{"ready": {"min_fraction": 0}}, {"ready": {"min_fraction": 1.5}}])
-def test_ready_fraction_bounds(tmp_path, edit):
+@pytest.mark.parametrize("name", ["min_fraction", "finished_weight"])
+@pytest.mark.parametrize("value", [0, 1.5])
+def test_ready_fraction_bounds(tmp_path, name, value):
     path = tmp_path / "spec.yaml"
+    edit = {"ready": {name: value}}
     path.write_text(yaml.safe_dump(_merge(yaml.safe_load((FIXTURES / "spec.yaml").read_text()), edit)))
-    with pytest.raises(SpecError, match="min_fraction"):
+    with pytest.raises(SpecError, match=name):
         load_spec(path)
 
 

@@ -92,7 +92,8 @@ def render_staged(
 ) -> str:
     """The staged gate's comment (spec §15): every dataset's outcome (`(record, status, reason)`, a failure with its
     error), each weighting group's servable/total against `min_fraction` with the short ones marked, volumes per
-    split, bytes on disk, the datasets still waiting, and what to do next."""
+    split, bytes on disk, the datasets still waiting, at a gate that opened while jobs run the datasets still
+    running and the shares of the weight in play, and what to do next."""
     served = sum(1 for _, status, _ in datasets if status == "servable")
     lines: list[str] = []
     budget = COMMENT_LIMIT - 2_000  # room for the head, the groups, the summary and the call to action
@@ -113,11 +114,21 @@ def render_staged(
     )
     splits = ", ".join(f"{safe_text(split)} {count}" for split, count in summary.servable.items())
     waiting = f"\nWaiting: {', '.join(f'`{safe_text(r)}`' for r in summary.waiting)}." if summary.waiting else ""
+    if summary.running:
+        shares = ", ".join(f"{summary.shares.get(name, 0):.0%} {name}" for name in ("servable", "failed", "unfinished"))
+        waiting += (
+            f"\nStill running: {', '.join(f'`{safe_text(r)}`' for r in summary.running)}."
+            f"\nOf the weight in play: {shares} (ready.finished_weight {summary.finished_weight:g})."
+        )
     return (
         f"**Staged:** {served} of {len(datasets)} datasets servable.\n\n| dataset | outcome | detail |\n|---|---|---|\n"
         f"{rows}\n\nWeighting groups against ready.min_fraction {min_fraction:g}: {marks}.\n"
         f"Volumes servable per split: {splits or 'none'}. On disk: {summary.bytes / 1e6:.1f} MB.{waiting}\n\n"
-        "Next: approve to serve it as it is, or edit the spec and run it again."
+        + (
+            "Next: approve to serve it as it is; the datasets still running join the buffer as they land."
+            if summary.running
+            else "Next: approve to serve it as it is, or edit the spec and run it again."
+        )
     )
 
 
