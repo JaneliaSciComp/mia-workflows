@@ -1,8 +1,7 @@
-// A buffer's six steps: which step a stage is, which step a buffer may show, and the words the list says. No DOM.
-export const STEPS = ["define", "datasets", "prepare", "plan", "source", "serve"];
+// A buffer's five steps: which step a stage is, which step a buffer may show, and the words the list says. No DOM.
+export const STEPS = ["define", "prepare", "plan", "source", "serve"];
 export const STEP_TITLES = {
   define: "Define",
-  datasets: "Datasets",
   prepare: "Prepare",
   plan: "Plan",
   source: "Source",
@@ -18,8 +17,8 @@ const STEP_OF = {
 };
 // The step a saved buffer is on. Every stage it rests at is Prepare: that is where it waits for the person.
 export const stepOf = stage => STEP_OF[stage] || "prepare";
-// The furthest step a buffer may show: its stage's, or Datasets while it is not saved (it has no stage yet).
-const reach = stage => (stage == null ? "datasets" : stepOf(stage));
+// The furthest step a buffer may show: its stage's, or Define while it is not saved (it has no stage yet).
+const reach = stage => (stage == null ? "define" : stepOf(stage));
 // The furthest step of a version the buffer's stage is not about: the step of the version's own state, else Source
 // for one whose datasets were registered and Plan for one that only planned.
 export const versionReach = (stage, registered) => STEP_OF[stage] || (registered ? "source" : "plan");

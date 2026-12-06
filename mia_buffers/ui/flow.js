@@ -1,4 +1,4 @@
-// A buffer's page: its name and state, the version shown, the strip of its six steps, the step being shown, and
+// A buffer's page: its name and state, the version shown, the strip of its five steps, the step being shown, and
 // its timeline.
 import { editable, STEP_TITLES, STEPS, stepOf, stepToShow, stripOf, versionReach } from "./steps.js";
 import {
@@ -34,7 +34,6 @@ import {
   forgetNew,
   keepAsNew,
   planErrors,
-  planSummary,
   problem,
   setLocked,
   setOnDesign,
@@ -46,7 +45,7 @@ import { latestLine, shelvedNotice, timelineCard } from "./subjects.js";
 
 let turn = 0; // the newest load of the page: one that started earlier never paints over it
 
-// What the page shows of the buffer's versions, set by each load: the version steps 4 to 6 are about, whether the
+// What the page shows of the buffer's versions, set by each load: the version steps 3 to 5 are about, whether the
 // buffer's stage is about it (`live`: only then do those steps carry the round's buttons), the furthest step that
 // version opens (`far`; undefined: the stage's) and the version the address names, which every step's address keeps.
 const shown = { version: null, live: false, far: undefined, named: null };
@@ -86,7 +85,7 @@ function lockReason(subject) {
   if (stepOf(subject.stage) === "serve") return "This buffer is serving, so its definition is fixed.";
   return "A round is in progress: the definition cannot change until the round ends or is cancelled.";
 }
-// Going on from steps 1 and 2: a buffer that is not saved is saved, a changed one is edited, and then `step`
+// Going on from step 1: a buffer that is not saved is saved, a changed one is edited, and then `step`
 // opens. A refusal stays on the step, with what was entered.
 async function leave(subject, step, button) {
   if (button) button.disabled = true;
@@ -226,9 +225,9 @@ function strip(subject, step) {
               "a",
               {
                 href: stepHash(subject, item.step),
-                // leaving steps 1 and 2 for a later one saves a changed definition first
+                // leaving step 1 for a later one saves a changed definition first
                 onclick: e => {
-                  if (STEPS.indexOf(item.step) < 2 || !subject || !changed() || lockReason(subject)) return;
+                  if (item.step === "define" || !subject || !changed() || lockReason(subject)) return;
                   e.preventDefault();
                   leave(subject, item.step);
                 },
@@ -294,7 +293,7 @@ const droppedNotices = (subject, board, redraw) =>
             ),
           ),
         );
-// ---- step 6's datasets: what the version serves and what a person took out of it. The checked can be revoked:
+// ---- step 5's datasets: what the version serves and what a person took out of it. The checked can be revoked:
 // the box of what can be done with them shows only while something is checked.
 const picked = { key: null, chosen: new Set() }; // the checks of the version shown: they outlast the page's redraws
 function includedCard(subject, version, redraw) {
@@ -418,9 +417,13 @@ function foot(back, hint, forward, bar = $("bufferFoot")) {
 const savedHint = subject =>
   lockReason(subject) ||
   problem() ||
-  (!subject ? "Not saved yet." : changed() ? "Changed: it is saved when you go on." : "Saved.");
+  (!subject
+    ? "Saving creates the buffer and runs nothing; the next step prepares its datasets."
+    : changed()
+      ? "Changed: it is saved when you go on."
+      : "Saved.");
 function defineFoot(subject) {
-  const fitting = planSummary()?.fitting;
+  const saves = !subject || (changed() && !lockReason(subject));
   foot(
     subject
       ? null
@@ -430,30 +433,6 @@ function defineFoot(subject) {
           "Start over",
         ),
     savedHint(subject),
-    el(
-      "button",
-      {
-        type: "button",
-        class: "btn primary",
-        title: BUTTON_HELP.nextDatasets,
-        disabled: !!problem(),
-        onclick: () => goTo(subject, "datasets"),
-      },
-      fitting == null ? "Next: the datasets" : `Next: the ${num(fitting)} ${fitting === 1 ? "dataset" : "datasets"}`,
-    ),
-  );
-}
-function datasetsFoot(subject) {
-  const saves = !subject || (changed() && !lockReason(subject));
-  foot(
-    el(
-      "button",
-      { type: "button", class: "btn", title: BUTTON_HELP.toDefinition, onclick: () => goTo(subject, "define") },
-      lockReason(subject) ? "← The definition" : "← Change the definition",
-    ),
-    subject
-      ? savedHint(subject)
-      : problem() || "Saving creates the buffer and runs nothing; the next step prepares its datasets.",
     el(
       "button",
       {
@@ -471,18 +450,18 @@ function datasetsFoot(subject) {
     ),
   );
 }
-// Steps 1 and 2 are two views of one thing, the definition and its plan: both make sure the controls hold this
-// buffer's definition, say whether it can change, and draw the footer again whenever it or its plan changes.
-const designed = footer => async (_pane, subject, _redraw, wanted) => {
+// Step 1 is the definition and its plan: it makes sure the controls hold this buffer's definition, says whether
+// it can change, and draws the footer again whenever it or its plan changes.
+async function defineStep(_pane, subject, _redraw, wanted) {
   await ensureDefinition(subject);
   if (!wanted()) return;
   setLocked(!!lockReason(subject));
   setOnDesign(() => {
-    if (wanted()) footer(subject);
+    if (wanted()) defineFoot(subject);
   });
   showDesigner();
-  footer(subject);
-};
+  defineFoot(subject);
+}
 // The go that plans a buffer. It always stops at its plan: the Run there starts the jobs.
 function planRound(subject, redraw) {
   const go = { action: "go", plan_first: true, revision: subject.revision, key: newKey() };
@@ -524,7 +503,7 @@ const cancelBack = (subject, redraw) =>
   );
 const approval = subject => ({ action: "approve", revision: subject.revision, key: newKey() });
 
-// ---- step 3: the datasets that fit, listed and checked as on the Datasets list, the requests this buffer filed,
+// ---- step 2: the datasets that fit, listed and checked as on the Datasets list, the requests this buffer filed,
 // and the way on.
 // The buffer waits here for as long as the person likes; the way on takes what is prepared at that moment.
 const ticked = { key: null, chosen: new Set() }; // the checks of the buffer shown: they outlast the page's redraws
@@ -545,8 +524,8 @@ function prepareFoot(subject, plan, redraw) {
   foot(
     el(
       "button",
-      { type: "button", class: "btn", title: BUTTON_HELP.toDatasets, onclick: () => goTo(subject, "datasets") },
-      "← Datasets",
+      { type: "button", class: "btn", title: BUTTON_HELP.toDefinition, onclick: () => goTo(subject, "define") },
+      "← Definition",
     ),
     resting ? blocker || "You can come back and prepare more later." : null,
     resting
@@ -569,7 +548,7 @@ function prepareFoot(subject, plan, redraw) {
       : nextLink(subject),
   );
 }
-// What step 3 lists of the datasets that fit: all of them, or those at one point of their preparation. The choice
+// What step 2 lists of the datasets that fit: all of them, or those at one point of their preparation. The choice
 // lasts the session.
 const PREPARATIONS = [
   ["", "All", "List every dataset that fits."],
@@ -711,7 +690,7 @@ function prepareStep(pane, subject, redraw, wanted) {
       ? el(
           "div",
           { class: "notice" },
-          "Steps 1 and 2 hold a change of this buffer that is not saved. What is shown here, and what Continue plans, is the saved definition. ",
+          "Step 1 holds a change of this buffer that is not saved. What is shown here, and what Continue plans, is the saved definition. ",
           el("a", { href: stepHash(subject, "define") }, "Go to the change"),
         )
       : "",
@@ -751,7 +730,7 @@ const entryKind = entry => /^<!-- \S+ (\S+)/.exec(entry.marker || "")?.[1];
 export const roundPlan = (entries, round = newestRound(entries)) =>
   [...entries].reverse().find(entry => entry.round === round && entryKind(entry) === "plan");
 
-// ---- step 4: the plan as the round wrote it, and the Run that starts the jobs
+// ---- step 3: the plan as the round wrote it, and the Run that starts the jobs
 function planStep(pane, subject, redraw, _wanted, entries) {
   const here = shown.live && stepOf(subject.stage) === "plan",
     planning = here && subject.stage === "planning";
@@ -802,7 +781,7 @@ function planStep(pane, subject, redraw, _wanted, entries) {
         : nextLink(subject),
   );
 }
-// ---- step 5: the datasets of this version as they are staged, then the approve that serves it
+// ---- step 4: the datasets of this version as they are staged, then the approve that serves it
 // What a dataset that is not on disk does, by its status on the board and in the order a round passes them.
 const DOING = {
   staging: "being staged",
@@ -891,7 +870,7 @@ async function sourceStep(pane, subject, redraw, wanted) {
     buttons,
   );
 }
-// ---- step 6: a version that serves, by the id a training run names. The step opens only for such a version
+// ---- step 5: a version that serves, by the id a training run names. The step opens only for such a version
 // (`versionShown`): a newer round that is not approved yet leaves it serving, and so does a newer version.
 function serveStep(pane, subject, redraw) {
   const version = shown.version,
@@ -966,8 +945,7 @@ function serveStep(pane, subject, redraw) {
   );
 }
 const STEP_VIEWS = {
-  define: designed(defineFoot),
-  datasets: designed(datasetsFoot),
+  define: defineStep,
   prepare: prepareStep,
   plan: planStep,
   source: sourceStep,

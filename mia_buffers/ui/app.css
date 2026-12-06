@@ -62,7 +62,7 @@ pre.err{white-space:pre-wrap;font-family:var(--mono);font-size:12px;margin:6px 0
 .btn.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:500}
 .btn.primary:hover:not(:disabled){background:var(--accent);filter:brightness(1.1)}
 .btn.primary:disabled{background:transparent;border-color:var(--axis);color:var(--muted)}
-/* a buffer's page: the strip of its six steps (the one shown filled, the ones that can be opened checked), what
+/* a buffer's page: the strip of its five steps (the one shown filled, the ones that can be opened checked), what
    is not a step behind Actions…, and under the step its one way back and its one way forward */
 .steps{list-style:none;display:flex;flex-wrap:wrap;padding:0;margin:0 0 12px;counter-reset:step}
 .steps li{counter-increment:step;display:flex;align-items:center;gap:8px;padding:6px 14px 6px 10px;border:1px solid var(--axis);border-right-width:0;font-size:13.5px;color:var(--muted);background:var(--surface)}
@@ -77,7 +77,7 @@ pre.err{white-space:pre-wrap;font-family:var(--mono);font-size:12px;margin:6px 0
 .steps li.here{color:var(--fg);font-weight:600;background:var(--accent-soft);border-color:var(--accent);border-right-width:1px}
 .steps li.here + li{border-left-width:0}
 .steps li.here::before{border-color:var(--accent);background:var(--accent);color:#fff}
-/* step 1: the definition as two tabs over one text, then two numbers in a narrow column beside two cards */
+/* step 1: the definition as two tabs over one text, then its plan as two tabs: a summary and its datasets */
 .pane{background:var(--surface);border:1px solid var(--ring);border-radius:8px;margin-bottom:14px}
 .panetabs{display:flex;gap:2px;padding:8px 10px 0;border-bottom:1px solid var(--grid)}
 .panetabs button{border:1px solid transparent;border-bottom:0;background:transparent;border-radius:6px 6px 0 0;padding:5px 16px;cursor:pointer;font-size:13.5px;color:var(--fg2);margin-bottom:-1px}
@@ -88,10 +88,6 @@ pre.err{white-space:pre-wrap;font-family:var(--mono);font-size:12px;margin:6px 0
 .panebody .specbox{max-width:none;min-height:26em}
 fieldset.lock{border:0;padding:0;margin:0;min-width:0}
 fieldset.lock:disabled{opacity:.6}
-.statrow{display:grid;grid-template-columns:170px minmax(0,1fr) minmax(0,1fr);gap:14px;margin-bottom:14px;align-items:start}
-.statrow .stack{display:grid;gap:10px}
-.statrow .card{margin-bottom:0}
-@media (max-width:760px){.statrow{grid-template-columns:1fr}}
 .takenout{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;margin:6px 0;font-size:13px}
 /* how far something is: a filled bar */
 .progress{display:flex;height:8px;border-radius:4px;background:var(--grid);overflow:hidden;margin:6px 0 14px;max-width:520px}
