@@ -1765,6 +1765,28 @@ def test_yaml_typed_into_one_buffer_never_lands_in_the_next_one_opened() -> None
     assert shown == [True, False]
 
 
+def test_step_three_checks_every_unprepared_dataset_whatever_page_shows_it() -> None:
+    """Check all unprepared takes the datasets that fit and are unprepared from the plan, a page of 200 at a time,
+    so that one Resume prepares them: 450 of them are three questions, each from where the last one ended."""
+    body = (
+        "const asked = [];\n"
+        "globalThis.fetch = async (path, options) => {\n"
+        "  const { spec, page } = JSON.parse(options.body);\n"
+        "  asked.push([path, spec, page.offset, page.limit, page.preparation]);\n"
+        "  const rows = input.ids.slice(page.offset, page.offset + page.limit).map(id => ({ id }));\n"
+        "  return { ok: true, status: 200, text: async () => JSON.stringify({ rows, total: input.ids.length }) };\n"
+        "};\n"
+        "const ids = await unpreparedIds('the spec');\n"
+        "print([asked, ids.length, ids[0], ids[449]]);"
+    )
+    asked, found, first, last = run_js(body, {"flow.js": "unpreparedIds"}, {"ids": [f"d{n}" for n in range(450)]})
+    assert asked == [["/plan", "the spec", offset, 200, "unprepared"] for offset in (0, 200, 400)]
+    assert (found, first, last) == (450, "d0", "d449")
+    flow = squeezed(FILES["flow.js"])
+    assert has("for (const id of await unpreparedIds(subject.data.spec)) chosen.add(id);", flow)
+    assert has("checkAll.disabled = !m.unprepared;", flow) and has("chosen.clear(); table.reload();", flow)
+
+
 def test_prepare_plans_what_is_stored_and_the_versions_are_a_menu_in_the_heading() -> None:
     """Step 3's numbers and its way forward are of the stored definition, which is what the round will run, not of
     a change that was made on steps 1 and 2 and not saved. A buffer's versions are a menu in the heading, which

@@ -44,6 +44,9 @@ export const BUTTON_HELP = {
   toDefinition: "Back to step 1: the definition.",
   toDatasets: "Back to step 2: the datasets this definition takes.",
   nextPrepare: "Go on to step 3: prepare the datasets.",
+  checkUnprepared:
+    "Check every dataset that fits and is neither prepared nor being prepared, on every page of the list. Resume then prepares them.",
+  uncheckAll: "Uncheck every dataset, on every page of the list.",
   nextStep: "Go to the step this buffer is on now.",
   backStep: "Back to an earlier step. The buffer stays as it is.",
   more: "What else this buffer takes now: a copy of its definition, and the actions of its stage.",

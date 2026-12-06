@@ -1411,9 +1411,10 @@ Each tab is one kind of thing, and each thing has one page:
     someone is changing (`ensureDefinition`).
   - *Prepare* lists the plan's rows that fit as the Datasets list lists datasets: the same
     columns (`datasetCols`; `plan_view` gives a row those fields), a check per row, and the box of the checked
-    (`chosenBox`), whose *Prepare* files the request with `buffer` and `again`. Toggle buttons narrow the list
+    (`chosenBox`), whose *Resume* and *Restart* file the request with `buffer`. Toggle buttons narrow the list
     to the unprepared, those being prepared or the prepared (`page.preparation`, rows only: the numbers above
-    stay the plan's). It also lists the buffer's requests. Its way
+    stay the plan's). *Check all N unprepared* checks every unprepared row of the plan, whatever page lists it
+    (`unpreparedIds`), and *Uncheck all* empties the checks. It also lists the buffer's requests. Its way
     forward is the one `go` a buffer gets from the page (`planRound`). The bar of a step's buttons at the
     window's lower edge brings up no tooltip (`foot`): a button there keeps its help as `aria-description`.
   - *Plan* shows the plan entry of the version's round, found by its marker and round (`roundPlan`), and says so
