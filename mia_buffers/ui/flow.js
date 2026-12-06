@@ -906,10 +906,11 @@ function serveStep(pane, subject, redraw) {
             onclick: e => {
               if (!confirm("Plan a new version of this buffer over the datasets that are prepared now?")) return;
               e.target.disabled = true;
+              e.target.textContent = "Planning…";
               planRound(subject, redraw);
             },
           },
-          "Plan a new version",
+          subject.asked?.action === "go" ? "Planning…" : "Plan a new version",
         )
       : null,
     buttons,
