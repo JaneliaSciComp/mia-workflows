@@ -1,9 +1,10 @@
 # MIA: a buffer does not wait for its slowest datasets — Spec
 
-**Status:** v0.1 · 2026-12-06 · draft, not approved, nothing built. The direction is the user's (2026-12-06): a
+**Status:** v0.1 · 2026-12-06 · approved 2026-12-06 with the defaults of §8; nothing built. The direction is
+the user's (2026-12-06): a
 round is offered for serving once enough of it has finished, measured by sampling weight, at 90%; and whatever
 rule is made must hold when a buffer serves a moving window over a plan larger than the disk. What is marked
-*call* is the author's, and §8 lists the decisions that are the user's. Rests on the
+*call* is the author's, and §8 lists the decisions the user made. Rests on the
 [prep and buffering](2026-10-25-prep-and-buffering.md) spec (§15, the staged gate), the
 [buffer flow](2026-11-17-buffer-flow.md) spec (§3.6 serving, §3.9 a buffer larger than the disk) and the
 [buffer states](2026-12-05-buffer-states.md) spec.
@@ -213,7 +214,7 @@ the quota, chooses what to stage next; and the evaluation lists (§5.6).
   counts as finished; a dataset that lands after the approve is registered with the serving version; a go is
   refused while a job runs; a cancel at a gate with jobs running ends them.
 
-## 8. Decisions for the user (defaults in bold)
+## 8. Decisions for the user (defaults in bold; the user took every default, 2026-12-06)
 
 1. **Who gets 90%.** **Every buffer whose definition does not say otherwise** / only a definition that sets
    it, with a default of 1.
