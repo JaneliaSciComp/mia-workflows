@@ -29,9 +29,11 @@ import {
   baseRevision,
   changed,
   definition,
+  emptyPool,
   ensureDefinition,
   forgetNew,
   keepAsNew,
+  planErrors,
   planSummary,
   problem,
   setLocked,
@@ -526,12 +528,8 @@ const approval = subject => ({ action: "approve", revision: subject.revision, ke
 const ticked = { key: null, chosen: new Set() }; // the checks of the buffer shown: they outlast the page's redraws
 // Why the planner would refuse this plan (`plan`: what POST /plan answered), or null when a round of it would run.
 function planRefusal(plan) {
-  const errors = plan.errors || [],
-    waiting = plan.summary?.not_prepared || 0;
-  if (!errors.length) return null;
-  if (errors.includes("no dataset admitted") && waiting)
-    return `no prepared dataset fits yet; ${num(waiting)} fit but are not prepared`;
-  return "the plan has errors: " + errors.join("; ");
+  const errors = planErrors(plan);
+  return errors.length ? "the plan has errors: " + errors.join("; ") : emptyPool(plan);
 }
 // `plan`: the plan of the definition as the step last read it; null while it is being read.
 function prepareFoot(subject, plan, redraw) {

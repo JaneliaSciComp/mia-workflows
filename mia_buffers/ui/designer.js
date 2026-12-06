@@ -25,6 +25,7 @@ import { api, banner, JSON_HEADERS, S } from "./api.js";
 import { pagedTable } from "./table.js";
 
 const NOT_PREPARED = "not prepared"; // mia_buffers.plan.NOT_PREPARED
+const EMPTY_POOL = "no dataset admitted"; // mia_buffers.plan: what the planner says of a pool that holds no dataset
 const PLAN_DEBOUNCE_MS = 300;
 const YAML_DEBOUNCE_MS = 400; // a pause in typing before the service is asked to read the YAML
 
@@ -120,6 +121,18 @@ export const problem = () =>
         ? `the service refused this definition: ${S.planError.message.split("\n")[0]}`
         : null;
 export const planSummary = () => S.plan?.summary || null;
+// Why the pool of a plan (what POST /plan answered) holds no dataset, or null when it holds one. An empty pool
+// is a result the numbers show, so the page says it in their words and never as an error.
+export function emptyPool(plan) {
+  if (!(plan?.errors || []).includes(EMPTY_POOL)) return null;
+  const waiting = plan.summary?.not_prepared || 0;
+  if (!waiting) return "No dataset fits this definition";
+  return waiting === 1
+    ? "The one dataset that fits is not prepared yet"
+    : `None of the ${num(waiting)} datasets that fit is prepared yet`;
+}
+// What makes a plan one no round could run, an empty pool aside.
+export const planErrors = plan => (plan?.errors || []).filter(msg => msg !== EMPTY_POOL);
 // the revision a save of this definition names: the service refuses it when the buffer has moved since
 export const baseRevision = () => REVISION;
 export function setOnDesign(fn) {
@@ -507,7 +520,7 @@ function renderPlanMessages() {
         el("pre", { class: "err" }, e.message),
       ),
     );
-  for (const msg of S.plan?.errors || []) box.append(el("div", { class: "notice" }, "plan error: " + msg));
+  for (const msg of planErrors(S.plan)) box.append(el("div", { class: "notice" }, "plan error: " + msg));
   for (const msg of S.plan?.warnings || []) box.append(el("div", { class: "notice" }, "warning: " + msg));
 }
 function renderDesigner() {
@@ -520,7 +533,9 @@ function renderDesigner() {
   renderPlanMessages();
   const plan = S.plan,
     m = plan?.summary || {},
-    dims = m.dims || [];
+    dims = m.dims || [],
+    // what the two cards over the prepared datasets say when they have none to show
+    none = `${emptyPool(plan) || "No prepared dataset fits yet"}.`;
   // step 1: the two numbers beside the two cards
   $("kpisFit").replaceChildren(
     tile(
@@ -575,7 +590,7 @@ function renderDesigner() {
     {
       labelW: 140,
       aria: "Weight share by modality",
-      empty: "No prepared dataset fits yet: weights cover prepared datasets only.",
+      empty: none,
     },
   );
   const heavy = m.heaviest || [];
@@ -593,7 +608,7 @@ function renderDesigner() {
             ),
           ),
         )
-      : [el("li", { class: "empty" }, "No prepared dataset fits yet.")]),
+      : [el("li", { class: "empty" }, none)]),
   );
   // datasets the planner could not place because of their record: counted here, listed and dealt with under Datasets
   $("recordLacks").replaceChildren(
