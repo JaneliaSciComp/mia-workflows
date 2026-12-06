@@ -277,13 +277,26 @@ class Ledger:
     # --- a buffer's status board, lifecycle events and summary: what the page shows -------------
 
     def put_buffer_dataset(
-        self, buffer: str, record: str, status: str, reason: str = "", job: str | None = None
+        self, buffer: str, record: str, status: str, reason: str = "", job: str | None = None, at: float | None = None
     ) -> dict:
-        """Replace the record's row on the buffer's board; returns it."""
-        row = (record, status, reason, job, time.time())
+        """Put the record's row on the buffer's board and return the row the board then holds. `at`: when the
+        writer decided the status (now, when it names none). Board writes are not delivered in the order they
+        were decided, so one decided before the row on the board changes nothing."""
+        row = (record, status, reason, job, time.time() if at is None else at)
         with self._lock:
-            self._db.execute("INSERT OR REPLACE INTO buffer_datasets VALUES (?, ?, ?, ?, ?, ?)", (buffer, *row))
-        return dict(zip(BOARD_COLUMNS, row, strict=True))
+            # ponytail: two writes decided at the same instant keep the one delivered last; a counter per row
+            # from the writer is the upgrade
+            self._db.execute(
+                "INSERT INTO buffer_datasets VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (buffer, record) DO UPDATE SET "
+                "status = excluded.status, reason = excluded.reason, job = excluded.job, "
+                "updated_at = excluded.updated_at WHERE excluded.updated_at >= buffer_datasets.updated_at",
+                (buffer, *row),
+            )
+            held = self._db.execute(
+                f"SELECT {', '.join(BOARD_COLUMNS)} FROM buffer_datasets WHERE buffer = ? AND record = ?",
+                (buffer, record),
+            ).fetchone()
+        return dict(zip(BOARD_COLUMNS, held, strict=True))
 
     def buffer_datasets(self, buffer: str) -> list[dict]:
         with self._lock:

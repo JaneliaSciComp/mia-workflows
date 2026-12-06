@@ -135,7 +135,7 @@ def test_buffer_lifecycle_calls():
     assert seen[0].method == "GET" and seen[0].url.path == "/records" and seen[0].url.params["ref"] == "f" * 40
     reg.put_buffer_dataset("b 1", "rec/x", "fetching", job="j1")
     assert seen[1].method == "PUT" and seen[1].url.raw_path == b"/buffers/b%201/datasets/rec%2Fx"
-    assert json.loads(seen[1].read()) == {"status": "fetching", "reason": "", "job": "j1"}
+    assert json.loads(seen[1].read()) == {"status": "fetching", "reason": "", "job": "j1", "at": None}
     reg.event("b", "serving", issue=2, detail="2 of 2")
     assert seen[2].method == "POST" and seen[2].url.path == "/buffers/b/events"
     assert json.loads(seen[2].read()) == {"kind": "serving", "issue": 2, "detail": "2 of 2"}

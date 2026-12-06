@@ -314,6 +314,11 @@ def test_status_board_and_events(tmp_path):
     ledger.put_buffer_dataset("b1", "rec", "staging", job="j1")
     row = ledger.put_buffer_dataset("b1", "rec", "servable")
     assert row["status"] == "servable" and row["job"] is None and ledger.buffer_datasets("b1")[0]["record"] == "rec"
+    # board writes are not delivered in order: one decided before the row on the board changes nothing
+    late = ledger.put_buffer_dataset("b1", "rec", "staging", at=row["updated_at"] - 1)
+    assert late == row and ledger.buffer_datasets("b1") == [row]
+    assert ledger.put_buffer_dataset("b1", "rec", "staging", at=row["updated_at"])["status"] == "staging"
+    assert ledger.put_buffer_dataset("b1", "rec", "servable")["status"] == "servable"  # no time given: now
     assert ledger.buffer_datasets("b2") == [] and ledger.latest_event("b1") is None
     first = ledger.add_event("b1", "planning", issue=2, event_id="e1", detail="")
     ledger.add_event("b1", "serving", issue=2, event_id=None, detail="2 of 2")

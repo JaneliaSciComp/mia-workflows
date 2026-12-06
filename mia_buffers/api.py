@@ -235,6 +235,7 @@ class BoardBody(_Strict):
     status: str
     reason: str = ""
     job: str | None = None
+    at: float | None = None  # when the writer decided the status: the board keeps the row decided last
 
 
 class EventBody(_Strict):
@@ -2459,7 +2460,7 @@ class BufferService:
         row = _parse(BoardBody, body)
         if row.status not in BOARD_STATUSES:
             raise HttpError(422, f"status must be one of {list(BOARD_STATUSES)}, got {row.status!r}")
-        return 200, self.ledger.put_buffer_dataset(buffer, record, row.status, row.reason, row.job), {}
+        return 200, self.ledger.put_buffer_dataset(buffer, record, row.status, row.reason, row.job, row.at), {}
 
     def _board(self, buffer: str, *, query: dict[str, str], body: bytes) -> Response:
         self._config(buffer)

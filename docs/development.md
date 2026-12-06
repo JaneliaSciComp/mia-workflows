@@ -757,7 +757,9 @@ the round ends `blocked` saying which host to approve (`NoReachableFiles`).
 
 **The status board and events.** The workflow writes one row per dataset on every status change
 (`PUT /buffers/<id>/datasets/<record>`, `GET /buffers/<id>/datasets`; the `DatasetStatus` values; a row that is
-`servable`, `failed` or `dropped` has in `job` the address of the record of the dataset's last job), and each stage
+`servable`, `failed` or `dropped` has in `job` the address of the record of the dataset's last job; the row's `at`
+is when the workflow scheduled the write, and the board keeps the row scheduled last, since the writes of one
+dataset start in any order), and each stage
 writes the version's event under its own word (`POST`/`GET /buffers/<id>/events`; kinds `planning`,
 `plan-review`, `sourcing`, `staged`, `serving`, `stopped`, `retired`). Events need no buffer config: `planning`
 and `plan-review` precede registration.
