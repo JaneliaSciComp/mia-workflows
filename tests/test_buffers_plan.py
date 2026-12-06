@@ -152,7 +152,7 @@ def test_valid_2d_plan(spec_2d):
     assert {r.id for r in plan.rows if r.admitted and r.fit is not None and r.fit.ok} == {BCSS, U937}
     assert ONE_CH not in plan.rows_by_id and plan.excluded["excluded by id: one channel"] == 1
     assert plan.n_seen == len(records()) and set(plan.rows_by_id) == {BCSS, U937}
-    assert plan.rows_by_id[BCSS].notes == ["download_method other: needs a manual drop (spec v0.4 §3)"]
+    assert plan.rows_by_id[BCSS].notes == []
     assert plan.rows_by_id[U937].splits == {"train": 20, "val": 3, "test": 2}
     assert plan.rows_by_id[U937].weight == pytest.approx(10 / (10 + 906**0.5), rel=1e-3)
     assert DUP not in plan.rows_by_id and MITOLAB not in plan.rows_by_id

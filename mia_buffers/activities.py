@@ -95,7 +95,6 @@ from .models import (
     job_key,
 )
 from .plan import (
-    MANUAL_DROP_NOTE,
     UNREADABLE,
     Row,
     _group_key,
@@ -587,7 +586,7 @@ class Activities:
             write_atomic(directory / "plan.md", plan_md)
         over = spec.sampling.weighting.over
         pool = [
-            DatasetPlan(row.id, _group_key(row, over[0]), row.weight, MANUAL_DROP_NOTE in row.notes, _voxel(row))
+            DatasetPlan(row.id, _group_key(row, over[0]), row.weight, False, _voxel(row))
             for row in plan.rows
             if row.in_pool
         ]

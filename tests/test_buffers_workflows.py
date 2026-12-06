@@ -1882,9 +1882,9 @@ async def test_a_rebuild_reads_upstream_and_does_not_ask_for_the_raw_cache(env):
     assert rebuild.rebuild == 1 and rebuild.hosts == ["zenodo.org"] and rebuild.cache_writable is True
 
 
-async def test_a_rebuild_follows_the_binding_not_the_catalogs_download_method(env):
-    """The plan marks a record `manual` by its catalog download method; what the stage does is decided by the
-    binding. A record so marked whose binding is reachable is staged online, and its rebuild reads upstream."""
+async def test_a_rebuild_follows_the_binding_not_the_plans_manual_mark(env):
+    """A plan in a recorded history may mark a record `manual`; what the stage does is decided by the binding.
+    A record so marked whose binding is reachable is staged online, and its rebuild reads upstream."""
     marked = replace(ONLY_U937, pool=[replace(ONLY_U937.pool[0], manual=True)])
     reachable = BindingInfo(True, "/s/u937.yaml", "bh", ["zenodo.org"])
     m = Mocks(plan=marked, bindings={"u937": reachable}, missing=[["u937"]], raw_ready={"u937": False})

@@ -217,7 +217,7 @@ async def test_plan_writes_files_and_summarises(acts):
     assert sorted(d.record for d in result.pool) == sorted([BCSS, U937])
     by_record = {d.record: d for d in result.pool}
     assert by_record[U937].group == "confocal" and by_record[BCSS].group == "histology-WSI"
-    assert by_record[BCSS].manual and not by_record[U937].manual
+    assert not by_record[BCSS].manual and not by_record[U937].manual  # the binding decides, never the plan
     # the record's voxel size reaches the stage job; a 2D stack's plane axis (fields of view) gets 1 nm, which
     # the harness would otherwise report as "voxel size unknown" after downloading the whole dataset
     assert by_record[U937].voxel_size_nm == {"z": 1.0, "y": 45.0718, "x": 45.0718}

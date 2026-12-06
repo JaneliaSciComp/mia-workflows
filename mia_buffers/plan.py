@@ -23,7 +23,6 @@ from .select import Decision, decide_all
 from .spec import Spec
 from .specmap import ArrayFacts, Facts, facts
 
-MANUAL_DROP_NOTE = "download_method other: needs a manual drop (spec v0.4 §3)"
 UNREADABLE = "_unreadable"  # set by load_records on a file that is not a YAML mapping
 NOT_PREPARED = "not prepared"  # the rule of a fitting row whose dataset is not prepared (server-side plans only)
 # why a dataset is out of a plan whose definition has the `labelled` filter: no draw of it could pass
@@ -568,8 +567,6 @@ def build_plan(
                 row.positions = positions(f, spec)
                 if prepared is not None and row.id not in prepared:
                     row.admitted, row.rule = False, NOT_PREPARED
-            if f.download_method == "other":
-                row.notes.append(MANUAL_DROP_NOTE)
         rows.append(row)
     rows.sort(key=lambda row: row.path)
     pool = [row for row in rows if row.in_pool]

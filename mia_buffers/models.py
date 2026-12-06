@@ -26,8 +26,9 @@ class BufferPins:
 
 @dataclass
 class DatasetPlan:
-    """One record of the plan's data pool, as the workflow needs it: its weighting group and whether its files
-    must be dropped by hand."""
+    """One record of the plan's data pool, as the workflow needs it: its weighting group, weight and voxel size.
+    `manual` is in recorded histories and nothing reads it: the binding says whether files are dropped by hand
+    (`BindingInfo.manual`)."""
 
     record: str
     group: str
@@ -206,7 +207,8 @@ class DatasetStatus:
     pending | waiting-dataset | waiting-drop | waiting-lock | blocked | staging | servable | failed | dropped.
     `waiting-dataset`: no approved binding yet, mia-data is working on `issue` (spec §3 step 1); `waiting-lock`:
     another job holds the record's raw-cache lock; `blocked`: the raw cache is over its quota, the stage waits;
-    `dropped`: left out of the plan (still waiting at the timeout) and of the ready denominator."""
+    `dropped`: left out of the plan (still waiting at the timeout) and of the ready denominator. `manual` is
+    in recorded histories and nothing reads it."""
 
     record: str
     group: str
