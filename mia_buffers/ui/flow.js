@@ -788,9 +788,12 @@ async function sourceStep(pane, subject, redraw, wanted) {
     onDisk = count("servable"),
     staging = count("staging"),
     queued = count("pending"), // the two statuses with a job running or still to run: sourcing lasts while any is left
+    share = status => `${board.length ? (100 * count(status)) / board.length : 0}%`,
     bar = el("i"),
+    failedBar = el("i", { class: "bad" }), // the failed datasets, after those on disk
     buttons = el("div", { class: "stepfoot above" }); // above the datasets, where a long table cannot hide them
-  bar.style.width = `${board.length ? (100 * onDisk) / board.length : 0}%`;
+  bar.style.width = share("servable");
+  failedBar.style.width = share("failed");
   pane.replaceChildren(
     el(
       "p",
@@ -798,9 +801,9 @@ async function sourceStep(pane, subject, redraw, wanted) {
       el("b", {}, `${num(onDisk)} of ${num(board.length)}`),
       " datasets of this version are on disk.",
       restLine(board, S.meta.sourcing),
-      here && subject.stage === "staged" ? " No job is left to run: it waits for an approve." : "",
+      here && subject.stage === "staged" ? " All staging jobs done." : "",
     ),
-    el("div", { class: "progress" }, bar),
+    el("div", { class: "progress" }, bar, failedBar),
     ...(here ? droppedNotices(subject, board, redraw) : []),
     buttons,
     version

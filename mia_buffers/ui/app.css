@@ -22,7 +22,7 @@ main{max-width:1500px;margin:0 auto}
 h1{font-size:20px;font-weight:600;margin:0;line-height:1.15}
 h2{font-size:17px;font-weight:600;margin:0 0 4px;text-wrap:balance}
 h3{font-size:14px;font-weight:600;margin:14px 0 4px}
-p{margin:0 0 8px;max-width:72ch}
+p{margin:0 0 8px;max-width:92ch}
 a{color:var(--accent)}
 code{font-family:var(--mono);font-size:.92em}
 button,select,input{font:inherit;color:inherit}
@@ -93,8 +93,9 @@ fieldset.lock:disabled{opacity:.6}
 @media (max-width:760px){.statrow{grid-template-columns:1fr}}
 .takenout{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;margin:6px 0;font-size:13px}
 /* how far something is: a filled bar */
-.progress{height:8px;border-radius:4px;background:var(--grid);overflow:hidden;margin:6px 0 14px;max-width:520px}
+.progress{display:flex;height:8px;border-radius:4px;background:var(--grid);overflow:hidden;margin:6px 0 14px;max-width:520px}
 .progress i{display:block;height:100%;width:0;background:var(--s3)}
+.progress i.bad{background:var(--warn)}
 pre.snippet{white-space:pre-wrap;overflow-wrap:anywhere;font-family:var(--mono);font-size:12.5px;margin:6px 0 0;padding:8px 10px;border:1px solid var(--axis);border-radius:6px;background:var(--bg)}
 /* a peek under the snippet: the levels of one crop in a row, each picture drawn pixel for pixel */
 .peek{margin-top:10px}
