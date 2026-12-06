@@ -1275,7 +1275,7 @@ def test_a_rework_that_stops_ends_the_case_and_is_sighted_as_a_stopped_dataset(w
     assert old["id"] == case["id"] and new["rule"] != "stage failed" and new["data"]["what"] == "stopped"
 
 
-@pytest.mark.parametrize(("cause", "opened"), [("definition", 0), ("passing", 1)])
+@pytest.mark.parametrize(("cause", "opened"), [("definition", 0), ("passing", 1), ("service", 1)])
 def test_a_conclusion_is_not_asked_for_again_by_the_next_round(world, cause, opened):
     world.failed_row()
     world.sweep()

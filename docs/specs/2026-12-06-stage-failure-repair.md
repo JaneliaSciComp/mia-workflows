@@ -1,6 +1,8 @@
 # MIA: a failed stage reaches the repair agent — Spec
 
-**Status:** v0.5 · 2026-12-06 · approved 2026-12-06 with the defaults of §10; built 2026-12-06. The direction is the
+**Status:** v0.6 · 2026-12-06 · approved 2026-12-06 with the defaults of §10; built 2026-12-06. v0.6 is the
+user's ruling on the first diagnoses: a `service` cause is looked at again like a `passing` one (§5.2). The
+direction is the
 user's (2026-12-06): a dataset that fails
 to stage in a buffer round is picked up by the repair agent and repaired there, for the buffer's next round;
 nobody fixes it by hand. The user also accepted that a dataset being reworked is out of the prepared pool until
@@ -139,8 +141,9 @@ the row's reason (quoted for a reader, cut as a stop's words are), and the datas
 identity. The artifact id is the recipe hash the worker computes for the round and the record (binding, levels
 key, voxel size, staging version, plan digest): the same binding under the same definition. It decides only
 whether a new job's failure is worth another look. After a case that ended on the cause `definition`, or was
-dropped with what a repair would take (§5.4), a later job of the same artifact is not sighted. After a
-`passing` cause, or a case that ended before its diagnosis, the next round's failure is a new sighting: the
+dropped with what a repair would take (§5.4) for a cause other than `service`, a later job of the same artifact
+is not sighted. After a `passing` or a `service` cause, or a case that ended before its diagnosis, the next
+round's failure is a new sighting: the
 host may be down for good, or the stage may now reach a fault it did not get to. The sweep reads cases 30
 days back and sights no row older than that (§5.1): a job is never looked at twice however long its board
 shows it, and a conclusion about an artifact holds for 30 days.

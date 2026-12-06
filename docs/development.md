@@ -1169,7 +1169,8 @@ in this installation's code is a `report_defect` step: an issue in `repair.defec
 non-zero, the dataset is at `done`, not shelved and prepared under the binding the version holds, the row is under
 `CASE_DAYS` old, and no weekly limit or active case or recent action of a person defers it. A case holds the failed
 job's record address (`job`) and the artifact (`artifact`): a job a case holds is never sighted again, and a new failed
-job of the same artifact is looked at unless an earlier case of it was left (`left`) with a cause other than `passing`;
+job of the same artifact is looked at unless an earlier case of it was left (`left`) with a cause other than `passing`
+or `service`;
 a case that ended before it had a diagnosis does not keep a new failed job of the artifact from being looked at. It is
 always diagnosed (`STAGE_QUESTION`, `write_stage_evidence`, `reduce_stage_outcome`); the board is read again before the
 diagnosis and before a `go`, which goes only for the cause `data`, with a note. The `leave` step ends a case that runs

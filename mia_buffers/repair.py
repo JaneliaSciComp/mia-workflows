@@ -250,7 +250,7 @@ def stage_sighting(item: dict, cfg: RepairCfg, now: float) -> dict | None:
     if any(
         case["data"].get("artifact") == held["artifact"]
         and "left" in case["data"]
-        and (case["data"].get("diagnosis") or {}).get("cause") != "passing"
+        and (case["data"].get("diagnosis") or {}).get("cause") not in ("passing", "service")  # may not recur
         for case in earlier
     ):
         return None
