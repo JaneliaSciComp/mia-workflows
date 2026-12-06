@@ -126,12 +126,12 @@ def test_init_labels_creates_buffer_labels(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(cli, "_gh", lambda cfg_, repo, tokens=None: FakeGitHub(repo))
     assert main(["init-labels"]) == 0
     names = [name for _, name, _ in created]
-    assert len(names) == 14 and {"buffer:new", "buffer:ready", "prep:requested"} <= set(names)
+    assert len(names) == 13 and {"buffer:new", "buffer:serving", "prep:requested"} <= set(names)
     assert not {"buffer:go", "buffer:revoke", "prep:go"} & set(names)  # no label is a command
     assert {"buffer:cancelled", "prep:cancelled"} <= set(names)  # the stage a cancelled round ends in
-    assert not {"buffer:keep", "buffer:retire", "buffer:plan"} & set(names) and "buffer:staged" in names
+    assert not {"buffer:ready", "buffer:idle", "buffer:retire", "buffer:plan"} & set(names) and "buffer:staged" in names
     assert {"prep:requested", "prep:done", "prep:stopped"} <= set(names) and "prep:new" not in names
-    assert all(repo == "o/buffers" for repo, _, _ in created) and "created buffer:ready" in capsys.readouterr().out
+    assert all(repo == "o/buffers" for repo, _, _ in created) and "created buffer:serving" in capsys.readouterr().out
 
 
 class _CheckGitHub:

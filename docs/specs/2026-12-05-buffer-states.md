@@ -1,8 +1,10 @@
 # MIA: one list of states for a buffer and its versions — Spec
 
-**Status:** v0.1 · 2026-12-05 · approved by the user 2026-12-05. The user's rulings (2026-12-05): the service,
-the page and the docs use the same words; a buffer serves only in the state `serving`; `idle` is folded into
-`serving`.
+**Status:** v0.2 · 2026-12-05 · v0.1 approved by the user 2026-12-05 and built the same day. The user's rulings
+(2026-12-05): the service, the page and the docs use the same words; a buffer serves only in the state `serving`;
+`idle` is folded into `serving`. v0.2 corrects §3.6 where the build found v0.1 wrong: a serving run does not roll
+over whenever it is quiet, so the keeper's retire has a patch of its own, and a carried `idle` pass ends when the
+run that takes it over starts. §4 names the fixtures as they are.
 
 ## 1. Intent
 
@@ -157,13 +159,20 @@ One `mia restart` carries the change: buffer-api starts first, on the new code, 
   a buffer's stage or a version's event, stores the new one, and never returns an old one. `stage_word`
   (`mia_buffers/config.py`) is where the old words are read, for the stage and for the event.
 - **Carried state.** A run that began before the restart carries `ready` or `idle` as its stage and may carry
-  an open `idle` pass. The run reads the stage as `serving`. A carried `idle` pass is ended with a result that
-  says the version serves, so no pass is left without one.
+  an open `idle` pass. The run reads the stage as `serving`. A run that takes over an open `idle` pass (after a
+  roll-over) ends it with a result that says the version serves; a run that is replayed keeps the pass open, and
+  its result is written with the next stage write (a go or a retire).
 - **Recorded histories.** Where the new code issues the same commands with other inputs (a stage write that
   says `serving`), a replay does not compare them. Where it issues other commands (no `approved` event before
-  the stage write, no stage write on `idle`, no `keep`), the old path stays behind `workflow.patched`, so a run
-  whose history holds them replays. A serving buffer's run rolls over whenever it is quiet, so the old path
-  is used only by runs open across the restart.
+  the stage write, no stage write on `idle`, no `keep`), the old path stays behind
+  `workflow.patched("serving-state")`, so a run whose history holds them replays. A run rolls over only when
+  Temporal says its history is long, so a serving buffer's run that was open across the restart may stay on
+  the old path for as long as it serves. That path is harmless: the keeper sends no `idle`, the page sends no
+  `keep`, and what the run writes under an old word buffer-api stores under the new one.
+- **The keeper's retire has a patch of its own** (`keeper-retires-serving`). The old path acted on the keeper's
+  retire only after an `idle`, which the keeper no longer sends. The patch is asked only where the keeper's
+  retire reaches a version the run never saw idle, so a run from before the restart takes the new behaviour
+  the first time that happens and is retired like any other.
 - **Timeline entries** written before the restart keep their text and markers. They are the record of what
   was written then.
 - **Consumers** notice nothing: a version that served before the restart serves after it, under the same id.
@@ -198,9 +207,10 @@ One `mia restart` carries the change: buffer-api starts first, on the new code, 
 - The rename of stored rows: a ledger with every old word comes out with none, twice in a row.
 - An old word on the stage route and on the event route is stored as the new one.
 - The replay fixtures pass unchanged where only inputs differ. `buffer_history_d.json` (ready, idle, a keep,
-  retired) and `buffer_history_k.json` (the staged gate and its approve) replay through the patched path, as
-  does any other fixture with an `idle`, a `keep` or an `approved` write, and one new fixture records a round
-  to `serving` on the new path.
+  retired), `buffer_history_r.json` (idle, then a go) and `buffer_history_k.json` (the staged gate and its
+  approve) replay through the patched path, as does any other fixture with an `approved` write. The first two
+  can no longer be recorded and are replayed only. One new fixture, `buffer_history_serving.json`, records a
+  round to `serving`, a refused `keep` and the keeper's retire on the new path.
 - The keeper: a serving version unused for less than `idle.hours` plus `retire_after_days` gets nothing; one
   unused for longer gets `retire`; a consumer seen in between resets it; no `idle` is ever signalled.
 - A run that carries the stage `idle` and an open `idle` pass comes up `serving` with the pass ended.

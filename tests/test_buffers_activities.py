@@ -284,7 +284,7 @@ async def test_plan_reads_the_registry_and_syncs_the_ref_on_demand(acts, server,
     assert row["rule"] == "not prepared" and not row["admitted"]
     assert result.plan_hash == plan_hash(plan_text) and result.auto_approve is True
     [planned] = acts.registry.request("GET", f"/buffers/{ROUND}/events")["events"]  # no plan-review stage writes it
-    assert (planned["kind"], planned["issue"], planned["detail"]) == ("planned", 7, "auto-approved")
+    assert (planned["kind"], planned["issue"], planned["detail"]) == ("plan-review", 7, "auto-approved")
     await acts.plan(7, ROUND, pins)
     assert synced == [REF]  # synced once: the ref is in the registry now
     acts.registry = Registry("http://127.0.0.1:9")
@@ -487,7 +487,7 @@ async def test_a_request_filed_from_the_page_is_admitted_from_its_action(acts, g
 
 
 async def test_a_revoke_from_the_page_names_its_records_in_the_action(acts):
-    acts.registry.adopt_subject("buffer", 7, SPEC_NAME, stage="ready")
+    acts.registry.adopt_subject("buffer", 7, SPEC_NAME, stage="serving")
     revoke = acts.registry.request(
         "POST", f"/specs/{SPEC_NAME}/actions", json={"action": "revoke", "records": [U937, BCSS]}
     )
@@ -496,11 +496,13 @@ async def test_a_revoke_from_the_page_names_its_records_in_the_action(acts):
 
 
 async def test_refusing_an_action_marks_it_and_removes_no_label(acts):
-    acts.registry.adopt_subject("buffer", 7, SPEC_NAME, stage="idle")
-    keep = acts.registry.request("POST", f"/specs/{SPEC_NAME}/actions", json={"action": "keep"})
-    await acts.refuse_label(7, "buffer:keep", "the buffer is not idle", str(keep["id"]))
-    refused = acts.registry.action(keep["id"])
-    assert (refused["state"], refused["detail"]) == ("refused", "the buffer is not idle") and acts.gh.removed == []
+    acts.registry.adopt_subject("buffer", 7, SPEC_NAME, stage="serving")
+    revoke = acts.registry.request("POST", f"/specs/{SPEC_NAME}/actions", json={"action": "revoke", "records": [U937]})
+    await acts.refuse_label(7, "buffer:revoke", "no such record in the buffer", str(revoke["id"]))
+    refused = acts.registry.action(revoke["id"])
+    assert (refused["state"], refused["detail"]) == ("refused", "no such record in the buffer")
+    assert acts.gh.removed == []
+    await acts.refuse_label(7, "buffer:keep", "nothing to keep", "98")  # what a run from before may still refuse
     await acts.refuse_label(7, "buffer:cancel", "there is no round in progress to cancel", "99")  # an action's name
     assert "Ignoring `buffer:cancel`" in posted(acts)[-1]
 
@@ -861,8 +863,8 @@ async def test_set_stage_writes_the_subjects_stage_and_one_entry(acts):
     bodies = posted(acts)
     assert len(bodies) == 1 and "`buffer:plan-review`" in bodies[0] and "approve the plan" in bodies[0]
     assert [x["name"] for x in acts.gh.issues[7]["labels"]] == ["buffer:planning"]  # the label is the mirror's
-    await acts.set_stage(7, "ready")  # outside a round: the stage alone
-    assert acts.registry.timeline("buffer", 7)["subject"]["stage"] == "ready" and len(posted(acts)) == 1
+    await acts.set_stage(7, "serving")  # outside a round: the stage alone
+    assert acts.registry.timeline("buffer", 7)["subject"]["stage"] == "serving" and len(posted(acts)) == 1
 
 
 async def test_a_datasets_entry_links_the_records_of_its_jobs(acts):
@@ -905,38 +907,39 @@ async def test_a_stage_pass_of_a_buffer_writes_its_start_and_its_result(acts):
     # the pass that ends the round says so itself; the same entry moves the spec to where it rests
     state.passes, state.pass_stage, state.pass_jobs = {"sourcing": 1, "staged": 1}, "staged", []
     state.result = "Approved by human:alice: the buffer serves what is staged."
-    await acts.set_stage(7, "ready", state, "approved below ready.min_fraction", "how to draw from it")
+    await acts.set_stage(7, "serving", state, "approved below ready.min_fraction", "how to draw from it")
     bodies = posted(acts)
-    ready = bodies[-1]
-    assert len(bodies) == 4 and ready.startswith("**Result:** `buffer:staged`") and "Approved by human:alice" in ready
-    assert "**ready**: approved below ready.min_fraction" in ready and "how to draw from it" in ready
-    assert "The buffer spec rests at `buffer:ready`." in ready and "**Stage:**" not in ready
-    assert acts.registry.timeline("buffer", 7)["subject"]["stage"] == "ready"
+    serving = bodies[-1]
+    assert len(bodies) == 4 and serving.startswith("**Result:** `buffer:staged`")
+    assert "Approved by human:alice" in serving and "**Stage:**" not in serving
+    assert "**serving**: approved below ready.min_fraction" in serving and "how to draw from it" in serving
+    assert "The buffer spec rests at `buffer:serving`." in serving
+    assert acts.registry.timeline("buffer", 7)["subject"]["stage"] == "serving"
 
     # with no pass open a stage has its own entry; a second pass of a stage has a start of its own
     state.pass_stage, state.result = "", ""
-    await acts.set_stage(7, "idle", state, "no consumer for 72 hours")
-    state.passes, state.pass_stage = {"sourcing": 1, "staged": 1, "idle": 1}, "idle"
-    state.result = "Kept by alice."
-    await acts.set_stage(7, "ready", state)
-    state.pass_stage, state.result = "", ""
-    await acts.set_stage(7, "idle", state, "no consumer for 72 hours")
+    await acts.set_stage(7, "stopped", state, "its volumes went missing")
+    await acts.set_stage(7, "staged", state, "approve to serve it again")
     bodies = posted(acts)
-    assert len(bodies) == 7 and bodies[4].startswith("**Stage:** `buffer:idle`")
-    assert bodies[5].startswith("**Result:** `buffer:idle`") and "Kept by alice." in bodies[5]
-    assert "**ready**" in bodies[5] and f"stage {ROUND} idle 2 -->" in bodies[6]
+    assert len(bodies) == 6 and bodies[4].startswith("**Stage:** `buffer:stopped`")
+    assert bodies[5].startswith("**Stage:** `buffer:staged`") and f"stage {ROUND} staged 2 -->" in bodies[5]
 
     # stage_result writes a result where no stage write follows, and moves no stage
-    state.passes, state.pass_stage = {"sourcing": 1, "staged": 1, "idle": 2}, "idle"
+    state.passes, state.pass_stage = {"sourcing": 1, "staged": 2}, "staged"
     state.result = "Ended: a new round was started."
     await acts.stage_result(7, state)
     await acts.stage_result(7, state)  # once
     bodies = posted(acts)
-    assert len(bodies) == 8 and bodies[7].startswith("**Result:** `buffer:idle`") and "a new round" in bodies[7]
-    assert f"result {ROUND} idle 2 -->" in bodies[7] and "rests at" not in bodies[7]
-    assert acts.registry.timeline("buffer", 7)["subject"]["stage"] == "idle"
+    assert len(bodies) == 7 and bodies[6].startswith("**Result:** `buffer:staged`") and "a new round" in bodies[6]
+    assert f"result {ROUND} staged 2 -->" in bodies[6] and "rests at" not in bodies[6]
+    assert acts.registry.timeline("buffer", 7)["subject"]["stage"] == "staged"
     await acts.stage_result(7, BufferState(7, round_id=ROUND))  # no pass open: nothing to write
-    assert len(posted(acts)) == 8
+    assert len(posted(acts)) == 7
+
+    # a run that began while `idle` was a stage carries an open `idle` pass: its result is written as any other
+    state.passes, state.pass_stage, state.result = {"sourcing": 1, "staged": 2, "idle": 1}, "idle", "Kept by alice."
+    await acts.set_stage(7, "serving", state)
+    assert posted(acts)[-1].startswith("**Result:** `buffer:idle`") and "Kept by alice." in posted(acts)[-1]
 
 
 async def test_a_write_for_a_subject_the_registry_does_not_know_fails(acts):
@@ -1641,17 +1644,19 @@ async def test_set_stage_writes_the_event(acts, server):
     import httpx
 
     state = BufferState(7, round_id=ROUND)
-    for stage in ("planning", "plan-review", "sourcing", "new", "ready"):  # `new` has no event
+    for stage in ("planning", "plan-review", "sourcing", "new", "staged", "serving"):  # `new` has no event
         await acts.set_stage(7, stage, state, "x" * 300)
     events = httpx.get(f"{server}/buffers/{ROUND}/events").json()["events"]
-    assert [event["kind"] for event in events] == ["created", "planned", "sourcing", "ready"]
+    assert [event["kind"] for event in events] == ["planning", "plan-review", "sourcing", "staged", "serving"]
     assert {(event["issue"], event["detail"]) for event in events} == {(7, "x" * 200)}
-    # a write scheduled before the stage was renamed says `needs-human`: the stage and its event are `stopped`
-    await acts.set_stage(7, "needs-human", state, "below the floor")
-    assert httpx.get(f"{server}/buffers/{ROUND}/events").json()["events"][-1]["kind"] == "stopped"
+    # a write scheduled before a stage was renamed says the old word: the stage and its event are the new one
+    for old, now in (("idle", "serving"), ("ready", "serving"), ("needs-human", "stopped")):
+        await acts.set_stage(7, old, state, "below the floor")
+        assert httpx.get(f"{server}/buffers/{ROUND}/events").json()["events"][-1]["kind"] == now
+        assert acts.registry.timeline("buffer", 7)["subject"]["stage"] == now
     live, acts.registry = acts.registry, Registry("http://127.0.0.1:9")
     with pytest.raises(RegistryError):  # buffer-api down: the stage is not written, so the activity is retried
-        await acts.set_stage(7, "idle", state)
+        await acts.set_stage(7, "serving", state)
     assert live.timeline("buffer", 7)["subject"]["stage"] == "stopped" and acts.gh.comments == {}
 
 
@@ -1676,26 +1681,26 @@ async def test_mark_dataset_and_retire(acts, server):
         (U937, "servable", "issue-7/stage-u937")  # the address of the job's record, as the page links it
     ]
     assert await acts.raw_ready(ROUND, U937) is False  # nothing fetched
-    await acts.buffer_event(ROUND, "idle", "superseded")  # a superseded buffer's idle, as the workflow writes it
+    await acts.buffer_event(ROUND, "idle", "superseded")  # as a run that began while `idle` was a state writes it
     assert set(await acts.retire_buffer(ROUND, ROUND)) >= {"refs", "draws"}
     idle, retired = acts.registry.request("GET", f"/buffers/{ROUND}/events")["events"]
-    assert (idle["kind"], idle["issue"], idle["detail"]) == ("idle", 7, "superseded")
+    assert (idle["kind"], idle["issue"], idle["detail"]) == ("serving", 7, "superseded")
     assert (retired["kind"], retired["issue"], retired["detail"]) == ("retired", 7, "archive none")
     assert await acts.live_buffers(7) == []  # a retired version is not one a retire still has to release
     acts.registry = Registry("http://127.0.0.1:9")
     await acts.mark_dataset(ROUND, U937, "staging")
-    await acts.buffer_event(ROUND, "idle")  # best effort: logged, not raised
+    await acts.buffer_event(ROUND, "serving")  # best effort: logged, not raised
     with pytest.raises(RegistryError):  # the workflow retries a retire
         await acts.retire_buffer(ROUND, ROUND)
 
 
 async def test_retire_of_a_round_never_registered_writes_its_retired_event(acts, server):
-    """A round that ended before sourcing has `created`/`planned` events but no config (create_buffer runs at
-    sourcing): there are no refs to drop, and its `retired` event is still written so the page shows it over."""
-    await acts.buffer_event(ROUND, "planned")
+    """A round that ended before sourcing has `planning`/`plan-review` events but no config (create_buffer runs
+    at sourcing): there are no refs to drop, and its `retired` event is still written so the page shows it over."""
+    await acts.buffer_event(ROUND, "plan-review")
     assert await acts.retire_buffer(ROUND, ROUND) == {"refs": 0, "draws": 0, "archive": None}
     [planned, retired] = acts.registry.request("GET", f"/buffers/{ROUND}/events")["events"]
-    assert (planned["kind"], retired["kind"], retired["detail"]) == ("planned", "retired", "never registered")
+    assert (planned["kind"], retired["kind"], retired["detail"]) == ("plan-review", "retired", "never registered")
 
 
 class FakeTemporal:
@@ -1718,7 +1723,9 @@ class FakeTemporal:
         return Handle()
 
 
-async def test_keeper_signals_degraded_idle_and_retire(acts, keeper_server, monkeypatch):
+async def test_keeper_signals_degraded_revoked_and_retire(acts, keeper_server, monkeypatch):
+    """spec buffer-states §3.3: a version nobody draws from stays `serving` and gets no signal until `idle_hours`
+    and then `retire_after_days` have passed, when the keeper retires it."""
     from test_buffers_api import CFG, body
 
     registry, staged_root = keeper_server, acts.cfg.paths.staged_root
@@ -1736,18 +1743,19 @@ async def test_keeper_signals_degraded_idle_and_retire(acts, keeper_server, monk
         for kind in kinds:
             registry.event(buffer_id, kind)
 
-    buffer("i2-e3", ["created", "ready"], [("rec-a/v0.zarr", False), ("rec-b/v0.zarr", False), ("rec-c/v0", True)])
-    buffer("i4-e5", ["ready"], [("rec-d/v0", True)], idle_hours=1)  # no consumer for over an hour
-    buffer("i16-e17", ["ready"], [("rec-h/v0", True, "art-h"), ("rec-i/v0", True, "art-i")])  # art-h is revoked
+    unused = {"idle_hours": 1, "retire_after_days": 0.01}  # retired once nobody drew for an hour and 864 s more
+    buffer("i2-e3", ["planning", "serving"], [("rec-a/v0.zarr", False), ("rec-b/v0.zarr", False), ("rec-c/v0", True)])
+    buffer("i4-e5", ["serving"], [("rec-d/v0", True)], idle_hours=1)  # no consumer for over an hour: it serves
+    buffer("i16-e17", ["serving"], [("rec-h/v0", True, "art-h"), ("rec-i/v0", True, "art-i")])  # art-h is revoked
     registry.put_asset("staged", "art-h", {"quarantined": True, "quarantined_at": 1.0})
-    buffer("i6-e7", ["ready", "idle"], retire_after_days=0.01)  # idle for over 864 s
-    buffer("i8-e9", ["ready", "idle"], retire_after_days=0.01)  # its workflow is gone
-    buffer("i10-e11", ["approved"], [("rec-e/v0", False)])  # still sourcing: not the keeper's to judge
-    buffer("hand", ["ready", "idle"], retire_after_days=0.01)  # registered by hand: no workflow
+    buffer("i6-e7", ["serving"], **unused)
+    buffer("i8-e9", ["serving"], **unused)  # its workflow is gone
+    buffer("i10-e11", ["sourcing"], [("rec-e/v0", False)])  # still sourcing: not the keeper's to judge
+    buffer("hand", ["serving"], **unused)  # registered by hand: no workflow
     # the staged gate (spec §15): a staged buffer nobody approves is retired after retire_after_days; a fresh one
     # and its missing pyramid are not the keeper's business (nothing serves yet)
-    buffer("i12-e13", ["created", "sourcing", "staged"], [("rec-f/v0", False)], retire_after_days=0.01)
-    buffer("i14-e15", ["created", "sourcing", "staged"], [("rec-g/v0", False)])
+    buffer("i12-e13", ["planning", "sourcing", "staged"], [("rec-f/v0", False)], retire_after_days=0.01)
+    buffer("i14-e15", ["planning", "sourcing", "staged"], [("rec-g/v0", False)])
     report = KeeperReport()
     now = time.time() + 2 * 3600
     acts.client = FakeTemporal(gone={acts.cfg.workflow_id(8)})
@@ -1757,7 +1765,6 @@ async def test_keeper_signals_degraded_idle_and_retire(acts, keeper_server, monk
         "retire i12-e13",
         "revoked i16-e17 rec-h",
         "degraded i2-e3 rec-a,rec-b",
-        "idle i4-e5",
         "retire i6-e7",
         "retire i8-e9",
     ]  # id order
@@ -1765,7 +1772,7 @@ async def test_keeper_signals_degraded_idle_and_retire(acts, keeper_server, monk
 
     report = KeeperReport()
     await acts._keeper_buffers(report, now, dry_run=False)
-    assert report.signalled == expected[:5] and report.errors == []  # the gone workflow is logged, not reported
+    assert report.signalled == expected[:4] and report.errors == []  # the gone workflow is logged, not reported
     assert acts.client.sent == [
         (acts.cfg.workflow_id(12), "retire", [None, "i12-e13"]),
         (
@@ -1778,7 +1785,6 @@ async def test_keeper_signals_degraded_idle_and_retire(acts, keeper_server, monk
             "degraded",
             [DegradedSignal(["rec-a", "rec-b"], "pyramid missing: rec-a/v0.zarr, rec-b/v0.zarr", "i2-e3")],
         ),
-        (acts.cfg.workflow_id(4), "idle", [None, "i4-e5"]),
         (acts.cfg.workflow_id(6), "retire", [None, "i6-e7"]),
     ]
     assert await acts.missing_records("i2-e3") == ["rec-a", "rec-b"] and await acts.missing_records("i4-e5") == []
@@ -1839,21 +1845,23 @@ async def test_keeper_spares_an_old_build_whose_artifact_is_staging(acts, keeper
 
 async def test_keeper_watch_survives_a_pre_d_config_and_a_failing_buffer(acts, keeper_server, monkeypatch):
     """A config stored before D has no idle_hours; a buffer whose status fails is an error entry; the buffers
-    after both are still watched. An idle buffer a consumer used since it went idle is not retired."""
+    after both are still watched. A version a consumer drew from since is not retired: its clock starts again."""
     from test_buffers_api import CFG, CONSUMER
 
     registry = keeper_server
-    for buffer_id, kinds in (("i2-e3", ["ready"]), ("i4-e5", ["ready"]), ("i6-e7", ["ready", "idle"])):
+    for buffer_id in ("i2-e3", "i4-e5", "i6-e7", "i8-e9"):
         registry.request("PUT", f"/buffers/{buffer_id}", json={**CFG, "idle_hours": 1, "retire_after_days": 0.01})
-        for kind in kinds:
-            registry.event(buffer_id, kind)
-    registry.request("POST", "/buffers/i6-e7/consumers", json=CONSUMER)  # after its idle event
+        registry.event(buffer_id, "serving")
+    registry.request("POST", "/buffers/i6-e7/consumers", json=CONSUMER)
     listed, status = registry.buffers, registry.status
+    now = time.time() + 400 * 86400
 
     def pre_d(self=None):
         rows = listed()
         for key in ("idle_hours", "retire_after_days", "recipe", "plan_hash", "auto_approve"):
             rows[0]["config"].pop(key)
+        assert rows[2]["id"] == "i6-e7" and rows[2]["consumers_seen"]
+        rows[2]["consumers_seen"] = now - 60  # a training run drew from it a minute ago
         return rows
 
     def failing(buffer_id):
@@ -1865,8 +1873,9 @@ async def test_keeper_watch_survives_a_pre_d_config_and_a_failing_buffer(acts, k
     monkeypatch.setattr(registry, "status", failing)
     acts.client = FakeTemporal()
     report = KeeperReport()
-    await acts._keeper_buffers(report, time.time() + 30 * 86400, dry_run=False)
-    assert report.signalled == ["idle i2-e3"]  # 72 h by default; i6-e7 was used after it went idle
+    await acts._keeper_buffers(report, now, dry_run=False)
+    # 72 h and then 365 days by default: i2-e3 is past both. i6-e7 is in use, i8-e9 unused for over its hour and 864 s
+    assert report.signalled == ["retire i2-e3", "retire i8-e9"]
     assert report.errors == ["buffers: i4-e5: boom"]
 
 

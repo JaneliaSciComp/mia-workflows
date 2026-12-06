@@ -59,10 +59,11 @@ stages one **sparse OME-Zarr 0.6 pyramid per volume**, holding only the chunks t
 the derivation (source bytes, code commits, plan, voxel size, verification) recorded in the Zarr itself and
 checked against the 0.6 schemas before it is saved. Each volume is registered with buffer-api as it becomes
 servable; a round started from the page stops at its plan (*Plan*, then *Run*) and is staged before a human approves
-it (*Approve*), and the buffer is `ready` once every weighting group reaches the spec's minimum. A staged artifact is
-addressed by its recipe, so a later buffer with the same binding, levels and plan reuses it instead of staging
-again. After that the buffer lives until it is retired: idle when no consumer has drawn for a while, *Keep* to
-hold it, *Revoke* to withdraw single records. *Retire* releases every version it references and works from
+it (*Approve*), after which the buffer is `serving`: the one state in which a version hands out crops. A staged
+artifact is addressed by its recipe, so a later buffer with the same binding, levels and plan reuses it instead of
+staging again. After that the version serves until it is retired, also while no consumer draws from it: the keeper
+retires one that went unused for the spec's `idle.hours` and then `retire_after_days`. *Revoke* withdraws single
+records. *Retire* releases every version it references and works from
 any state: it ends a round in progress first, and a buffer with nothing to release is still marked retired.
 A round in progress otherwise takes only *Cancel*. A keeper evicts unreferenced caches under the configured
 quotas and is the only code that deletes.

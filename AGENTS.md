@@ -74,6 +74,14 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   (a changed definition, where the buffer rests) is in the table too, and buffer-api carries it out itself.
   A new stage or action goes into the table first. Every stage write is awaited, so the registry's stage is the
   workflow's.
+- **A buffer and its versions have one list of states.** A version's state is the kind of its newest event
+  (`VERSION_STATES` in `mia_buffers/config.py`), a buffer's stage is one of the same words plus `new` and
+  `cancelled`, and a stage write writes the version's event under the same word. A version hands out crops in
+  the state `serving` and in no other (`SERVING` in `mia_buffers/api.py`); one nobody draws from stays `serving`
+  until the keeper or a person retires it, and several versions of a buffer may serve at once. The page shows a
+  state as it is stored. A new state goes into that list and the stage table, never into a second vocabulary;
+  a renamed one goes into `OLD_WORDS`, so that what an open run still writes or carries is stored and read
+  under the word of now.
 - **A buffer is retired from wherever it is.** `retire` is in every buffer stage but `retired`, and a person's
   retire always ends there. The workflow keeps it in `retire_events`, beside `cancel_events`: a round is ended
   as a cancel ends it, a serving or resting buffer has nothing to end, and `_retire_all` then releases every

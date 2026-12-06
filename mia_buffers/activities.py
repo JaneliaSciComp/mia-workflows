@@ -61,6 +61,7 @@ from .config import (
     PREP_STAGES,
     STAGE_SENTENCES,
     STAGES,
+    VERSION_STATES,
     stage_pass,
     stage_word,
 )
@@ -128,15 +129,10 @@ STAGE_JSON_LIMIT = 64 << 20  # stage.json carries a 4,096-value sample per chann
 KEEPER = "keeper"  # the cache keeper's lock owner
 KEEPER_LOCK_TTL_S = 900
 KEEPER_HEARTBEAT_S = 60  # the keep activity heartbeats at least this often, whatever step it is in
-STAGE_EVENTS = {  # a stage label's lifecycle event on the buffer's page (the buffer id is the round id)
-    "planning": "created",
-    "plan-review": "planned",
-    "sourcing": "sourcing",  # `approved` is the approve at the staged gate (the workflow writes it)
-    "staged": "staged",
-    "ready": "ready",
-    "idle": "idle",  # `retired` is retire_buffer's: a superseded buffer is retired without a stage label
-    "stopped": "stopped",
-}
+# The stages whose write also writes the event of the round's version, under the same word (the buffer id is the
+# round id; spec buffer-states §3.1). `retired` is retire_buffer's: a version a newer round left serving is
+# retired with no stage write.
+STAGE_EVENTS = frozenset(VERSION_STATES) - {"retired"}
 OVER_QUOTA = (
     "The {kind} root is over quota by {over_by} bytes and nothing is evictable (every asset is referenced, held or "
     "building). Raise `quota.{kind}_bytes`, retire a buffer, or wait for `quota.hold_hours`."
@@ -571,11 +567,11 @@ class Activities:
             if row.in_pool
         ]
         patch = (spec.patch_for("2D") or {}).get("y") or 0
-        if plan.valid and spec.plan.auto_approve:  # no plan-review stage to write `planned`: the timeline needs it
+        if plan.valid and spec.plan.auto_approve:  # no stage write says `plan-review`: the version's events need it
             await asyncio.to_thread(
                 best_effort,
-                lambda: registry.event(round_id, "planned", issue=issue, event_id=None, detail="auto-approved"),
-                f"planned event of {round_id}",
+                lambda: registry.event(round_id, "plan-review", issue=issue, event_id=None, detail="auto-approved"),
+                f"plan-review event of {round_id}",
                 log,
             )
         return PlanResult(
@@ -620,18 +616,18 @@ class Activities:
         open in `state` gets its result entry first: what it found (`state.result`) and the records of its jobs. A
         stage the buffer spec rests at is written by the open pass's result itself, which says how the pass ended
         and where the spec rests; with no pass open it has an entry of its own."""
-        stage = stage_word(stage)  # a write scheduled before the rename still says the old word
+        stage = stage_word(stage)  # a write scheduled before a rename still says the old word
         if stage not in STAGES:
             raise ValueError(f"unknown stage {stage!r}")
         if not (state and state.round_id):
             await self._post("buffer", issue, "", "", stage=stage)
             return
-        if (kind := STAGE_EVENTS.get(stage)) is not None:
+        if stage in STAGE_EVENTS:
             buffer, registry = state.buffer_id or state.round_id, self.registry
             await asyncio.to_thread(
                 best_effort,
-                lambda: registry.event(buffer, kind, issue=issue, event_id=None, detail=detail[:200]),
-                f"{kind} event of {buffer}",
+                lambda: registry.event(buffer, stage, issue=issue, event_id=None, detail=detail[:200]),
+                f"{stage} event of {buffer}",
                 log,
             )
         paths = self.cfg.paths
@@ -955,7 +951,8 @@ class Activities:
     async def refuse_label(self, issue: int, label: str, reason: str, event_id: str) -> None:
         """Refuse an action we won't act on and say why, once per event; an event that is no action (a signal of
         the keeper's) gets the entry alone."""
-        humans = {self.cfg.label(kind) for kind in (*HUMAN_LABELS, "cancel")} | {
+        # `keep` is no action any more: a run that began while it was one may still refuse one it was sent
+        humans = {self.cfg.label(kind) for kind in (*HUMAN_LABELS, "cancel", "keep")} | {
             self.cfg.prep_label(kind) for kind in (*PREP_HUMAN_LABELS, "cancel")
         }  # every action a person can send to a request
         if label not in humans or not re.fullmatch(r"\d+", str(event_id)):
@@ -1389,7 +1386,7 @@ class Activities:
     @mia_permanent_errors
     async def create_buffer(self, round_id: str, buffer_id: str) -> None:
         """`PUT buffers/<id>` from the round's plan and spec, pinned to the round's harness and plan.json; no event
-        (the round's stage writes are its events: STAGE_EVENTS)."""
+        (the round's stage writes are its events: `STAGE_EVENTS`)."""
         cfg, spec, pins = self.cfg, self._spec(round_id), self._pins(round_id)
         plan_text = (self._round_dir(round_id) / "plan.json").read_text()
         body = buffer_config(
@@ -1543,11 +1540,11 @@ class Activities:
     @activity.defn(name="keep")
     async def keep(self, dry_run: bool = False) -> KeeperReport:
         """One pass of the cache keeper (rules in keeper.py), each step best effort, a failure an `errors` entry:
-        sync datasets and assets; signal the workflows of ready and idle buffers (degraded, idle, retire); the catalog
-        when `keeper.catalog_sync_hours` have passed; rows building under an
-        ended job reset; `.building-*` directories and empty raw directories older than `quota.hold_hours` removed; free assets evicted per
-        kind until under quota, and the report says by how much a kind stays over. With `dry_run`
-        the resets, removals and evictions are only reported. The catalog sync runs last, so a slow one never
+        sync datasets and assets; signal the workflows of serving and staged buffers (degraded, revoked, retire);
+        the catalog when `keeper.catalog_sync_hours` have passed; rows building under an ended job reset;
+        `.building-*` directories and empty raw directories older than `quota.hold_hours` removed; free assets
+        evicted per kind until under quota, and the report says by how much a kind stays over. With `dry_run` the
+        resets, removals and evictions are only reported. The catalog sync runs last, so a slow one never
         holds up an eviction; a background task heartbeats through any single long step."""
         report, registry, quota, now = KeeperReport(), self.registry, self.cfg.quota, time.time()
         roots = (self.cfg.paths.raw_root, self.cfg.paths.staged_root)
@@ -1614,16 +1611,15 @@ class Activities:
         report.catalog = f"{ref} ({count} records)"
 
     async def _keeper_buffers(self, report: KeeperReport, now: float, dry_run: bool) -> None:
-        """Watch the ready and idle buffers of a workflow (id `i<issue>-e<event>`): a pyramid gone from disk signals
-        `degraded` with its records, a ready buffer no consumer has seen for `idle_hours` signals `idle`, an idle one
-        older than `retire_after_days`, with no consumer since it went idle, signals `retire`. A staged buffer
-        (spec §15) nobody approved for `retire_after_days` signals `retire` too; nothing else about it is judged,
-        nothing serves it yet. A buffer that fails
-        (an odd config, buffer-api refusing its status) is an error entry; the next buffer is still watched. Dry
-        run, or no Temporal client (the CLI): only reported."""
+        """Watch the serving versions of a workflow (id `i<issue>-e<event>`): a pyramid gone from disk signals
+        `degraded` with its records, and a version nobody drew from for `idle_hours` and then `retire_after_days`
+        signals `retire` (spec buffer-states §3.3): it serves until then. A staged buffer (spec §15) nobody
+        approved for `retire_after_days` signals `retire` too; nothing else about it is judged, nothing serves it
+        yet. A buffer that fails (an odd config, buffer-api refusing its status) is an error entry; the next buffer
+        is still watched. Dry run, or no Temporal client (the CLI): only reported."""
         for buffer in await asyncio.to_thread(self.registry.buffers):
             latest = buffer.get("latest_event") or {}
-            if not (ROUND_RE.fullmatch(buffer["id"]) and latest.get("kind") in ("ready", "idle", "staged")):
+            if not (ROUND_RE.fullmatch(buffer["id"]) and latest.get("kind") in ("serving", "staged")):
                 continue
             try:
                 await self._keeper_buffer(report, buffer, latest, now, dry_run)
@@ -1653,12 +1649,10 @@ class Activities:
             records = sorted({volume.split("/", 1)[0] for volume in missing})
             reason = "pyramid missing: " + ", ".join(missing)
             signals.append(("degraded", [DegradedSignal(records, text(reason, 500), buffer_id)], ",".join(records)))
-        idle_s, at, seen = config.idle_hours * 3600, float(latest["at"]), buffer.get("consumers_seen")
-        if kind == "ready" and now - at > idle_s and (seen is None or now - float(seen) > idle_s):
-            signals.append(("idle", [None, buffer_id], ""))  # no label event; the buffer it is about
-        unused = seen is None or float(seen) < at  # no consumer since the idle event: nothing is training on it
-        if kind == "idle" and now - at > config.retire_after_days * 86400 and unused:
-            signals.append(("retire", [None, buffer_id], ""))
+        # unused since the later of its newest event and the last consumer seen: nothing is training on it
+        used = max(float(latest["at"]), float(buffer.get("consumers_seen") or 0))
+        if kind == "serving" and now - used > config.idle_hours * 3600 + config.retire_after_days * 86400:
+            signals.append(("retire", [None, buffer_id], ""))  # no label event; the buffer it is about
         workflow_id = self.cfg.workflow_id(_issue_of(buffer_id))
         for name, args, detail in signals:
             line = f"{name} {buffer_id} {detail}".rstrip()

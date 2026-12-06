@@ -38,20 +38,9 @@ export function servableText(servable) {
   return e.length ? e.map(([k, v]) => `${k} ${num(v)}`).join(" · ") : "none";
 }
 const issueOf = id => (/^i(\d+)-/.exec(id) || [])[1];
-// a buffer's lifecycle event as its spec's stage: the inverse of mia_buffers.activities.STAGE_EVENTS.
-// `approved` is the approve at the staged gate: consumers draw from then on, so it reads as ready.
-const STAGE_OF = {
-  created: "planning",
-  planned: "plan-review",
-  sourcing: "sourcing",
-  staged: "staged",
-  approved: "ready",
-  ready: "ready",
-  idle: "idle",
-  retired: "retired",
-  stopped: "stopped",
-};
-export const stageOf = ev => (ev ? STAGE_OF[ev.kind] || ev.kind : "");
+// A version's state: the kind of its newest event, one of the words a buffer's stage has
+// (mia_buffers.config.VERSION_STATES). `version`: a row of GET /buffers.
+export const stateOf = version => version?.latest_event?.kind || "";
 export function viewBuffers(id, refresh) {
   const root = $("buffersBody");
   if (id) return viewBuffer(root, id, refresh);
@@ -118,8 +107,8 @@ export function viewBuffers(id, refresh) {
           },
         },
         {
-          label: "serving",
-          title: "The id of the version being served: what a training run names.",
+          label: "newest serving version",
+          title: "The id of the buffer's newest version that serves: what a new training run names.",
           cell: x => (x.serving ? bufferLink(x.serving) : ""),
         },
         { key: "updated", label: "changed", cell: x => when(x.updated) },
@@ -308,9 +297,9 @@ async function viewBuffer(root, id, refresh) {
         "buffer",
         lifecycle(
           meta.lines?.buffer.slice(1),
-          stageOf(evs[0]),
-          evs.map(stageOf),
-          spec?.phase === "working" && spec.stage === stageOf(evs[0]),
+          evs[0]?.kind || "",
+          evs.map(event => event.kind),
+          spec?.phase === "working" && spec.stage === evs[0]?.kind,
         ),
       ),
       retired

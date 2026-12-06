@@ -26,6 +26,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 
+from .config import OLD_WORDS, VERSION_STATES
 from .sampler import Level, Volume, servable
 
 # a dataset's row on a buffer's status board (DatasetStatus.status); the worker package imports these
@@ -40,17 +41,7 @@ BOARD_STATUSES = (
     "failed",
     "dropped",
 )
-EVENT_KINDS = (  # a buffer's lifecycle
-    "created",
-    "planned",
-    "sourcing",
-    "approved",
-    "staged",
-    "ready",
-    "idle",
-    "retired",
-    "stopped",
-)
+EVENT_KINDS = VERSION_STATES  # a version's events: the newest one's kind is the version's state
 
 HEAD_RE = re.compile(r"[0-9a-f]{12}")
 
@@ -179,6 +170,11 @@ class Ledger:
                 WHERE json_extract(data, '$.state') = 'needs-human';
             """
         )
+        # a buffer's stage and a version's event stored under a word of before (spec buffer-states §3.6): each
+        # takes the word it is now. An event keeps its time and its detail, and none is deleted.
+        for old, new in OLD_WORDS.items():
+            self._db.execute("UPDATE subjects SET stage = ? WHERE stage = ? AND kind = 'buffer'", (new, old))
+            self._db.execute("UPDATE buffer_events SET kind = ? WHERE kind = ?", (new, old))
         # what the repair agent stored as `cleaner` (spec overview §6): the actor of its actions, the key of each
         # (a step is sent at most once per key, also one sent before), and its last sweep's report, unless a
         # later one is there. A timeline entry stays as written.

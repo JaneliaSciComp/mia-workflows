@@ -98,7 +98,6 @@ export const ACTION_HELP = {
       s.stage === "plan-review"
         ? "Accept the plan and start the jobs: the pool's datasets are staged, then the round stops for your approval."
         : "Serve the buffer as the board shows it. The share each weighting group has now becomes the floor it is judged against.",
-    keep: "Keep this idle buffer: it goes back to ready instead of being retired.",
     retire:
       "Retire the buffer from wherever it is: a round in progress is cancelled, every version still registered is released and training jobs are refused from then on. The space can be reclaimed.",
     cancel: "Stop the round in progress: its cluster jobs are killed and its buffer is retired.",
@@ -121,7 +120,6 @@ const actionHelp = (subject, action) => {
 export const ACTION_ORDER = [
   "approve",
   "reject",
-  "keep",
   "resume",
   "go",
   "recheck",
@@ -135,7 +133,6 @@ export const ACTION_ORDER = [
 const ACTION_WORDS = {
   approve: "Approve",
   reject: "Reject…",
-  keep: "Keep",
   resume: "Resume",
   go: "Run again",
   recheck: "Check again",
@@ -172,8 +169,7 @@ const RETIRE_NOW = {
   sourcing: "Its round in progress is cancelled first: its cluster jobs are killed and the work so far is not kept.",
   staged: "The round at its approval gate is ended and what it staged is released.",
   "plan-review": "The plan under review is dropped; no job has run for it.",
-  ready: s => `${s.serving ? `Version ${s.serving}` : "The version being served"} stops serving.`,
-  idle: s => `${s.serving ? `Version ${s.serving}` : "The version being served"} stops serving.`,
+  serving: s => `${s.serving ? `Version ${s.serving}` : "Its serving version"} stops serving.`,
 };
 export function retireConfirm(subject) {
   const now =

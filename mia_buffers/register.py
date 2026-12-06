@@ -353,7 +353,7 @@ def register(
     token: str | None = None,
 ) -> dict:
     """Create the buffer, register every pooled, staged volume (with the worker `token`, when the service wants
-    one) and authorize it to serve by writing the `approved` and `ready` events; returns registered / skipped /
+    one) and authorize it to serve by writing the `serving` event; returns registered / skipped /
     refused / events. A volume the service refuses is listed; the service down, the token refused or a fault of
     its own raises RegistryError."""
     out: dict = {"registered": [], "skipped": {}, "refused": {}}
@@ -380,7 +380,6 @@ def register(
                     out["refused"][volume_id] = error.message[:500]
                 else:
                     out["registered"].append(volume_id)
-        for kind in ("approved", "ready"):  # buffer-api serves only under an approved, ready or idle event
-            registry.event(buffer, kind, detail="mia-buffers register")
-        out["events"] = ["approved", "ready"]
+        registry.event(buffer, "serving", detail="mia-buffers register")  # buffer-api serves under no other event
+        out["events"] = ["serving"]
     return out
