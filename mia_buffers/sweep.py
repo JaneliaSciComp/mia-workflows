@@ -881,7 +881,8 @@ class Sweep:
             if plan:
                 said += " Doing: run it again from the beginning."
             elif kept["cause"] in ("passing", "definition"):
-                plan, said = [{"do": "leave", "state": "resolved", "text": text}], said + " Nothing is run."
+                leave = {"do": "leave", "state": "resolved", "text": kept["diagnosis"]}  # the diagnosis is its note
+                plan, said = [leave], said + " Nothing is run."
             else:
                 plan, said = [{"do": "leave", "state": "dropped", "text": text}], f"{said} What it would take: {text}"
         elif not plan:  # no remedy: a person's turn, which the diagnosis's own entry says (`told`)

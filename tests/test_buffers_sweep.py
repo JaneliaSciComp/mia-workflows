@@ -1129,6 +1129,7 @@ def test_a_passing_cause_runs_nothing_and_resolves_the_case(world, cause):
     assert case["state"] == "resolved" and case["data"]["left"]["state"] == "resolved"
     assert repair_actions(world, number) == [] and dataset_status(world) == "done"
     assert "Nothing is run." in repair_entries(world, number)[-1]
+    assert case["data"]["left"]["text"] == case["data"]["note"] == f"the stage failed ({cause})"  # the diagnosis
 
 
 def test_a_diagnosis_that_needs_a_person_drops_the_case_and_the_dataset_stays_done(world):
