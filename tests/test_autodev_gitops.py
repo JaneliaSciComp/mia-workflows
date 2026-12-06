@@ -2,7 +2,7 @@ import subprocess
 from types import SimpleNamespace
 
 import pytest
-from autodev_helpers import agent_commit, make_origin, run_git
+from autodev_helpers import GIT_ID, agent_commit, make_origin, run_git
 
 from autodev import gitops
 from autodev.gitops import GitError, Mirror, ProtectedPathError, RejectedBundleError
@@ -45,7 +45,7 @@ def test_a_mirror_cloned_from_another_repository_follows_the_configured_one(tmp_
     fork = tmp_path / "fork.git"
     run_git("clone", "-q", "--bare", str(upstream), str(fork), cwd=tmp_path)
     work = tmp_path / "work"
-    run_git("clone", "-q", str(fork), str(work), cwd=tmp_path)
+    run_git("clone", "-q", *GIT_ID, str(fork), str(work), cwd=tmp_path)
     head = agent_commit(work, "only-in-the-fork.txt", "x\n", run_git("rev-parse", "HEAD", cwd=work))
     run_git("push", "-q", "origin", "HEAD:refs/heads/main", cwd=work)
     Mirror(path, str(fork)).sync()
