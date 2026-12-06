@@ -126,10 +126,12 @@
   beginning.
 </p>
 <p>
-  A dataset round that stops is usually looked at once more without anyone asking. The dataset then shows
-  <code>debugging</code>: after a short wait a debugging agent reads why the round stopped, and a new round runs
-  with its advice if one can pass. <b>Restart now</b> starts a new round without the wait. If that round stops
-  too, nothing more is tried automatically and the timeline says what is needed.
+  A dataset round that stops is usually run once more without anyone asking. The dataset then shows
+  <code>debugging</code>: after a short wait a new round starts by itself. Like every round on a dataset that has
+  run before, it begins with a debugger, an agent that reads what earlier rounds did and why they stopped, looks at
+  the data and briefs the round. If it finds that no round can pass, it says what a person has to change.
+  <b>Restart now</b> starts a new round without the wait. If the new round stops too, nothing more is tried
+  automatically and the timeline says what is needed.
 </p>
 <h3>Review crops</h3>
 <p>
