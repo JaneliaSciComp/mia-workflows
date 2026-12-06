@@ -18,6 +18,9 @@ Trust boundaries:
 - Only people with write access, and the Apps listed in `github.trusted_bots`, can trigger (`:go`), approve, or
   request changes, and only their comments reach the agent's prompt. The issue body is included as-is, so edits
   to it after labelling are a known ceiling.
+- A comment is autodev's own only when the bot wrote it and it carries autodev's marker. The marker quoted or
+  pasted into a person's comment leaves the comment theirs: its `/approve` or `/revise` counts, and it reaches
+  the agent's prompt.
 - Agent commits touching `.github/` are refused.
 - Permanent failures stop the round immediately; transient GitHub/csub/git errors retry for up to 6 h.
 - Agent summaries and log tails are posted with secret-shaped strings (`sk-ant-…`, `ghp_…`, JWTs, the worker's

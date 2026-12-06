@@ -83,8 +83,9 @@ harness:
 # reader must); `stage_bytes` caps one staged artifact's uncompressed planned bytes and defaults to job_bytes; a
 # spec's `sampling.max_crops_per_dataset` crops must fit under it. Also here, outside the per-job rule:
 # `agent_max_budget_usd` (one match-agent run, default 5) and `max_pr_revisions` (one round, default 5).
-# `debug_cycles` (default 1): how often a failed dataset round is handed to a debugging agent and run again before
-# it stops as `failed`; 0 turns that off. `debug_wait_min` (default 5): the wait before the debugging agent starts.
+# `debug_cycles` (default 1): how often a dataset round that failed, or whose match stopped on a question, is run
+# again by itself before the dataset rests; the new round starts with the debugger, which reads why the last one
+# stopped. 0 turns that off. `debug_wait_min` (default 5): the wait before that round starts.
 # `autodev_quiet_hours` (default 2): a dataset round that waits for autodev (a snippet PR, a new head, a merge) ends
 # `blocked` when this long passes with no change and no agent round running.
 limits:

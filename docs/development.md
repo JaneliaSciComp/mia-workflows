@@ -52,10 +52,10 @@ suppressing: a `type: ignore` or `noqa` comment needs a reason next to it, and s
 
 | path | |
 |---|---|
-| `mia_core/` | what every package shares: the `mia.yaml` loader and shared config models (`config.py`), the host-local-disk and secret-file checks (`fs.py`), the lock directory (`locks.py`), the worker-side client of buffer-api's registry (`registry.py`), the untrusted-output helpers (`untrusted.py`), and the judge (`judge/`: the acceptance policy, the verdict schema, the evidence builder, the prompts, the comment, `mia judge eval`). Imports no application package; every package may import it |
+| `mia_core/` | what every package shares: the `mia.yaml` loader and shared config models (`config.py`), the host-local-disk and secret-file checks (`fs.py`), the lock directory (`locks.py`), the worker-side client of buffer-api's registry (`registry.py`), the untrusted-output helpers (`untrusted.py`), the record every job leaves and its transfer rows (`jobrecord.py`, `transfers.py`), the generated csub policy (`hosts.py`), the pause switch (`autonomy.py`), what a worker says of its code and how it stops (`checkout.py`, `temporal.py`), and the judge (`judge/`: the acceptance policy, the verdict schema, the evidence builder, the prompts, the comment, `mia judge eval`). Imports no application package; every package may import it |
 | `autodev/` | the issue → PR loop. Also home to the pieces the others reuse: the GitHub client (`github.py`), auth (`auth.py`), the csub job runner (`jobs.py`), git operations (`gitops.py`), and the Temporal connection and logging (`cli.py`) |
 | `mia_data/` | the dataset → crops loop (`MiaDataDataset`), the poll of snippet PRs, and the mirror that copies timelines to GitHub issues (`mirror.py`). Imports from `autodev`, never the other way round |
-| `mia_buffers/` | training buffers: the `MiaBuffer` workflow (a spec → plan → sourcing → staged → serving), `MiaPrep` (a preparation request) and `MiaCacheKeeper`; the planner (`mia-buffers plan`); buffer-api (`mia-buffers serve`: the sampler, the SQLite ledger, the registry, the action routes and the page under `ui/`); `mia-buffers register` (plan + staged volumes → a buffer); and `mia_buffers.client.BufferDataset` (a MuViT dataset over a buffer). Imports from `mia_data` and `autodev`, never the other way round |
+| `mia_buffers/` | training buffers: the `MiaBuffer` workflow (a spec → plan → sourcing → staged → serving), `MiaPrep` (a preparation request), `MiaCacheKeeper` and `MiaRepair` (the repair agent: `sweep.py`, `repair.py`, `diagnose.py`); the planner (`mia-buffers plan`); buffer-api (`mia-buffers serve`: the sampler, the SQLite ledger, the registry, the action routes and the page under `ui/`); `mia-buffers register` (plan + staged volumes → a buffer); and `mia_buffers.client.BufferDataset` (a MuViT dataset over a buffer). Imports from `mia_data` and `autodev`, never the other way round |
 | `mia_ops/` | `pixi run mia`: the services manifest (`mia.yaml`), the Temporal and app-service recipes under tmux and agentic-sandbox, and `mia exec` for app commands |
 | `tests/` | one `test_<package>_<module>.py` per module; `autodev_helpers.py` and `mia_helpers.py` build configs and fake repos; `fixtures/` holds recorded workflow histories and sample catalog data |
 | `docs/` | setup guides, [the mia-data workflow overview](mia-data-workflow.md), this page, `autodev-runbook.md` (operations and known gaps), `agentic-dev-infrastructure.md` (why); `specs/` and `plans/` are dated records of design decisions and describe the code as it was planned when they were written |
@@ -96,9 +96,10 @@ posting it to GitHub.
 
 **The stage tables are the state machine.** `STAGE_ACTIONS` beside each `STAGES` (`mia_data/config.py`,
 `mia_buffers/config.py`) says which actions a stage accepts and whether a round is in progress there. buffer-api
-refuses any other action and the page offers only these; a round in progress accepts only `cancel` (and, for a
-buffer, what feeds it: `dropped`, and the force stop; for a dataset at `debugging`, the `go` of its next round).
-A new stage or action goes into the table first.
+refuses any other action and the page offers only these; a round in progress accepts only `cancel` and, for a
+run that cannot answer one, the force stop `stop` (a dataset at `debugging` also the `go` of its next round; a
+buffer's also `retire`, which ends the round as a cancel does, and at `sourcing` and `staged` what feeds it,
+`dropped`). A new stage or action goes into the table first.
 
 **Resume and Restart.** A dataset and a preparation request are run again in one of two ways (spec
 `2026-11-18-resume-restart.md`). **Restart** is the action `go`: the round's state is wiped, it is pinned anew
@@ -331,7 +332,39 @@ read. A later end of the same job leaves what a record holds of these as it is. 
 block has no registry and sets none). Both are best effort and fail no wait. A worker that starts puts the rows of every
 record of its work root that ended in the last 7 days (`mia_core.registry.put_transfers_again`, inside the start-up
 report, one record at a time); the ledger replaces row by row (a row put again replaces itself, and rows absent from a
-later put stay), so this repeats nothing.
+later put stay), so this repeats nothing. One number is read back from a record: a crop job that ended before it
+wrote `crops/report.json` (LSF killed it) is settled with the bytes of its record's transfers
+(`jobrecord.transferred_bytes`), and its result entry says the same. A buffer's stage job that left no report
+counts as 0.
+
+**The harness keeps promises to every dataset; a snippet knows one source** (mia-snippets SPEC §0; spec
+`docs/specs/2026-12-05-harness-boundary.md`). The harness is the one part no agent can write or repair, so it
+holds only what every dataset needs: which pixels are needed, what is written, the independent checks, the limits
+and generic transport. A format's variants, one dataset's files and one host's quirks go to the snippet, the
+binding, a rerun or the debugger's briefing. A harness change is proposed only when every dataset needs it,
+nothing outside the harness can do it, and it is small and testable without a real host; a harness defect is the
+harness breaking one of its own promises (asking a reader for more than it needs, reporting what it did not
+check, letting a limit through), not a file it cannot read. The debugger's prompts say so (`advise.md` and
+`debug.md` under `mia_data/prompts/`), and the match agent's sends it to the snippet first (`match.md`): a
+snippet that is given a param its file does not fit says what the file offers in the error of `harness smoke`,
+and `harness describe` is where the agent looks when the snippet does not.
+
+**A new snippet is named after its issue.** `<what-it-reads>-i<K>`, K being the mia-snippets issue its pull
+request is for (`snippet_suffix` in `mia_data/activities.py`): one issue has one pull request, which adds one
+snippet, so no two pull requests add the same name. An installation whose `github.snippets_repo` is a fork sets
+`github.snippet_org` (lowercase letters and digits), and its snippets are named `<what-it-reads>-<org>-<K>`: the
+fork counts its own issues, and a snippet taken from it into the repository it was forked from meets no name
+there. The snippets issue asks for the name, `adopt_pr_binding` fails an open pull request's head whose snippet
+is named otherwise, and a merged snippet keeps the name it has. Nothing reads a name for more than identity.
+
+**The debugger starts every round on a dataset run before** (spec `docs/specs/2026-12-04-advice-step.md`;
+`_advise` in `mia_data/workflows.py`, `prompts/advise.md`). It reads the dataset's timeline and its last rounds'
+job files, looks at the data and writes the match agent's one briefing, whoever started the round; a note on a go
+is history it reads. A round that failed, or whose match stopped `blocked` on a question, is run again once by
+itself (`limits.debug_cycles`), and the new round's debugger reads the stop: no agent runs where a round stopped,
+and nothing asks a person for advice. Anything new that should tell the next round something writes it to the
+timeline; a new stop an agent could lift passes `question` to `_finish`. The walk-through is
+[`mia-data-workflow.md`](mia-data-workflow.md), The debugger.
 
 ## Style
 
@@ -351,7 +384,17 @@ Work is committed on the branch `dev`, which the dev installation's checkout is 
 request when it is ready for prod ([`AGENTS.md`](../AGENTS.md), Where work goes): no pull request per topic and
 no stacked pull requests. Let CI run on that pull request. Workflows run for days, so its description says
 whether a change to activity or workflow behaviour affects in-flight workflows and what happens to them on
-deploy. The autodev bot opens PRs here too; review them like any other.
+deploy. The autodev bot opens PRs here too; review them like any other. What a worker loads (`autodev/`,
+`mia_core/`, `mia_data/`, `mia_buffers/` but for the page) is built on a branch in a worktree, merged onto `dev`
+and followed by `mia restart`: a worker keeps the code it loaded and reads `workflows.py` again for each run.
+
+mia-snippets has a `dev` branch too, for harness work and snippets written by hand. Dev's `github.snippets_repo`
+is a fork of prod's, and dev's harness checkout is a clone of the fork: to run a harness change, `dev` is merged
+into the fork's `main` and pulled into the harness checkout, where a dev round pins it. For prod, `dev` is opened
+as one pull request against the prod repository, merged with a merge commit (never a squash, so the same commit
+is on both sides) and pulled into prod's harness checkout before any release of this repository that needs it.
+The fork's `main` also holds the snippets dev's autodev wrote, so it is never sent to the prod repository whole:
+one of them goes there by being picked onto `dev`.
 
 ## The registry
 
@@ -1093,8 +1136,9 @@ schedule is deleted while `repair.mode` is `off`). Before it creates that schedu
 `<deployment>-cleaner` schedule and terminates every open run of `MiaCleaner`, a workflow type no worker
 registers: its `sweep` activity would be carried out beside the repair agent's own. A `mia.yaml` that holds a
 `cleaner:` block is refused. Its one activity, `sweep` (`mia_buffers/sweep.py`), is a pass
-over the whole installation; the rules it applies are pure functions in `mia_buffers/repair.py`. Spec:
-`docs/specs/2026-11-15-cleaner.md`.
+over the whole installation; the rules it applies are pure functions in `mia_buffers/repair.py`. Specs:
+`docs/specs/2026-11-15-cleaner.md`, `docs/specs/2026-11-19-overview-and-needs-human.md` (the statuses) and
+`docs/specs/2026-12-06-stage-failure-repair.md` (a failed stage).
 
 **What a pass does.**
 
@@ -1176,7 +1220,9 @@ always diagnosed (`STAGE_QUESTION`, `write_stage_evidence`, `reduce_stage_outcom
 diagnosis and before a `go`, which goes only for the cause `data`, with a note. The `leave` step ends a case that runs
 nothing: `resolved` for the causes `passing` and `definition`, else `dropped`, so a dataset at `done` never reads
 `needs human` for it; a `go` nothing took up in 2 h drops the case, and a `go` whose round started and stopped ends the
-case `gave-up`.
+case `gave-up`. The round that `go` starts is the rework: its debugger finds the repair agent's entry in the
+timeline, reproduces the failed read with the binding as it is before it briefs, and hands the match agent the
+same probe to run on its binding (`prompts/advise.md`, `prompts/match.md`).
 
 **A new rule** is a pattern or a condition in `stop_rule` or `_quiet`, its steps in `plan_for`, and a test in
 `tests/test_buffers_repair.py` named after the incident it comes from; a new step is a branch of `Sweep._do`
@@ -1363,8 +1409,11 @@ Each tab is one kind of thing, and each thing has one page:
     stay the plan's). It also lists the buffer's requests. Its way
     forward is the one `go` a buffer gets from the page (`planRound`). The bar of a step's buttons at the
     window's lower edge brings up no tooltip (`foot`): a button there keeps its help as `aria-description`.
-  - *Plan* shows the version's plan entry of the timeline; *Source* the version's datasets (`poolTable`, also on the
-    version's page) and *Files are in place*; *Serve* its buttons, then the version's id, the line a training
+  - *Plan* shows the plan entry of the version's round, found by its marker and round (`roundPlan`), and says so
+    when that round has none; *Source* says how many of the version's datasets are on disk and counts the others
+    by what they do (`restLine`), over a bar of the datasets on disk and, in the warning colour, the failed ones,
+    then lists the version's datasets (`poolTable`, also on the version's page), a settled row linking its job's
+    record, and offers *Files are in place*; *Serve* its buttons, then the version's id, the line a training
     script pastes and the version's included datasets (`includedCard`: `/buffers/<id>/datasets?included=1`, the
     rows that are servable or that a `revoke` of the buffer named, each with its plan row's size, splits and
     notes and the bytes of its raw cache and its pyramid; the box of the checked holds *Revoke*). The way back
@@ -1380,8 +1429,9 @@ Each tab is one kind of thing, and each thing has one page:
   with the current one filled. The stages are `lines` of `/meta`, which is each stage table in its own order
   without the stages a round can end in from any step (`failed`, `blocked`, `stopped`, `cancelled`); those
   hang under the step the round stopped at. Under it one line says what the newest timeline entry says and
-  when (`gist` in `markdown.js`: the entry's sentence, at most 220 characters, cut between words); a line that is
-  cut ends in a link that scrolls to the timeline.
+  when (`latestLine`; `gist` in `markdown.js`: the entry's sentence, at most 220 characters, cut between words),
+  and ends in a link that scrolls to the timeline, where that entry is the first. A buffer's page has the same
+  line under its heading, about the newest entry its timeline shows.
 - **A job's record** (`#job/<address>`) reads `/jobs/<address>`. The address is the job's workspace relative to
   `paths.work_root`, slashes included, and buffer-api answers with the file `<work_root>/_jobs/<address>.json.gz`
   as it is on disk (`Content-Encoding: gzip`; the browser inflates it). Every segment of the address is a plain

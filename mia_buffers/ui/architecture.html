@@ -129,6 +129,21 @@
   verdict overrides judge and developer assessments of the same crop set. The saved binding, crops and registry row make
   the dataset available to buffer plans.
 </p>
+<p>
+  A round on a dataset that has run before starts with the <b>debugger</b>. This agent reads the dataset's
+  timeline and the files left by the jobs of its last rounds, inspects the data, and writes one briefing for the
+  match agent. It does so whoever started the round, and a note on the action is part of the history it reads. A
+  round that fails, or whose match agent stops on a question, is run again once by itself within
+  <code>limits.debug_cycles</code>, and the new round's debugger reads the stop. A stop that only a person can
+  lift, such as a host awaiting approval, rests instead. No workflow asks a person for advice.
+</p>
+<p>
+  Agents can change a binding or have a snippet written. They cannot change the harness, which holds only what
+  every dataset needs: which pixels are read, what is written, the independent checks, the limits and generic
+  transport. The variants of a format and the quirks of one dataset or host belong in the snippet, the binding or
+  the debugger's briefing. A file the harness cannot read is not a harness defect. A defect is the harness
+  breaking one of its own promises.
+</p>
 <figure class="plate">
   <div class="plate-title">The reader revision loop</div>
   <svg viewBox="0 0 720 193" role="img" aria-label="A checked reader produces a gallery for assessment. Approval leads to save. A revision goes to the developer and the new head returns for checking.">
@@ -153,7 +168,9 @@
 <p>
   The initial check opens the bound arrays and reads a patch. If a reader is missing, the dataset workflow opens a
   snippets issue. Autodev runs its coding job on a branch and proposes a pull request. A new snippet name ends in
-  the issue number so independently written readers do not collide. Failed verification goes back with a report. A
+  the issue number so independently written readers do not collide. An installation whose snippets repository is a
+  fork sets <code>github.snippet_org</code>, which adds its organization to the name.
+  Failed verification goes back with a report. A
   commit-free response does not certify good crops. Only a validated no-change response to the specific request
   counts as an answer to crop findings.
 </p>
@@ -353,7 +370,7 @@
   fraction accepted in that group. A deliberately accepted shortfall is not itself degradation.
 </p>
 <p>
-  An artifact ID hashes its recipe, including the binding, levels, voxel size, harness commit, environment and the digest of the dataset’s sampling rule. Matching recipes can reuse staged data. A new artifact for a volume changes its frozen evaluation lists.
+  An artifact ID hashes its recipe: the binding, levels, voxel size, the harness's staging version and the digest of the dataset’s sampling rule. The staging version is a value in the harness that changes only when the stage job would write different arrays, levels or layout for the same inputs, so an ordinary harness commit restages nothing. Matching recipes can reuse staged data. A new artifact for a volume changes its frozen evaluation lists.
   Staged artifacts are immutable after the worker's rename.
 </p>
 
@@ -518,6 +535,12 @@
   success stage or declare a dataset prepared. It will not start another round over a live job left by the old one
   or override a person who intervened after the case opened. A repair requiring new pins must restart the dataset
   rather than resume it.
+</p>
+<p>
+  A stage job that failed on a prepared dataset also opens a case, about that dataset. A read-only agent always
+  diagnoses it. Only the cause <code>data</code> leads to an action: the dataset is restarted with the diagnosis
+  as its note, and that round's debugger reproduces the failed read before it briefs. Any other cause is recorded
+  on the case, and a dataset at <code>done</code> never reads <b>needs human</b> because of it.
 </p>
 <h3>Release and recovery</h3>
 <p>
