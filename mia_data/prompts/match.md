@@ -67,6 +67,9 @@ All in the current directory:
 
    Read `smoke.json`. If it has errors, change the snippet choice or the params and run it again. You may try
    several snippets and params.
+   If the debugging agent's notes name a read that failed before, also run that read on your binding, with the
+   files in the same order, the reader and the params being yours. When you ask for a new snippet, `what_fails`
+   names that file as one its test must read after an ordinary one.
 6. When you are done, write `outcome.json` with exactly one of these, then finish with a short summary:
 
    - The binding passes smoke:

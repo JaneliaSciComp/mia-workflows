@@ -2892,6 +2892,23 @@ async def test_the_saved_set_is_kept_with_the_dataset_across_rounds(env):
         assert state.tests[-1].test_id != saved.test.test_id or state.round_id != saved.round_id
 
 
+async def test_a_go_on_a_prepared_dataset_revokes_and_quarantines_nothing(env):
+    """spec stage-failure-repair §5.6: the rework's `go` keeps the saved set, and its row reads `in-progress`."""
+    from mia_data.config import dataset_state
+
+    m = Mocks()
+    async with started(env, m) as h:
+        await approve_review(h, m)
+        await idle(h, m, "done")
+        saved = (await h.query(MiaDataDataset.status)).saved
+        await h.signal(MiaDataDataset.go, ev("go", "13"))
+        await idle(h, m, "review")
+        state = await h.query(MiaDataDataset.status)
+    assert "revoke_dataset" not in m.names()
+    assert state.saved == dataclasses.replace(saved, passes={"matching": 1, "testing": 1, "review": 1})
+    assert dataset_state(m.stages[-1], state.saved is not None) == "in-progress"
+
+
 @pytest.mark.parametrize(
     "judged",
     [

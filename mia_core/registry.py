@@ -19,6 +19,7 @@ from mia_core.checkout import code_digest, head_commit
 from mia_core.config import ServiceCfg
 
 SYNC_TIMEOUT_S = 600.0  # a sync walks a whole root (du, stage.json reads): minutes, not the 30 s of a lookup
+BUFFERS_PAGE = 200  # the largest page `GET /buffers` gives (mia_buffers.explore.PAGE_LIMIT)
 
 
 class RegistryError(RuntimeError):
@@ -228,8 +229,22 @@ class Registry:
         """Append a lifecycle event (`issue`, `event_id`, `detail` optional); returns it with its seq."""
         return self.request("POST", f"/buffers/{quote(buffer, safe='')}/events", json={"kind": kind, **fields})
 
-    def buffers(self) -> list[dict]:
-        return self.request("GET", "/buffers")["buffers"]
+    def buffers(self, record: str | None = None) -> list[dict]:
+        """Every buffer in id order, each naming the newer round of its spec as `superseded_by` (None for the
+        newest); with `record`, only those whose board holds the record, each with its row as `board`. Read page by
+        page: only the paged list carries both. The pages are no snapshot: a buffer registered meanwhile repeats a
+        row, which is kept once."""
+        rows: dict[str, dict] = {}
+        offset = 0
+        while True:
+            params: dict[str, Any] = {"limit": BUFFERS_PAGE, "offset": offset}
+            if record is not None:
+                params["record"] = record
+            page = self.request("GET", "/buffers", params=params)
+            offset += len(page["buffers"])
+            rows.update((row["id"], row) for row in page["buffers"])
+            if not page["buffers"] or len(rows) >= page["total"]:
+                return sorted(rows.values(), key=lambda row: row["id"])
 
     def retire(self, buffer: str) -> dict:
         """Drop the buffer's references and archive its draws: {refs, draws, archive}. The archive gzips every

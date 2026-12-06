@@ -1135,7 +1135,9 @@ over the whole installation; the rules it applies are pure functions in `mia_buf
    left-over thing the agent gave up on is resolved once it is gone. A case that gives up while the subject has
    not yet answered the agent's own last action (a cancel whose stage write is still to come) stays in work
    until it has, so that it ends at the revision the answer leaves. A round the agent ended (`cancel`, `stop`)
-   with nothing run after it ends its case `gave-up`: nobody decided that, so the subject needs a human.
+   with nothing run after it ends its case `gave-up`: nobody decided that, so the subject needs a human. A failed
+   stage's case that ran nothing ends `dropped` or `resolved` instead: a refused step, one that kept failing and a
+   `go` nothing took up drop it, with an entry that nothing was run.
 
 **What keeps a remedy on the round it was decided about.** Before a step the subject is read again; a person's
 action since the case opened drops the case, and so does a subject that moved before the case did anything. An
@@ -1161,6 +1163,19 @@ case's own evidence; anything else is dropped. Its cost is reserved against the 
 `max_usd_per_day`. A `go` it asks for with a note is sent as the actor `repair-advice`: mia-data hands the note
 to the match agent and matches before it resumes an open snippet PR (`ADVISERS` in `mia_data/models.py`). A cause
 in this installation's code is a `report_defect` step: an issue in `repair.defects_repo`, one per defect.
+
+**A failed stage.** A row of a buffer's board whose stage job failed on a prepared dataset at rest is a sighting too
+(`stage_sighting`, rule `stage failed`), when the buffer's newest version is `staged` or `serving`, the job exited
+non-zero, the dataset is at `done`, not shelved and prepared under the binding the version holds, the row is under
+`CASE_DAYS` old, and no weekly limit or active case or recent action of a person defers it. A case holds the failed
+job's record address (`job`) and the artifact (`artifact`): a job a case holds is never sighted again, and a new failed
+job of the same artifact is looked at unless an earlier case of it was left (`left`) with a cause other than `passing`;
+a case that ended before it had a diagnosis does not keep a new failed job of the artifact from being looked at. It is
+always diagnosed (`STAGE_QUESTION`, `write_stage_evidence`, `reduce_stage_outcome`); the board is read again before the
+diagnosis and before a `go`, which goes only for the cause `data`, with a note. The `leave` step ends a case that runs
+nothing: `resolved` for the causes `passing` and `definition`, else `dropped`, so a dataset at `done` never reads
+`needs human` for it; a `go` nothing took up in 2 h drops the case, and a `go` whose round started and stopped ends the
+case `gave-up`.
 
 **A new rule** is a pattern or a condition in `stop_rule` or `_quiet`, its steps in `plan_for`, and a test in
 `tests/test_buffers_repair.py` named after the incident it comes from; a new step is a branch of `Sweep._do`

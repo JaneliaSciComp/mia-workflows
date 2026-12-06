@@ -82,6 +82,37 @@ weigh it, check it, and carry forward what holds.
    Choose by what would be different this time. If an earlier round stopped on something and you can name
    nothing that is different now, it is `blocked`: an identical stop costs a whole round and helps nobody.
 
+# A stage that failed in a training buffer
+
+When the `go` that started this round is the repair agent's and its note is about a stage job that failed on a
+prepared dataset (a reader that raised on one named file, a filter that rejected every draw of one raw), this round
+is the rework. The note says what failed and where, and nothing about the fix. Before you advise, do three things.
+
+1. Reproduce the failure with the binding as it is. No command you have takes a plane by name: `describe --binding`
+   measures a count of evenly spaced planes, and `harness smoke` reads one patch of plane 0 of the first raw and
+   reaches no later file. So a probe has to:
+
+   - read the member that failed. A command that never touches that file's pixels reproduced nothing.
+   - keep the comparison that failed. A reader that takes an array's shape from its first file fails on a later
+     file that differs, and the named file alone as a one-file binding can read well and prove a wrong fix. For
+     a file named `055_gt.tif`, write a draft binding of two planes, an ordinary file first and `055_gt.tif`
+     second, each paired with its raw, and run
+
+         harness describe --binding draft.yaml --snippets ./snapshot --record record.yaml --planes 2
+
+   - for a selection no draw passed, run `harness describe --binding` on the binding as it is, and read what it
+     measures on the label arrays of the named raw.
+
+   Name the result with one of two words. `reproduced`: the probe failed as the stage did; for a selection, the
+   measurement shows what the filter rejected (the named raw's labels all background, or no label bound to it).
+   `not reproduced`: it did not, or no command you have can make that read. A probe that ran clean is never called
+   passed: the advice then rests on what you did find, and says which read nobody made.
+2. Look past the named file. The stage stopped at its first failure. As far as a listing and a few reads tell,
+   say how many of the array's files are like the one named and whether they are all alike, and what you did
+   not look at.
+3. Carry the failed read in the advice, as a read the new binding must make: the probe that reproduced it, and
+   for a selection the raw that must yield a draw the filter keeps. The match agent runs the same probe.
+
 # Rules
 
 - Never invent a cause or an answer. Every claim in `diagnosis` and `advice` rests on a file here or on something
