@@ -50,6 +50,7 @@ tr.superseded td{opacity:.55}
 .banner button{border:0;background:transparent;cursor:pointer;color:var(--fg2);font-size:16px;line-height:1}
 .notice{border-left:3px solid var(--warn);padding:4px 10px;margin:6px 0;font-size:13px;color:var(--fg2);max-width:80ch}
 pre.err{white-space:pre-wrap;font-family:var(--mono);font-size:12px;margin:6px 0 0;padding:8px 10px;border:1px solid var(--warn);border-radius:6px;background:var(--surface);max-height:240px;overflow:auto}
+.version{font-size:13.5px;margin-bottom:6px}
 .empty{color:var(--muted);padding:10px 2px;font-size:13.5px}
 .lookup{font:inherit;font-size:13px;padding:3px 8px;border:1px solid var(--axis);border-radius:6px;background:transparent;color:var(--fg);width:24ch;margin-left:auto}
 /* a view's heading, with what belongs beside it at the right: the catalog the Datasets list is read from */

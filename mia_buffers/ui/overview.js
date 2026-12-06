@@ -1,6 +1,6 @@
 // Overview, the landing page: the whole system in sections that fold (spec overview §5).
-import { $, ago, el, KIND_WORDS, kv, num, PILL_HELP, stageHelp, stagePill, SUBJECT_HASH, when } from "./dom.js";
-import { downLines, load, newKey } from "./api.js";
+import { $, ago, el, KIND_WORDS, kv, link, num, PILL_HELP, stageHelp, stagePill, SUBJECT_HASH, when } from "./dom.js";
+import { downLines, load, newKey, S } from "./api.js";
 import { pagedTable, pageOf, TABLE_STATE } from "./table.js";
 import { actionBar, BUTTON_HELP, onScreen, sendAction, undelivered } from "./actions.js";
 import { caseDetail, caseList, caseRows } from "./operations.js";
@@ -341,10 +341,23 @@ export function systemLines(report, health, now) {
       : []),
   ];
 }
+export function versionParts(version) {
+  // the code buffer-api started on (`version` of GET /meta): a release's tag, which links to its notes, and for a
+  // checkout on a branch the branch and its commit
+  const { tag, branch, commit, url } = version || {};
+  return [tag && { text: tag, url }, branch && { text: branch }, (branch || !tag) && commit && { text: commit }].filter(
+    Boolean,
+  );
+}
+function versionLine(version) {
+  const parts = versionParts(version).flatMap(part => [" ", link(part.url, part.text, "This release's notes")]);
+  return parts.length ? el("div", { class: "version" }, "Version", el("span", { class: "mono" }, ...parts)) : null;
+}
 function systemBody(report, left, lines) {
   // act mode is the normal one and goes unsaid
   const modes = { off: " The repair agent is off.", report: " Report mode: cases are listed and nothing is done." };
   return [
+    versionLine(S.meta.version),
     el(
       "div",
       { class: "sub" },

@@ -247,6 +247,21 @@ def test_overviews_system_section_says_what_is_away_and_a_repair_agent_gone_quie
     assert has("onScreen.streams[onScreen.view]?.()", squeezed(FILES["app.js"]))  # each health check redraws it
 
 
+def test_the_system_section_names_the_release_or_the_branch_and_commit() -> None:
+    url = "https://github.com/o/r/releases/tag/v2026.01.02"
+    versions = [
+        {"tag": "v2026.01.02", "branch": None, "commit": "abc1234", "url": url},
+        {"tag": None, "branch": "dev", "commit": "abc1234", "url": None},
+        {"tag": None, "branch": None, "commit": "abc1234", "url": None},
+        None,
+    ]
+    body = "print(input.map(version => versionParts(version)));"
+    release, branch, detached, unknown = run_js(body, {"overview.js": "versionParts"}, versions)
+    assert release == [{"text": "v2026.01.02", "url": url}]
+    assert branch == [{"text": "dev"}, {"text": "abc1234"}]
+    assert (detached, unknown) == ([{"text": "abc1234"}], [])
+
+
 def test_what_needs_a_human_says_why() -> None:
     subjects = [
         {"stage": "blocked", "repair": {"id": 3, "state": "gave-up", "needs": "approve the host"}},
