@@ -1,10 +1,11 @@
 # MIA: one list of states for a buffer and its versions — Spec
 
-**Status:** v0.2 · 2026-12-05 · v0.1 approved by the user 2026-12-05 and built the same day. The user's rulings
+**Status:** v0.3 · 2026-12-06 · v0.1 approved by the user 2026-12-05 and built the same day. The user's rulings
 (2026-12-05): the service, the page and the docs use the same words; a buffer serves only in the state `serving`;
 `idle` is folded into `serving`. v0.2 corrects §3.6 where the build found v0.1 wrong: a serving run does not roll
 over whenever it is quiet, so the keeper's retire has a patch of its own, and a carried `idle` pass ends when the
-run that takes it over starts. §4 names the fixtures as they are.
+run that takes it over starts. §4 names the fixtures as they are. v0.3 adds §6, the rollout: what an
+installation owes by hand, done on dev 2026-12-06.
 
 ## 1. Intent
 
@@ -238,3 +239,37 @@ These are mine, not the user's, and each can be overturned.
   states.
 - **Old events are renamed in place**, not collapsed: three `serving` events in a row are odd to read but lose
   nothing.
+
+## 6. Rollout
+
+The same steps for every installation, whether it runs from a working checkout or from releases. No order with
+the harness: nothing in it reads a buffer's state. Rounds need not be paused.
+
+**Before.** Note the running workflows of each namespace, and each version's state from `GET /buffers`: the
+versions that read `approved`, `ready` or `idle` are the ones that serve.
+
+1. **Put the new code in place and restart**: the checkout and `mia restart`, or `mia release <tag>`, which
+   restarts. buffer-api starts first and renames its stored rows (§3.6); nothing is run by hand for that.
+2. **Create the labels**: `mia exec mia-buffers init-labels`. It creates what the buffers issue repo lacks
+   (`buffer:serving`, and `buffer:stopped` where an installation never had it) and leaves the others alone.
+3. **Delete the three old labels** from the buffers issue repo, each after a look at what carries it:
+   ```
+   gh issue list -R <buffers repo> --state all --label buffer:ready
+   gh label delete buffer:ready -R <buffers repo> --yes
+   ```
+   and the same for `buffer:idle` and `buffer:needs-human`. Deleting a label takes it off every issue. An issue
+   that carried one gets its stage's label when the mirror next copies an entry of its subject; until then it
+   has none, which nothing reads.
+
+**After.**
+
+- Every version that served before reads `serving`, and `GET /buffers` and `GET /subjects/buffer` hold none of
+  `needs-human`, `ready`, `idle`, `approved`, `created`, `planned`.
+- The same workflows run in each namespace, none with a failed workflow task.
+- The page opens a buffer with a serving version: its menu of versions says `serving`, the Serve step opens.
+- The keeper's next run completes and retires nothing that a consumer drew from within `idle.hours` plus
+  `retire_after_days`.
+
+**Way back.** The rename is not undone by going back to earlier code, which reads `serving` as no state it
+knows: no version would serve. Going back means restoring a ledger copy from before the restart (buffer-api
+keeps timed copies under `<state_dir>/backups`), which loses what the ledger was told since.
