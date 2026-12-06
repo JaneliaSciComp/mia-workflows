@@ -20,7 +20,7 @@ from mia_data.catalog import organism_of
 
 from .assume import channel_recipes, voxel_size
 from .select import Decision, decide_all
-from .spec import Spec
+from .spec import Spec, Weighting
 from .specmap import ArrayFacts, Facts, facts
 
 UNREADABLE = "_unreadable"  # set by load_records on a file that is not a YAML mapping
@@ -353,6 +353,12 @@ def weights(rows: list[Row], over: Sequence[str], temperature: float) -> dict[st
     return result
 
 
+def spec_weights(rows: list[Row], weighting: Weighting) -> dict[str, float]:
+    """Dataset id → weight under a definition's weighting: `weights` at the temperature its scheme names."""
+    temperature = {"uniform_over": 0.0, "proportional": 1.0}.get(weighting.scheme, weighting.temperature)
+    return weights(rows, weighting.over, temperature)
+
+
 def plan_hash(plan_json_text: str) -> str:
     """What a buffer's `plan_hash` is: the sha256 of the plan file's text."""
     return hashlib.sha256(plan_json_text.encode()).hexdigest()
@@ -572,10 +578,8 @@ def build_plan(
     pool = [row for row in rows if row.in_pool]
     pool_expected: dict[str, float] = {}  # the pool's expected crops per split
     if pool:
-        weighting = spec.sampling.weighting
-        temperature = {"uniform_over": 0.0, "proportional": 1.0}.get(weighting.scheme, weighting.temperature)
         pool_by_id = {row.id: row for row in pool}
-        for row_id, weight in weights(pool, weighting.over, temperature).items():
+        for row_id, weight in spec_weights(pool, spec.sampling.weighting).items():
             pool_by_id[row_id].weight = weight
         for row in pool:
             held_out = row.id in spec.splits.holdout_ids

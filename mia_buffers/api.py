@@ -2393,7 +2393,7 @@ class BufferService:
         assert page is not None
         datasets = {row["id"]: row for row in self._dataset_rows()[1]}
         staged_as = levels_key(int((spec.patch_for("2D") or {}).get("y") or 0), spec.sampling.levels)
-        view = plan_view(plan, datasets, staged_as, page, preparation=asked.preparation)
+        view = plan_view(plan, datasets, staged_as, page, spec.sampling.weighting, preparation=asked.preparation)
         return 200, {**plan, **view}, {}
 
     def _sync_datasets(self, *, query: dict[str, str], body: bytes) -> Response:

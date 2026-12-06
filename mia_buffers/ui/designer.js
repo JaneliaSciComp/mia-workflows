@@ -319,11 +319,11 @@ const PLAN_COLS = [
   { key: "buffers", label: "buffers", num: true, cell: x => bufferCount(x.buffers) },
   { key: "bytes", label: "size", num: true, cell: x => (x.bytes ? fmtBytes(x.bytes) : "") },
   {
-    key: "weight",
-    label: "weight",
-    title: "Its share of the crops drawn for training.",
+    key: "share",
+    label: "share",
+    title: "Its share of the crops if every dataset that fits were prepared: an estimate.",
     num: true,
-    cell: x => (x.weight ? pct(x.weight) : ""),
+    cell: x => (x.share ? pct(x.share) : ""),
   },
   { label: "split", title: "The crops the plan gives it, per split.", cell: splitText },
 ];
@@ -518,9 +518,7 @@ function renderDesigner() {
   renderPlanMessages();
   const plan = S.plan,
     m = plan?.summary || {},
-    dims = m.dims || [],
-    // what the two cards over the prepared datasets say when they have none to show
-    none = `${emptyPool(plan) || "No prepared dataset fits yet"}.`;
+    dims = m.dims || [];
   $("tabList").textContent = plan ? `Datasets that fit (${num(m.fitting)})` : "Datasets that fit";
   $("kpis").replaceChildren(
     tile(
@@ -547,7 +545,11 @@ function renderDesigner() {
       "text",
     ),
     tile("Capacity", fmt(m.capacity || 0), "non-overlapping coarsest crops in the fitting datasets"),
-    tile("Top dataset share", m.pool ? pct(m.top_share) : "—", "of the crops drawn from the prepared datasets"),
+    tile(
+      "Top dataset share",
+      m.fitting ? pct(m.top_share) : "—",
+      "of the crops, if every fitting dataset were prepared",
+    ),
   );
   const steps = (m.funnel || []).map(step => ({
     label: step.label,
@@ -567,11 +569,11 @@ function renderDesigner() {
   });
   hbars(
     $("byweight"),
-    (m.weight_by_modality || []).map(bar => ({ ...bar, text: pct(bar.value) })),
+    (m.share_by_modality || []).map(bar => ({ ...bar, text: pct(bar.value) })),
     {
       labelW: 140,
-      aria: "Weight share by modality",
-      empty: none,
+      aria: "Estimated weight share by modality",
+      empty: "No dataset fits this definition.",
     },
   );
   const heavy = m.heaviest || [];
@@ -581,15 +583,15 @@ function renderDesigner() {
           el(
             "li",
             {},
-            el("b", {}, pct(x.weight || 0)),
+            el("b", {}, pct(x.share || 0)),
             el(
               "span",
               { title: x.id },
-              `${x.id} · ${x.modality_group || "none"} · ${fmt(x.positions || 0)} positions · ${x.channels ?? "?"} ch`,
+              `${x.id}${x.prepared === "prepared" ? "" : " (not prepared)"} · ${x.modality_group || "none"} · ${fmt(x.positions || 0)} positions · ${x.channels ?? "?"} ch`,
             ),
           ),
         )
-      : [el("li", { class: "empty" }, none)]),
+      : [el("li", { class: "empty" }, "No dataset fits this definition.")]),
   );
   // datasets the planner could not place because of their record: counted here, listed and dealt with under Datasets
   $("recordLacks").replaceChildren(

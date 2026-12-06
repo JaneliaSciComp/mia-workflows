@@ -1401,7 +1401,9 @@ Each tab is one kind of thing, and each thing has one page:
     into the controls by `POST /specs/parse`; what it holds that no control shows (`specDiff`) makes the controls
     read-only. It is run through `POST /plan` with `page` (debounced 300 ms) for the numbers, the charts and one
     page of rows, which the pane under the definition shows on two tabs: *Summary* (the tiles and the four
-    charts) and *Datasets that fit* (the table). The table is the rows that fit, which is the number the summary counts,
+    charts) and *Datasets that fit* (the table). The shares it shows (a row's `share`, the heaviest datasets, the share
+    by modality) are an estimate: the definition's weighting over every dataset that fits, as if all were
+    prepared (`estimated_shares`), where a plan weighs the prepared ones alone. The table is the rows that fit, which is the number the summary counts,
     and nothing on the step narrows it, so its numbers are those of the buffer that is saved. The rows the
     selection admits
     but the patch does not fit are counted under *Where datasets leave* and not listed; those the planner could

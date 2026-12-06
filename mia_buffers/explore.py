@@ -13,7 +13,8 @@ from typing import Any
 
 from mia_data.binding import record_gaps
 
-from .plan import NOT_PREPARED, lacks_shape
+from .plan import NOT_PREPARED, Row, lacks_shape, spec_weights
+from .spec import Weighting
 from .specmap import facts
 
 PAGE_LIMIT = 200  # the most rows one page may ask for
@@ -315,7 +316,7 @@ PLAN_SORTS: dict[str, Callable[[dict], Any]] = {
     "raw": lambda row: (row["raw"] or {}).get("bytes"),
     "buffers": lambda row: len(row["buffers"]) or None,
     "bytes": lambda row: row.get("bytes"),
-    "weight": lambda row: row.get("weight") or None,
+    "share": lambda row: row.get("share") or None,
 }
 
 
@@ -340,6 +341,29 @@ def _shares(rows: Iterable[dict], value_of: Callable[[dict], float]) -> list[dic
     return [{"label": label, "value": value} for label, value in ordered]
 
 
+def estimated_shares(rows: Iterable[dict], weighting: Weighting) -> dict[str, float]:
+    """Record → the share of the crops it would get if every dataset that fits were prepared: the definition's
+    weighting over all of `rows`, where a plan weighs only the prepared ones. An estimate: a dataset that is not
+    prepared counts by the arrays of its catalog record, and may read smaller ones, or none, once it has a reader."""
+    weighed = [
+        Row(
+            id=row["id"],
+            path=row["path"],
+            dims=row.get("dims"),
+            modality_group=row.get("modality_group"),
+            family=None,
+            organism=row.get("organism"),
+            channels=None,
+            n_items=0,
+            admitted=True,
+            rule="",
+            positions=row.get("positions") or 0,
+        )
+        for row in rows
+    ]
+    return spec_weights(weighed, weighting)
+
+
 PREPARATIONS = ("unprepared", "in-progress", "prepared")  # what a Prepare step narrows its list to
 
 
@@ -354,11 +378,14 @@ def plan_view(
     datasets: Mapping[str, dict],
     levels_key: str,
     page: Page,
+    weighting: Weighting,
     *,
     preparation: str | None = None,
 ) -> dict:
     """{rows, total, summary} of a plan (`Plan.to_dict` with states). `datasets` maps a record to its dataset_row.
-    The rows are the datasets that fit the definition; the summary is over the whole plan. `preparation` (one of
+    The rows are the datasets that fit the definition; the summary is over the whole plan. A row's `share`, and the
+    summary's shares, are what the definition's `weighting` gives each dataset that fits if all of them were
+    prepared (`estimated_shares`): the plan's own `weight` is over the prepared ones alone. `preparation` (one of
     `PREPARATIONS`: only the rows that stand there) and the page's search narrow the rows and leave the summary.
     A dataset the definition keeps out is counted in the funnel, one whose record lacks what a plan needs
     (`RECORD_LACKS_GROUPS`) also as `record_lacks`: neither is listed."""
@@ -385,6 +412,9 @@ def plan_view(
         rows.append(joined)
     fitting = [row for row in rows if row["fits"]]
     pool = [row for row in rows if row["in_pool"]]
+    shares = estimated_shares(fitting, weighting)
+    for row in fitting:
+        row["share"] = shares.get(row["id"], 0.0)
 
     def total(some: list[dict], name: str) -> int:
         return sum(row.get(name) or 0 for row in some)
@@ -404,7 +434,7 @@ def plan_view(
         remaining -= value
         funnel.append({"label": label, "value": value, "remaining": remaining})
     funnel.append({"label": "in the pool", "value": len(pool)})
-    heaviest = sorted(pool, key=lambda row: -(row.get("weight") or 0))[:8]
+    heaviest = sorted(fitting, key=lambda row: -row["share"])[:8]
     summary = {
         "fitting": len(fitting),
         "pool": len(pool),
@@ -417,12 +447,12 @@ def plan_view(
         "bytes_pool": total(pool, "bytes"),
         "dims": sorted({row["dims"] for row in fitting if row.get("dims")}),
         "capacity": total(fitting, "positions"),
-        "top_share": max((row.get("weight") or 0 for row in pool), default=0),
+        "top_share": max((row["share"] for row in fitting), default=0),
         "funnel": funnel,
         "by_modality": _shares(fitting, lambda row: 1),
-        "weight_by_modality": _shares(pool, lambda row: row.get("weight") or 0),
+        "share_by_modality": _shares(fitting, lambda row: row["share"]),
         "heaviest": [
-            {name: row.get(name) for name in ("id", "modality_group", "positions", "channels", "weight")}
+            {name: row.get(name) for name in ("id", "modality_group", "positions", "channels", "share", "prepared")}
             for row in heaviest
         ],
     }
