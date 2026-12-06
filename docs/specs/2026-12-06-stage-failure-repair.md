@@ -1,6 +1,6 @@
 # MIA: a failed stage reaches the repair agent — Spec
 
-**Status:** v0.5 · 2026-12-06 · approved 2026-12-06 with the defaults of §10; not built. The direction is the
+**Status:** v0.5 · 2026-12-06 · approved 2026-12-06 with the defaults of §10; built 2026-12-06. The direction is the
 user's (2026-12-06): a dataset that fails
 to stage in a buffer round is picked up by the repair agent and repaired there, for the buffer's next round;
 nobody fixes it by hand. The user also accepted that a dataset being reworked is out of the prepared pool until

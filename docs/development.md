@@ -1162,6 +1162,18 @@ case's own evidence; anything else is dropped. Its cost is reserved against the 
 to the match agent and matches before it resumes an open snippet PR (`ADVISERS` in `mia_data/models.py`). A cause
 in this installation's code is a `report_defect` step: an issue in `repair.defects_repo`, one per defect.
 
+**A failed stage.** A row of a buffer's board whose stage job failed on a prepared dataset at rest is a sighting too
+(`stage_sighting`, rule `stage failed`), when the buffer's newest version is `staged` or `serving`, the job exited
+non-zero, the dataset is at `done`, not shelved and prepared under the binding the version holds, the row is under
+`CASE_DAYS` old, no weekly limit or active case or recent action of a person defers it, and no earlier case is
+about it. A case holds the failed job's record address (`job`) and the artifact (`artifact`): a job a case holds is
+never sighted again, and a new failed job of the same artifact is looked at unless an earlier case of it was left
+(`left`) with a cause other than `passing`. A case that ended before it had a diagnosis concludes nothing. It is
+always diagnosed (`STAGE_QUESTION`, `write_stage_evidence`, `reduce_stage_outcome`); the board is read again before
+the diagnosis and before a `go`, which goes only for the cause `data`, with a note. The `leave` step ends a case that
+runs nothing: `resolved` for the causes `passing` and `definition`, else `dropped`, so a dataset at `done` never
+reads `needs human` for it; a `go` that was sent and whose round stops ends the case `gave-up`.
+
 **A new rule** is a pattern or a condition in `stop_rule` or `_quiet`, its steps in `plan_for`, and a test in
 `tests/test_buffers_repair.py` named after the incident it comes from; a new step is a branch of `Sweep._do`
 that returns what it did, None while it has to wait, or raises `Refused`.
