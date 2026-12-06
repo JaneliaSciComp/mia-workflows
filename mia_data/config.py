@@ -271,12 +271,16 @@ class Config(BaseModel):
                 setattr(github, attr, getattr(github, attr).expanduser())
 
     def _resolve_paths(self) -> None:
-        """Make every path absolute, and keep state_dir (secrets, never mounted) apart from the mounted roots."""
+        """Make every path absolute, and keep state_dir (secrets, never mounted) apart from the mounted roots.
+        The roots are canonical, as csub wants a job's mounts. `local_root` stays as written, links unfollowed:
+        `mia up` binds its lock directory into the worker's sandbox at this path and the worker reads the config
+        again in there, where a link of the host (an image-mode /opt -> var/opt) does not exist. It goes to no job."""
         paths = self.paths
         for section in (paths, self.harness):
             for name, value in vars(section).items():
                 if isinstance(value, Path):
-                    setattr(section, name, value.expanduser().resolve())
+                    value = value.expanduser()
+                    setattr(section, name, Path(os.path.abspath(value)) if name == "local_root" else value.resolve())
         for other in (paths.work_root, paths.storage_root):
             if paths.state_dir == other or paths.state_dir in other.parents or other in paths.state_dir.parents:
                 raise ValueError(f"paths.state_dir {paths.state_dir} overlaps {other}")

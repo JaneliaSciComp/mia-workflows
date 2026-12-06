@@ -11,6 +11,7 @@ from mia_buffers.config import HUMAN_LABELS, PREP_HUMAN_LABELS, PREP_STAGES, STA
 def make_cfg(tmp_path: Path, **overrides) -> Config:
     harness = tmp_path / "harness"
     harness.mkdir(exist_ok=True)
+    (tmp_path / "local" / "locks").mkdir(parents=True, exist_ok=True)  # `mia up` makes it before a worker starts
     data = {
         "github": {
             "buffers_repo": "o/buffers",
