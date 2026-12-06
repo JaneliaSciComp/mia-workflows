@@ -13,11 +13,12 @@ import pytest
 from mia_buffers import sweep as sweep_module
 from mia_buffers.api import BufferService
 from mia_buffers.config import RepairCfg
+from mia_buffers.diagnose import case_dir
 from mia_buffers.ledger import Ledger
 from mia_buffers.sweep import run_sweep
-from mia_core.jobrecord import write_submitted
+from mia_core.jobrecord import address, write_finished, write_submitted
 from mia_core.registry import Registry
-from tests.test_buffers_api import PREP_TEXT, REF_A, SHAPE, Gateway, act, call, worker
+from tests.test_buffers_api import CFG, PREP_TEXT, REF_A, SHAPE, SPEC_TEXT, Gateway, act, call, worker
 from tests.test_buffers_config import make_cfg
 
 HOURS = 3600.0
@@ -176,8 +177,15 @@ class World:
         jobs = SimpleNamespace(client=self.csub, submit=submit, wait=wait)
         self.issues = Snippets()  # the worker's issue repository client; a defect is filed through a copy of it
         self.issues.repo = "o/buffers"
+        self.held = {}  # what the round files hold about a stage: (version, record, job key) -> `failed_stage`'s answer
         self.activities = SimpleNamespace(
-            cfg=cfg, registry=registry, jobs=jobs, gh_snippets=self.snippets, gh_issues=self.issues, bot="bot"
+            cfg=cfg,
+            registry=registry,
+            jobs=jobs,
+            gh_snippets=self.snippets,
+            gh_issues=self.issues,
+            bot="bot",
+            failed_stage=lambda round_id, record, job_key: self.held.get((round_id, record, job_key)),
         )
         monkeypatch.setattr(sweep_module, "code_digest", lambda: "b" * 16)
         monkeypatch.setattr(sweep_module.autonomy, "paused", lambda manifest: False)
@@ -230,6 +238,44 @@ class World:
         workspace.mkdir(parents=True)
         write_submitted(self.cfg.paths.work_root, workspace, service="mia-data", key=name, job_id=job_id, request={})
         self.csub.alive.add(job_id)
+
+    def failed_row(self, record="rec-a", version_state="staged", outcome=None, held=None):
+        """A prepared dataset at `done` (its number, returned), a buffer spec with one version whose newest event is
+        `version_state`, a `failed` row of that version's board naming a finished stage job, and what the worker's
+        round files hold about the row (`held`; by default the dataset's binding hash, artifact `a1` and a report)."""
+        work_root = self.cfg.paths.work_root
+        status, subject, _ = call(self.service, "GET", f"/subjects/dataset/{record}")
+        number = subject["number"] if status == 200 else self.dataset(record, stage="done", run=False)
+        assert (
+            worker(self.service, "PUT", f"/datasets/{record}", {"state": "prepared", "binding_hash": BINDING})[0] == 200
+        )
+        spec = act(self.service, "/specs", {"spec": SPEC_TEXT})[1]["subject"]["number"]
+        version = f"i{spec}-e1"
+        assert worker(self.service, "PUT", f"/buffers/{version}", CFG)[0] == 200
+        assert worker(self.service, "POST", f"/buffers/{version}/events", {"kind": version_state})[0] == 200
+        workspace = work_root / f"issue-{spec}" / version / f"stage-{record}"
+        workspace.mkdir(parents=True)
+        key = f"stage-{record}-1"
+        write_submitted(work_root, workspace, service="mia-buffers", key=key, job_id="156179567", request={})
+        write_finished(work_root, workspace, job_id="156179567", outcome=outcome or {"state": "EXIT", "exit_code": 1})
+        row = {
+            "status": "failed",
+            "reason": "stage job 156179567 exited with code 1",
+            "job": address(work_root, workspace),
+        }
+        assert worker(self.service, "PUT", f"/buffers/{version}/datasets/{record}", row)[0] == 200
+        self.held[(version, record, key)] = held or {
+            "artifact": "a1",
+            "binding_hash": BINDING,
+            "binding": "raw: []\n",
+            "row": {"id": record},
+            "report": STAGE_REPORT,
+        }
+        return number
+
+
+BINDING = "b" * 64  # the hash of a prepared dataset's binding
+STAGE_REPORT = '{"selection": {"kept": 0}}'  # the stage.json a failed stage job left
 
 
 @pytest.fixture
@@ -953,3 +999,70 @@ def test_the_diagnosing_agent_is_told_where_the_round_stands_not_the_status_a_pe
     item = {"subject": {**subject, "status": "in repair"}, "entries": [], "actions": []}
     write_evidence(tmp_path, {"id": 1, "data": {"seen": "it stopped"}}, item, [], {})
     assert "at `blocked` (stopped)" in (tmp_path / EVIDENCE_DIR / "case.md").read_text()
+
+
+# --- a failed stage (spec stage-failure-repair §5.1) ---
+
+
+def test_a_failed_stage_opens_a_case_about_its_dataset_and_keeps_the_report(world):
+    number = world.failed_row()
+    (version,) = [buffer["id"] for buffer in world.activities.registry.buffers()]
+    world.sweep()
+    (case,) = world.cases()
+    assert (case["kind"], case["number"], case["key"], case["rule"]) == ("dataset", number, "rec-a", "stage failed")
+    (row,) = call(world.service, "GET", f"/buffers/{version}/datasets")[1]["datasets"]
+    assert (case["data"]["buffer"], case["data"]["job"], case["data"]["artifact"]) == (version, row["job"], "a1")
+    assert case["data"]["seen"] == f"failed to stage for buffer {version}: stage job 156179567 exited with code 1"
+    assert (case_dir(world.cfg, case["id"]) / "stage.json").read_text() == STAGE_REPORT
+
+
+def test_in_report_mode_a_failed_stage_opens_a_case_and_submits_nothing(tmp_path, monkeypatch):
+    world = World(tmp_path, monkeypatch, mode="report")
+    world.failed_row()
+    report = world.sweep()
+    (case,) = world.cases()
+    assert case["rule"] == "stage failed" and report["opened"] == ["rec-a: stage failed: diagnose it"]
+    assert world.submitted == []
+
+
+def test_a_row_the_worker_holds_nothing_about_is_skipped(world):
+    world.failed_row()
+    world.held.clear()  # the round directory, its plan or its binding copy is gone
+    report = world.sweep()
+    assert world.cases() == [] and report["errors"] == []
+
+
+def test_two_buffers_failing_one_dataset_open_one_case(world):
+    world.failed_row()
+    world.failed_row()
+    assert len(world.activities.registry.buffers(record="rec-a")) == 2
+    world.sweep()
+    assert [case["rule"] for case in world.cases()] == ["stage failed"]
+
+
+def test_a_worker_that_is_down_keeps_the_agent_off_failed_stages(world):
+    world.failed_row()
+    world.temporal.queues["mia-buffers"] = False
+    report = world.sweep()
+    assert [finding["id"] for finding in report["findings"]] == ["worker mia-buffers"] and world.cases() == []
+
+
+def test_a_failed_stage_is_sighted_again_when_its_weekly_limit_has_passed(world):
+    number = world.failed_row()
+    for _ in range(3):
+        data = {"seen": "it stopped", "diagnosis": {"cause": "data"}, "plan": [], "steps": []}
+        world.service.ledger.open_case("dataset", number, "rec-a", "diagnosis", "resolved", data)
+    world.sweep()
+    assert [case["rule"] for case in world.cases()] == ["diagnosis"] * 3
+    world.sweep(8 * 24.0)  # the board as it was
+    assert [case["rule"] for case in world.cases()] == ["stage failed"] + ["diagnosis"] * 3
+
+
+def test_a_failed_row_is_never_sighted_after_thirty_days(world):
+    world.failed_row()
+    world.sweep()
+    assert [case["rule"] for case in world.cases()] == ["stage failed"]
+    with world.service.ledger._transaction() as db:
+        db.execute("DELETE FROM cases")  # the case is out of the 30-day read
+    world.sweep(31 * 24.0)  # the board as it was
+    assert world.cases() == []

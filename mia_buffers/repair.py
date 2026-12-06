@@ -43,6 +43,8 @@ STAGE_FAILED = "stage failed"  # the rule of a case about a failed stage job, an
 STAGE_READ = ("staged", "serving")  # the states of a newest version whose board is read
 ACTIVE = ("open", "working", "waiting")  # the states of a case that is not over
 CASE_DAYS = 30  # how far back a subject's earlier cases are read
+RUNS = ("go", "resume")  # the two that run a subject again: from scratch, or what is left of its round
+STARTS_WORK = (*RUNS, "snippets_go", "revise")  # steps the weekly limit counts
 SEEN_CHARS = 600  # how much of a stop's own words a case quotes
 # what a stop says, by the remedy it calls for (spec §4.5); the first that matches decides
 BUDGET_RE = re.compile(r"root budget: (.*?max_\w+ \S+)")  # the refusal of `Ledger.reserve`, to its cap
@@ -219,9 +221,7 @@ def at_weekly_limit(earlier: Sequence[dict], limit: int, now: float) -> bool:
     week = now - 7 * 86400
     diagnoses = sum("diagnosis" in case["data"] and case["updated"] >= week for case in earlier)
     started = sum(
-        step["do"] in ("go", "resume", "snippets_go", "revise") and step["at"] >= week
-        for case in earlier
-        for step in case["data"].get("steps", ())
+        step["do"] in STARTS_WORK and step["at"] >= week for case in earlier for step in case["data"].get("steps", ())
     )
     return diagnoses >= limit or started >= limit
 

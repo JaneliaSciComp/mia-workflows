@@ -124,7 +124,12 @@ def test_assets_sync_assets_and_locks():
 
 def test_buffer_lifecycle_calls():
     seen = []
-    reply = {"records": [{"path": "a.yaml", "record": {"id": "a"}}], "buffers": [{"id": "b"}], "datasets": [{"r": 1}]}
+    reply = {
+        "records": [{"path": "a.yaml", "record": {"id": "a"}}],
+        "buffers": [{"id": "b"}],
+        "total": 1,
+        "datasets": [{"r": 1}],
+    }
     reg = Registry("http://svc", "t", transport=transport(seen, body=reply))
     assert reg.records("f" * 40) == [("a.yaml", {"id": "a"})]
     assert seen[0].method == "GET" and seen[0].url.path == "/records" and seen[0].url.params["ref"] == "f" * 40
@@ -135,9 +140,12 @@ def test_buffer_lifecycle_calls():
     assert seen[2].method == "POST" and seen[2].url.path == "/buffers/b/events"
     assert json.loads(seen[2].read()) == {"kind": "serving", "issue": 2, "detail": "2 of 2"}
     assert reg.buffers() == [{"id": "b"}] and seen[3].url.path == "/buffers"
-    assert reg.buffer_datasets("b") == [{"r": 1}] and seen[4].url.path == "/buffers/b/datasets"
-    assert reg.retire("b") == reply and seen[5].method == "DELETE" and seen[5].url.path == "/buffers/b/refs"
-    assert reg.status("b") == reply and seen[6].method == "GET" and seen[6].url.path == "/buffers/b/status"
+    assert dict(seen[3].url.params) == {"limit": "200", "offset": "0"}  # only the paged list names `superseded_by`
+    assert reg.buffers(record="rec/x") == [{"id": "b"}]
+    assert dict(seen[4].url.params) == {"limit": "200", "offset": "0", "record": "rec/x"}
+    assert reg.buffer_datasets("b") == [{"r": 1}] and seen[5].url.path == "/buffers/b/datasets"
+    assert reg.retire("b") == reply and seen[6].method == "DELETE" and seen[6].url.path == "/buffers/b/refs"
+    assert reg.status("b") == reply and seen[7].method == "GET" and seen[7].url.path == "/buffers/b/status"
     assert all(request.headers["authorization"] == "Bearer t" for request in seen)
 
 

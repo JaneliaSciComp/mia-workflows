@@ -28,16 +28,20 @@ from mia_core.config import manifest_path
 from mia_core.jobrecord import address, job_link, open_records, round_records
 from mia_core.judge.evidence import read_claude_json
 from mia_core.registry import RegistryError
-from mia_core.untrusted import neutralize
+from mia_core.untrusted import neutralize, write_atomic
 from mia_data.models import REPAIR, REPAIR_ADVISED
 
-from .diagnose import diagnose_job, parse_outcome, reduce_outcome, workspace_of, write_evidence
+from .diagnose import case_dir, diagnose_job, parse_outcome, reduce_outcome, workspace_of, write_evidence
 from .repair import (
     ACTIVE,
     ALL_KINDS,
     CASE_DAYS,
     REVISE_TEXT,
+    RUNS,
     SNIPPETS,
+    STAGE_FAILED,
+    STAGE_READ,
+    STARTS_WORK,
     WORKFLOW_TYPES,
     evidence_findings,
     last_person,
@@ -46,6 +50,7 @@ from .repair import (
     plan_words,
     service_findings,
     sighting,
+    stage_sighting,
     standing,
 )
 
@@ -55,8 +60,6 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 ACTIONS = ("cancel", "stop", "go", "resume", "recheck")  # steps sent to buffer-api's action routes
-RUNS = ("go", "resume")  # the two that run a subject again: from scratch, or what is left of its round
-STARTS_WORK = (*RUNS, "snippets_go", "revise")  # steps the weekly limit counts
 STEP_WAIT_S = 2 * 3600  # a step that is still not possible after this long ends its case
 ROUND_ENDED_S = 600  # a job still alive this long after its round ended is left over
 RECENT_S = 86400  # how long after a round ended its jobs are looked for
@@ -64,6 +67,7 @@ ISSUE_RE = re.compile(r"mia-snippets issue #(\d+)")
 PULL_RE = re.compile(r"/pull/(\d+)")
 BRANCH_RE = re.compile(r"snippets/issue-(\d+)")
 OURS_RE = re.compile(r"<!-- mia-data: issue=(\d+) round=")  # the first line of a snippets issue a round opened
+VERSION_RE = re.compile(r"i(\d+)-e\d+")  # a buffer version's id: its round, i<its spec's number>-e<event>
 LAST_WORD_CHARS = 400
 DEVELOP_STAGES = ("developing", "testing", "merging")  # where a dataset round may wait on autodev
 ACTION_PATHS = {
@@ -122,6 +126,7 @@ class Sweep:
                 await self._try(subject["key"], self._looked(case, item))  # the new code is not what it waits for
             elif found:
                 await self._try(subject["key"], self._sighted(item, found))
+        await self._try("failed stages", self._failed_stages(views, skipped))  # a listing that fails: one line
         if not any(finding["id"].startswith(("restart ", "worker ")) for finding in findings):
             await self._try("open runs", self._unrunnable())  # a worker on old code does not know every type
         for view in views:
@@ -395,6 +400,63 @@ class Sweep:
         seen = f"{case['data']['seen']}. Its catalog record has changed since"
         data = {"seen": seen, "what": "stopped", "revision": view["revision"], "plan": [{"do": "go"}], "steps": []}
         await self._open(case["kind"], case["number"], case["key"], "input changed", data)
+
+    async def _failed_stages(self, views: list[dict], skipped: set[str]) -> None:
+        """Stage jobs that failed on a dataset in a buffer round that went on without it (spec stage-failure-repair
+        §5.1): each `failed` row of the board of a newest version at `staged` or `serving` is one `_try`."""
+        if "dataset" in skipped or "buffer" in skipped:
+            return  # what is wrong with the installation comes first
+        datasets = {view["key"]: view for view in views if view["kind"] == "dataset"}
+        for version in await self._ask(self.registry.buffers):
+            spec = VERSION_RE.fullmatch(version["id"])
+            latest = version["latest_event"] or {}
+            if spec is None or version["superseded_by"] is not None or latest.get("kind") not in STAGE_READ:
+                continue
+            for row in await self._ask(self.registry.buffer_datasets, version["id"]):
+                if row["status"] == "failed" and row["job"]:
+                    where = f"{version['id']}/{row['record']}"
+                    await self._try(where, self._failed_row(version, int(spec.group(1)), row, datasets))
+
+    async def _failed_row(self, version: dict, spec: int, row: dict, datasets: dict[str, dict]) -> None:
+        """One failed row: what `stage_sighting` reads about it, and a case about its dataset when it sights one.
+        A row whose job left no record, whose dataset has no subject or that the round's files hold nothing about
+        is passed over."""
+        record, subject = row["record"], datasets.get(row["record"])
+        records = await asyncio.to_thread(round_records, self.cfg.paths.work_root, f"issue-{spec}/{version['id']}")
+        job = records.get(row["job"])
+        if job is None or subject is None:
+            return
+        held = await asyncio.to_thread(self.activities.failed_stage, version["id"], record, job["key"])
+        if held is None:
+            return
+        timeline = await self._ask(self.registry.timeline, "dataset", subject["number"])
+        item = {
+            "version": version,
+            "row": row,
+            "job": job,
+            "held": held,
+            "dataset": await self._ask(self.registry.dataset, record),
+            "subject": subject,
+            "actions": timeline["actions"],
+            "earlier": self._cases_of("dataset", subject["number"]),
+        }
+        found = stage_sighting(item, self.rules, self.now)
+        if found is None:
+            return
+        data = {
+            "seen": found["seen"],
+            "what": STAGE_FAILED,
+            "revision": subject["revision"],
+            "buffer": version["id"],
+            "job": row["job"],
+            "artifact": held["artifact"],
+            "report": held["report"] is not None,
+            "plan": [{"do": "diagnose"}],
+            "steps": [],
+        }
+        case = await self._open("dataset", subject["number"], record, STAGE_FAILED, data)
+        if held["report"] is not None:
+            await asyncio.to_thread(write_atomic, case_dir(self.cfg, case["id"]) / "stage.json", held["report"])
 
     async def _unrunnable(self) -> None:
         """Open runs of a `Mia…` workflow type no worker registers: each logs an error on every task and never

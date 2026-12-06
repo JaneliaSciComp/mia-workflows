@@ -92,9 +92,14 @@ or line numbers, and without repeating one in the other.
 """
 
 
+def case_dir(cfg: Config, case_id: int) -> Path:
+    """A case's directory under the work root: its diagnosis workspaces and what it kept when it opened."""
+    return cfg.paths.work_root / WORK_DIR / f"case-{int(case_id)}"
+
+
 def workspace_of(cfg: Config, case_id: int, attempt: int) -> Path:
     """Where a case's diagnosis job runs: under the work root, so the job leaves a record."""
-    return cfg.paths.work_root / WORK_DIR / f"case-{int(case_id)}" / f"diagnose-{int(attempt)}"
+    return case_dir(cfg, case_id) / f"diagnose-{int(attempt)}"
 
 
 def _dict(value: Any) -> dict:
