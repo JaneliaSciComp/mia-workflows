@@ -31,6 +31,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 
 from autodev.config import RAW_GITHUB
 from mia_core.assets import ASSET_STATES
+from mia_core.checkout import code_version
 from mia_core.fs import require_local_dir
 from mia_core.hosts import HOST_RE, PolicyError, generate_policy, is_ip_literal
 from mia_core.jobrecord import RECORDS_DIR
@@ -2736,6 +2737,7 @@ class BufferService:
             "service_url",
             "datasets_workflow_url",
             "gallery_branch",
+            "version",
         )
         empty: dict[str, dict] = {"roots": {}, "quota": {}, "keeper": {}, "sourcing": {}}
         return 200, {**dict.fromkeys(names), **empty, "lines": LINES}, {}
@@ -2879,7 +2881,8 @@ def backup_forever(ledger: Ledger, directory: Path, minutes: int, stop: threadin
 def page_meta(cfg: Config) -> dict:
     """What the page reads from mia.yaml (`GET /meta`): the repos, the service URL, the Temporal UI prefix of a
     dataset's workflow (append the issue number; None without `temporal.ui_url`), each root's browser URL (None when
-    unset), the quota, the keeper's cadence, the stage jobs a round runs at once and each kind's lifecycle line."""
+    unset), the quota, the keeper's cadence, the stage jobs a round runs at once, each kind's lifecycle line and
+    the code this process started on (`mia_core.checkout.code_version`)."""
     github, paths, ui_url = cfg.github, cfg.paths, cfg.temporal.ui_url
     # ponytail: mia-data's namespace is its default; read services.mia-data.temporal.namespace when a deployment renames it
     workflow_prefix = quote(f"mia-data/{github.datasets_repo}/issue-", safe="")
@@ -2894,6 +2897,7 @@ def page_meta(cfg: Config) -> dict:
         # ponytail: mia-data's gallery branch as this service's own config reads it (the default unless the
         # shared section sets it); read services.<mia-data>.gallery.branch when a deployment renames it there
         "gallery_branch": cfg.gallery.branch,
+        "version": code_version(),
         "roots": {root: getattr(paths, f"{root}_url") for root in paths.ROOTS},
         "quota": cfg.quota.model_dump(),
         "keeper": cfg.keeper.model_dump(),
