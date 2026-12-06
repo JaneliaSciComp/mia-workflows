@@ -798,6 +798,17 @@ async def test_failed_stage_of_a_record_the_round_does_not_hold_is_none(acts):
     assert acts.failed_stage("i9-e99", U937, "buf-7-stage") is None
 
 
+async def test_failed_stage_of_a_damaged_round_raises(acts):
+    await planned_and_bound(acts)
+    with pytest.raises(ValueError):
+        acts.failed_stage("not a round", U937, "buf-7-stage")
+    with pytest.raises(ValueError):
+        acts.failed_stage(ROUND, "../x", "buf-7-stage")
+    (acts._round_dir(ROUND) / "plan.json").write_text("not json")
+    with pytest.raises(ValueError):
+        acts.failed_stage(ROUND, U937, "buf-7-stage")
+
+
 async def test_read_stage_reduces_report(acts, server):  # read_stage registers what it read
     await planned_and_bound(acts)
     assert (await acts.read_stage(ROUND, U937)).errors == ["stage.json is missing, unreadable or not a JSON object"]

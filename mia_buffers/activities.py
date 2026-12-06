@@ -488,16 +488,18 @@ class Activities:
     def failed_stage(self, round_id: str, record: str, job_key: str) -> dict | None:
         """What the round's own files hold about one record's stage, for the repair agent: the artifact id, the binding
         copy and its hash, the plan row, and the text of the stage job's stage.json (untrusted job output, cut to
-        STAGE_JSON_LIMIT; None when its build directory is gone). None when the round holds no plan, binding copy
-        or plan row for the record, or when `job_key` is not a plain name."""
+        STAGE_JSON_LIMIT; None when its build directory is gone). None when the round directory, its plan.json, the
+        plan's row for the record or the round's binding copy of it is missing; anything else raises (a malformed
+        round or record id, a corrupt pins.json, plan.json or spec.yaml)."""
+        if not ID_RE.fullmatch(record):
+            raise ValueError(f"bad record id {record!r}")
         binding_path = self._binding_path(round_id, record)
         if not binding_path.is_file() or not (self._round_dir(round_id) / "plan.json").is_file():
             return None
-        try:
-            row = self._row(round_id, record)
-            artifact = self._artifact(round_id, record)
-        except ValueError:
+        if not any(row["id"] == record for row in self._plan(round_id)["rows"]):
             return None
+        row = self._row(round_id, record)
+        artifact = self._artifact(round_id, record)
         binding = binding_path.read_bytes()
         building = self._staged_dir(round_id, record).parent / f".building-{artifact}-{job_key}"
         return {
