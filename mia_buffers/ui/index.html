@@ -90,9 +90,9 @@
     <div class="panebody" id="paneSummary" role="tabpanel" aria-labelledby="tabSummary">
       <section class="kpis" id="kpis" aria-label="Summary"></section>
       <section class="grid2">
-        <div class="card"><h2>Weight share by modality</h2><div class="sub">Share of crops over the prepared datasets, as the plan weighs it: modality → dataset, measure = coarsest-crop positions.</div><div id="byweight"></div></div>
-        <div class="card"><h2>Heaviest datasets</h2><div class="sub">The prepared datasets that would supply the most crops.</div><ol class="toplist" id="top"></ol></div>
         <div class="card"><h2>Where datasets leave</h2><div class="sub">Rules in the planner's order; a dataset is counted once, at the first rule that removes it. The last rule, <code>not prepared</code>, keeps a fitting dataset out of a plan until mia-data has prepared it.</div><div id="funnel"></div></div>
+        <div class="card"><h2>Heaviest datasets</h2><div class="sub">The datasets that would supply the most crops if every dataset that fits were prepared. An estimate: one that is not prepared counts by its catalog record.</div><ol class="toplist" id="top"></ol></div>
+        <div class="card"><h2>Estimated weight share by modality</h2><div class="sub">Share of crops if every dataset that fits were prepared, as the plan weighs them: modality → dataset, measure = coarsest-crop positions.</div><div id="byweight"></div></div>
         <div class="card"><h2>Fitting datasets by modality</h2><div class="sub">Datasets that fit the definition, prepared or not, by modality group.</div><div id="bymod"></div></div>
       </section>
     </div>

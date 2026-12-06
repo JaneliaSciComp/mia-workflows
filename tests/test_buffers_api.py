@@ -2997,6 +2997,9 @@ def test_plan_paged_answers_a_page_and_the_numbers_over_the_whole_plan(tmp_path)
     row = next(r for r in call(s, "POST", "/plan", payload={"spec": text, "page": {"q": "u937"}})[1]["rows"])
     assert (row["id"], row["issue"], row["raw"], row["in_pool"]) == (U937, 9, {"state": "ready", "bytes": 10}, True)
     assert row["title"].startswith("Dataset of confocal") and row["licence"] == "CC-BY-4.0"
+    # every dataset that fits has the share the definition's weighting would give it if all were prepared
+    shares = [r["share"] for r in call(s, "POST", "/plan", payload={"spec": text, "page": {"limit": 200}})[1]["rows"]]
+    assert len(shares) == len(fitting) > summary["pool"] and abs(sum(shares) - 1) < 1e-9
     some = call(s, "POST", "/plan", payload={"spec": text, "page": {"preparation": "prepared"}})[1]
     assert [r["id"] for r in some["rows"]] == [U937] and some["summary"]["fitting"] == summary["fitting"]
     assert call(s, "POST", "/plan", payload={"spec": text, "page": {"preparation": "nope"}})[0] == 422
