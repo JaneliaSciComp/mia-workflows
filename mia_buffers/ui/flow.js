@@ -451,7 +451,9 @@ function datasetsFoot(subject) {
       { type: "button", class: "btn", title: BUTTON_HELP.toDefinition, onclick: () => goTo(subject, "define") },
       lockReason(subject) ? "← The definition" : "← Change the definition",
     ),
-    subject ? savedHint(subject) : problem() || "Saving creates the buffer; nothing runs yet.",
+    subject
+      ? savedHint(subject)
+      : problem() || "Saving creates the buffer and runs nothing; the next step prepares its datasets.",
     el(
       "button",
       {
@@ -668,7 +670,7 @@ function prepareStep(pane, subject, redraw, wanted) {
     el("div", { class: "progress" }, bar),
     card(
       "Datasets that fit",
-      "Every dataset that fits this definition. Check any of them: preparing the checked is one request, filed for this buffer, and each gets a new run, also one that is prepared or waits at review. The buffer waits here meanwhile.",
+      "Every dataset that fits this definition. Check any of them, a page at a time with the check in the heading. Resume prepares the checked in one request, filed for this buffer, and leaves a prepared one as it is; Restart runs each from scratch. The buffer waits here meanwhile.",
       el("div", { class: "actions" }, box),
       table,
     ),
