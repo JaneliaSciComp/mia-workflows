@@ -39,6 +39,10 @@ SERVICE_RE = re.compile(
 )
 NOT_REGISTERED_RE = re.compile(r"not registered", re.IGNORECASE)
 ENTRY_NOISE_RE = re.compile(r"(?s:<!--.*?-->)|^\*\*(Stage|Result|Folders|Jobs):\*\*[^\n]*$", re.MULTILINE)
+STAGE_FAILED = "stage failed"  # the rule of a case about a failed stage job, and the `what` of its sighting
+STAGE_READ = ("staged", "serving")  # the states of a newest version whose board is read
+ACTIVE = ("open", "working", "waiting")  # the states of a case that is not over
+CASE_DAYS = 30  # how far back a subject's earlier cases are read
 SEEN_CHARS = 600  # how much of a stop's own words a case quotes
 # what a stop says, by the remedy it calls for (spec §4.5); the first that matches decides
 BUDGET_RE = re.compile(r"root budget: (.*?max_\w+ \S+)")  # the refusal of `Ledger.reserve`, to its cap
@@ -62,6 +66,7 @@ STEP_WORDS = {
     "cancel": "cancel the round",
     "stop": "force-stop the run",
     "kill_jobs": "end the round's cluster jobs",
+    "leave": "leave the dataset as it is",
     "go": "run it again from the beginning",
     "resume": "resume it",
     "recheck": "tell the request to look at its datasets again",
@@ -207,6 +212,57 @@ def last_person(actions: list[dict]) -> float | None:
     """When somebody other than the repair agent or the debugger last acted on the subject."""
     times = [datetime.fromisoformat(action["at"]).timestamp() for action in actions if action["actor"] not in ACTORS]
     return max(times, default=None)
+
+
+def at_weekly_limit(earlier: Sequence[dict], limit: int, now: float) -> bool:
+    """Whether a dataset's cases hold `limit` diagnoses, or `limit` steps that start work, in the last seven days."""
+    week = now - 7 * 86400
+    diagnoses = sum("diagnosis" in case["data"] and case["updated"] >= week for case in earlier)
+    started = sum(
+        step["do"] in ("go", "resume", "snippets_go", "revise") and step["at"] >= week
+        for case in earlier
+        for step in case["data"].get("steps", ())
+    )
+    return diagnoses >= limit or started >= limit
+
+
+def stage_sighting(item: dict, cfg: RepairCfg, now: float) -> dict | None:
+    """Whether a row of a buffer's board is a stage job that failed on a dataset prepared and at rest, not looked
+    at before: {what, rule, seen}, else None. `item` is {version, row, job, held, dataset, subject, actions,
+    earlier} (spec stage-failure-repair §5.1). Nothing here reads the row's reason but to quote it."""
+    version, row, job, held = item["version"], item["row"], item["job"], item["held"]
+    dataset, subject, earlier = item["dataset"], item["subject"], item["earlier"]
+    if version["superseded_by"] is not None or version["latest_event"]["kind"] not in STAGE_READ:
+        return None
+    outcome = (job or {}).get("outcome") or {}
+    if row["status"] != "failed" or outcome.get("state") != "EXIT" or outcome.get("exit_code") in (0, None):
+        return None
+    if subject is None or subject["stage"] != "done" or standing(subject) == "shelved":
+        return None
+    if dataset is None or dataset["state"] != "prepared":
+        return None
+    if held is None or held["binding_hash"] != dataset["binding_hash"]:
+        return None
+    if now - row["updated_at"] >= CASE_DAYS * 86400:
+        return None
+    if any(case["data"].get("job") == row["job"] for case in earlier):
+        return None
+    if any(
+        case["data"].get("artifact") == held["artifact"]
+        and "left" in case["data"]
+        and case["data"].get("diagnosis", {}).get("cause") != "passing"
+        for case in earlier
+    ):
+        return None
+    if at_weekly_limit(earlier, cfg.max_remedies, now):
+        return None
+    if any(case["state"] in ACTIVE for case in earlier):
+        return None
+    person = last_person(item["actions"])
+    if person is not None and now - person < cfg.hands_off_hours * 3600:
+        return None
+    reason = entry_text({"body": row["reason"]})
+    return {"what": STAGE_FAILED, "rule": STAGE_FAILED, "seen": f"failed to stage for buffer {version['id']}: {reason}"}
 
 
 def standing(view: dict) -> str:

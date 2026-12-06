@@ -33,7 +33,9 @@ from mia_data.models import REPAIR, REPAIR_ADVISED
 
 from .diagnose import diagnose_job, parse_outcome, reduce_outcome, workspace_of, write_evidence
 from .repair import (
+    ACTIVE,
     ALL_KINDS,
+    CASE_DAYS,
     REVISE_TEXT,
     SNIPPETS,
     WORKFLOW_TYPES,
@@ -52,11 +54,9 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-ACTIVE = ("open", "working", "waiting")  # the states of a case that is not over
 ACTIONS = ("cancel", "stop", "go", "resume", "recheck")  # steps sent to buffer-api's action routes
 RUNS = ("go", "resume")  # the two that run a subject again: from scratch, or what is left of its round
 STARTS_WORK = (*RUNS, "snippets_go", "revise")  # steps the weekly limit counts
-CASE_DAYS = 30  # how far back a subject's earlier cases are read
 STEP_WAIT_S = 2 * 3600  # a step that is still not possible after this long ends its case
 ROUND_ENDED_S = 600  # a job still alive this long after its round ended is left over
 RECENT_S = 86400  # how long after a round ended its jobs are looked for

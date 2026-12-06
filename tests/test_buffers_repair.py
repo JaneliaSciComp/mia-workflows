@@ -6,6 +6,8 @@ from mia_buffers.config import RepairCfg
 from mia_buffers.repair import (
     ALL_KINDS,
     SNIPPETS,
+    STAGE_FAILED,
+    at_weekly_limit,
     entry_text,
     evidence_findings,
     last_person,
@@ -13,6 +15,7 @@ from mia_buffers.repair import (
     plan_words,
     service_findings,
     sighting,
+    stage_sighting,
     standing,
 )
 from mia_data.jobspec import NoReachableFiles
@@ -443,3 +446,134 @@ def test_a_buffer_spec_is_never_stopped_by_the_repair_agent():
 def test_a_decision_reads_the_phase_and_a_held_subject_stands_shelved():
     assert standing({"phase": "stopped", "shelved": None}) == "stopped"
     assert standing({"phase": "stopped", "shelved": {"by": "ann", "at": 1.0, "reason": "later"}}) == "shelved"
+
+
+REASONS = [
+    "stage job 156179567 exited with code 1",
+    "stage job 156179568 exited with code 1: ValueError: label dtype float32 is not an integer type",
+    "stage job 156179569 exited with code 1: no crop passed the filters (content, labelled)",
+    "stage job 156179570 exited with code 1: 502 Bad Gateway",
+]
+BUFFER = "i28161271-e1796507077818"
+
+
+def failed_stage_item(**changes):
+    """The first row of the stage-failure spec §2: a stage job that exited 1, on the newest version at `staged`."""
+    item = {
+        "version": {"id": BUFFER, "latest_event": {"kind": "staged"}, "superseded_by": None},
+        "row": {
+            "record": "air-ug-intestinal-parasites-phonecamera-boxes",
+            "status": "failed",
+            "reason": REASONS[0],
+            "job": "stage/156179567",
+            "updated_at": NOW - 3600,
+        },
+        "job": {"outcome": {"state": "EXIT", "exit_code": 1}},
+        "held": {"artifact": "a" * 16, "binding_hash": "b" * 16},
+        "dataset": {"state": "prepared", "binding_hash": "b" * 16},
+        "subject": {"stage": "done", "phase": "done", "shelved": None},
+        "actions": [],
+        "earlier": [],
+    }
+    for key, value in changes.items():
+        if isinstance(value, dict) and isinstance(item[key], dict):
+            item[key] = {**item[key], **value}
+        else:
+            item[key] = value
+    return item
+
+
+def sighted(**changes):
+    return stage_sighting(failed_stage_item(**changes), CFG, NOW)
+
+
+def an_earlier_case(**data):
+    return {"state": "resolved", "updated": NOW - 86400, "data": data}
+
+
+def test_incident_2026_12_06_a_stage_job_that_failed_is_sighted():
+    found = sighted()
+    assert found == {
+        "what": STAGE_FAILED,
+        "rule": STAGE_FAILED,
+        "seen": f"failed to stage for buffer {BUFFER}: {REASONS[0]}",
+    }
+    for reason in REASONS:
+        assert sighted(row={"reason": reason})["seen"] == f"failed to stage for buffer {BUFFER}: {reason}"
+
+
+def test_a_long_reason_is_cut_as_an_entry_is():
+    assert sighted(row={"reason": "x " * 1000})["seen"].endswith("…")
+
+
+def test_a_row_that_failed_for_another_reason_than_its_job_is_not_sighted():
+    assert sighted(job={"outcome": {"state": "DONE", "exit_code": 0}}) is None
+    assert sighted(job={"outcome": {"state": "EXIT", "exit_code": None}}) is None
+    assert sighted(job=None) is None
+    assert sighted(row={"status": "servable"}) is None
+
+
+def test_only_the_newest_version_is_read_once_it_went_on():
+    for kind in ("sourcing", "planning", "retired"):
+        assert sighted(version={"latest_event": {"kind": kind}}) is None
+    assert sighted(version={"superseded_by": "i1-2"}) is None
+    assert sighted(version={"latest_event": {"kind": "serving"}}) is not None
+
+
+def test_a_job_that_staged_another_binding_than_the_dataset_has_is_not_sighted():
+    assert sighted(held={"binding_hash": "c" * 16}) is None
+    assert sighted(held=None) is None
+
+
+def test_a_dataset_that_is_not_prepared_at_rest_is_not_sighted():
+    assert sighted(subject={"stage": "review", "phase": "waiting"}) is None
+    assert sighted(subject={"shelved": {"reason": "later"}}) is None
+    assert sighted(dataset={"state": "stopped"}) is None
+    assert sighted(subject=None) is None
+
+
+def test_a_row_past_thirty_days_is_not_sighted():
+    assert sighted(row={"updated_at": NOW - 31 * 86400}) is None
+
+
+def test_a_job_is_looked_at_once():
+    assert sighted(earlier=[an_earlier_case(job="stage/156179567")]) is None
+    assert sighted(earlier=[an_earlier_case(job="stage/1")]) is not None
+
+
+def test_a_conclusion_that_a_rerun_changes_nothing_holds_for_the_artifact():
+    artifact = "a" * 16
+    for cause in ("definition", "data"):
+        case = an_earlier_case(job="stage/1", artifact=artifact, left=True, diagnosis={"cause": cause})
+        assert sighted(earlier=[case]) is None
+    passing = an_earlier_case(job="stage/1", artifact=artifact, left=True, diagnosis={"cause": "passing"})
+    assert sighted(earlier=[passing]) is not None
+    ended_early = an_earlier_case(job="stage/1", artifact=artifact, diagnosis={"cause": "data"})
+    assert sighted(earlier=[ended_early]) is not None
+
+
+def test_a_dataset_at_its_weekly_limit_waits():
+    for age_days, expected in ((1, None), (8, True)):
+        cases = [
+            {"state": "resolved", "updated": NOW - age_days * 86400, "data": {"job": f"j{n}", "diagnosis": {}}}
+            for n in range(3)
+        ]
+        assert (sighted(earlier=cases) is not None) == bool(expected)
+        steps = [
+            {
+                "state": "resolved",
+                "updated": NOW - 86400,
+                "data": {"job": f"j{n}", "steps": [{"do": "go", "at": NOW - age_days * 86400}]},
+            }
+            for n in range(3)
+        ]
+        assert (sighted(earlier=steps) is not None) == bool(expected)
+    assert not at_weekly_limit([], 3, NOW) and at_weekly_limit([], 0, NOW)
+
+
+def test_a_dataset_a_person_just_acted_on_or_with_a_case_in_work_is_left():
+    assert sighted(actions=[{"actor": "person", "at": at(30)}]) is None
+    assert sighted(actions=[{"actor": "person", "at": at(60 * 5)}]) is not None
+    assert sighted(actions=[{"actor": "repair", "at": at(30)}]) is not None
+    for state in ("open", "working", "waiting"):
+        assert sighted(earlier=[{"state": state, "updated": NOW, "data": {"job": "other"}}]) is None
