@@ -1724,6 +1724,10 @@ async def test_mark_dataset_and_retire(acts, server):
     assert [(row["record"], row["status"], row["job"]) for row in acts.registry.buffer_datasets(ROUND)] == [
         (U937, "servable", "issue-7/stage-u937")  # the address of the job's record, as the page links it
     ]
+    # a write the workflow scheduled before the one on the board (the environment's activity: at the epoch) and
+    # that starts after it changes nothing
+    await ActivityEnvironment().run(acts.mark_dataset, ROUND, U937, "staging")
+    assert acts.registry.buffer_datasets(ROUND)[0]["status"] == "servable"
     assert await acts.raw_ready(ROUND, U937) is False  # nothing fetched
     await acts.buffer_event(ROUND, "idle", "superseded")  # as a run that began while `idle` was a state writes it
     assert set(await acts.retire_buffer(ROUND, ROUND)) >= {"refs", "draws"}

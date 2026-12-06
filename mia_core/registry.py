@@ -217,10 +217,12 @@ class Registry:
     # --- a buffer's status board, events and lifecycle ------------------------------------------
 
     def put_buffer_dataset(
-        self, buffer: str, record: str, status: str, reason: str = "", job: str | None = None
+        self, buffer: str, record: str, status: str, reason: str = "", job: str | None = None, at: float | None = None
     ) -> dict:
+        """Put the record's row on the buffer's board; `at`: when the status was decided (now, when None). The
+        board keeps the row decided last and returns the one it holds."""
         path = f"/buffers/{quote(buffer, safe='')}/datasets/{quote(record, safe='')}"
-        return self.request("PUT", path, json={"status": status, "reason": reason, "job": job})
+        return self.request("PUT", path, json={"status": status, "reason": reason, "job": job, "at": at})
 
     def buffer_datasets(self, buffer: str) -> list[dict]:
         return self.request("GET", f"/buffers/{quote(buffer, safe='')}/datasets")["datasets"]

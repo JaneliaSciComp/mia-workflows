@@ -1474,14 +1474,17 @@ class Activities:
         self, buffer: str, record: str, status: str, reason: str = "", job: str | None = None
     ) -> None:
         """Put the dataset's row on the buffer's status board, best effort: an outage is logged, never raised.
-        `job`: the workspace of the dataset's last job; the row names its record's address, if it left one."""
+        `job`: the workspace of the dataset's last job; the row names its record's address, if it left one. The
+        row carries the time the workflow scheduled this write: a run's board writes are activities of their own
+        and start in any order, and the board keeps the row scheduled last."""
         registry, work_root = self.registry, self.cfg.paths.work_root
+        at = activity.info().scheduled_time.timestamp() if activity.in_activity() else None
 
         def put() -> None:
             where = address(work_root, job) if job else None
             if where and not record_path(work_root, where).is_file():
                 where = None
-            registry.put_buffer_dataset(buffer, record, status, reason, where)
+            registry.put_buffer_dataset(buffer, record, status, reason, where, at)
 
         await asyncio.to_thread(best_effort, put, f"board {buffer} {record}", log)
 
