@@ -547,8 +547,9 @@ def test_a_conclusion_that_a_rerun_changes_nothing_holds_for_the_artifact():
     for cause in ("definition", "data"):
         case = an_earlier_case(job="stage/1", artifact=artifact, left=True, diagnosis={"cause": cause})
         assert sighted(earlier=[case]) is None
-    passing = an_earlier_case(job="stage/1", artifact=artifact, left=True, diagnosis={"cause": "passing"})
-    assert sighted(earlier=[passing]) is not None
+    for cause in ("passing", "service"):
+        transient = an_earlier_case(job="stage/1", artifact=artifact, left=True, diagnosis={"cause": cause})
+        assert sighted(earlier=[transient]) is not None
     assert sighted(earlier=[an_earlier_case(job="stage/1", artifact=artifact, left=True, diagnosis=None)]) is None
     ended_early = an_earlier_case(job="stage/1", artifact=artifact, diagnosis={"cause": "data"})
     assert sighted(earlier=[ended_early]) is not None
