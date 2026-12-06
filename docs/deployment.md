@@ -123,6 +123,10 @@ What a user sees: buffer-api is away for the seconds between down and up, the pa
 running jobs run on, every workflow continues. A release whose `workflows.py` changed carries its
 `workflow.patched()` guard by the rule in [`development.md`](development.md).
 
+What a change owes an installation by hand beyond the restart (labels to create or delete, a file to convert, a
+key in `mia.yaml`) is in the Rollout section of its spec under [`specs/`](specs/), with the checks for
+afterwards. Before a release, read the Rollout sections of the changes it carries.
+
 ## Runbook: the cutover of a single checkout to prod
 
 A developer's checkout that runs the stack becomes the prod installation keeping everything it has: its managed
