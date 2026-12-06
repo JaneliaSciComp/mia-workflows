@@ -47,6 +47,9 @@ export const BUTTON_HELP = {
   nextStep: "Go to the step this buffer is on now.",
   backStep: "Back to an earlier step. The buffer stays as it is.",
   more: "What else this buffer takes now: a copy of its definition, and the actions of its stage.",
+  versions:
+    "The version shown: its id, its state and when that changed. Open the list to show another of this buffer's versions, newest first. Steps 4 to 6 are about the version shown.",
+  versionDetails: "The events, volumes, consumers and usage of the version shown.",
 };
 // Shelving is the same for every kind of subject: the service carries it out itself, and a workflow hears only the
 // cancel of a round that was waiting for a verdict.
@@ -65,7 +68,7 @@ export const ACTION_HELP = {
     go: s =>
       s.stage === "debugging"
         ? FROM_SCRATCH +
-          "Run a new round now, without waiting for the debugging agent. Use it when you already know what was wrong and have fixed it."
+          "Run a new round now, without waiting. Its debugging agent reads what happened before it matches."
         : s.stage === "review"
           ? FROM_SCRATCH +
             "The crops under review are dropped unsaved and a new round prepares the dataset again, with a judge's verdict on its crops. If a reader's pull request made these crops, its current head is tested again."
@@ -95,7 +98,6 @@ export const ACTION_HELP = {
       s.stage === "plan-review"
         ? "Accept the plan and start the jobs: the pool's datasets are staged, then the round stops for your approval."
         : "Serve the buffer as the board shows it. The share each weighting group has now becomes the floor it is judged against.",
-    keep: "Keep this idle buffer: it goes back to ready instead of being retired.",
     retire:
       "Retire the buffer from wherever it is: a round in progress is cancelled, every version still registered is released and training jobs are refused from then on. The space can be reclaimed.",
     cancel: "Stop the round in progress: its cluster jobs are killed and its buffer is retired.",
@@ -118,7 +120,6 @@ const actionHelp = (subject, action) => {
 export const ACTION_ORDER = [
   "approve",
   "reject",
-  "keep",
   "resume",
   "go",
   "recheck",
@@ -132,7 +133,6 @@ export const ACTION_ORDER = [
 const ACTION_WORDS = {
   approve: "Approve",
   reject: "Reject…",
-  keep: "Keep",
   resume: "Resume",
   go: "Run again",
   recheck: "Check again",
@@ -152,7 +152,7 @@ export const actionWord = (subject, action) =>
       : action === "dropped"
         ? "Files are in place" // a spec's own controls
         : action === "go" && subject.kind === "dataset" && subject.stage === "debugging"
-          ? "Restart now" // or wait: the debugger runs it again itself
+          ? "Restart now" // or wait: the round is run again by itself
           : action === "go" && subject.stage === "new"
             ? subject.kind === "dataset"
               ? subject.again
@@ -169,8 +169,7 @@ const RETIRE_NOW = {
   sourcing: "Its round in progress is cancelled first: its cluster jobs are killed and the work so far is not kept.",
   staged: "The round at its approval gate is ended and what it staged is released.",
   "plan-review": "The plan under review is dropped; no job has run for it.",
-  ready: s => `${s.serving ? `Version ${s.serving}` : "The version being served"} stops serving.`,
-  idle: s => `${s.serving ? `Version ${s.serving}` : "The version being served"} stops serving.`,
+  serving: s => `${s.serving ? `Version ${s.serving}` : "Its serving version"} stops serving.`,
 };
 export function retireConfirm(subject) {
   const now =

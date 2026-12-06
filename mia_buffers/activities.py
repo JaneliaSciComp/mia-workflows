@@ -53,7 +53,6 @@ from mia_data.status import render_jobs, render_links, render_result, stage_entr
 
 from .api import BufferConfig
 from .assume import VOXEL_NM
-from .cleaner import standing
 from .config import (
     HUMAN_LABELS,
     PREP_HUMAN_LABELS,
@@ -62,11 +61,13 @@ from .config import (
     PREP_STAGES,
     STAGE_SENTENCES,
     STAGES,
+    VERSION_STATES,
     stage_pass,
+    stage_word,
 )
 from .drop import drop_names, merge_manifest, read_manifest
 from .explore import start_gaps
-from .jobspec import PLAN_FILE, VOXEL_FILE, artifact_id, catalog_snapshot, levels_key, stage_job
+from .jobspec import PLAN_FILE, VOXEL_FILE, artifact_id, catalog_snapshot, levels_key, stage_job, stage_version
 from .keeper import evict_path, free_assets, live_bytes, plan_evictions, stale_builds
 from .models import (
     MAX_POLL_MINUTES,
@@ -105,6 +106,7 @@ from .plan import (
     plan_hash,
 )
 from .register import buffer_config, recipe_for, shortfall, volume_bodies
+from .repair import standing
 from .select import decide_all
 from .spec import SpecError, load_prep_text, load_spec
 from .specmap import facts
@@ -127,15 +129,10 @@ STAGE_JSON_LIMIT = 64 << 20  # stage.json carries a 4,096-value sample per chann
 KEEPER = "keeper"  # the cache keeper's lock owner
 KEEPER_LOCK_TTL_S = 900
 KEEPER_HEARTBEAT_S = 60  # the keep activity heartbeats at least this often, whatever step it is in
-STAGE_EVENTS = {  # a stage label's lifecycle event on the buffer's page (the buffer id is the round id)
-    "planning": "created",
-    "plan-review": "planned",
-    "sourcing": "sourcing",  # `approved` is the approve at the staged gate (the workflow writes it)
-    "staged": "staged",
-    "ready": "ready",
-    "idle": "idle",  # `retired` is retire_buffer's: a superseded buffer is retired without a stage label
-    "needs-human": "needs-human",
-}
+# The stages whose write also writes the event of the round's version, under the same word (the buffer id is the
+# round id; spec buffer-states §3.1). `retired` is retire_buffer's: a version a newer round left serving is
+# retired with no stage write.
+STAGE_EVENTS = frozenset(VERSION_STATES) - {"retired"}
 OVER_QUOTA = (
     "The {kind} root is over quota by {over_by} bytes and nothing is evictable (every asset is referenced, held or "
     "building). Raise `quota.{kind}_bytes`, retire a buffer, or wait for `quota.hold_hours`."
@@ -475,6 +472,7 @@ class Activities:
             pins.harness_commit,
             pins.env_digest,
             row.get("plan_digest", ""),
+            pins.stage_version,
         )
 
     def _staged_dir(self, round_id: str, record: str) -> Path:
@@ -486,6 +484,31 @@ class Activities:
         once the job says ok (`.building-<artifact>-<stage job key>`, so two rounds, or a rebuild, never share one)."""
         staged = self._staged_dir(round_id, record)
         return staged.parent / f".building-{staged.name}-{job_key(_issue_of(round_id), round_id, record, rebuild)}"
+
+    def failed_stage(self, round_id: str, record: str, job_key: str) -> dict | None:
+        """What the round's own files hold about one record's stage, for the repair agent: the artifact id, the binding
+        copy and its hash, the plan row, and the text of the stage job's stage.json (untrusted job output, cut to
+        STAGE_JSON_LIMIT; None when its build directory is gone). None when the round directory, its plan.json, the
+        plan's row for the record or the round's binding copy of it is missing; anything else raises (a malformed
+        round or record id, a corrupt pins.json, plan.json or spec.yaml)."""
+        if not ID_RE.fullmatch(record):
+            raise ValueError(f"bad record id {record!r}")
+        binding_path = self._binding_path(round_id, record)
+        if not binding_path.is_file() or not (self._round_dir(round_id) / "plan.json").is_file():
+            return None
+        if not any(row["id"] == record for row in self._plan(round_id)["rows"]):
+            return None
+        row = self._row(round_id, record)
+        artifact = self._artifact(round_id, record)
+        binding = binding_path.read_bytes()
+        building = self._staged_dir(round_id, record).parent / f".building-{artifact}-{job_key}"
+        return {
+            "artifact": artifact,
+            "binding_hash": hashlib.sha256(binding).hexdigest(),
+            "binding": binding.decode(errors="replace"),
+            "row": row,
+            "report": None if "/" in job_key else read_untrusted(building, "stage.json", STAGE_JSON_LIMIT),
+        }
 
     def _cache_dir(self, record: str) -> Path:
         if not ID_RE.fullmatch(record):
@@ -522,13 +545,16 @@ class Activities:
         except SpecError as error:
             raise ValueError(f"spec refused: {error}") from error
         await asyncio.to_thread(catalog_snapshot, self.cfg, spec.catalog.ref, self.gh_catalog.tokens)
+        commit, env_digest = await asyncio.to_thread(harness_pin, self.cfg)
+        snapshot = await asyncio.to_thread(harness_snapshot, self.cfg, commit)  # freeze the source now
         pins = BufferPins(
             hashlib.sha256(spec_path.read_bytes()).hexdigest(),
             spec.catalog.ref,
-            *await asyncio.to_thread(harness_pin, self.cfg),
+            commit,
+            env_digest,
             root=self.cfg.root_of(issue),
+            stage_version=stage_version(snapshot),
         )
-        await asyncio.to_thread(harness_snapshot, self.cfg, pins.harness_commit)  # freeze the source now
         write_atomic(round_dir / "pins.json", json.dumps(dataclasses.asdict(pins)))  # last: marks the round admitted
         return pins
 
@@ -566,11 +592,11 @@ class Activities:
             if row.in_pool
         ]
         patch = (spec.patch_for("2D") or {}).get("y") or 0
-        if plan.valid and spec.plan.auto_approve:  # no plan-review stage to write `planned`: the timeline needs it
+        if plan.valid and spec.plan.auto_approve:  # no stage write says `plan-review`: the version's events need it
             await asyncio.to_thread(
                 best_effort,
-                lambda: registry.event(round_id, "planned", issue=issue, event_id=None, detail="auto-approved"),
-                f"planned event of {round_id}",
+                lambda: registry.event(round_id, "plan-review", issue=issue, event_id=None, detail="auto-approved"),
+                f"plan-review event of {round_id}",
                 log,
             )
         return PlanResult(
@@ -615,17 +641,18 @@ class Activities:
         open in `state` gets its result entry first: what it found (`state.result`) and the records of its jobs. A
         stage the buffer spec rests at is written by the open pass's result itself, which says how the pass ended
         and where the spec rests; with no pass open it has an entry of its own."""
+        stage = stage_word(stage)  # a write scheduled before a rename still says the old word
         if stage not in STAGES:
             raise ValueError(f"unknown stage {stage!r}")
         if not (state and state.round_id):
             await self._post("buffer", issue, "", "", stage=stage)
             return
-        if (kind := STAGE_EVENTS.get(stage)) is not None:
+        if stage in STAGE_EVENTS:
             buffer, registry = state.buffer_id or state.round_id, self.registry
             await asyncio.to_thread(
                 best_effort,
-                lambda: registry.event(buffer, kind, issue=issue, event_id=None, detail=detail[:200]),
-                f"{kind} event of {buffer}",
+                lambda: registry.event(buffer, stage, issue=issue, event_id=None, detail=detail[:200]),
+                f"{stage} event of {buffer}",
                 log,
             )
         paths = self.cfg.paths
@@ -843,12 +870,12 @@ class Activities:
     @mia_permanent_errors
     async def prep_nudge(self, round_id: str, record: str) -> PrepOutcome:
         """Hand one requested record to mia-data unless the registry says it is prepared or shelved; otherwise
-        nudge_dataset, its result named for the request's entry. A dataset that stopped (`needs-human`) is handed
-        over, and so is a prepared one when the round restarts its datasets (`PrepPins.again`): its row says
-        `in-progress` at once, so the request follows that round instead of settling on what the last one left.
-        A dataset at review that is resumed keeps its row: it waits for a verdict unless its judge still has to
-        look, and the request hears of a dataset that becomes prepared. A dataset whose round is running is
-        left to it."""
+        nudge_dataset, its result named for the request's entry. A dataset whose round ended (its row says
+        `stopped`) is handed over, and so is a prepared one when the round restarts its datasets
+        (`PrepPins.again`): its row says `in-progress` at once, so the request follows that round instead of
+        settling on what the last one left (`_followed_state`). A dataset at review that is resumed keeps its
+        row: it waits for a verdict unless its judge still has to look, and the request hears of a dataset that
+        becomes prepared. A dataset whose round is running is left to it."""
         again = PrepPins(**json.loads((self._round_dir(round_id) / "prep.json").read_text())).again
         try:
             row = await asyncio.to_thread(self.registry.dataset, record)
@@ -861,7 +888,7 @@ class Activities:
             return PrepOutcome(record, str(state), issue if isinstance(issue, int) else None)
         found, created = await self._nudge(round_id, record, again=again)
         kept_at_review = found.stage == "review" and not again
-        if state in ("prepared", "needs-human") and found.nudged and not kept_at_review:
+        if (row or {}).get("state") in ("prepared", "stopped") and found.nudged and not kept_at_review:
             await asyncio.to_thread(self.registry.put_dataset, record, state="in-progress")
         if found.nudged:
             outcome = "opened" if created else "nudged"
@@ -874,7 +901,7 @@ class Activities:
     @activity.defn(name="prep_status")
     @mia_permanent_errors
     async def prep_status(self, records: list[str]) -> dict[str, str]:
-        """Each record's state as a request follows it (`_followed_state`), `unprepared` when it has no row. A
+        """Each record's word as a request follows it (`_followed_state`), `unprepared` when it has no row. A
         registry outage raises."""
         states = {row["id"]: _followed_state(row) for row in await asyncio.to_thread(self.registry.datasets)}
         return {record: states.get(record, "unprepared") for record in records}
@@ -885,6 +912,7 @@ class Activities:
         """Write the request's stage and, within its round, the timeline entries of the stage passes involved, each
         once, as `set_stage` does for a buffer spec: the start of a pass, the result of the pass still open in
         `state`, or that result alone when it ends the round at the stage the request rests at."""
+        stage = stage_word(stage)  # a write scheduled before the rename still says the old word
         if stage not in PREP_STAGES:
             raise ValueError(f"unknown preparation stage {stage!r}")
         if not (state and state.round_id):
@@ -948,7 +976,8 @@ class Activities:
     async def refuse_label(self, issue: int, label: str, reason: str, event_id: str) -> None:
         """Refuse an action we won't act on and say why, once per event; an event that is no action (a signal of
         the keeper's) gets the entry alone."""
-        humans = {self.cfg.label(kind) for kind in (*HUMAN_LABELS, "cancel")} | {
+        # `keep` is no action any more: a run that began while it was one may still refuse one it was sent
+        humans = {self.cfg.label(kind) for kind in (*HUMAN_LABELS, "cancel", "keep")} | {
             self.cfg.prep_label(kind) for kind in (*PREP_HUMAN_LABELS, "cancel")
         }  # every action a person can send to a request
         if label not in humans or not re.fullmatch(r"\d+", str(event_id)):
@@ -982,7 +1011,7 @@ class Activities:
             if subject is None or "cancel" not in subject["actions"]:
                 continue
             found = await asyncio.to_thread(registry.timeline, "dataset", subject["number"])
-            # the debugger and the cleaner run a round again for whoever asked for the one before: theirs is
+            # the debugger and the repair agent run a round again for whoever asked for the one before: theirs is
             # not looked at
             gos = [
                 a
@@ -1169,7 +1198,7 @@ class Activities:
             outcome = await self.jobs.wait(job_id, workspace, heartbeat)
         except LockLost as error:  # the runner killed the job; the round fails for good rather than retrying the wait
             raise ApplicationError(str(error), type="LockLost", non_retryable=True) from error
-        return JobDone(outcome.job_id, outcome.state, outcome.exit_code)
+        return JobDone(outcome.job_id, outcome.state, outcome.exit_code, exit_reason=outcome.exit_reason)
 
     @activity.defn(name="read_stage")
     @mia_permanent_errors
@@ -1215,6 +1244,7 @@ class Activities:
             "voxel_size_nm": row.get("voxel_size_nm"),
             "harness_commit": pins.harness_commit,
             "env_digest": pins.env_digest,
+            "stage_version": pins.stage_version,
             "plan_digest": row.get("plan_digest", ""),
         }
 
@@ -1270,6 +1300,7 @@ class Activities:
                 "binding_hash": block["binding_hash"],
                 "harness_commit": block["harness_commit"],
                 "env_digest": block["env_digest"],
+                "stage_version": block["stage_version"],
                 "voxel_size_nm": block["voxel_size_nm"],
                 "plan_digest": block["plan_digest"],
                 "round": round_id,
@@ -1380,7 +1411,7 @@ class Activities:
     @mia_permanent_errors
     async def create_buffer(self, round_id: str, buffer_id: str) -> None:
         """`PUT buffers/<id>` from the round's plan and spec, pinned to the round's harness and plan.json; no event
-        (the round's stage writes are its events: STAGE_EVENTS)."""
+        (the round's stage writes are its events: `STAGE_EVENTS`)."""
         cfg, spec, pins = self.cfg, self._spec(round_id), self._pins(round_id)
         plan_text = (self._round_dir(round_id) / "plan.json").read_text()
         body = buffer_config(
@@ -1399,8 +1430,18 @@ class Activities:
 
     @activity.defn(name="register_dataset")
     @mia_permanent_errors
-    async def register_dataset(self, round_id: str, record: str, buffer_id: str) -> RegisterResult:
-        """`PUT volumes/<vol>` for every volume the stage job wrote for this record."""
+    async def register_dataset(
+        self, round_id: str, record: str, buffer_id: str, lock: list[str] | None = None
+    ) -> RegisterResult:
+        """`PUT volumes/<vol>` for every volume the stage job wrote for this record.
+
+        `lock` ([kind, key, owner]) is the record's lock the round holds: the keeper takes it before it deletes a
+        pyramid no buffer references, so the references are written under a lease this attempt has just
+        renewed (an attempt is shorter than the lease). A lock that is gone or another owner's, before or after
+        the writes, answers `lost`: the pyramid may have been evicted, and the round looks again."""
+        locks = lock_dir(self.cfg)
+        if lock and not await asyncio.to_thread(locks.heartbeat, *lock):
+            return RegisterResult(lost=True)
         staged = self._staged_dir(round_id, record)
         report = _stage_json(staged)
         if not isinstance(report, dict):
@@ -1424,6 +1465,8 @@ class Activities:
                 result.refused[volume_id] = text(error.message, 500)
             else:
                 result.registered.append(volume_id)
+        if lock and not await asyncio.to_thread(locks.heartbeat, *lock):
+            result.lost = True
         return result
 
     @activity.defn(name="mark_dataset")
@@ -1431,14 +1474,17 @@ class Activities:
     async def mark_dataset(
         self, buffer: str, record: str, status: str, reason: str = "", job: str | None = None
     ) -> None:
-        """Put the dataset's row on the buffer's status board, best effort: an outage is logged, never raised."""
-        registry = self.registry
-        await asyncio.to_thread(
-            best_effort,
-            lambda: registry.put_buffer_dataset(buffer, record, status, reason, job),
-            f"board {buffer} {record}",
-            log,
-        )
+        """Put the dataset's row on the buffer's status board, best effort: an outage is logged, never raised.
+        `job`: the workspace of the dataset's last job; the row names its record's address, if it left one."""
+        registry, work_root = self.registry, self.cfg.paths.work_root
+
+        def put() -> None:
+            where = address(work_root, job) if job else None
+            if where and not record_path(work_root, where).is_file():
+                where = None
+            registry.put_buffer_dataset(buffer, record, status, reason, where)
+
+        await asyncio.to_thread(best_effort, put, f"board {buffer} {record}", log)
 
     @activity.defn(name="missing_records")
     @mia_permanent_errors
@@ -1519,11 +1565,11 @@ class Activities:
     @activity.defn(name="keep")
     async def keep(self, dry_run: bool = False) -> KeeperReport:
         """One pass of the cache keeper (rules in keeper.py), each step best effort, a failure an `errors` entry:
-        sync datasets and assets; signal the workflows of ready and idle buffers (degraded, idle, retire); the catalog
-        when `keeper.catalog_sync_hours` have passed; rows building under an
-        ended job reset; `.building-*` directories and empty raw directories older than `quota.hold_hours` removed; free assets evicted per
-        kind until under quota, and the report says by how much a kind stays over. With `dry_run`
-        the resets, removals and evictions are only reported. The catalog sync runs last, so a slow one never
+        sync datasets and assets; signal the workflows of serving and staged buffers (degraded, revoked, retire);
+        the catalog when `keeper.catalog_sync_hours` have passed; rows building under an ended job reset;
+        `.building-*` directories and empty raw directories older than `quota.hold_hours` removed; free assets
+        evicted per kind until under quota, and the report says by how much a kind stays over. With `dry_run` the
+        resets, removals and evictions are only reported. The catalog sync runs last, so a slow one never
         holds up an eviction; a background task heartbeats through any single long step."""
         report, registry, quota, now = KeeperReport(), self.registry, self.cfg.quota, time.time()
         roots = (self.cfg.paths.raw_root, self.cfg.paths.staged_root)
@@ -1569,7 +1615,7 @@ class Activities:
 
     @activity.defn(name="sweep")
     async def sweep(self) -> dict:
-        """One pass of the cleaner (`mia_buffers.sweep`): its report, which the page shows."""
+        """One pass of the repair agent (`mia_buffers.sweep`): its report, which the page shows."""
         from .sweep import run_sweep
 
         return await run_sweep(self)
@@ -1590,16 +1636,15 @@ class Activities:
         report.catalog = f"{ref} ({count} records)"
 
     async def _keeper_buffers(self, report: KeeperReport, now: float, dry_run: bool) -> None:
-        """Watch the ready and idle buffers of a workflow (id `i<issue>-e<event>`): a pyramid gone from disk signals
-        `degraded` with its records, a ready buffer no consumer has seen for `idle_hours` signals `idle`, an idle one
-        older than `retire_after_days`, with no consumer since it went idle, signals `retire`. A staged buffer
-        (spec §15) nobody approved for `retire_after_days` signals `retire` too; nothing else about it is judged,
-        nothing serves it yet. A buffer that fails
-        (an odd config, buffer-api refusing its status) is an error entry; the next buffer is still watched. Dry
-        run, or no Temporal client (the CLI): only reported."""
+        """Watch the serving versions of a workflow (id `i<issue>-e<event>`): a pyramid gone from disk signals
+        `degraded` with its records, and a version nobody drew from for `idle_hours` and then `retire_after_days`
+        signals `retire` (spec buffer-states §3.3): it serves until then. A staged buffer (spec §15) nobody
+        approved for `retire_after_days` signals `retire` too; nothing else about it is judged, nothing serves it
+        yet. A buffer that fails (an odd config, buffer-api refusing its status) is an error entry; the next buffer
+        is still watched. Dry run, or no Temporal client (the CLI): only reported."""
         for buffer in await asyncio.to_thread(self.registry.buffers):
             latest = buffer.get("latest_event") or {}
-            if not (ROUND_RE.fullmatch(buffer["id"]) and latest.get("kind") in ("ready", "idle", "staged")):
+            if not (ROUND_RE.fullmatch(buffer["id"]) and latest.get("kind") in ("serving", "staged")):
                 continue
             try:
                 await self._keeper_buffer(report, buffer, latest, now, dry_run)
@@ -1629,12 +1674,10 @@ class Activities:
             records = sorted({volume.split("/", 1)[0] for volume in missing})
             reason = "pyramid missing: " + ", ".join(missing)
             signals.append(("degraded", [DegradedSignal(records, text(reason, 500), buffer_id)], ",".join(records)))
-        idle_s, at, seen = config.idle_hours * 3600, float(latest["at"]), buffer.get("consumers_seen")
-        if kind == "ready" and now - at > idle_s and (seen is None or now - float(seen) > idle_s):
-            signals.append(("idle", [None, buffer_id], ""))  # no label event; the buffer it is about
-        unused = seen is None or float(seen) < at  # no consumer since the idle event: nothing is training on it
-        if kind == "idle" and now - at > config.retire_after_days * 86400 and unused:
-            signals.append(("retire", [None, buffer_id], ""))
+        # unused since the later of its newest event and the last consumer seen: nothing is training on it
+        used = max(float(latest["at"]), float(buffer.get("consumers_seen") or 0))
+        if kind == "serving" and now - used > config.idle_hours * 3600 + config.retire_after_days * 86400:
+            signals.append(("retire", [None, buffer_id], ""))  # no label event; the buffer it is about
         workflow_id = self.cfg.workflow_id(_issue_of(buffer_id))
         for name, args, detail in signals:
             line = f"{name} {buffer_id} {detail}".rstrip()
@@ -1806,15 +1849,22 @@ class Activities:
         return True
 
 
+FOLLOWED_STATUSES = ("working", "in repair", "needs human")  # the statuses that say who moves a dataset next
+
+
 def _followed_state(row: dict | None) -> str:
-    """A dataset's state as a preparation request follows it: `in-progress` while its round is open, which
-    includes one waiting at review (the round goes on once a person gives the verdict); else the row's state,
-    `unprepared` without one. A shelved dataset reads `shelved` whatever its stage: it settles, a person set it
-    aside, and the request does not wait for it."""
+    """One word for a dataset as a preparation request follows it (spec overview §3.4). What its row says of the
+    data when that settles the question: `prepared`, `shelved` (a person set it aside, whatever its stage),
+    `revoked`, `unprepared` without a row. Else who moves it next, the subject's status buffer-api gives with
+    the row: `working` and `in repair` are followed, `needs human` settles. A dataset whose status says neither
+    reads its row: `stopped` for a round a person ended. A row that says `in-progress` while its stage holds no
+    open round was sent a go that its round has not answered yet (`prep_nudge`), so it reads `in-progress`."""
     row = row or {}
-    if row.get("state") == "shelved":
-        return "shelved"
-    return "in-progress" if round_open(row.get("data_stage")) else row.get("state", "unprepared")
+    state = row.get("state", "unprepared")
+    if state not in ("in-progress", "stopped") or (state == "in-progress" and not round_open(row.get("data_stage"))):
+        return state
+    status = row.get("status")
+    return status if status in FOLLOWED_STATUSES else state
 
 
 def _issue_of(round_id: str) -> int:

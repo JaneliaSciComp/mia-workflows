@@ -115,24 +115,6 @@ def _count(path, table: str) -> int:
         return db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
 
 
-def _columns(path, table: str) -> set[str]:
-    with sqlite3.connect(path) as db:
-        return {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
-
-
-def _whole_ledger(path, refs: dict[str, list[tuple[str, dict]]]) -> None:
-    """A ledger file whose `records` holds a body in every row: what `convert_records` converts."""
-    with sqlite3.connect(path) as db:
-        db.execute(
-            "CREATE TABLE records (ref TEXT, id TEXT, path TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (ref, path))"
-        )
-        db.execute("CREATE TABLE catalogs (ref TEXT PRIMARY KEY, synced_at REAL, count INTEGER)")
-        for at, (ref, records) in enumerate(refs.items()):
-            rows = [(ref, record.get("id"), name, json.dumps(record)) for name, record in records]
-            db.executemany("INSERT INTO records VALUES (?, ?, ?, ?)", rows)
-            db.execute("INSERT INTO catalogs VALUES (?, ?, ?)", (ref, float(at), len(records)))
-
-
 def test_a_record_body_is_stored_once_however_many_refs_hold_it(tmp_path):
     led = Ledger(tmp_path / "l.sqlite")
     same, was, now = {"id": "x", "k": 1}, {"id": "y", "k": 1}, {"id": "y", "k": 2}
@@ -142,55 +124,6 @@ def test_a_record_body_is_stored_once_however_many_refs_hold_it(tmp_path):
     assert led.records("b" * 40) == [("datasets/x.yaml", same), ("datasets/y.yaml", now)]
     assert led.record("a" * 40, "y") == ("datasets/y.yaml", was) and led.record("b" * 40, "nope") is None
     assert _count(tmp_path / "l.sqlite", "records") == 4 and _count(tmp_path / "l.sqlite", "record_bodies") == 3
-
-
-def test_a_ledger_not_converted_reads_and_writes_as_it_is(tmp_path):
-    path = tmp_path / "l.sqlite"
-    _whole_ledger(path, {"a" * 40: [("datasets/x.yaml", {"id": "x"})]})
-    led = Ledger(path)
-    assert led.records("a" * 40) == [("datasets/x.yaml", {"id": "x"})]
-    assert led.put_records("b" * 40, [("datasets/y.yaml", {"id": "y"})]) == 1
-    assert led.record("b" * 40, "y") == ("datasets/y.yaml", {"id": "y"}) and led.latest_catalog() == "b" * 40
-    led.close()
-    assert "data" in _columns(path, "records") and _count(path, "record_bodies") == 0  # opening converted nothing
-
-
-def test_convert_records_keeps_every_ref_and_shrinks_the_file(tmp_path):
-    from mia_buffers.ledger import convert_records
-
-    path = tmp_path / "l.sqlite"
-    shared = [(f"datasets/{i:03}.yaml", {"z": i, "id": f"r{i}", "a": "x" * 5000}) for i in range(100)]
-    refs = {ref * 40: [*shared, ("datasets/own.yaml", {"id": "own", "of": ref})] for ref in "abcd"}
-    _whole_ledger(path, refs)
-    before = path.stat().st_size
-    assert convert_records(path) == {
-        "converted": True,
-        "refs": 4,
-        "rows": 404,
-        "bodies": 104,
-        "bytes_before": before,
-        "bytes_after": path.stat().st_size,
-    }
-    assert path.stat().st_size < before / 2 and "data" not in _columns(path, "records")
-    led = Ledger(path)
-    assert {ref: led.records(ref) for ref in refs} == refs
-    assert list(led.record("a" * 40, "r7")[1]) == ["z", "id", "a"]  # a body reads back with its keys as stored
-    assert [catalog["count"] for catalog in led.catalogs()] == [101] * 4
-    led.close()
-    again = convert_records(path)  # a second run finds nothing to convert and nothing to give back
-    assert again["converted"] is False and again["bytes_after"] == again["bytes_before"] and again["bodies"] == 104
-
-
-def test_convert_records_that_fails_leaves_the_file_as_it_was(tmp_path, monkeypatch):
-    from mia_buffers import ledger
-
-    path = tmp_path / "l.sqlite"
-    _whole_ledger(path, {"a" * 40: [("datasets/x.yaml", {"id": "x"})]})
-    monkeypatch.setattr(ledger, "RECORDS", "CREATE TABLE nonsense (")
-    with pytest.raises(sqlite3.OperationalError):
-        ledger.convert_records(path)
-    monkeypatch.undo()
-    assert "data" in _columns(path, "records") and Ledger(path).records("a" * 40) == [("datasets/x.yaml", {"id": "x"})]
 
 
 def test_dataset_rows_merge(tmp_path):
@@ -205,12 +138,12 @@ def test_dataset_rows_merge(tmp_path):
 def test_sync_datasets_keeps_in_progress_rows(tmp_path):
     led = Ledger(tmp_path / "l.sqlite")
     led.put_dataset("busy", {"state": "in-progress", "issue": 1})
-    led.put_dataset("stuck", {"state": "needs-human", "issue": 2})
+    led.put_dataset("stuck", {"state": "stopped", "issue": 2})
     led.put_dataset("old", {"state": "prepared", "folder": "f-old"})
     out = led.sync_datasets({"new": {"folder": "f-new", "crops": 3}})
     assert out == {"prepared": 1, "demoted": 1, "revoked_kept": 0}
     assert led.dataset("old") is None and led.dataset("busy")["state"] == "in-progress"
-    assert led.dataset("stuck")["state"] == "needs-human" and led.dataset("new")["crops"] == 3
+    assert led.dataset("stuck")["state"] == "stopped" and led.dataset("new")["crops"] == 3
 
 
 def test_sync_datasets_marks_prepared_only_what_no_later_round_left_open(tmp_path):
@@ -218,9 +151,9 @@ def test_sync_datasets_marks_prepared_only_what_no_later_round_left_open(tmp_pat
     led = Ledger(tmp_path / "l.sqlite")
     for record, state, stage in (
         ("rerun", "in-progress", "matching"),
-        ("review", "needs-human", "review"),
-        ("stopped", "needs-human", "needs-human"),
-        ("unsaved", "needs-human", "done"),  # its round ended done before the folder held a matching manifest
+        ("review", "in-progress", "review"),
+        ("stopped", "stopped", "failed"),
+        ("unsaved", "stopped", "done"),  # its round ended done before the folder held a matching manifest
     ):
         led.put_dataset(record, {"state": state, "data_stage": stage, "reason": "why" if record == "unsaved" else None})
     folders = {record: {"state": "prepared", "folder": f"f-{record}", "crops": 4} for record in ("rerun", "review")}
@@ -228,8 +161,8 @@ def test_sync_datasets_marks_prepared_only_what_no_later_round_left_open(tmp_pat
     states = {row["id"]: (row["state"], row.get("crops")) for row in led.datasets()}
     assert states == {
         "rerun": ("in-progress", 4),
-        "review": ("needs-human", 4),
-        "stopped": ("needs-human", 4),
+        "review": ("in-progress", 4),
+        "stopped": ("stopped", 4),
         "unsaved": ("prepared", 4),
         "found": ("prepared", 4),
     }
@@ -382,10 +315,10 @@ def test_status_board_and_events(tmp_path):
     row = ledger.put_buffer_dataset("b1", "rec", "servable")
     assert row["status"] == "servable" and row["job"] is None and ledger.buffer_datasets("b1")[0]["record"] == "rec"
     assert ledger.buffer_datasets("b2") == [] and ledger.latest_event("b1") is None
-    first = ledger.add_event("b1", "created", issue=2, event_id="e1", detail="")
-    ledger.add_event("b1", "ready", issue=2, event_id=None, detail="2 of 2")
-    assert first["seq"] == 1 and ledger.latest_event("b1")["kind"] == "ready" and len(ledger.events("b1")) == 2
-    assert ledger.add_event("b2", "created", issue=None, event_id=None, detail="")["seq"] == 1  # per buffer
+    first = ledger.add_event("b1", "planning", issue=2, event_id="e1", detail="")
+    ledger.add_event("b1", "serving", issue=2, event_id=None, detail="2 of 2")
+    assert first["seq"] == 1 and ledger.latest_event("b1")["kind"] == "serving" and len(ledger.events("b1")) == 2
+    assert ledger.add_event("b2", "planning", issue=None, event_id=None, detail="")["seq"] == 1  # per buffer
 
 
 def test_retire_drops_only_this_buffers_refs(tmp_path):
@@ -428,13 +361,13 @@ def test_buffers_summary_and_missing_flag(tmp_path):
     assert not ledger.volumes("b1")[1].missing
     ledger.set_volume_missing("b1", "c", True, "/staged/c")
     assert [volume.missing for volume in ledger.volumes("b1")] == [False, True]
-    ledger.add_event("b1", "ready", issue=1, event_id=None, detail="")
+    ledger.add_event("b1", "serving", issue=1, event_id=None, detail="")
     cid = ledger.add_consumer("b1", INFO)
     ledger.record_draws("b1", cid, [{"volume": "a"}, {"volume": "a"}])
     with ledger._lock:  # one draw from yesterday
         ledger._db.execute("UPDATE draws SET ts = ts - 86400 WHERE seq = 1")
     one, two = ledger.buffers()
-    assert one["id"] == "b1" and one["config"] == {"spec_name": "s"} and one["latest_event"]["kind"] == "ready"
+    assert one["id"] == "b1" and one["config"] == {"spec_name": "s"} and one["latest_event"]["kind"] == "serving"
     assert one["volumes"] == 2 and one["missing"] == 1 and one["servable"] == {"train": 1}
     assert one["draws_today"] == 1 and one["consumers_seen"] is not None
     assert two == {
@@ -449,11 +382,11 @@ def test_buffers_summary_and_missing_flag(tmp_path):
     }
     ledger.set_volume_missing("b1", "c", False, "/staged/c")
     assert ledger.buffers()[0]["servable"] == {"train": 2}
-    ledger.add_event("b0", "planned", issue=3, event_id=None, detail="")  # planned, never sourced: no config yet
-    ledger.add_event("b1", "idle", issue=1, event_id=None, detail="")  # a configured buffer is listed once
+    ledger.add_event("b0", "plan-review", issue=3, event_id=None, detail="")  # planned, never sourced: no config yet
+    ledger.add_event("b1", "stopped", issue=1, event_id=None, detail="")  # a configured buffer is listed once
     planned, *rest = ledger.buffers()
     assert [row["id"] for row in rest] == ["b1", "b2"]
-    assert planned["id"] == "b0" and planned["config"] is None and planned["latest_event"]["kind"] == "planned"
+    assert planned["id"] == "b0" and planned["config"] is None and planned["latest_event"]["kind"] == "plan-review"
     assert (planned["volumes"], planned["draws_today"], planned["servable"]) == (0, 0, {})
 
 
@@ -918,6 +851,108 @@ def test_a_case_stored_as_needs_person_is_read_as_gave_up(tmp_path):
     ledger._db.execute("UPDATE cases SET state = 'needs-person' WHERE id = ?", (case["id"],))
     ledger.close()
     assert [row["state"] for row in Ledger(tmp_path / "l.sqlite").cases()] == ["gave-up"]
+
+
+def test_what_the_repair_agent_stored_as_cleaner_is_renamed_at_start(tmp_path):
+    """spec overview §6: the actor of its stored actions, the key each was sent under (so a step sent before is
+    still sent once) and its last report read `repair`; a timeline entry stays as written, a second start changes
+    nothing, and a report written since is not replaced."""
+    ledger = Ledger(tmp_path / "l.sqlite")
+    ledger.adopt_subject("dataset", 7, "rec-a")
+    ledger.append_entry("dataset", 7, body="**Repair agent:** it stopped\n\n<!-- mia: cleaner 3 start -->", marker="m")
+    sent = [("cancel", "cleaner", "cleaner/3/0"), ("go", "cleaner-advice", "cleaner/3/1"), ("resume", "page", "click")]
+    for action, actor, key in sent:
+        ledger.add_action("dataset", 7, action, actor, key=key)
+    ledger.put_kv("cleaner", {"mode": "act", "at": 5.0})
+    ledger.close()
+    for _ in range(2):
+        ledger = Ledger(tmp_path / "l.sqlite")
+        stored = [(row["action"], row["actor"], row["key"]) for row in ledger.actions("dataset", 7)]
+        assert sorted(stored) == [
+            ("cancel", "repair", "repair/3/0"),
+            ("go", "repair-advice", "repair/3/1"),
+            ("resume", "page", "click"),
+        ]
+        # the step sent under the old key is the same action under the new one
+        assert ledger.add_action("dataset", 7, "cancel", "repair", key="repair/3/0")[1] is False
+        assert ledger.kv("repair") == {"mode": "act", "at": 5.0} and ledger.kv("cleaner") is None
+        assert "mia: cleaner 3 start" in ledger.timeline("dataset", 7)[0]["body"]
+        ledger.close()
+    ledger = Ledger(tmp_path / "l.sqlite")
+    ledger.put_kv("repair", {"mode": "act", "at": 9.0})
+    ledger.put_kv("cleaner", {"mode": "report", "at": 1.0})
+    ledger.close()
+    ledger = Ledger(tmp_path / "l.sqlite")
+    assert ledger.kv("repair") == {"mode": "act", "at": 9.0} and ledger.kv("cleaner") is None
+
+
+def test_a_stage_and_an_event_stored_as_needs_human_are_renamed_at_start(tmp_path):
+    """spec overview §3.3: a buffer's and a request's stage and a version's event become `stopped`, a dataset's
+    stage and the stage its row holds become `failed`; a timeline entry stays as it was written, a subject's
+    revision as it was, and a second start changes nothing."""
+    ledger = Ledger(tmp_path / "l.sqlite")
+    for number, kind in enumerate(("buffer", "prep", "dataset"), 1):
+        ledger.adopt_subject(kind, number, f"k{number}")
+        ledger.append_entry(kind, number, body="it stopped", marker="m", stage="new")
+        ledger._db.execute("UPDATE subjects SET stage = 'needs-human' WHERE kind = ?", (kind,))
+        ledger._db.execute("UPDATE timeline SET stage = 'needs-human' WHERE kind = ?", (kind,))
+    ledger.adopt_subject("buffer", 4, "serving", stage="serving")
+    ledger.add_event("b", "serving", issue=1, event_id=None, detail="")
+    ledger.add_event("b", "needs-human", issue=1, event_id=None, detail="below the floor")
+    ledger.put_dataset("k3", {"state": "needs-human", "data_stage": "needs-human"})
+    ledger.put_dataset("verdict", {"state": "needs-human", "data_stage": "review"})
+    ledger.put_dataset("other", {"state": "in-progress", "data_stage": "testing"})
+    before = {kind: ledger.subject(kind, f"k{number}") for number, kind in enumerate(("buffer", "prep", "dataset"), 1)}
+    ledger.close()
+    for _ in range(2):
+        ledger = Ledger(tmp_path / "l.sqlite")
+        stages = {kind: ledger.subject(kind, row["key"])["stage"] for kind, row in before.items()}
+        assert stages == {"buffer": "stopped", "prep": "stopped", "dataset": "failed"}
+        assert all(ledger.subject(kind, row["key"])["revision"] == row["revision"] for kind, row in before.items())
+        assert ledger.subject("buffer", "serving")["stage"] == "serving"
+        assert [event["kind"] for event in ledger.events("b")] == ["serving", "stopped"]
+        assert ledger.dataset("k3")["data_stage"] == "failed" and ledger.dataset("other")["data_stage"] == "testing"
+        # a row that said a person has to act says what holds of the data: a round open at review, or one ended
+        states = {record: ledger.dataset(record)["state"] for record in ("k3", "verdict", "other")}
+        assert states == {"k3": "stopped", "verdict": "in-progress", "other": "in-progress"}
+        assert [entry["stage"] for entry in ledger.timeline("buffer", 1)] == ["needs-human"]
+        ledger.close()
+
+
+def test_a_buffers_stage_and_a_versions_events_stored_under_old_words_are_renamed_at_start(tmp_path):
+    """spec buffer-states §3.6: a buffer's stage and each event of a version take the word they are now. An
+    event keeps its place and its detail, none is deleted, a request's and a dataset's stage are not a buffer's,
+    and a second start changes nothing."""
+    ledger = Ledger(tmp_path / "l.sqlite")
+    for number, stage in enumerate(("ready", "idle", "staged"), 1):
+        ledger.adopt_subject("buffer", number, f"k{number}", stage=stage)
+    ledger.adopt_subject("dataset", 9, "rec", stage="review")
+    for kind in ("created", "planned", "sourcing", "staged", "approved", "ready", "idle"):
+        ledger.add_event("b", kind, issue=1, event_id=None, detail=f"was {kind}")
+    revisions = [ledger.subject("buffer", f"k{number}")["revision"] for number in (1, 2, 3)]
+    ledger.close()
+    for _ in range(2):
+        ledger = Ledger(tmp_path / "l.sqlite")
+        assert [ledger.subject("buffer", f"k{number}")["stage"] for number in (1, 2, 3)] == [
+            "serving",
+            "serving",
+            "staged",
+        ]
+        assert [ledger.subject("buffer", f"k{number}")["revision"] for number in (1, 2, 3)] == revisions
+        assert ledger.subject("dataset", "rec")["stage"] == "review"
+        events = ledger.events("b")
+        kinds = ["planning", "plan-review", "sourcing", "staged", "serving", "serving", "serving"]
+        assert [event["kind"] for event in events] == kinds and [event["seq"] for event in events] == [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+        ]
+        assert events[-1]["detail"] == "was idle" and ledger.latest_event("b")["kind"] == "serving"
+        ledger.close()
 
 
 ROW = {

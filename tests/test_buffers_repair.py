@@ -1,10 +1,14 @@
-"""The cleaner's rules against the incidents they come from (spec cleaner §2, §4.3 to §4.5)."""
+"""The repair agent's rules against the incidents they come from (spec cleaner §2, §4.3 to §4.5)."""
 
+import json
 from datetime import UTC, datetime
 
-from mia_buffers.cleaner import (
+from mia_buffers.config import RepairCfg
+from mia_buffers.repair import (
     ALL_KINDS,
     SNIPPETS,
+    STAGE_FAILED,
+    at_weekly_limit,
     entry_text,
     evidence_findings,
     last_person,
@@ -12,13 +16,13 @@ from mia_buffers.cleaner import (
     plan_words,
     service_findings,
     sighting,
+    stage_sighting,
     standing,
 )
-from mia_buffers.config import CleanerCfg
 from mia_data.jobspec import NoReachableFiles
 
 NOW = 1_800_000_000.0
-CFG = CleanerCfg()
+CFG = RepairCfg()
 QUEUES = {"mia-data": ["dataset"], "mia-buffers": ["buffer", "prep"], "snippets": [SNIPPETS]}
 HEALTHY = {"temporal": True, "queues": {"mia-data": True, "mia-buffers": True, "snippets": True}}
 
@@ -206,7 +210,7 @@ def test_entry_text_and_the_last_person():
         and entry_text(long).endswith("…")
         and len(entry_text(long)) == 601
     )
-    actions = [{"actor": "page", "at": at(300)}, {"actor": "prep:7", "at": at(200)}, {"actor": "cleaner", "at": at(5)}]
+    actions = [{"actor": "page", "at": at(300)}, {"actor": "prep:7", "at": at(200)}, {"actor": "repair", "at": at(5)}]
     assert last_person(actions) == NOW - 200 * 60 and last_person([{"actor": "debugger", "at": at(1)}]) is None
 
 
@@ -311,7 +315,7 @@ def test_what_only_a_person_can_settle_says_so():
 
 def test_a_match_that_was_refused_a_host_waits_for_the_host_not_for_its_record():
     """Incident 2026-11-17: every URL of a record redirected to an S3 host the match agent's job was refused. Its
-    stop began `match blocked:` and quoted the harness, so the cleaner asked for a corrected catalog record."""
+    stop began `match blocked:` and quoted the harness, so the repair agent asked for a corrected catalog record."""
     said = (
         "match blocked: Add the host `s3.example.org` to the hosts this job may reach: all three zips redirect "
         "there. `harness list` failed with `HostNotAllowed: host 's3.example.org' is not allowed`."
@@ -331,7 +335,7 @@ def test_a_reader_whose_job_could_reach_no_file_waits_for_the_host():
 
 
 def test_a_round_its_budget_refused_is_left_to_a_person_and_not_diagnosed():
-    """Incident 2026-11-16: a request for 154 datasets used its budget up after 20, and the cleaner ran its
+    """Incident 2026-11-16: a request for 154 datasets used its budget up after 20, and the repair agent ran its
     diagnosing agent on each of the other 134 to learn what their stop said already."""
     refusal = "root JaneliaSciComp/mia-buffers#27657338: usd 100.00 reserved or spent + 5.00 would exceed max_usd"
     rule, (step,) = stopped(f"root budget: {refusal} 100\n\nThe dataset rests at `data:blocked`.")
@@ -340,7 +344,7 @@ def test_a_round_its_budget_refused_is_left_to_a_person_and_not_diagnosed():
 
 
 def test_left_over_snippet_work_is_named_by_why_it_is_left():
-    from mia_buffers.cleaner import leftover_reason
+    from mia_buffers.repair import leftover_reason
 
     def reason(phase="stopped", stage="blocked", days=1.0, labels=(), newer=False, shelved=None):
         view = {"phase": phase, "shelved": shelved, "stage": stage, "updated": NOW - days * 86400}
@@ -406,7 +410,7 @@ def test_only_remedies_on_the_menu_are_kept_with_the_cases_own_issue_and_pull_re
     request = reduce_outcome(
         {"diagnosis": "d", "remedies": [{"do": "stop"}, {"do": "go"}, {"do": "recheck"}]}, "prep", None
     )
-    # a request is never set going from scratch by the cleaner: a proposed go is a resume of it
+    # a request is never set going from scratch by the repair agent: a proposed go is a resume of it
     assert [step["do"] for step in request["plan"]] == ["stop", "kill_jobs", "resume", "recheck"]
     resumed = reduce_outcome(
         {"diagnosis": "d", "remedies": [{"do": "cancel"}, {"do": "resume", "note": "dropped"}]}, "dataset", None
@@ -416,7 +420,7 @@ def test_only_remedies_on_the_menu_are_kept_with_the_cases_own_issue_and_pull_re
     assert buffer["plan"] == []  # a buffer round takes none
 
 
-def test_a_buffer_spec_is_never_stopped_by_the_cleaner():
+def test_a_buffer_spec_is_never_stopped_by_the_repair_agent():
     from mia_buffers.diagnose import reduce_outcome
 
     evidence = item(kind="buffer", stage="sourcing", task=40)
@@ -443,3 +447,209 @@ def test_a_buffer_spec_is_never_stopped_by_the_cleaner():
 def test_a_decision_reads_the_phase_and_a_held_subject_stands_shelved():
     assert standing({"phase": "stopped", "shelved": None}) == "stopped"
     assert standing({"phase": "stopped", "shelved": {"by": "ann", "at": 1.0, "reason": "later"}}) == "shelved"
+
+
+REASONS = [
+    "stage job 156179567 exited with code 1",
+    "stage job 156179568 exited with code 1: ValueError: label dtype float32 is not an integer type",
+    "stage job 156179569 exited with code 1: no crop passed the filters (content, labelled)",
+    "stage job 156179570 exited with code 1: 502 Bad Gateway",
+]
+BUFFER = "i28161271-e1796507077818"
+
+
+def failed_stage_item(**changes):
+    """The first row of the stage-failure spec §2: a stage job that exited 1, on the newest version at `staged`."""
+    item = {
+        "version": {"id": BUFFER, "latest_event": {"kind": "staged"}, "superseded_by": None},
+        "row": {
+            "record": "air-ug-intestinal-parasites-phonecamera-boxes",
+            "status": "failed",
+            "reason": REASONS[0],
+            "job": "stage/156179567",
+            "updated_at": NOW - 3600,
+        },
+        "job": {"outcome": {"state": "EXIT", "exit_code": 1}},
+        "held": {"artifact": "a" * 16, "binding_hash": "b" * 16},
+        "dataset": {"state": "prepared", "binding_hash": "b" * 16},
+        "subject": {"stage": "done", "phase": "done", "shelved": None},
+        "actions": [],
+        "earlier": [],
+    }
+    for key, value in changes.items():
+        if isinstance(value, dict) and isinstance(item[key], dict):
+            item[key] = {**item[key], **value}
+        else:
+            item[key] = value
+    return item
+
+
+def sighted(**changes):
+    return stage_sighting(failed_stage_item(**changes), CFG, NOW)
+
+
+def an_earlier_case(**data):
+    return {"state": "resolved", "updated": NOW - 86400, "data": data}
+
+
+def test_incident_2026_12_06_a_stage_job_that_failed_is_sighted():
+    found = sighted()
+    assert found == {
+        "what": STAGE_FAILED,
+        "rule": STAGE_FAILED,
+        "seen": f"failed to stage for buffer {BUFFER}: {REASONS[0]}",
+    }
+    for reason in REASONS:
+        assert sighted(row={"reason": reason})["seen"] == f"failed to stage for buffer {BUFFER}: {reason}"
+
+
+def test_a_long_reason_is_cut_as_an_entry_is():
+    assert sighted(row={"reason": "x " * 1000})["seen"].endswith("…")
+
+
+def test_a_row_that_failed_for_another_reason_than_its_job_is_not_sighted():
+    assert sighted(job={"outcome": {"state": "DONE", "exit_code": 0}}) is None
+    assert sighted(job={"outcome": {"state": "EXIT", "exit_code": None}}) is None
+    assert sighted(job=None) is None
+    assert sighted(row={"status": "servable"}) is None
+
+
+def test_only_the_newest_version_is_read_once_it_went_on():
+    for kind in ("sourcing", "planning", "retired"):
+        assert sighted(version={"latest_event": {"kind": kind}}) is None
+    assert sighted(version={"superseded_by": "i1-2"}) is None
+    assert sighted(version={"latest_event": {"kind": "serving"}}) is not None
+
+
+def test_a_job_that_staged_another_binding_than_the_dataset_has_is_not_sighted():
+    assert sighted(held={"binding_hash": "c" * 16}) is None
+    assert sighted(held=None) is None
+
+
+def test_a_dataset_that_is_not_prepared_at_rest_is_not_sighted():
+    assert sighted(subject={"stage": "review", "phase": "waiting"}) is None
+    assert sighted(subject={"shelved": {"reason": "later"}}) is None
+    assert sighted(dataset={"state": "stopped"}) is None
+    assert sighted(subject=None) is None
+
+
+def test_a_row_past_thirty_days_is_not_sighted():
+    assert sighted(row={"updated_at": NOW - 31 * 86400}) is None
+
+
+def test_a_job_is_looked_at_once():
+    assert sighted(earlier=[an_earlier_case(job="stage/156179567")]) is None
+    assert sighted(earlier=[an_earlier_case(job="stage/1")]) is not None
+
+
+def test_a_conclusion_that_a_rerun_changes_nothing_holds_for_the_artifact():
+    artifact = "a" * 16
+    for cause in ("definition", "data"):
+        case = an_earlier_case(job="stage/1", artifact=artifact, left=True, diagnosis={"cause": cause})
+        assert sighted(earlier=[case]) is None
+    for cause in ("passing", "service"):
+        transient = an_earlier_case(job="stage/1", artifact=artifact, left=True, diagnosis={"cause": cause})
+        assert sighted(earlier=[transient]) is not None
+    assert sighted(earlier=[an_earlier_case(job="stage/1", artifact=artifact, left=True, diagnosis=None)]) is None
+    ended_early = an_earlier_case(job="stage/1", artifact=artifact, diagnosis={"cause": "data"})
+    assert sighted(earlier=[ended_early]) is not None
+
+
+def test_a_dataset_at_its_weekly_limit_waits():
+    for age_days, expected in ((1, None), (8, True)):
+        cases = [
+            {"state": "resolved", "updated": NOW - age_days * 86400, "data": {"job": f"j{n}", "diagnosis": {}}}
+            for n in range(3)
+        ]
+        assert (sighted(earlier=cases) is not None) == bool(expected)
+        steps = [
+            {
+                "state": "resolved",
+                "updated": NOW - 86400,
+                "data": {"job": f"j{n}", "steps": [{"do": "go", "at": NOW - age_days * 86400}]},
+            }
+            for n in range(3)
+        ]
+        assert (sighted(earlier=steps) is not None) == bool(expected)
+    assert not at_weekly_limit([], 3, NOW) and at_weekly_limit([], 0, NOW)
+
+
+def test_a_dataset_a_person_just_acted_on_or_with_a_case_in_work_is_left():
+    assert sighted(actions=[{"actor": "person", "at": at(30)}]) is None
+    assert sighted(actions=[{"actor": "person", "at": at(60 * 5)}]) is not None
+    assert sighted(actions=[{"actor": "repair", "at": at(30)}]) is not None
+    for state in ("open", "working", "waiting"):
+        assert sighted(earlier=[{"state": state, "updated": NOW, "data": {"job": "other"}}]) is None
+
+
+def _stage_answer(cause, remedies, needs=""):
+    return {"diagnosis": "d", "cause": cause, "remedies": remedies, "needs": needs}
+
+
+def test_a_failed_stages_diagnosis_keeps_one_go_with_its_note_for_the_cause_data():
+    from mia_buffers.diagnose import reduce_stage_outcome
+
+    kept = reduce_stage_outcome(_stage_answer("data", [{"do": "go", "note": "Failed to stage."}]))
+    assert kept["plan"] == [{"do": "go", "note": "Failed to stage."}]
+    assert kept["cause"] == "data" and kept["diagnosis"] == "d" and kept["needs"] == ""
+
+
+def test_a_go_beside_another_cause_or_a_needs_is_not_kept():
+    from mia_buffers.diagnose import reduce_stage_outcome
+
+    go = {"do": "go", "note": "n"}
+    for outcome in (
+        _stage_answer("passing", [go]),
+        _stage_answer("data", [go], needs="a person looks"),
+        _stage_answer("data", [{"do": "go"}]),
+        _stage_answer("data", [{"do": "go"}, go]),
+        _stage_answer("data", [{"do": "resume"}, {"do": "cancel"}, {"do": "close"}]),
+    ):
+        assert reduce_stage_outcome(outcome)["plan"] == []
+    two = reduce_stage_outcome(_stage_answer("data", [go, {"do": "go", "note": "m"}]))
+    assert two["plan"] == [go]
+
+
+def test_the_cause_definition_is_kept_and_an_unknown_one_is_unknown():
+    from mia_buffers.diagnose import reduce_stage_outcome
+
+    assert reduce_stage_outcome(_stage_answer("definition", []))["cause"] == "definition"
+    assert reduce_stage_outcome(_stage_answer("made-up", []))["cause"] == "unknown"
+
+
+def test_the_stage_evidence_is_written_and_says_when_the_report_is_gone(tmp_path):
+    from mia_buffers.diagnose import write_stage_evidence
+
+    stage = {
+        "job": {"job_id": "7", "logs": {"stderr": "boom"}},
+        "report": '{"errors": ["x"]}',
+        "binding": "reasons: none\n",
+        "row": {"plan_rule": {"patch": 64}, "voxel_size_nm": [8, 8, 8], "weight": 1},
+        "dataset": {"id": "d"},
+        "boards": [{"buffer": "b"}],
+    }
+    write_stage_evidence(tmp_path, stage)
+    folder = tmp_path / "evidence" / "stage"
+    assert sorted(path.name for path in folder.iterdir()) == [
+        "binding.yaml",
+        "boards.json",
+        "dataset.json",
+        "job.json",
+        "plan-row.json",
+        "rule.json",
+        "stage.json",
+    ]
+    assert (folder / "stage.json").read_text() == '{"errors": ["x"]}'
+    assert json.loads((folder / "rule.json").read_text()) == {"plan_rule": {"patch": 64}, "voxel_size_nm": [8, 8, 8]}
+    assert json.loads((folder / "job.json").read_text())["logs"] == {"stderr": "boom"}
+    gone = tmp_path / "gone"
+    write_stage_evidence(gone, {**stage, "report": None})
+    assert not (gone / "evidence" / "stage" / "stage.json").exists()
+    assert len(list((gone / "evidence" / "stage").iterdir())) == 6
+
+
+def test_the_stage_question_tells_the_agent_what_it_cannot_know():
+    from mia_buffers.diagnose import STAGE_QUESTION
+
+    assert "stage/stage.json" in STAGE_QUESTION and "`definition`" in STAGE_QUESTION
+    assert "remedy it suggests is a claim" in STAGE_QUESTION

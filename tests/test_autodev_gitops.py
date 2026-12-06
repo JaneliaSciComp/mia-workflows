@@ -2,7 +2,7 @@ import subprocess
 from types import SimpleNamespace
 
 import pytest
-from autodev_helpers import agent_commit, make_origin, run_git
+from autodev_helpers import GIT_ID, agent_commit, make_origin, run_git
 
 from autodev import gitops
 from autodev.gitops import GitError, Mirror, ProtectedPathError, RejectedBundleError
@@ -34,6 +34,22 @@ def test_round_trip_pushes_agent_commits(setup):
     got = m.publish(ws / "result.bundle", base, "autodev/issue-7", "refs/autodev/7/k-r1", [".github/"], force=True)
     assert got == head
     assert run_git("rev-parse", "refs/heads/autodev/issue-7", cwd=origin) == head
+
+
+def test_a_mirror_cloned_from_another_repository_follows_the_configured_one(tmp_path):
+    """The dev installation's mirror was a clone of the repository its snippets repo was forked from: a round
+    asked it for a commit of the fork and got `not a tree object`."""
+    upstream = make_origin(tmp_path / "upstream")
+    path = tmp_path / "state" / "mirror.git"
+    Mirror(path, str(upstream)).sync()
+    fork = tmp_path / "fork.git"
+    run_git("clone", "-q", "--bare", str(upstream), str(fork), cwd=tmp_path)
+    work = tmp_path / "work"
+    run_git("clone", "-q", *GIT_ID, str(fork), str(work), cwd=tmp_path)
+    head = agent_commit(work, "only-in-the-fork.txt", "x\n", run_git("rev-parse", "HEAD", cwd=work))
+    run_git("push", "-q", "origin", "HEAD:refs/heads/main", cwd=work)
+    Mirror(path, str(fork)).sync()
+    assert run_git("rev-parse", "refs/heads/main", cwd=path) == head
 
 
 def test_workspace_commits_as_the_configured_author(tmp_path):

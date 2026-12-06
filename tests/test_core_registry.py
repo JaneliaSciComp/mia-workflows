@@ -124,21 +124,47 @@ def test_assets_sync_assets_and_locks():
 
 def test_buffer_lifecycle_calls():
     seen = []
-    reply = {"records": [{"path": "a.yaml", "record": {"id": "a"}}], "buffers": [{"id": "b"}], "datasets": [{"r": 1}]}
+    reply = {
+        "records": [{"path": "a.yaml", "record": {"id": "a"}}],
+        "buffers": [{"id": "b"}],
+        "total": 1,
+        "datasets": [{"r": 1}],
+    }
     reg = Registry("http://svc", "t", transport=transport(seen, body=reply))
     assert reg.records("f" * 40) == [("a.yaml", {"id": "a"})]
     assert seen[0].method == "GET" and seen[0].url.path == "/records" and seen[0].url.params["ref"] == "f" * 40
     reg.put_buffer_dataset("b 1", "rec/x", "fetching", job="j1")
     assert seen[1].method == "PUT" and seen[1].url.raw_path == b"/buffers/b%201/datasets/rec%2Fx"
     assert json.loads(seen[1].read()) == {"status": "fetching", "reason": "", "job": "j1"}
-    reg.event("b", "ready", issue=2, detail="2 of 2")
+    reg.event("b", "serving", issue=2, detail="2 of 2")
     assert seen[2].method == "POST" and seen[2].url.path == "/buffers/b/events"
-    assert json.loads(seen[2].read()) == {"kind": "ready", "issue": 2, "detail": "2 of 2"}
+    assert json.loads(seen[2].read()) == {"kind": "serving", "issue": 2, "detail": "2 of 2"}
     assert reg.buffers() == [{"id": "b"}] and seen[3].url.path == "/buffers"
-    assert reg.buffer_datasets("b") == [{"r": 1}] and seen[4].url.path == "/buffers/b/datasets"
-    assert reg.retire("b") == reply and seen[5].method == "DELETE" and seen[5].url.path == "/buffers/b/refs"
-    assert reg.status("b") == reply and seen[6].method == "GET" and seen[6].url.path == "/buffers/b/status"
+    assert dict(seen[3].url.params) == {"limit": "200", "offset": "0"}  # only the paged list names `superseded_by`
+    assert reg.buffers(record="rec/x") == [{"id": "b"}]
+    assert dict(seen[4].url.params) == {"limit": "200", "offset": "0", "record": "rec/x"}
+    assert reg.buffer_datasets("b") == [{"r": 1}] and seen[5].url.path == "/buffers/b/datasets"
+    assert reg.retire("b") == reply and seen[6].method == "DELETE" and seen[6].url.path == "/buffers/b/refs"
+    assert reg.status("b") == reply and seen[7].method == "GET" and seen[7].url.path == "/buffers/b/status"
     assert all(request.headers["authorization"] == "Bearer t" for request in seen)
+
+
+@pytest.mark.parametrize(
+    ("total", "offsets"),
+    [(3, [0, 2]), (5, [0, 2, 4])],  # it holds the total; a total that is too large ends on an empty page
+)
+def test_buffers_names_each_buffer_once_though_a_page_repeats_a_row(total, offsets):
+    pages = {0: [{"id": "b"}, {"id": "a"}], 2: [{"id": "b"}, {"id": "c"}]}  # a buffer registered between the pages
+    asked = []
+
+    def handler(request):
+        offset = int(request.url.params["offset"])
+        asked.append(offset)
+        return httpx.Response(200, json={"buffers": pages.get(offset, []), "total": total})
+
+    reg = Registry("http://svc", "t", transport=httpx.MockTransport(handler))
+    assert [row["id"] for row in reg.buffers()] == ["a", "b", "c"]
+    assert asked == offsets
 
 
 def test_put_keeper():
@@ -174,10 +200,10 @@ def test_assessment_budget_and_volume_paths():
 def test_subject_calls():
     seen = []
     reg = Registry("http://svc", "tok", transport=transport(seen))
-    reg.adopt_subject("buffer", 8, "EM pool/2", stage="ready", data={"spec": "s"})
+    reg.adopt_subject("buffer", 8, "EM pool/2", stage="serving", data={"spec": "s"})
     reg.subject("buffer", "EM pool/2")
     assert (seen[0].method, seen[0].url.raw_path) == ("PUT", b"/subjects/buffer/8")
-    assert json.loads(seen[0].content) == {"key": "EM pool/2", "stage": "ready", "data": {"spec": "s"}}
+    assert json.loads(seen[0].content) == {"key": "EM pool/2", "stage": "serving", "data": {"spec": "s"}}
     assert (seen[1].method, seen[1].url.raw_path) == ("GET", b"/subjects/buffer/EM%20pool%2F2")
     assert Registry("http://svc", "t", transport=transport([], 404, {"error": "no"})).subject("buffer", "x") is None
 

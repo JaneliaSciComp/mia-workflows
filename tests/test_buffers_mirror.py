@@ -3,9 +3,8 @@
 import yaml
 
 from mia_buffers.api import BufferService
-from mia_buffers.config import PREP_STAGES, STAGES
 from mia_buffers.ledger import Ledger
-from mia_buffers.mirror import buffer_issue, prep_issue
+from mia_buffers.mirror import buffer_issue, prep_issue, stage_labels
 from mia_data.mirror import Mirror
 from tests.mia_helpers import FakeGH, registry_for
 from tests.test_buffers_config import make_cfg
@@ -19,8 +18,7 @@ async def test_a_spec_and_a_request_created_on_the_page_get_their_issue(tmp_path
     cfg = make_cfg(tmp_path)
     ledger = Ledger(tmp_path / "l.sqlite")
     registry, gh = registry_for(BufferService(ledger)), FakeGH("o/buffers")
-    labels = {"buffer": (cfg.label, STAGES), "prep": (cfg.prep_label, PREP_STAGES)}
-    mirror = Mirror(gh, registry, "bot", labels, {"buffer": buffer_issue(cfg), "prep": prep_issue(cfg)})
+    mirror = Mirror(gh, registry, "bot", stage_labels(cfg), {"buffer": buffer_issue(cfg), "prep": prep_issue(cfg)})
     spec = ledger.create_subject("buffer", "EM pool / v2", data={"spec": "name: EM pool / v2\n"})
     request = ledger.create_subject("prep", None, data={"spec": PREP_TEXT})
     registry.append_entry("buffer", spec["number"], body="planning\n<!-- p -->", marker="<!-- p -->", stage="planning")
@@ -40,6 +38,16 @@ async def test_a_spec_and_a_request_created_on_the_page_get_their_issue(tmp_path
     assert [label["name"] for label in gh.issues[opened["buffer"]]["labels"]] == ["buffer:planning"]
     assert [label["name"] for label in gh.issues[opened["prep"]]["labels"]] == ["prep:requested"]
     assert await mirror.mirror("buffer", spec["number"]) == 0 and len(gh.created) == 2  # found again, not reopened
+    # an issue labelled when the stage `stopped` was `needs-human` loses that label at its subject's next entry
+    gh.issues[opened["buffer"]]["labels"].append({"name": "buffer:needs-human"})
+    registry.append_entry("buffer", spec["number"], body="stopped\n<!-- s -->", marker="<!-- s -->", stage="stopped")
+    assert await mirror.mirror("buffer", spec["number"]) == 1
+    assert [label["name"] for label in gh.issues[opened["buffer"]]["labels"]] == ["buffer:stopped"]
+    # and one labelled when a serving buffer's stage was `ready` or `idle` loses those the same way
+    gh.issues[opened["buffer"]]["labels"] += [{"name": "buffer:ready"}, {"name": "buffer:idle"}]
+    registry.append_entry("buffer", spec["number"], body="serving\n<!-- v -->", marker="<!-- v -->", stage="serving")
+    assert await mirror.mirror("buffer", spec["number"]) == 1
+    assert [label["name"] for label in gh.issues[opened["buffer"]]["labels"]] == ["buffer:serving"]
     twin = ledger.create_subject("buffer", None, data={"spec": "name: EM pool / v2\n", "name": "EM pool / v2"})
     registry.append_entry("buffer", twin["number"], body="planning\n<!-- p -->", marker="<!-- p -->", stage="planning")
     assert await mirror.mirror("buffer", twin["number"]) == 1

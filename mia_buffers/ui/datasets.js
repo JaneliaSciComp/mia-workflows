@@ -30,12 +30,18 @@ import { S } from "./api.js";
 import { COLUMN_HELP, pagedTable, pageOf, TABLE_STATE } from "./table.js";
 import { BUTTON_HELP, prepareButton } from "./actions.js";
 import { specFromDatasets } from "./designer.js";
-import { stageOf } from "./buffers.js";
+import { stateOf } from "./buffers.js";
 
 // ---- datasets: every dataset of the catalog with what the registry knows about it, one page at a time
 // `lacks`: what the catalog record lacks whatever buffer asks for it (an array shape, a voxel size, a data URL)
 const DS_FILTER = { state: "", modality: "", dims: "", licence: "", lacks: "" };
 const CHOSEN = new Set(); // the checked datasets
+// what the state column says of a dataset by its status, for the statuses no pill explains by itself
+const STATUS_TIP = {
+  "working": "A preparation round is working on it. Nothing here waits for a person.",
+  "done": "Its last round was ended by a person, or ended with no crops saved. Restart on its page runs it again.",
+  "not started": "No round has run for it yet.",
+};
 // the catalog the list is read from: its commit (linked into the catalog repo at that commit), how many datasets
 // it holds and when it was synced
 export const catalogLine = (catalog, repo) => {
@@ -68,7 +74,12 @@ export const datasetCols = () => [
     title:
       'Its preparation, then its raw cache\'s state, then "staged" when a pyramid of it exists, then what its catalog record lacks. Hover a pill for what it means.',
     cell: x => {
-      const state = x.state === "shelved" && x.reason ? pill("shelved", "", [{ t: x.reason }]) : statePill(x.state);
+      const state =
+        x.state === "shelved" && x.reason
+          ? pill("shelved", "", [{ t: x.reason }])
+          : STATUS_TIP[x.state]
+            ? pill(x.state, "", [{ b: x.state, t: STATUS_TIP[x.state] }])
+            : statePill(x.state);
       const pills = el("span", { class: "pills" }, state);
       if (x.raw) pills.append(" ", assetPill(x.raw.state));
       if (x.staged) pills.append(" ", pill("staged", "pool"));
@@ -517,8 +528,7 @@ export function datasetCards(d) {
             key: "updated",
             label: "buffer state",
             title: "The version's newest event, and when it happened.",
-            cell: b =>
-              b.latest_event ? el("span", {}, statePill(stageOf(b.latest_event)), " ", when(b.latest_event.at)) : "",
+            cell: b => (b.latest_event ? el("span", {}, statePill(stateOf(b)), " ", when(b.latest_event.at)) : ""),
           },
         ],
       }),

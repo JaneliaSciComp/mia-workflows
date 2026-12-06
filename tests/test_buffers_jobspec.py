@@ -2,12 +2,13 @@
 
 import stat
 
+import pytest
 import yaml
 from autodev_helpers import GIT_ID, run_git
 from test_buffers_config import make_cfg
 
 from autodev.jobs import JOB_KEY_RE
-from mia_buffers.jobspec import artifact_id, catalog_snapshot, levels_key, stage_job
+from mia_buffers.jobspec import artifact_id, catalog_snapshot, levels_key, stage_job, stage_version
 from mia_buffers.models import BufferPins, StageJobArgs, job_key
 from mia_data.jobspec import harness_pin
 
@@ -56,6 +57,27 @@ def test_stage_job_mounts_cache_and_out_rw_and_allows_hosts(tmp_path):
     assert str(tmp_path / "snap") in spec.ro_mounts
     assert spec.env["MIA_HARNESS_CACHE_DIR"] == str(cfg.paths.raw_root / "rec")
     assert spec.env["MIA_HARNESS_CACHE_WRITABLE"] == "1" and spec.env["MIA_HARNESS_ALLOWED_HOSTS"] == "zenodo.org"
+
+
+def test_artifact_id_names_the_harness_by_its_staging_version():
+    base = ("b" * 64, "p256-l1-2-4", {"y": 10.0, "x": 10.0}, "c" * 40, "e" * 64, "d" * 64)
+    staged = artifact_id(*base, "1")
+    # another commit and another environment that write the same thing: the same volume
+    assert staged == artifact_id("b" * 64, "p256-l1-2-4", {"y": 10.0, "x": 10.0}, "f" * 40, "0" * 64, "d" * 64, "1")
+    assert staged != artifact_id(*base, "2")  # the harness says its output changed
+    assert staged != artifact_id(*base)  # a harness that names no version: by its commit and environment
+    assert artifact_id(*base[:5], "", "1") != artifact_id(*base[:5], "", "2") != staged
+
+
+def test_stage_version_is_read_from_the_harness_snapshot(tmp_path):
+    assert stage_version(tmp_path) == ""  # a harness from before it named one
+    named = tmp_path / "src" / "mia_harness" / "STAGE_VERSION"
+    named.parent.mkdir(parents=True)
+    named.write_text("3\n")
+    assert stage_version(tmp_path) == "3"
+    named.write_text("not a version\n")
+    with pytest.raises(ValueError, match="not a staging version"):
+        stage_version(tmp_path)
 
 
 def test_artifact_id_takes_the_plan_digest():

@@ -35,7 +35,9 @@ temporal:
 # $GITHUB_TOKEN (or `token_file` when the variable is unset: `mia up` needs the file because the sandbox masks
 # .env; `gh auth token > ~/.config/mia/token`, chmod 600). `auth: app` runs as a GitHub App service account and
 # needs `app_id`, `installation_id` and `private_key_path` (a PEM readable only by the service account).
-# `catalog_repo` holds the dataset records, `snippets_repo` the reader snippets. `trusted_bots` is deliberately not
+# `catalog_repo` holds the dataset records, `snippets_repo` the reader snippets. Where `snippets_repo` is a fork,
+# `snippet_org` (lowercase letters and digits) puts an org into the name of every snippet written there:
+# `<what-it-reads>-<org>-<issue>` instead of `<what-it-reads>-i<issue>`. `trusted_bots` is deliberately not
 # shared: it would let the bot trigger autodev too (see services.mia-data).
 github:
   auth: token
@@ -46,6 +48,7 @@ github:
   private_key_path: null
   catalog_repo: AI-HHMI/mia-agentic-search
   snippets_repo: JaneliaSciComp/mia-snippets
+  snippet_org: null
 
 # Where things live. `state_root/<service>` is each service's state_dir: trusted, never mounted into jobs, a shared
 # fs is fine. `local_root` must be host-local disk (refused on a network fs): locks/ and buffer-api's service/
@@ -80,8 +83,9 @@ harness:
 # reader must); `stage_bytes` caps one staged artifact's uncompressed planned bytes and defaults to job_bytes; a
 # spec's `sampling.max_crops_per_dataset` crops must fit under it. Also here, outside the per-job rule:
 # `agent_max_budget_usd` (one match-agent run, default 5) and `max_pr_revisions` (one round, default 5).
-# `debug_cycles` (default 1): how often a failed dataset round is handed to a debugging agent and run again before
-# it stops as `failed`; 0 turns that off. `debug_wait_min` (default 5): the wait before the debugging agent starts.
+# `debug_cycles` (default 1): how often a dataset round that failed, or whose match stopped on a question, is run
+# again by itself before the dataset rests; the new round starts with the debugger, which reads why the last one
+# stopped. 0 turns that off. `debug_wait_min` (default 5): the wait before that round starts.
 # `autodev_quiet_hours` (default 2): a dataset round that waits for autodev (a snippet PR, a new head, a merge) ends
 # `blocked` when this long passes with no change and no agent round running.
 limits:
@@ -144,7 +148,7 @@ keeper:
   minutes: 30
   catalog_sync_hours: 24
 
-# The cleaner (`MiaCleaner`, on the buffers worker; `mia-buffers schedule` creates its schedule): every `minutes`
+# The repair agent (`MiaRepair`, on the buffers worker; `mia-buffers schedule` creates its schedule): every `minutes`
 # it looks for subjects that read "in progress" with nothing running (`quiet_minutes`), that stopped
 # (`stopped_minutes` ago) for a reason with a known remedy, and for jobs, snippet issues and pull requests a
 # round left behind. `mode`: `off`, `report` (cases say what would be done; the default) or `act`.
@@ -153,7 +157,7 @@ keeper:
 # cases are in work at once, and diagnosis jobs spend at most `max_usd_per_day`. `defects_repo` (owner/name,
 # optional): where a defect a diagnosis finds in this installation's own code is filed as an issue; unset, it is
 # kept on its case.
-cleaner:
+repair:
   mode: act
   minutes: 10
   quiet_minutes: 30
@@ -190,7 +194,7 @@ judge:
 # stopped; one idle that long starts a fresh budget. The concurrency cap makes a job wait; the others end the work.
 # `price_factor`: what this installation pays for a dollar Claude Code counts. Claude Code counts list price, and so
 # do the per-run caps handed to it (`limits.agent_max_budget_usd`, `judge.max_budget_usd`); a budget books a run's
-# reservation and its cost times this factor, so `max_usd` and the cleaner's `max_usd_per_day` are money paid.
+# reservation and its cost times this factor, so `max_usd` and the repair agent's `max_usd_per_day` are money paid.
 autonomy:
   pause: false
   quarantine_days: 30

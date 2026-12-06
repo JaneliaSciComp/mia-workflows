@@ -1,12 +1,13 @@
 # Working in this repository
 
-Four Python packages: `mia_core/` (what every package shares: the `mia.yaml` loader, filesystem checks,
-untrusted-output helpers, the job record), `autodev/` (GitHub issue → PR by Claude Code) and `mia_data/` (dataset →
-saved crops), both Temporal workflows with activities that talk to GitHub and the LSF cluster via csub, and
-`mia_buffers/` (training buffers: the `MiaBuffer` and `MiaPrep` workflows, the planner, the cache keeper, the
-buffer-api service with its ledger, registry and page, and the `BufferDataset` client). `mia_data` imports from
-`autodev`, `mia_buffers` from both, never the reverse; every package may import `mia_core`, which imports none of them.
-Full guide: [`docs/development.md`](docs/development.md); what each part is for: the [README](README.md).
+Four Python packages hold the applications: `mia_core/` (what every package shares: the `mia.yaml` loader, filesystem
+checks, untrusted-output helpers, the job record), `autodev/` (GitHub issue → PR by Claude Code) and `mia_data/`
+(dataset → saved crops), both Temporal workflows with activities that talk to GitHub and the LSF cluster via csub, and
+`mia_buffers/` (training buffers: the `MiaBuffer` and `MiaPrep` workflows, the planner, the cache keeper, the repair
+agent, the buffer-api service with its ledger, registry and page, and the `BufferDataset` client). `mia_data` imports
+from `autodev`, `mia_buffers` from both, never the reverse; every package may import `mia_core`, which imports none of
+them. A fifth, `mia_ops/`, is the `mia` command that starts, stops and releases the services. Full guide:
+[`docs/development.md`](docs/development.md); what each part is for: the [README](README.md).
 
 How the pieces meet: mia-data prepares a dataset (approved binding, reviewed crops) and writes its row to buffer-api's
 registry; a buffer plans over prepared rows only and stages one **sparse
@@ -16,6 +17,23 @@ its reader takes whole lands in the shared raw cache), registers the volumes, an
 samples by weight and split. The harness (writer, reader, planner, tensorizer) lives in mia-snippets at `harness.dir`;
 a round pins its HEAD, so the harness deploys first. Dated specs and plans are under `docs/specs/` and `docs/plans/`;
 `notes/` is local scratch and is not tracked.
+
+## Where work goes
+
+- **Work lands on `dev`.** The dev installation runs from its working checkout, and that checkout is on the
+  branch `dev`. Every change is committed there, one logical change per commit. A change gets no pull request of
+  its own, and pull requests are never stacked.
+- **What a worker loads changes on a branch.** A worker keeps the code it loaded and reads `workflows.py` again
+  for each run, and the repair agent reports services whose checkout moved under them (`mia_core.checkout`). So
+  a change under `autodev/`, `mia_core/`, `mia_data/` or `mia_buffers/` (the page aside) is built on a branch in
+  a worktree, merged onto `dev` when it is done, and followed by `mia restart`. Docs, tests and the page are
+  committed on `dev` as they are written. Several worktrees at once are fine: each is merged onto `dev`.
+- **One pull request goes to `main`.** When `dev` is ready for prod it is opened as a single pull request against
+  `main`, merged with a merge commit, tagged and released (`docs/deployment.md`, Releases). `dev` then goes on
+  from `main`.
+- **mia-snippets has a `dev` branch too.** Its working checkout is on `dev`, which holds the harness work and
+  the snippets written by hand, and one pull request takes `dev` to the prod repository's `main` (below: A
+  harness change reaches prod through dev's fork). The harness deploys first.
 
 ## Before you push
 
@@ -57,6 +75,14 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   (a changed definition, where the buffer rests) is in the table too, and buffer-api carries it out itself.
   A new stage or action goes into the table first. Every stage write is awaited, so the registry's stage is the
   workflow's.
+- **A buffer and its versions have one list of states.** A version's state is the kind of its newest event
+  (`VERSION_STATES` in `mia_buffers/config.py`), a buffer's stage is one of the same words plus `new` and
+  `cancelled`, and a stage write writes the version's event under the same word. A version hands out crops in
+  the state `serving` and in no other (`SERVING` in `mia_buffers/api.py`); one nobody draws from stays `serving`
+  until the keeper or a person retires it, and several versions of a buffer may serve at once. The page shows a
+  state as it is stored. A new state goes into that list and the stage table, never into a second vocabulary;
+  a renamed one goes into `OLD_WORDS`, so that what an open run still writes or carries is stored and read
+  under the word of now.
 - **A buffer is retired from wherever it is.** `retire` is in every buffer stage but `retired`, and a person's
   retire always ends there. The workflow keeps it in `retire_events`, beside `cancel_events`: a round is ended
   as a cancel ends it, a serving or resting buffer has nothing to end, and `_retire_all` then releases every
@@ -76,8 +102,15 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
 - **Only a subject's status says that a human is needed.** A stage table gives each stage a phase (`not started`,
   `working`, `waiting`, `stopped`, `done`: what a round does there). buffer-api alone computes the status a person
   reads (`status_of` in `mia_buffers/api.py`: `shelved`, `in repair`, `needs human`, `done`, `not started`,
-  `working`) from the phase, the hold and the repair agent's case about the subject as it stands. A worker decides
-  by the phase and the hold (`mia_buffers.cleaner.standing`), never by the status. A case records a repair and ends
+  `working`) from the phase, the hold and the repair agent's case about the subject as it stands. A dataset at
+  `review` reads `working` while an active crop judge owes its verdict on the set under review: the round says
+  so in the subject's `sets.judging`, with the stage write that puts the set there, and unsays it before it
+  waits for a person (`_judge_owes`, `_tell_look` in `mia_data/workflows.py`). A worker decides
+  by the phase and the hold (`mia_buffers.repair.standing`), never by the status, with one exception: a request
+  stops following a dataset whose status is `needs human` (`_followed_state`). A dataset's registry row says what
+  holds of the data (`in-progress`, `stopped`, `prepared`, `revoked`), never who has to act; buffer-api gives the
+  status with the row, and a list shows the status of a dataset that is neither prepared, revoked, shelved nor
+  unprepared (`explore.shown_state`). A case records a repair and ends
   `resolved`, `dropped` or `gave-up`; no case state is a call for attention. Anything new that wants a person's
   attention moves the subject to a stage whose phase is `waiting` or `stopped`: it adds no flag, state or list of
   its own.
@@ -85,7 +118,7 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   `shelve` (with a reason); a shelved one reads the status `shelved` and takes `unshelve` alone (`_rules` in
   `mia_buffers/api.py`), a buffer also `retire`: writing `retired` ends its hold. The subject's workflow hears
   of neither, except that a shelve of a subject whose round
-  waits for a verdict (a dataset at `review`) sends that round a `cancel` first; a request resting at `needs-human` is told to
+  waits for a verdict (a dataset at `review`) sends that round a `cancel` first; a request resting at `stopped` is told to
   look again (`recheck`) when a dataset it names is shelved or prepared and when buffer-api starts, and is `done`
   when each is one of the two. The hold is a row of the ledger's `shelved` table; a shelved dataset reads `state: shelved` from
   `Ledger.dataset(s)` while its stored row stays, so no plan and no request takes it. Anything new that selects
@@ -107,6 +140,15 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   The job runner also reads `<workspace>/transfers` into the record and, where the worker has a registry (an
   autodev with no `service` block has none), into the ledger's `transfers`; nothing stored names what an answer
   meant.
+- **The debugger starts every round on a dataset run before, and nobody else briefs it.** It reads the dataset's
+  timeline and its last rounds' job files, looks at the data, and writes the match agent's one briefing
+  (`_advise` in `mia_data/workflows.py`, `prompts/advise.md`), whoever started the round: a note on a go is
+  history it reads. It also answers what a record leaves open, from the deposit's documents and files, with the
+  evidence it relied on. A round that failed, or whose match stopped `blocked` on a question, is run again once
+  by itself (`limits.debug_cycles`) and the new round's debugger reads the stop: no agent runs where a round
+  stopped, and a stop only a person can lift (a host to approve, the debugger's own `blocked`) rests. Anything
+  new that should tell the next round something writes it to the timeline; a new stop an agent could lift
+  passes `question` to `_finish`, and nothing asks a person for advice.
 - **A round's wait on autodev is timed.** While a dataset round waits for a snippet PR, a new head or a merge it
   looks at the snippets issue itself every 15 minutes (`autodev_look`, `_look` in `mia_data/workflows.py`) and
   ends `blocked` when autodev stopped or `limits.autodev_quiet_hours` passed with no agent round running; the
@@ -121,9 +163,12 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   A new wait on something outside the round gets the same: a look and a limit.
 - **A new snippet is named after its issue.** `<what-it-reads>-i<K>`, K being the mia-snippets issue its pull
   request is for: one issue has one pull request, which adds one snippet, so no two pull requests can add the
-  same name and a snippet PR cannot conflict with main. `adopt_pr_binding` fails an open PR's head whose
-  snippet is named otherwise, and the developer renames it; a merged snippet keeps the name it has. Nothing
-  reads a name for more than identity: lineage is `supersedes`.
+  same name and a snippet PR cannot conflict with main. An installation whose snippets repo is a fork sets
+  `github.snippet_org`, and its snippets are named `<what-it-reads>-<org>-<K>` (`snippet_suffix`): the fork
+  counts its own issues, and a snippet taken from it into the repo it was forked from meets no name of that
+  repo's. `adopt_pr_binding` fails an open PR's head whose snippet is named otherwise, and the developer renames
+  it; a merged snippet keeps the name it has. Nothing reads a name for more than identity: lineage is
+  `supersedes`.
 - **A person outranks the judge, and a verdict names its set.** An active crop judge approves a set or sends it
   back to the developer (`judge.crops.max_reworks` times since a person last acted). A person's verdict is
   about the set under review, or at `done` a reject of the saved set (`DatasetState.saved`), which revokes it
@@ -132,14 +177,16 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   `authorized()` ignores what the judge and `policy:developer` wrote about a set once a person gave a verdict
   on it, whenever each was written. Anything new that approves or rejects crops names the set and writes an
   assessment; it never infers approval from silence.
-- **The repair agent asks, like anyone, and service problems come first.** `MiaCleaner` (the buffers worker's `sweep`;
-  rules in `mia_buffers/cleaner.py`) names what is wrong with the installation before it looks at a subject, and
+- **The repair agent asks, like anyone, and service problems come first.** `MiaRepair` (the buffers worker's `sweep`;
+  rules in `mia_buffers/repair.py`) names what is wrong with the installation before it looks at a subject, and
   leaves alone every subject behind a finding: it never cancels or re-runs what waits on a worker that is down or
-  on old code. What it does to a subject goes through the action routes as the actor `cleaner`, with the
+  on old code. What it does to a subject goes through the action routes as the actor `repair`, with the
   revision it just read, a key per step and for a `stop` the run it saw; it writes no stage. It sends no `go`
   while a job of a round it ended is alive, none to a subject a person acted on since the case opened, and
   none to a request that would start a dataset round. Its diagnosing agent is read-only and proposes;
-  `reduce_outcome` keeps only steps of the menu. A new remedy is a rule with a test named after its incident.
+  `reduce_outcome` keeps only steps of the menu. A failed stage job of a prepared dataset at rest is a case about the
+  dataset (`stage_sighting`): always diagnosed, answered only by a `go` with a note for the cause `data`, and never a
+  `needs human` on a dataset at `done`. A new remedy is a rule with a test named after its incident.
 - **A round writes the registry, never its issue.** Stages, comments and refusals are timeline entries
   (`Activities._post`); the `MiaMirror` workflow copies them to GitHub.
 - **Nothing reads a data or buffers issue.** No label, comment, body, close or reopen is input: nothing polls
@@ -148,7 +195,9 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
 - **One writer per raw cache.** No job writes a record's raw cache unless its worker holds
   `<local_root>/locks/raw/<record>` (`mia_core.locks`; TTL 900 s, heartbeat with every `await_job` poll). A wait
   whose heartbeat finds the lock gone kills its job (`csub kill`) and fails the round; a stale lease is never
-  evidence that its writer stopped. Hand-run harness commands bypass it.
+  evidence that its writer stopped. A buffer round's dataset tries the lock once, with its stage slot in hand, and
+  gives the slot back when another owner holds it: it waits for neither while it holds the other
+  (`_source_slot_first` in `mia_buffers/workflows.py`). Hand-run harness commands bypass it.
 - **A buffer reads what its crops touch.** No job of a buffer round downloads a record or a file ahead of its
   reads: the stage job is online and its readers decide (`io.open` by range, `io.fetch` whole), within
   `limits.job_bytes`. `check_quota` looks at what the raw cache holds, never at a record's size upstream, and the
@@ -157,10 +206,20 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   record's lock, not the row, says a job is writing. Anything new that transfers data is sized by what the planned
   crops touch; the one read beyond them is a filter's test of a draw it rejects, within the same cap.
 - **Only the keeper deletes.** The buffers worker's `MiaCacheKeeper` is the only code that removes anything under
-  `raw_root` or `staged_root` (and takes the record's lock first); buffer-api never deletes.
+  `raw_root` or `staged_root` (and takes the record's lock first); buffer-api never deletes. The one exception: a
+  stage's worker removes its own job's `.building-*` directory when another job saved the same artifact first, a
+  directory nothing else can name. A round registers a pyramid, one it staged or one it found on disk, under the
+  same lock (`_stage_held`), and `register_dataset` renews the lease before and after it writes: a pyramid is
+  never evicted between a round's look and its reference. Anything new that references a staged artifact holds
+  the record's lock while it does.
 - **A staged artifact is saved by the worker's rename and never written again.** Stage jobs write
   `.building-<artifact>-<job key>`; a rebuild lands under the same id through the same rename.
-- **An artifact id is a recipe hash.** Binding, levels key, voxel size, harness commit, env digest and plan digest.
+- **An artifact id is a recipe hash.** Binding, levels key, voxel size, the harness's staging version and plan
+  digest. The staging version is one value in the harness (`STAGE_VERSION` beside `stage.py`), which a round
+  pins with the commit: a harness commit that leaves it alone restages nothing, and a volume's commit and env
+  digest only record what wrote it. A harness change that makes `harness stage` write other arrays, levels or
+  layout for the same inputs changes the staging version, and its guard test (`test_stage_version.py` in the
+  harness) fails until it does; every volume then restages.
   Changing how the harness derives samples (`plan.py`) changes plan digests, so every volume restages; a buffer that
   re-registers a volume under a new artifact loses its frozen eval lists by design. The plan digest holds the
   record's crop count, its weight's share of `sampling.crops` rounded up to a power of two (`plan.crops_for`):
@@ -203,16 +262,23 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   `broker.toml` is not the base policy file.
 - **Output of sandboxed jobs is untrusted.** Read it with `read_untrusted`, reduce it to a small typed result,
   `neutralize` it before posting to GitHub.
+- **The harness keeps promises to every dataset; a snippet knows one source** (mia-snippets SPEC §0). No agent can
+  repair the harness, so it holds only what every dataset needs: which pixels are needed, what is written, the
+  independent checks, the limits and generic transport. A format's variants, one dataset's files and one host's
+  quirks go to the snippet, the binding, a rerun or the debugging round's advice, never into the harness. A harness
+  change is proposed only when every dataset needs it, nothing outside the harness can do it, and it is small and
+  testable without a real host. A harness defect is the harness breaking one of its own promises (asking a reader
+  for more than it needs, reporting what it did not check, letting a limit through), not a file it cannot read.
 - **A harness change reaches prod through dev's fork.** Dev's `github.snippets_repo` is a fork of prod's
-  mia-snippets, and dev's harness checkout is a clone of the fork. A branch for the harness, or for a snippet
-  written by hand, starts from the prod repo's `main` and is merged into the fork's `main` by a pull request
-  there; pulled into dev's harness checkout, a dev round pins it and tests it. Only then is the same branch
-  opened as a pull request against the prod repo, merged, and pulled into prod's harness checkout, before any
-  release of this repository that needs it. Both merges are merge commits, never squashes, so the same commit
-  is on both sides, and the prod repo's `main` is merged into the fork's `main` after each. The fork's `main`
-  also holds the snippets dev's autodev wrote, so it is never sent to the prod repo whole. This repository has
-  no fork: a branch is run from dev's checkout, merged to `main` by a pull request, tagged and released
-  (`docs/deployment.md`, Releases).
+  mia-snippets, and dev's harness checkout is a clone of the fork. Harness work, and a snippet written by hand,
+  is committed on the branch `dev` of the snippets working checkout, which starts from the prod repo's `main`.
+  To run it, `dev` is merged into the fork's `main` and that is pulled into dev's harness checkout: a dev round
+  pins it and tests it. When it is ready for prod, `dev` is opened as one pull request against the prod repo,
+  merged, and pulled into prod's harness checkout, before any release of this repository that needs it. Merges
+  are merge commits, never squashes, so the same commit is on both sides, and the prod repo's `main` is merged
+  into `dev` and into the fork's `main` after each. The fork's `main` also holds the snippets dev's autodev
+  wrote, so it is never sent to the prod repo whole: one of them goes to prod by being picked onto `dev`. This
+  repository has no fork: its work is on `dev`, which dev's checkout is on (Where work goes).
 
 ## Style
 

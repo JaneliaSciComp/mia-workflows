@@ -301,7 +301,7 @@ class Spec(_Strict):
     sourcing: Sourcing = Sourcing()
     plan: PlanOptions = PlanOptions()
     idle: Idle = Idle()
-    retire_after_days: float = Field(default=14, gt=0)  # an idle buffer is retired after this many more days
+    retire_after_days: float = Field(default=365, gt=0)  # an idle buffer is retired after this many more days
     health: Health = Health()
     warnings: list[str] = []  # filled by the validator, not by the file
 

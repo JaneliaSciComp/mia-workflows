@@ -114,6 +114,9 @@ class JobOutcome:
     # Claude Code's own error when it ended the agent's session (a login that lapsed, an API error): the agent
     # did not fail at its work, and the same round may pass when run again. "" when the agent ended by itself.
     cut_off: str = ""
+    # LSF's own line when LSF ended the job ("TERM_MEMLIMIT: job killed after reaching LSF memory usage limit");
+    # "" when the job ended by itself, or csub did not say.
+    exit_reason: str = ""
 
 
 @dataclass

@@ -169,7 +169,7 @@ def test_a_stop_can_name_the_run_it_ends():
     assert calls == [("data-ns", "signal", "data/234", "terminate", ["stopped", "run-1"])]
 
 
-def test_run_says_what_the_cleaner_reads_of_a_run():
+def test_run_says_what_the_repair_agent_reads_of_a_run():
     clients = {}
 
     async def connect(namespace):

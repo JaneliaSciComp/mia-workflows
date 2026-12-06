@@ -13,7 +13,6 @@ import json
 import logging
 import os
 import re
-import subprocess
 import time
 from collections.abc import Iterator
 from datetime import UTC, datetime
@@ -34,7 +33,14 @@ PROMPT_BYTES = 1 << 20
 STREAM_BYTES = 256 << 20
 INPUT_CHARS = 2000  # a string of a tool call's input is cut here
 JOB_ID_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
-USAGE_FIELDS = ("max_mem", "avg_mem", "memlimit", "cpu_used", "run_time", "slots")
+# what LSF says a job used: csub's figure, the record's name for it, its unit
+USAGE_FIELDS = (
+    ("max_mem_mb", "max_mem", "MB"),
+    ("avg_mem_mb", "avg_mem", "MB"),
+    ("mem_limit_mb", "memlimit", "MB"),
+    ("cpu_time_s", "cpu_used", "s"),
+    ("run_time_s", "run_time", "s"),
+)
 STREAM_FLAGS = "--output-format stream-json --verbose"  # how an agent command prints its whole conversation
 TRANSCRIPT_FILE = "claude.jsonl"  # where an agent job's script keeps that stream, in its workspace
 
@@ -61,6 +67,15 @@ def address(work_root: Path, workspace: str | Path) -> str | None:
 def record_path(work_root: Path, where: str) -> Path:
     """The file of the record at address `where`."""
     return Path(work_root) / RECORDS_DIR / f"{where}.json.gz"
+
+
+def transferred_bytes(work_root: Path, workspace: str | Path) -> int:
+    """The body bytes of the transfers in the record of the job that ran in `workspace`: what the job runner read
+    from the job's transfer files when the job ended. 0 for a job with no record, or none of its transfers in it."""
+    where = address(work_root, workspace)
+    rows = _load(record_path(work_root, where)).get("transfers") if where else None
+    counts = [row.get("bytes") for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+    return sum(count for count in counts if type(count) is int and count >= 0)
 
 
 def job_link(page_url: str, where: str) -> str:
@@ -177,12 +192,14 @@ def write_submitted(
         log.warning("job record of %s (submit) was not written", workspace, exc_info=True)
 
 
-def write_finished(work_root: Path | None, workspace: str | Path, *, job_id: str, outcome: dict) -> list[dict]:
-    """The second half, when the wait saw the job end: how it ended, what LSF says it used, the ends of its
-    stdout and stderr, and for an agent its prompt and reduced conversation. Without a first half (its
-    write failed) it writes what it has. It also keeps the job's transfer rows (`mia_core.transfers.collect`), once:
-    a record that holds them keeps them on a later end. It returns the rows the stored record holds: none when it
-    holds none or was not stored."""
+def write_finished(
+    work_root: Path | None, workspace: str | Path, *, job_id: str, outcome: dict, usage: dict | None = None
+) -> list[dict]:
+    """The second half, when the wait saw the job end: how it ended, what LSF says it used (`usage_of`; left
+    out when there is none), the ends of its stdout and stderr, and for an agent its prompt and reduced
+    conversation. Without a first half (its write failed) it writes what it has. It also keeps the job's
+    transfer rows (`mia_core.transfers.collect`), once: a record that holds them keeps them on a later end. It
+    returns the rows the stored record holds: none when it holds none or was not stored."""
     try:
         where = address(work_root, workspace) if work_root else None
         if where is None or work_root is None:
@@ -190,7 +207,7 @@ def write_finished(work_root: Path | None, workspace: str | Path, *, job_id: str
         path, job_dir = record_path(work_root, where), Path(workspace)
         record = _load(path) or {"schema": SCHEMA, "job_id": str(job_id), "workspace": where}
         record["finished_at"], record["outcome"] = _now(), outcome
-        if usage := lsf_usage(str(job_id)):
+        if usage:
             record["usage"] = usage
         if JOB_ID_RE.fullmatch(str(job_id)):
             logs = f".csub/jobs/{job_id}"
@@ -286,22 +303,13 @@ def reduce_stream(text: str) -> dict:
     return {**found, "turns": turns}
 
 
-def lsf_usage(job_id: str) -> dict | None:
-    """What LSF says a job used: peak and average memory, its memory limit, CPU and run time, slots. None when
-    `bjobs` is not there, fails, or has forgotten the job."""
-    # ponytail: asks LSF directly because csub's status carries no usage; csub reporting it is the upgrade.
-    if not job_id.isdigit():
-        return None
-    try:
-        done = subprocess.run(
-            ["bjobs", "-o", " ".join(USAGE_FIELDS), "-json", job_id],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
-        row = json.loads(done.stdout)["RECORDS"][0]
-        usage = {name: str(row[name.upper()]) for name in USAGE_FIELDS if row.get(name.upper()) not in (None, "", "-")}
-    except (OSError, subprocess.SubprocessError, ValueError, KeyError, IndexError, TypeError):
-        return None
-    return usage or None
+def usage_of(status: object) -> dict:
+    """What LSF says a job used, from csub's last status of it: each figure LSF has, as text with its unit
+    (peak and average memory, the memory limit, CPU and run time). Empty for no status and for a csub that
+    reports none."""
+    figures = ((name, unit, getattr(status, field, None)) for field, name, unit in USAGE_FIELDS)
+    return {
+        name: f"{value:.1f} {unit}"
+        for name, unit, value in figures
+        if isinstance(value, int | float) and not isinstance(value, bool)
+    }

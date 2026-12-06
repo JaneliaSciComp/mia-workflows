@@ -9,10 +9,14 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 DEBUGGER = "debugger"  # the actor of the go that runs a round again after it was debugged
-CLEANER = "cleaner"  # the actor of what the cleaner asks for (spec cleaner §4.7)
-CLEANER_ADVISED = "cleaner-advice"  # the cleaner's go that carries its diagnosis' advice as its note
-ADVISERS = (DEBUGGER, CLEANER_ADVISED)  # whose go matches first, with its note as the match agent's advice
-RERUNNERS = (DEBUGGER, CLEANER, CLEANER_ADVISED)  # who runs a round again for whoever asked for the one before
+REPAIR = "repair"  # the actor of what the repair agent asks for (spec cleaner §4.7)
+REPAIR_ADVISED = "repair-advice"  # the repair agent's go that carries its diagnosis' advice as its note
+# the ids a run may hold for those two actors in what it recorded: it reads each as the same actor
+OLD_REPAIR, OLD_REPAIR_ADVISED = "cleaner", "cleaner-advice"
+# whose go matches first, with its note as the match agent's advice
+ADVISERS = (DEBUGGER, REPAIR_ADVISED, OLD_REPAIR_ADVISED)
+# who runs a round again for whoever asked for the one before
+RERUNNERS = (DEBUGGER, REPAIR, REPAIR_ADVISED, OLD_REPAIR, OLD_REPAIR_ADVISED)
 
 
 @dataclass
@@ -76,8 +80,9 @@ class JobDone:
     job_id: str
     state: str
     exit_code: int | None
-    bytes_fetched: int = 0  # what a crop job says it downloaded (its report.json); 0 for any other job
+    bytes_fetched: int = 0  # what a crop job downloaded (its report.json, else its record's transfers)
     cost_usd: float | None = None  # what Claude Code says an agent job cost, at list price; None: no agent, or unknown
+    exit_reason: str = ""  # LSF's own line when LSF ended the job (`JobOutcome.exit_reason`); "" otherwise
 
 
 @dataclass
@@ -173,14 +178,19 @@ class DatasetState:
     reworks: int = 0  # how often the crop judge sent this dataset's sets back since a person last acted
     accepting: str | None = None  # read by nothing: states in recorded histories carry the field
     revoked: bool = False  # a person's revoke ended the round: it takes no resume, and a new round clears this
+    # the set an active crop judge owes its verdict on (`set_id`), or None: while it is the set under review,
+    # automation has the next move and the dataset reads `working` (spec overview §3.5)
+    judging: str | None = None
 
 
 def sets_view(state: DatasetState, stage: str) -> dict:
-    """What the page needs to know about the dataset's sets, for the subject's data: the set a verdict at
-    `review` is about and the saved one (a reject may name it at `done`)."""
+    """What the page and buffer-api need to know about the dataset's sets, for the subject's data: the set a
+    verdict at `review` is about, the set the crop judge still owes its verdict on there, and the saved one (a
+    reject may name it at `done`)."""
     saved = state.saved
     return {
         "review": set_id(state.round_id, state.tests[-1]) if stage == "review" and state.tests else None,
+        "judging": state.judging if stage == "review" else None,
         "saved": {"set": saved.set_id, "approved_by": saved.test.approved_by} if saved else None,
         "revoked": state.revoked,  # buffer-api offers no resume for it (spec resume-restart §4.3)
     }
@@ -254,6 +264,7 @@ class MatchResult:
     shapes: dict | None = None  # wire format: recorded histories carry it; unused
     draft: dict | None = None  # needs_snippet: draft_binding, what_fails, tried
     reasons: list[str] = field(default_factory=list)  # matched: the binding's reasons
+    hosts: list[str] = field(default_factory=list)  # blocked: the hosts the agent says its jobs were refused
 
 
 @dataclass
@@ -289,7 +300,7 @@ class VerifyResult:
     errors: list[str]
     crops: list[dict]  # verified crops only: [{"crop_id", "files": {rel: sha256}}]
     n_effective: int | None = None  # the crop job's n, lowered by capacity (its report.json); None if unknown
-    bytes_fetched: int = 0  # the crop job's, from its report.json
+    bytes_fetched: int = 0  # the crop job's, from its report.json, else from its record's transfers
     crop_errors: list[str] = field(default_factory=list)  # the crop job's own errors (report.json): why it failed
     host_not_allowed: str | None = None  # the host the crop job was refused (report.json), with its redirect chain
 

@@ -21,6 +21,7 @@ class BufferPins:
     harness_commit: str
     env_digest: str
     root: str = ""  # the root request charged for this round (`<repo>#<issue>`); "" in a history that has none
+    stage_version: str = ""  # what the pinned harness names its staged output; "" when it names none
 
 
 @dataclass
@@ -49,8 +50,8 @@ class PlanResult:
     patch: int = 0
     auto_approve: bool = False  # spec plan.auto_approve: sourcing starts without a review
     plan_hash: str = ""  # sha256 of the round's plan.json text, as the buffer config records it
-    idle_hours: float = 72  # spec idle.hours, for the idle comment
-    retire_after_days: float = 14  # spec retire_after_days, for the idle comment
+    idle_hours: float = 72  # spec idle.hours and retire_after_days: how long nobody draws before the keeper
+    retire_after_days: float = 365  # retires the version
 
 
 @dataclass
@@ -171,6 +172,7 @@ class RegisterResult:
     registered: list[str] = field(default_factory=list)
     refused: dict[str, str] = field(default_factory=dict)
     short: str = ""  # what staged fewer crops than planned (register.shortfall), to follow the servable line
+    lost: bool = False  # the caller no longer held the record's lock: what was registered is to be looked at again
 
 
 @dataclass
@@ -239,10 +241,10 @@ class BufferState:
     timeout_days: float = 14
     levels: list[int] = field(default_factory=list)
     patch: int = 0
-    idle_since: str | None = None  # when the buffer went idle; None while ready
+    idle_since: str | None = None  # set only by a run from before `serving-state`: when its buffer went idle
     retired: bool = False  # the round's buffer was retired: refs released, draws archived
-    idle_hours: float = 72  # spec idle.hours and retire_after_days, for the idle comment
-    retire_after_days: float = 14
+    idle_hours: float = 72  # spec idle.hours and retire_after_days, as the plan held them
+    retire_after_days: float = 365
     superseded: list[str] = field(default_factory=list)  # buffers a go left serving, until the keeper retires them
     # the staged gate (spec §15): the plan's auto_approve, the staged comment's time (an approve must be newer), and
     # each weighting group's servable fraction when the human approved, the buffer's floor from then on
@@ -297,7 +299,7 @@ class PrepPins:
 @dataclass
 class PrepOutcome:
     """What `prep_nudge` found or did for one record: opened | nudged | in-progress | prepared |
-    needs-human | done-unpublished | unknown; `issue` is its dataset issue in the datasets repo, when looked up."""
+    shelved | done-unpublished | unknown; `issue` is its dataset issue in the datasets repo, when looked up."""
 
     record: str
     outcome: str

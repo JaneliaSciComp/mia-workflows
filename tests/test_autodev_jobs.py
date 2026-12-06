@@ -9,6 +9,8 @@ from test_autodev_agent import FakeCsub
 
 from autodev.jobs import CsubJobs, JobSpec
 from mia_core import jobrecord
+from mia_data.crop_test import describe_failure
+from mia_data.models import JobDone
 
 
 def _jobs(tmp_path, fake):
@@ -170,7 +172,6 @@ def _record(root, where):
 
 
 async def test_a_job_leaves_its_record_in_two_halves(tmp_path, monkeypatch):
-    monkeypatch.setattr(jobrecord, "lsf_usage", lambda job_id: {"max_mem": "1 Gbytes"})
     root, ws = tmp_path / "work", tmp_path / "work" / "issue-1" / "r1" / "match-1"
     ws.mkdir(parents=True)
     (ws / "prompt.md").write_text("the prompt")
@@ -195,7 +196,8 @@ async def test_a_job_leaves_its_record_in_two_halves(tmp_path, monkeypatch):
     assert first["submit"]["job_id"] == "777" and "outcome" not in first
     done = await jobs.wait(job_id, str(ws), lambda state: None)
     record = _record(root, "issue-1/r1/match-1")
-    assert record["outcome"]["state"] == done.state == "DONE" and record["usage"] == {"max_mem": "1 Gbytes"}
+    assert record["outcome"]["state"] == done.state == "DONE" and record["outcome"]["exit_reason"] is None
+    assert "usage" not in record and done.exit_reason == ""  # this csub reports no figures and LSF ended nothing
     assert record["agent"]["prompt"] == "the prompt" and record["agent"]["turns"] == [
         {"role": "assistant", "text": "hi"}
     ]
@@ -211,12 +213,48 @@ async def test_a_job_found_by_its_workspace_records_the_request_alone(tmp_path):
     assert record["job_id"] == "556" and record["submit"] is None and record["request"]["command"] == "true"
 
 
+async def test_a_job_lsf_ended_says_why_and_what_it_used(tmp_path):
+    """The crop job of a whole-slide dataset, killed at its memory limit before it printed a line: exit 130 and
+    empty logs said nothing, LSF's own reason and its figures do."""
+    killed = "TERM_MEMLIMIT: job killed after reaching LSF memory usage limit"
+
+    class KilledCsub(FakeCsub):
+        def status(self, ids=None):
+            if ids is None:
+                return self.existing
+            return [
+                SimpleNamespace(
+                    job_id=ids[0],
+                    state="EXIT",
+                    exit_code=130,
+                    exit_reason=killed,
+                    max_mem_mb=16076.8,
+                    mem_limit_mb=15360.0,
+                    terminal=True,
+                )
+            ]
+
+    root, ws = tmp_path / "work", tmp_path / "work" / "issue-1" / "r1" / "crop-1"
+    ws.mkdir(parents=True)
+    jobs = CsubJobs("dep", tmp_path / "ids", client_factory=lambda: KilledCsub(), work_root=root)
+    done = await jobs.wait(
+        await jobs.submit("k1", JobSpec("j", "harness crop", str(ws), 10)), str(ws), lambda state: None
+    )
+    assert (done.state, done.exit_code, done.exit_reason) == ("EXIT", 130, killed)
+    record = _record(root, "issue-1/r1/crop-1")
+    assert record["outcome"]["exit_reason"] == killed
+    assert record["usage"] == {"max_mem": "16076.8 MB", "memlimit": "15360.0 MB"}
+    assert describe_failure("crop", JobDone(done.job_id, done.state, done.exit_code, exit_reason=done.exit_reason)) == (
+        f"crop job 777 ended EXIT (exit 130; LSF: {killed})"
+    )
+    assert describe_failure("crop", JobDone("5", "EXIT", 1)) == "crop job 5 ended EXIT (exit 1)"
+
+
 async def test_a_record_that_cannot_be_written_harms_neither_submit_nor_wait(tmp_path, monkeypatch):
     def broken(*args, **kwargs):
         raise OSError("disk full")
 
     monkeypatch.setattr(jobrecord, "write_atomic", broken)
-    monkeypatch.setattr(jobrecord, "lsf_usage", lambda job_id: None)
     root, ws = tmp_path / "work", tmp_path / "work" / "ws"
     ws.mkdir(parents=True)
     jobs = CsubJobs("dep", tmp_path / "ids", client_factory=lambda: FakeCsub(), work_root=root)
@@ -246,7 +284,6 @@ async def test_every_job_is_told_where_its_transfers_go(tmp_path):
 
 
 async def test_a_jobs_transfers_go_to_its_record_and_to_the_sink(tmp_path, monkeypatch):
-    monkeypatch.setattr(jobrecord, "lsf_usage", lambda job_id: None)
     root, ws = tmp_path / "work", tmp_path / "work" / "r1" / "stage-1"
     (ws / "transfers").mkdir(parents=True)
     (ws / "transfers" / "5-1.jsonl").write_text(_row(int(time.time() // 60)))
@@ -262,7 +299,6 @@ async def test_a_jobs_transfers_go_to_its_record_and_to_the_sink(tmp_path, monke
 
 
 async def test_a_job_found_again_keeps_the_minutes_before_it_was_found(tmp_path, monkeypatch):
-    monkeypatch.setattr(jobrecord, "lsf_usage", lambda job_id: None)
     root, ws = tmp_path / "work", tmp_path / "work" / "r1" / "stage-1"
     (ws / "transfers").mkdir(parents=True)
     (ws / "transfers" / "5-1.jsonl").write_text(_row(int(time.time() // 60) - 30))  # half an hour ago

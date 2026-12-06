@@ -45,7 +45,10 @@ def test_approve_comment_with_sha_prefix():
     assert ok(comments=[cm(1, "alice", "/approve abc1234")])
     assert not ok(comments=[cm(1, "alice", "/approve abc123")])  # too short
     assert not ok(comments=[cm(1, "alice", "/approve 0ld1234")])
-    assert not ok(comments=[cm(1, "alice", f"/approve abc1234 {MP} x -->")])  # our own comment
+    assert ok(comments=[cm(1, "alice", f"/approve abc1234 {MP} x -->")])  # a person who pasted our marker
+    ours = [cm(1, "alice", f"/approve abc1234 {MP} x -->")]  # under a personal token alice is also the bot
+    assert not ok(comments=ours, bot="alice", allow_self=True)  # our own comment, by author and marker
+    assert ok(comments=[cm(1, "alice", "/approve abc1234")], bot="alice", allow_self=True)
     assert not ok(comments=[cm(1, "bob", "/approve abc1234")])
 
 

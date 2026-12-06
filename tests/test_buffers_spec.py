@@ -92,7 +92,7 @@ def test_load_spec_text_matches_load_spec():
 def test_lifecycle_fields_and_defaults(tmp_path):
     spec = load_spec(FIXTURES / "spec.yaml")
     assert spec.plan.auto_approve is False and spec.sourcing.unprepared == "skip"
-    assert spec.idle.hours == 72 and spec.retire_after_days == 14 and spec.health.max_empty_fraction == 0.05
+    assert spec.idle.hours == 72 and spec.retire_after_days == 365 and spec.health.max_empty_fraction == 0.05
     path = tmp_path / "spec.yaml"
     path.write_text(
         yaml.safe_dump(

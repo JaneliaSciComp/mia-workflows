@@ -26,7 +26,9 @@ All in the current directory:
    glob URL, `<dir url>/::<pattern>` (`fnmatch` syntax, e.g. `.../TIFs/::*.tif`), with a snippet whose
    `snippet.yaml` or README takes glob URLs. `harness list <dir url>/::<pattern>` prints the files the glob
    stands for.
-3. What the record leaves open, a file may state. Before you report `blocked` on such a point, ask the file:
+3. What the record leaves open, a file may state. Before you report `blocked` on such a point, ask the file.
+   A snippet that is given a param that does not fit its file says what the file offers (its channels, keys,
+   object numbers) in the error of `harness smoke`: try a draft binding first. Where the snippet does not,
 
        harness describe <url>
 
@@ -65,6 +67,9 @@ All in the current directory:
 
    Read `smoke.json`. If it has errors, change the snippet choice or the params and run it again. You may try
    several snippets and params.
+   If the debugging agent's notes name a read that failed before, also run that read on your binding, with the
+   files in the same order, the reader and the params being yours. When you ask for a new snippet, `what_fails`
+   names that file as one its test must read after an ordinary one.
 6. When you are done, write `outcome.json` with exactly one of these, then finish with a short summary:
 
    - The binding passes smoke:
@@ -106,7 +111,8 @@ All in the current directory:
 - Give a reason in `reasons` for every non-default decision, and evidence for any axis override or transform
   (which metadata says so).
 - Never write, copy or alter snippet code, and don't modify anything under `snapshot/`. If no snippet can read
-  the data, report `needs_snippet`.
+  the data, report `needs_snippet`. A format variant or an odd file is a snippet's to handle, never the
+  harness's (`SPEC.md` §0): say in `what_fails` what the new snippet must handle.
 - If the harness reports `host_not_allowed` (in `smoke.json`, or from `harness list` or `harness describe`), report
   `blocked` naming that host (and the redirect chain), and list it in `hosts`: a person is then asked to approve
   it before the next run. Don't work around it.

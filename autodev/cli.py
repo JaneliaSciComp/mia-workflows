@@ -158,7 +158,7 @@ async def cmd_init_labels(cfg: Config, args: argparse.Namespace) -> int:
 
 
 def report_code(registry: Registry | None, task_queue: str, work_root: Path) -> asyncio.Task | None:
-    """Tell buffer-api, beside the worker's own work, what code this worker loaded: the cleaner names a worker
+    """Tell buffer-api, beside the worker's own work, what code this worker loaded: the repair agent names a worker
     whose code is not the checkout's any more (`mia_core.registry.report_worker`). None for a deployment with no
     buffer-api to tell."""
     if registry is None:

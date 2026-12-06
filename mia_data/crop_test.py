@@ -21,8 +21,10 @@ def job_succeeded(job: JobDone) -> bool:
 
 
 def describe_failure(kind: str, job: JobDone, errors: list[str] | None = None) -> str:
-    """The job's end state and, when its own report said why (harness exits 1 on any error), the first errors."""
-    text = f"{kind} job {job.job_id} ended {job.state} (exit {job.exit_code})"
+    """The job's end state, LSF's reason when LSF ended it, and, when its own report said why (harness exits 1
+    on any error), the first errors."""
+    by_lsf = f"; LSF: {job.exit_reason}" if job.exit_reason else ""
+    text = f"{kind} job {job.job_id} ended {job.state} (exit {job.exit_code}{by_lsf})"
     return f"{text}: {'; '.join(errors[:5])}" if errors else text
 
 
@@ -116,7 +118,7 @@ async def run_crop_test(
             job_key(issue, round_id, f"{kind}-{sha}", 1), kind, JobArgs(workspace, round_id, pins, **job_args)
         )
         outcome = await activities.jobs.wait(job_id, workspace, lambda _: None)
-        return workspace, JobDone(outcome.job_id, outcome.state, outcome.exit_code)
+        return workspace, JobDone(outcome.job_id, outcome.state, outcome.exit_code, exit_reason=outcome.exit_reason)
 
     crop_workspace, crop_job = await run_job(
         "crop", sha=sha, n_crops=activities.cfg.crops.test_per_round, seed=seed, trusted=trusted

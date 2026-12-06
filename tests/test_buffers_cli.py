@@ -126,12 +126,12 @@ def test_init_labels_creates_buffer_labels(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(cli, "_gh", lambda cfg_, repo, tokens=None: FakeGitHub(repo))
     assert main(["init-labels"]) == 0
     names = [name for _, name, _ in created]
-    assert len(names) == 14 and {"buffer:new", "buffer:ready", "prep:requested"} <= set(names)
+    assert len(names) == 13 and {"buffer:new", "buffer:serving", "prep:requested"} <= set(names)
     assert not {"buffer:go", "buffer:revoke", "prep:go"} & set(names)  # no label is a command
     assert {"buffer:cancelled", "prep:cancelled"} <= set(names)  # the stage a cancelled round ends in
-    assert not {"buffer:keep", "buffer:retire", "buffer:plan"} & set(names) and "buffer:staged" in names
-    assert {"prep:requested", "prep:done", "prep:needs-human"} <= set(names) and "prep:new" not in names
-    assert all(repo == "o/buffers" for repo, _, _ in created) and "created buffer:ready" in capsys.readouterr().out
+    assert not {"buffer:ready", "buffer:idle", "buffer:retire", "buffer:plan"} & set(names) and "buffer:staged" in names
+    assert {"prep:requested", "prep:done", "prep:stopped"} <= set(names) and "prep:new" not in names
+    assert all(repo == "o/buffers" for repo, _, _ in created) and "created buffer:serving" in capsys.readouterr().out
 
 
 class _CheckGitHub:
@@ -235,40 +235,6 @@ def test_catalog_sync_loads_the_snapshot_into_the_registry(tmp_path, monkeypatch
     assert "synced" in capsys.readouterr().out
 
 
-def test_ledger_migrate_refuses_while_buffer_api_answers_and_converts_once_it_is_down(tmp_path, monkeypatch, capsys):
-    import sqlite3
-
-    import httpx
-
-    from mia_buffers.api import ledger_path
-
-    _sync_cfg(tmp_path, monkeypatch)
-    answers = {"up": True}
-
-    def get(url, **kwargs):
-        if not answers["up"]:
-            raise httpx.ConnectError("refused")
-        return SimpleNamespace(status_code=503)  # any answer says the service runs
-
-    monkeypatch.setattr(cli.httpx, "get", get)
-    assert cli.main(["ledger", "migrate"]) == 1 and "no ledger" in capsys.readouterr().err
-    path = ledger_path(cli.load_config())
-    path.parent.mkdir(parents=True)
-    with sqlite3.connect(path) as db:
-        db.execute(
-            "CREATE TABLE records (ref TEXT, id TEXT, path TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (ref, path))"
-        )
-        db.execute("CREATE TABLE catalogs (ref TEXT PRIMARY KEY, synced_at REAL, count INTEGER)")
-        db.execute("INSERT INTO records VALUES ('r', 'x', 'datasets/x.yaml', '{\"id\": \"x\"}')")
-    before = path.read_bytes()
-    assert cli.main(["ledger", "migrate"]) == 1 and path.read_bytes() == before
-    assert "mia down" in capsys.readouterr().err
-    answers["up"] = False
-    assert cli.main(["ledger", "migrate"]) == 0
-    assert json.loads(capsys.readouterr().out)["converted"] is True
-    assert cli.main(["ledger", "migrate"]) == 0 and json.loads(capsys.readouterr().out)["converted"] is False
-
-
 def test_datasets_sync_reports_counts_and_409(tmp_path, monkeypatch, capsys):
     from mia_core.registry import RegistryError
 
@@ -305,35 +271,81 @@ def test_retire_prints_the_result_and_fails_on_a_registry_error(tmp_path, monkey
     assert len(events) == 1  # no event for a retire that failed
 
 
-def test_schedule_applies_the_keeper_and_the_cleaner_and_deletes_the_old_poll_schedule(tmp_path, monkeypatch, capsys):
+def test_schedule_applies_the_keeper_and_the_repair_agent_after_what_no_worker_answers_is_gone(
+    tmp_path, monkeypatch, capsys
+):
+    """spec overview §6: a `-poll` and a `-cleaner` schedule start workflow types no worker registers, and an open
+    `MiaCleaner` run has a `sweep` activity this worker would carry out beside the repair agent's own. The
+    schedules are deleted and the runs terminated before the repair agent's schedule is created, and a second
+    call finds nothing left to do."""
+    from types import SimpleNamespace
+
+    from temporalio.service import RPCError, RPCStatusCode
+
     _sync_cfg(tmp_path, monkeypatch)
-    applied, deleted = [], []
+    did = []
+    schedules = {"mia-buffers-poll", "mia-buffers-cleaner"}
+    open_runs = {"mia-buffers-cleaner-run-1": "r1", "mia-buffers-cleaner-run-2": "r2"}
+
+    class Handle:
+        def __init__(self, workflow_id, run_id):
+            self.workflow_id, self.run_id = workflow_id, run_id
+
+        async def terminate(self, reason):
+            if self.workflow_id.endswith("-2"):  # it ended by itself between the listing and the call
+                del open_runs[self.workflow_id]
+                raise RPCError("workflow execution already completed", RPCStatusCode.NOT_FOUND, b"")
+            assert open_runs.pop(self.workflow_id) == self.run_id and "no worker registers" in reason
+            did.append(("terminate", self.workflow_id))
+
+    class Client:
+        async def list_workflows(self, query):
+            assert query == 'WorkflowType="MiaCleaner" AND ExecutionStatus="Running"'
+            for workflow_id, run_id in list(open_runs.items()):
+                yield SimpleNamespace(id=workflow_id, run_id=run_id)
+
+        def get_workflow_handle(self, workflow_id, run_id):
+            return Handle(workflow_id, run_id)
 
     async def fake_client(cfg_):
-        return None
+        return Client()
 
     async def fake_apply(client, schedule_id, schedule):
-        applied.append((schedule_id, schedule.spec.intervals[0].every, schedule.policy.overlap.name))
+        did.append(
+            ("apply", schedule_id, schedule.spec.intervals[0].every.total_seconds(), schedule.policy.overlap.name)
+        )
         return "created"
 
     async def fake_delete(client, schedule_id):
-        deleted.append(schedule_id)
+        if schedule_id not in schedules:
+            return False
+        schedules.remove(schedule_id)
+        did.append(("delete", schedule_id))
         return True
 
     monkeypatch.setattr(cli, "_client", fake_client)
     monkeypatch.setattr(cli, "apply_schedule", fake_apply)
     monkeypatch.setattr(cli, "delete_schedule", fake_delete)
     assert cli.main(["schedule", "apply"]) == 0
-    assert [(name, every.total_seconds(), overlap) for name, every, overlap in applied] == [
-        ("mia-buffers-keeper", 1800.0, "SKIP"),
-        ("mia-buffers-cleaner", 600.0, "SKIP"),  # the default mode is `report`; `off` deletes it
+    applied = [
+        ("apply", "mia-buffers-keeper", 1800.0, "SKIP"),
+        ("apply", "mia-buffers-repair", 600.0, "SKIP"),  # the default mode is `report`; `off` deletes it
     ]
-    assert deleted == ["mia-buffers-poll"]  # nothing polls GitHub for a command: a poll schedule must not linger
+    assert did == [
+        ("delete", "mia-buffers-poll"),
+        ("delete", "mia-buffers-cleaner"),
+        ("terminate", "mia-buffers-cleaner-run-1"),
+        *applied,
+    ]
     assert capsys.readouterr().out.splitlines() == [
         "deleted schedule mia-buffers-poll",
+        "deleted schedule mia-buffers-cleaner",
+        "terminated mia-buffers-cleaner-run-1",
         "created schedule mia-buffers-keeper",
-        "created schedule mia-buffers-cleaner",
+        "created schedule mia-buffers-repair",
     ]
+    did.clear()
+    assert cli.main(["schedule", "apply"]) == 0 and did == applied and not open_runs
 
 
 def test_assets_sync_runs_one_keeper_pass(tmp_path, monkeypatch, capsys):

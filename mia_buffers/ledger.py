@@ -26,6 +26,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 
+from .config import OLD_WORDS, VERSION_STATES
 from .sampler import Level, Volume, servable
 
 # a dataset's row on a buffer's status board (DatasetStatus.status); the worker package imports these
@@ -40,17 +41,7 @@ BOARD_STATUSES = (
     "failed",
     "dropped",
 )
-EVENT_KINDS = (  # a buffer's lifecycle
-    "created",
-    "planned",
-    "sourcing",
-    "approved",
-    "staged",
-    "ready",
-    "idle",
-    "retired",
-    "needs-human",
-)
+EVENT_KINDS = VERSION_STATES  # a version's events: the newest one's kind is the version's state
 
 HEAD_RE = re.compile(r"[0-9a-f]{12}")
 
@@ -64,12 +55,7 @@ def head_of(subject: dict) -> str | None:
     return head if HEAD_RE.fullmatch(head) else None
 
 
-# a ref's records name their bodies by hash, and a body is stored once however many refs hold it
-RECORDS = """CREATE TABLE IF NOT EXISTS records (ref TEXT, id TEXT, path TEXT NOT NULL, hash TEXT NOT NULL,
-                                    PRIMARY KEY (ref, path)) WITHOUT ROWID"""
-RECORD_BODIES = "CREATE TABLE IF NOT EXISTS record_bodies (hash TEXT PRIMARY KEY, data TEXT NOT NULL)"
-
-SCHEMA = f"""
+SCHEMA = """
 CREATE TABLE IF NOT EXISTS buffers (id TEXT PRIMARY KEY, config TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS volumes (buffer TEXT, id TEXT, data TEXT NOT NULL, PRIMARY KEY (buffer, id));
 CREATE TABLE IF NOT EXISTS consumers (id TEXT PRIMARY KEY, buffer TEXT, info TEXT NOT NULL, last_seen REAL);
@@ -80,8 +66,10 @@ CREATE TABLE IF NOT EXISTS frozen (buffer TEXT, split TEXT, idx INTEGER, descrip
 CREATE TABLE IF NOT EXISTS assets (kind TEXT, key TEXT, data TEXT NOT NULL, updated REAL, PRIMARY KEY (kind, key));
 CREATE TABLE IF NOT EXISTS refs (buffer TEXT, kind TEXT, key TEXT, PRIMARY KEY (buffer, kind, key));
 CREATE TABLE IF NOT EXISTS catalogs (ref TEXT PRIMARY KEY, synced_at REAL, count INTEGER);
-{RECORDS};
-{RECORD_BODIES};
+-- a ref's records name their bodies by hash, and a body is stored once however many refs hold it
+CREATE TABLE IF NOT EXISTS records (ref TEXT, id TEXT, path TEXT NOT NULL, hash TEXT NOT NULL,
+                                    PRIMARY KEY (ref, path)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS record_bodies (hash TEXT PRIMARY KEY, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS datasets (id TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at REAL);
 CREATE TABLE IF NOT EXISTS buffer_datasets (buffer TEXT, record TEXT, status TEXT, reason TEXT, job TEXT,
                                             updated_at REAL, PRIMARY KEY (buffer, record));
@@ -128,59 +116,6 @@ BOARD_COLUMNS = ("record", "status", "reason", "job", "updated_at")
 EVENT_COLUMNS = ("seq", "kind", "at", "issue", "event_id", "detail")
 
 
-def body_hash(text: str) -> str:
-    """The name a record body is stored under: the SHA-256 of its text as stored."""
-    return hashlib.sha256(text.encode()).hexdigest()
-
-
-def _holds_bodies(db: sqlite3.Connection) -> bool:
-    """Whether `records` holds a body in every row (a ledger `convert_records` has not converted)."""
-    return "data" in {row[1] for row in db.execute("PRAGMA table_info(records)")}
-
-
-def convert_records(path: Path) -> dict:
-    """Move a ledger whose `records` holds a body in every row to one body per distinct record, in one
-    transaction, then give the freed pages back when they are more than half the file. For a ledger that no
-    service has open: it works on the file. A ledger already converted is only looked at for free pages, so a run
-    that stopped before the vacuum is finished by the next. Returns {converted, refs, rows, bodies, bytes_before,
-    bytes_after}."""
-    before = path.stat().st_size
-    db = sqlite3.connect(path, isolation_level=None)
-    try:
-        converted = _holds_bodies(db)
-        if converted:
-            db.create_function("body_hash", 1, body_hash, deterministic=True)
-            db.execute("BEGIN EXCLUSIVE")
-            try:
-                db.execute(RECORD_BODIES)
-                db.execute("INSERT OR IGNORE INTO record_bodies SELECT body_hash(data), data FROM records")
-                db.execute("ALTER TABLE records RENAME TO records_whole")
-                db.execute(RECORDS)
-                db.execute("INSERT INTO records SELECT ref, id, path, body_hash(data) FROM records_whole")
-                db.execute("DROP TABLE records_whole")
-                db.execute("COMMIT")
-            except BaseException:
-                db.execute("ROLLBACK")
-                raise
-        (free,), (pages,) = db.execute("PRAGMA freelist_count").fetchone(), db.execute("PRAGMA page_count").fetchone()
-        if free * 2 > pages:
-            db.execute("VACUUM")
-        db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        (refs,), (rows,), (bodies,) = (
-            db.execute(f"SELECT COUNT(*) FROM {table}").fetchone() for table in ("catalogs", "records", "record_bodies")
-        )
-    finally:
-        db.close()
-    return {
-        "converted": converted,
-        "refs": refs,
-        "rows": rows,
-        "bodies": bodies,
-        "bytes_before": before,
-        "bytes_after": path.stat().st_size,
-    }
-
-
 def _num(value: float) -> str:
     """A cap for a message: 14 not 14.0, 500000000000 not 5e+11."""
     return str(int(value)) if float(value).is_integer() else f"{value:g}"
@@ -216,11 +151,42 @@ class Ledger:
         self._db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.executescript(SCHEMA)
-        # a ledger `convert_records` has not converted keeps a body in every row of `records`, and is read and
-        # written that way: opening a ledger never changes the shape of what it holds
-        self._whole_records = _holds_bodies(self._db)
         # a case stored as `needs-person` ended with the repair agent giving up
         self._db.execute("UPDATE cases SET state = 'gave-up' WHERE state = 'needs-person'")
+        # a stage and a version's event stored as `needs-human` (spec overview §3.3): a buffer's or a request's
+        # round stopped; a dataset's stop of unrecorded kind counts as a failure. A dataset row whose state is
+        # `needs-human` (spec overview §3.4) has a round open when it waits at `review`, and has stopped otherwise.
+        # A timeline entry stays as written.
+        self._db.executescript(
+            """
+            UPDATE subjects SET stage = 'stopped' WHERE stage = 'needs-human' AND kind IN ('buffer', 'prep');
+            UPDATE subjects SET stage = 'failed' WHERE stage = 'needs-human' AND kind = 'dataset';
+            UPDATE buffer_events SET kind = 'stopped' WHERE kind = 'needs-human';
+            UPDATE datasets SET data = json_set(data, '$.data_stage', 'failed')
+                WHERE json_extract(data, '$.data_stage') = 'needs-human';
+            UPDATE datasets SET data = json_set(data, '$.state', 'in-progress')
+                WHERE json_extract(data, '$.state') = 'needs-human' AND json_extract(data, '$.data_stage') = 'review';
+            UPDATE datasets SET data = json_set(data, '$.state', 'stopped')
+                WHERE json_extract(data, '$.state') = 'needs-human';
+            """
+        )
+        # a buffer's stage and a version's event stored under a word of before (spec buffer-states §3.6): each
+        # takes the word it is now. An event keeps its time and its detail, and none is deleted.
+        for old, new in OLD_WORDS.items():
+            self._db.execute("UPDATE subjects SET stage = ? WHERE stage = ? AND kind = 'buffer'", (new, old))
+            self._db.execute("UPDATE buffer_events SET kind = ? WHERE kind = ?", (new, old))
+        # what the repair agent stored as `cleaner` (spec overview §6): the actor of its actions, the key of each
+        # (a step is sent at most once per key, also one sent before), and its last sweep's report, unless a
+        # later one is there. A timeline entry stays as written.
+        self._db.executescript(
+            """
+            UPDATE actions SET actor = 'repair' WHERE actor = 'cleaner';
+            UPDATE actions SET actor = 'repair-advice' WHERE actor = 'cleaner-advice';
+            UPDATE OR IGNORE actions SET key = 'repair/' || substr(key, 9) WHERE key LIKE 'cleaner/%';
+            UPDATE OR IGNORE kv SET key = 'repair' WHERE key = 'cleaner';
+            DELETE FROM kv WHERE key = 'cleaner';
+            """
+        )
 
     def close(self) -> None:
         with self._lock:
@@ -571,25 +537,22 @@ class Ledger:
     def put_records(self, ref: str, records: list[tuple[str, dict]]) -> int:
         """Replace the ref's records (path, record) and note the sync; returns how many. A body is stored under
         the hash of its text, once; a ref put again takes with it the bodies that no row names any more."""
-        rows = [(ref, record.get("id"), path, json.dumps(record)) for path, record in records]
+        bodies = [json.dumps(record) for _, record in records]
+        hashes = [hashlib.sha256(body.encode()).hexdigest() for body in bodies]
         with self._transaction() as db:
             replaced = db.execute("DELETE FROM records WHERE ref = ?", (ref,)).rowcount
-            if not self._whole_records:
-                bodies = {body_hash(text): text for *_, text in rows}
-                db.executemany("INSERT OR IGNORE INTO record_bodies VALUES (?, ?)", list(bodies.items()))
-                rows = [(ref, record_id, path, body_hash(text)) for _, record_id, path, text in rows]
-            db.executemany("INSERT INTO records VALUES (?, ?, ?, ?)", rows)
+            db.executemany("INSERT OR IGNORE INTO record_bodies VALUES (?, ?)", zip(hashes, bodies, strict=True))
+            db.executemany(
+                "INSERT INTO records (ref, id, path, hash) VALUES (?, ?, ?, ?)",
+                [(ref, record.get("id"), path, name) for (path, record), name in zip(records, hashes, strict=True)],
+            )
             db.execute("INSERT OR REPLACE INTO catalogs VALUES (?, ?, ?)", (ref, time.time(), len(records)))
-            if replaced and not self._whole_records:
+            if replaced:
                 db.execute("DELETE FROM record_bodies WHERE hash NOT IN (SELECT hash FROM records)")
         return len(records)
 
-    @property
-    def _records_of(self) -> str:
-        """The SELECT of (path, body) over a ref's records: takes the ref, and is extended with AND or ORDER BY."""
-        if self._whole_records:
-            return "SELECT r.path, r.data FROM records r WHERE r.ref = ?"
-        return "SELECT r.path, b.data FROM records r JOIN record_bodies b ON b.hash = r.hash WHERE r.ref = ?"
+    # (path, body) over a ref's records: takes the ref, and is extended with AND or ORDER BY
+    _records_of = "SELECT r.path, b.data FROM records r JOIN record_bodies b ON b.hash = r.hash WHERE r.ref = ?"
 
     def records(self, ref: str) -> list[tuple[str, dict]]:
         with self._lock:
@@ -965,7 +928,7 @@ class Ledger:
         with self._lock:
             return self._actions(self._db, "WHERE kind = ? AND number = ?", (kind, number))
 
-    # --- cases: what the cleaner found stuck, what it did and whether that helped (spec cleaner §4.8) ----
+    # --- cases: what the repair agent found stuck, what it did and whether that helped (spec cleaner §4.8) ----
 
     @staticmethod
     def _cases(db: sqlite3.Connection, where: str, values: tuple) -> list[dict]:

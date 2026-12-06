@@ -53,12 +53,24 @@ directory on branch `{branch}` at commit {base_sha}.
 
 
 def render_prompt(
-    cfg: Config, issue: dict, comments: list[dict], branch: str, base_sha: str, pr: int | None, feedback: str | None
+    cfg: Config,
+    issue: dict,
+    comments: list[dict],
+    branch: str,
+    base_sha: str,
+    pr: int | None,
+    feedback: str | None,
+    bot: str,
 ) -> str:
     """Fill the prompt template with the issue, the human discussion on it, and any reviewer feedback.
 
-    `issue` and `comments` are GitHub API dicts; the bot's own comments (carrying our marker) are left out."""
-    human = [comment for comment in comments if cfg.marker_prefix not in (comment.get("body") or "")]
+    `issue` and `comments` are GitHub API dicts; our own comments (written by `bot`, the login we post as, and
+    carrying our marker) are left out. Our marker in anyone else's comment leaves it part of the discussion."""
+    human = [
+        comment
+        for comment in comments
+        if not ((comment.get("user") or {}).get("login") == bot and cfg.marker_prefix in (comment.get("body") or ""))
+    ]
     discussion = (
         "\n# Discussion on the issue\n\n"
         + "\n\n".join(f"**{(comment.get('user') or {}).get('login')}**: {comment.get('body')}" for comment in human)

@@ -52,10 +52,10 @@ suppressing: a `type: ignore` or `noqa` comment needs a reason next to it, and s
 
 | path | |
 |---|---|
-| `mia_core/` | what every package shares: the `mia.yaml` loader and shared config models (`config.py`), the host-local-disk and secret-file checks (`fs.py`), the lock directory (`locks.py`), the worker-side client of buffer-api's registry (`registry.py`), the untrusted-output helpers (`untrusted.py`), and the judge (`judge/`: the acceptance policy, the verdict schema, the evidence builder, the prompts, the comment, `mia judge eval`). Imports no application package; every package may import it |
+| `mia_core/` | what every package shares: the `mia.yaml` loader and shared config models (`config.py`), the host-local-disk and secret-file checks (`fs.py`), the lock directory (`locks.py`), the worker-side client of buffer-api's registry (`registry.py`), the untrusted-output helpers (`untrusted.py`), the record every job leaves and its transfer rows (`jobrecord.py`, `transfers.py`), the generated csub policy (`hosts.py`), the pause switch (`autonomy.py`), what a worker says of its code and how it stops (`checkout.py`, `temporal.py`), and the judge (`judge/`: the acceptance policy, the verdict schema, the evidence builder, the prompts, the comment, `mia judge eval`). Imports no application package; every package may import it |
 | `autodev/` | the issue → PR loop. Also home to the pieces the others reuse: the GitHub client (`github.py`), auth (`auth.py`), the csub job runner (`jobs.py`), git operations (`gitops.py`), and the Temporal connection and logging (`cli.py`) |
 | `mia_data/` | the dataset → crops loop (`MiaDataDataset`), the poll of snippet PRs, and the mirror that copies timelines to GitHub issues (`mirror.py`). Imports from `autodev`, never the other way round |
-| `mia_buffers/` | training buffers: the `MiaBuffer` workflow (a spec → plan → sourcing → staged → ready), `MiaPrep` (a preparation request) and `MiaCacheKeeper`; the planner (`mia-buffers plan`); buffer-api (`mia-buffers serve`: the sampler, the SQLite ledger, the registry, the action routes and the page under `ui/`); `mia-buffers register` (plan + staged volumes → a buffer); and `mia_buffers.client.BufferDataset` (a MuViT dataset over a buffer). Imports from `mia_data` and `autodev`, never the other way round |
+| `mia_buffers/` | training buffers: the `MiaBuffer` workflow (a spec → plan → sourcing → staged → serving), `MiaPrep` (a preparation request), `MiaCacheKeeper` and `MiaRepair` (the repair agent: `sweep.py`, `repair.py`, `diagnose.py`); the planner (`mia-buffers plan`); buffer-api (`mia-buffers serve`: the sampler, the SQLite ledger, the registry, the action routes and the page under `ui/`); `mia-buffers register` (plan + staged volumes → a buffer); and `mia_buffers.client.BufferDataset` (a MuViT dataset over a buffer). Imports from `mia_data` and `autodev`, never the other way round |
 | `mia_ops/` | `pixi run mia`: the services manifest (`mia.yaml`), the Temporal and app-service recipes under tmux and agentic-sandbox, and `mia exec` for app commands |
 | `tests/` | one `test_<package>_<module>.py` per module; `autodev_helpers.py` and `mia_helpers.py` build configs and fake repos; `fixtures/` holds recorded workflow histories and sample catalog data |
 | `docs/` | setup guides, [the mia-data workflow overview](mia-data-workflow.md), this page, `autodev-runbook.md` (operations and known gaps), `agentic-dev-infrastructure.md` (why); `specs/` and `plans/` are dated records of design decisions and describe the code as it was planned when they were written |
@@ -96,9 +96,10 @@ posting it to GitHub.
 
 **The stage tables are the state machine.** `STAGE_ACTIONS` beside each `STAGES` (`mia_data/config.py`,
 `mia_buffers/config.py`) says which actions a stage accepts and whether a round is in progress there. buffer-api
-refuses any other action and the page offers only these; a round in progress accepts only `cancel` (and, for a
-buffer, what feeds it: `dropped`, and the force stop; for a dataset at `debugging`, the `go` of its next round).
-A new stage or action goes into the table first.
+refuses any other action and the page offers only these; a round in progress accepts only `cancel` and, for a
+run that cannot answer one, the force stop `stop` (a dataset at `debugging` also the `go` of its next round; a
+buffer's also `retire`, which ends the round as a cancel does, and at `sourcing` and `staged` what feeds it,
+`dropped`). A new stage or action goes into the table first.
 
 **Resume and Restart.** A dataset and a preparation request are run again in one of two ways (spec
 `2026-11-18-resume-restart.md`). **Restart** is the action `go`: the round's state is wiped, it is pinned anew
@@ -107,7 +108,7 @@ pins and every result on its state, and goes on from the first step with none, w
 (`mia_data/models.py`) names: the match, the crops, the judge, the save, or the reader's pull request as it is
 now. A step that failed, was refused, cancelled or skipped has no result and runs; a step that finished is kept
 whatever changed since. So a step that failed because of a fault in the pinned harness or reader fails again on
-Resume, and the fix is picked up by Restart. `resume` is taken at `failed`, `blocked`, `needs-human`, `cancelled`
+Resume, and the fix is picked up by Restart. `resume` is taken at `failed`, `blocked`, `cancelled`
 and `review`, and never by a dataset whose saved crops were revoked. The resumed round is charged to whoever
 asked for it, runs its steps as a new attempt (`DatasetState.attempt`: its own job keys, workspaces, test ids
 and markers), and says in its first entry what it kept. A round's results are in its workflow's state: a force
@@ -131,7 +132,7 @@ dataset's stored row. What reads the hold:
   their own; `shelved` is not a state a worker can write.
 - A preparation request sends a shelved dataset no `go` and follows it as `shelved` (`prep_nudge`,
   `_followed_state`): the request is `done` when each of its datasets is prepared or shelved. A request resting
-  at `needs-human` gets a `recheck` from buffer-api when a dataset it names is shelved or written `prepared`
+  at `stopped` gets a `recheck` from buffer-api when a dataset it names is shelved or written `prepared`
   (`_recheck_requests`), reads its datasets again and moves itself to `done` if that now holds; buffer-api
   tells every resting request the same when it starts (`recheck_resting`), for one that was not told. The
   Designer's *to prepare* list leaves a shelved dataset out.
@@ -152,16 +153,28 @@ it). An action can ask a workflow to do something; it cannot write what a workfl
 worker token.
 
 **Serving is authorized, never inferred.** `BufferService._serving` is an allowlist: a consumer draws only while
-the buffer's latest event is `approved`, `ready` or `idle`. `retired` is 410; a round before its approve is `409
-buffer not approved`; `needs-human` is `409 buffer needs a human`; no event at all is `409 buffer has no approved
+the version's state is `serving` (One list of states, below). `retired` is 410; a round before its approve is `409
+buffer not approved`; `stopped` is `409 buffer stopped`; no event at all is `409 buffer has no approved
 event`. Nothing serves because no one said no, so a new event kind is unservable until it is added to `SERVING` on
-purpose. `mia-buffers register` writes `approved` and `ready` itself; running it again with the same arguments
-re-puts the config and volumes (frozen lists survive under the same artifact) and writes the two events. The
+purpose. `mia-buffers register` writes `serving` itself; running it again with the same arguments
+re-puts the config and volumes (frozen lists survive under the same artifact) and writes the event again. The
 client's `BufferNotApproved` message repeats the service's reason.
+
+**One list of states.** A buffer's version is in one state: the kind of its newest event (`VERSION_STATES` in
+`mia_buffers/config.py`: `planning`, `plan-review`, `sourcing`, `staged`, `serving`, `stopped`, `retired`). A
+buffer's stage is one of the same words while its workflow holds a round or a version, plus `new` and
+`cancelled`, which no version has. A stage write writes the version's event under the same word (`set_stage`),
+and the page shows a state as it is stored: nothing maps one word to another. Every place that asks whether a
+version serves reads its state (`SERVING` in `mia_buffers/api.py`), and the keeper watches the versions that are
+`serving` or `staged`. Several versions of a buffer may serve at once: a go from `serving` plans a new version
+and leaves the one that serves as it is, and a buffer's row names the newest of them (`serving`). A run that began
+while a state had another word still writes that word and carries it in its state: every stage and event write
+takes it and stores the word of now (`OLD_WORDS`, `stage_word`), buffer-api renames the rows it stored when it
+starts, and the mirror takes the old stage labels off an issue.
 
 **A lost lock kills the job.** `heartbeat_through` raises `LockLost` when the raw lock lapsed or changed hands;
 `CsubJobs.wait` kills the job (`csub kill`) before the error propagates, and both `await_job` activities turn it
-into a non-retryable `ApplicationError` of type `LockLost`, which the workflows route to `needs-human` or a failed
+into a non-retryable `ApplicationError` of type `LockLost`, which the workflows route to `stopped` or a failed
 dataset. The job is killed even when the loss shows on the terminal poll: a workspace whose lock was lost is never
 read from.
 
@@ -188,8 +201,8 @@ anything acts on it. A dataset verdict carries `action`, the id of the action it
 the note the person wrote from that action. The action is allowed only when
 `mia_core.judge.policy.authorized()` says so over
 everything written about that subject: `publish_crops` and the `/approve <head>` comment in mia-data, the
-`approved` event in mia-buffers (one assessment per staged artifact; a refused artifact's volumes are
-unregistered and its dataset fails, the buffer serves at its floor or goes needs-human). A staged pyramid is never
+approve at the staged gate in mia-buffers (one assessment per staged artifact; a refused artifact's volumes are
+unregistered and its dataset fails, the buffer serves at its floor or goes `stopped`). A staged pyramid is never
 reused (`_reuse`) while its newest assessment is a reject. `plan.auto_approve` writes no assessment.
 
 **A judge sees evidence, never the author's reasoning.** A judge job (`mia_core/judge`) is `claude -p` with
@@ -260,15 +273,15 @@ and writes `revoked.json` beside the manifest last, so the folder is not prepare
 dataset ends in `blocked` naming the artifacts and the buffers that drew from the record. From that moment
 buffer-api draws nothing from a quarantined volume and counts it out of `servable` (`Ledger.live_volumes`),
 whatever the buffer's workflow or the keeper have done yet. The keeper holds a quarantined asset for
-`autonomy.quarantine_days` after its references are gone and, for a ready or idle buffer whose status lists
+`autonomy.quarantine_days` after its references are gone and, for a serving version whose status lists
 quarantined volumes, sends the `revoked` signal: the buffer unregisters those volumes, fails the dataset with the
-reason and serves on at its floor, or ends in needs-human below it (*Retire* stops it altogether). A board approve
+reason and serves on at its floor, or ends in `stopped` below it (*Retire* stops it altogether). A board approve
 never writes over an artifact whose newest assessment is a reject: only a repair supersedes a revocation. A new
 `go` on the dataset that saves its crops removes `revoked.json`, and the next stage write makes the row
 prepared again. The save repairs by recipe: a quarantined artifact that was staged from the binding the save
 wrote (the asset's `binding_hash`) gets a `policy:repair` approve and its quarantine mark cleared; an artifact
 of any other binding was read by the recipe that was rejected, stays quarantined, and the record is staged
-anew. From the buffer side, `revoke` on a ready or idle spec carries the `records` to withdraw (the
+anew. From the buffer side, `revoke` on a serving buffer carries the `records` to withdraw (the
 page's *Revoke* on the datasets checked under *Included datasets*; records not in the buffer are ignored),
 rejects and quarantines those records' artifacts and takes the keeper's `revoked` path at once.
 
@@ -285,16 +298,17 @@ gets the state with every write, writes the open pass's result before the next s
 fails or is cancelled reports itself and no stage ends silently; with no pass open the resting stage has an entry
 of its own. Where a pass ends and no stage write follows (a PR head whose crops failed, a round started over a
 pass still open), `_flush` writes the result through `stage_result`. A buffer round's passes are `planning`,
-`plan-review`, `sourcing` (its result counts the pool's datasets by status and links the stage jobs),
-`staged` and `idle`; a request's one pass is `requested`. Entries an activity writes by itself (the plan, the
+`plan-review`, `sourcing` (its result counts the pool's datasets by status and links the stage jobs) and
+`staged`; a request's one pass is `requested`. Entries an activity writes by itself (the plan, the
 staged board, a request's outcomes table, per-dataset notices, a judge's verdict) stay entries of their own. All
 of it is behind `workflow.patched("stage-results")`; a run that takes the patch mid-round has no pass open and
 writes plain stage entries until its next pass starts.
 
 **Every job leaves a record.** `CsubJobs`, given the service's `work_root`, writes
 `<work_root>/_jobs/<workspace relative to work_root>.json.gz` (`mia_core/jobrecord.py`): at submit the request
-(`env` as names only) and csub's answer; when the wait sees the job end, the outcome, what LSF says it used
-(`bjobs`, left out when LSF has forgotten the job), the last 64 kB of stdout and stderr, and for an agent job
+(`env` as names only) and csub's answer; when the wait sees the job end, the outcome (with LSF's own reason
+when LSF ended the job, `exit_reason`), what LSF says it used (both from csub's last status of the job, left
+out when csub has none), the last 64 kB of stdout and stderr, and for an agent job
 (`JobSpec.transcript_file`) its prompt and its conversation: text, thinking and tool calls, no tool output,
 credentials scrubbed. The agent commands print `--output-format stream-json --verbose` to `claude.jsonl`, and
 `keep_result` copies the stream's last line, the result object, to the file the result is read from. Writing a
@@ -318,7 +332,39 @@ read. A later end of the same job leaves what a record holds of these as it is. 
 block has no registry and sets none). Both are best effort and fail no wait. A worker that starts puts the rows of every
 record of its work root that ended in the last 7 days (`mia_core.registry.put_transfers_again`, inside the start-up
 report, one record at a time); the ledger replaces row by row (a row put again replaces itself, and rows absent from a
-later put stay), so this repeats nothing.
+later put stay), so this repeats nothing. One number is read back from a record: a crop job that ended before it
+wrote `crops/report.json` (LSF killed it) is settled with the bytes of its record's transfers
+(`jobrecord.transferred_bytes`), and its result entry says the same. A buffer's stage job that left no report
+counts as 0.
+
+**The harness keeps promises to every dataset; a snippet knows one source** (mia-snippets SPEC §0; spec
+`docs/specs/2026-12-05-harness-boundary.md`). The harness is the one part no agent can write or repair, so it
+holds only what every dataset needs: which pixels are needed, what is written, the independent checks, the limits
+and generic transport. A format's variants, one dataset's files and one host's quirks go to the snippet, the
+binding, a rerun or the debugger's briefing. A harness change is proposed only when every dataset needs it,
+nothing outside the harness can do it, and it is small and testable without a real host; a harness defect is the
+harness breaking one of its own promises (asking a reader for more than it needs, reporting what it did not
+check, letting a limit through), not a file it cannot read. The debugger's prompts say so (`advise.md` and
+`debug.md` under `mia_data/prompts/`), and the match agent's sends it to the snippet first (`match.md`): a
+snippet that is given a param its file does not fit says what the file offers in the error of `harness smoke`,
+and `harness describe` is where the agent looks when the snippet does not.
+
+**A new snippet is named after its issue.** `<what-it-reads>-i<K>`, K being the mia-snippets issue its pull
+request is for (`snippet_suffix` in `mia_data/activities.py`): one issue has one pull request, which adds one
+snippet, so no two pull requests add the same name. An installation whose `github.snippets_repo` is a fork sets
+`github.snippet_org` (lowercase letters and digits), and its snippets are named `<what-it-reads>-<org>-<K>`: the
+fork counts its own issues, and a snippet taken from it into the repository it was forked from meets no name
+there. The snippets issue asks for the name, `adopt_pr_binding` fails an open pull request's head whose snippet
+is named otherwise, and a merged snippet keeps the name it has. Nothing reads a name for more than identity.
+
+**The debugger starts every round on a dataset run before** (spec `docs/specs/2026-12-04-advice-step.md`;
+`_advise` in `mia_data/workflows.py`, `prompts/advise.md`). It reads the dataset's timeline and its last rounds'
+job files, looks at the data and writes the match agent's one briefing, whoever started the round; a note on a go
+is history it reads. A round that failed, or whose match stopped `blocked` on a question, is run again once by
+itself (`limits.debug_cycles`), and the new round's debugger reads the stop: no agent runs where a round stopped,
+and nothing asks a person for advice. Anything new that should tell the next round something writes it to the
+timeline; a new stop an agent could lift passes `question` to `_finish`. The walk-through is
+[`mia-data-workflow.md`](mia-data-workflow.md), The debugger.
 
 ## Style
 
@@ -334,29 +380,44 @@ later put stay), so this repeats nothing.
 
 ## Pull requests
 
-Branch from `main`, keep one topic per PR, and let CI run. Workflows run for days, so a PR that changes activity
-or workflow behaviour should say in its description whether in-flight workflows are affected and what happens to
-them on deploy. The autodev bot opens PRs here too; review them like any other.
+Work is committed on the branch `dev`, which the dev installation's checkout is on, and reaches `main` as one pull
+request when it is ready for prod ([`AGENTS.md`](../AGENTS.md), Where work goes): no pull request per topic and
+no stacked pull requests. Let CI run on that pull request. Workflows run for days, so its description says
+whether a change to activity or workflow behaviour affects in-flight workflows and what happens to them on
+deploy. The autodev bot opens PRs here too; review them like any other. What a worker loads (`autodev/`,
+`mia_core/`, `mia_data/`, `mia_buffers/` but for the page) is built on a branch in a worktree, merged onto `dev`
+and followed by `mia restart`: a worker keeps the code it loaded and reads `workflows.py` again for each run.
+
+mia-snippets has a `dev` branch too, for harness work and snippets written by hand. Dev's `github.snippets_repo`
+is a fork of prod's, and dev's harness checkout is a clone of the fork: to run a harness change, `dev` is merged
+into the fork's `main` and pulled into the harness checkout, where a dev round pins it. For prod, `dev` is opened
+as one pull request against the prod repository, merged with a merge commit (never a squash, so the same commit
+is on both sides) and pulled into prod's harness checkout before any release of this repository that needs it.
+The fork's `main` also holds the snippets dev's autodev wrote, so it is never sent to the prod repository whole:
+one of them goes there by being picked onto `dev`.
 
 ## The registry
 
 buffer-api's ledger (`<local_root>/service/buffers.sqlite`) is the registry both pipelines share. It holds:
 
-- one row per **dataset**: state `in-progress`, `needs-human`, `prepared` or `revoked`, with the folder, binding
-  hash and crop count of its saved crops. The state is the word a person reads, and the stage decides it
-  (`mia_data.config.dataset_state`): `in-progress` while a round works by itself, `needs-human` whenever a person
-  has to act (`review`, `failed`, `blocked`, `cancelled`, or a `done` round whose folder has no binding with a matching
-  manifest, with the row's `reason` saying so), `prepared` after a `done` round with its crops saved. A new round
-  on a prepared dataset takes it out of `prepared` until that round ends `done`. Code that asks whether a round
-  is open reads the stage (`round_open`: the keeper before it evicts a raw cache, the list of datasets a
-  request could prepare), never the state; the planner's pool is the `prepared` rows. mia-data writes the row
+- one row per **dataset**: state `in-progress`, `stopped`, `prepared` or `revoked`, with the folder, binding
+  hash and crop count of its saved crops. The state says what holds of the data and nothing more, and the stage
+  decides it (`mia_data.config.dataset_state`): `in-progress` while a round is open (working, or waiting at
+  `review`), `stopped` when a round ended and the dataset is not prepared (`failed`, `blocked`, `cancelled`, or a
+  `done` round whose folder has no binding with a matching manifest, with the row's `reason` saying so),
+  `prepared` after a `done` round with its crops saved. A new round on a prepared dataset takes it out of
+  `prepared` until that round ends `done`. Who has to act is the dataset's status, which buffer-api gives with
+  the row it serves (`status`, for a dataset that has a subject): a preparation request settles on it, and the
+  Datasets list, its filter, a buffer's Datasets and Prepare steps and the counts show `prepared`, `revoked`,
+  `shelved` and `unprepared` as they are and the status for every other dataset (`explore.shown_state`). Code
+  that asks whether a round is open reads the stage (`round_open`: the keeper before it evicts a raw cache, the
+  list of datasets a request could prepare), never the state; the planner's pool is the `prepared` rows. mia-data
+  writes the row
   as its stages change (`mia_core.registry.Registry`); `datasets sync` rebuilds the prepared rows from
   `storage_root` for records whose last round ended `done` or that have none, gives the others the folder's
   facts only, never merges over a `revoked` row and reports it as `revoked_kept`;
 - the **catalog** records of each synced commit: `records` holds a commit's ids and paths and names each body
-  by the hash of its text, and `record_bodies` holds a body once however many commits contain it. A ledger whose
-  `records` still holds a body in every row is read and written as it is until `ledger migrate` converts it
-  (`docs/deployment.md`, Runbook: converting the ledger's catalog records);
+  by the hash of its text, and `record_bodies` holds a body once however many commits contain it;
 - the **assets** (raw caches and staged artifacts), the **buffers** with their volumes, events, boards, consumers
   and draws;
 - the **subjects**, their **timelines** and the **actions** sent to them;
@@ -367,7 +428,7 @@ consumer, `next`, `split`, `status`) and read routes (every other `GET`, and `PO
 are the page's buttons: no token, `application/json` only, and a request whose `Origin` is another site's is
 refused. Worker routes (every other `PUT`, `POST`, `DELETE`) need `Authorization: Bearer <contents of
 service.token_file>`, else `401 {"error": "unauthorized"}`; use `mia_core.registry.Registry`, never a bare httpx
-call. Consumer routes answer `409` unless the buffer's latest event is `approved`, `ready` or `idle`.
+call. Consumer routes answer `409` unless the version's state is `serving`.
 
 **Assessments and budgets.** Every gate decision is an append-only assessment, shaped by
 `mia_core.judge.policy.new_assessment`: `PUT /assessments/<id>` (worker; the body's `id` must be the path's, and
@@ -410,13 +471,19 @@ revision, issue, data}`. Three words say how it stands (spec `docs/specs/2026-11
 Its **stage** is where it is in its lifecycle. Its **phase** is what a round does at that stage (`not started`,
 `working`, `waiting` for an answer only a person gives, `stopped`, `done`), read with the actions the stage accepts
 from one table per kind (`STAGE_ACTIONS` in `mia_data/config.py`, `STAGE_ACTIONS` and `PREP_STAGE_ACTIONS` in
-`mia_buffers/config.py`); every worker decision reads the phase and the hold (`mia_buffers.cleaner.standing`). Its
+`mia_buffers/config.py`); every worker decision reads the phase and the hold (`mia_buffers.repair.standing`),
+but for a preparation request, which stops following a dataset whose status says a human is needed. Its
 **status** is who moves it next, the one word a person reads and the only thing that says a human is needed:
 `shelved`, `in repair`, `needs human`, `done`, `not started` or `working`. buffer-api computes it for each view
 (`status_of`) from the phase, the hold and `repair`, the repair agent's case about the subject as it stands: a case
 in work while the agent acts (its last sweep reported in `act` mode, and that report is not overdue by three of
 its periods) makes it `in repair`, one the agent gave up on makes it `needs human` until the
-subject's revision moves, and a phase of `waiting` or `stopped` with neither is `needs human`. `GET /subjects/<kind>/<key>` reads one,
+subject's revision moves, and a phase of `waiting` or `stopped` with neither is `needs human`. One subject that
+waits is not waiting for a person: a dataset at `review` whose set an active crop judge is still looking at reads
+`working` (`judge_looks`). Its round names that set in the subject's data, `sets.judging`, with the stage write
+that puts it under review, and writes the sets again, alone, before it waits for a person; a verdict of the judge
+that takes the round on (an approval, a set sent back) is said by the stage write that follows.
+`GET /subjects/<kind>/<key>` reads one,
 `GET /subjects/<kind>` lists a kind, `GET /subjects?status=` lists the subjects of every kind with one status
 (`needs human` when none is named), with every kind's count by status and the actions of the last day that did not
 reach Temporal; it builds a view only for the subjects it lists, `GET /lookup?q=` finds subjects from an issue number, an issue URL or a
@@ -426,8 +493,10 @@ epoch), so a ledger restored from a backup issues no id twice.
 
 **The timeline and the mirror.** `set_stage`, `comment`, `comment_plan`, `comment_prep`, `comment_drop` and
 `refuse_label` write the subject's stage and a *timeline entry* to the registry (`POST /timeline/<kind>/<number>`,
-worker; body `{body, marker, round, stage}`): an entry is appended once per marker, a stage always becomes the
-subject's and raises its `revision`. `GET /timeline/<kind>/<number>` (read) answers `{subject, entries}`.
+worker; body `{body, marker, round, stage, data}`): an entry is appended once per marker, a stage always becomes
+the subject's and raises its `revision`, and each key of `data` replaces that key of the subject's data. Data may
+be written alone (`write_sets`): that moves nothing, so the revision stays and an action that was asked is still
+unanswered. `GET /timeline/<kind>/<number>` (read) answers `{subject, entries}`.
 
 Every write kicks the subject's **mirror**: buffer-api starts the `MiaMirror` workflow (id
 `mirror/<kind>/<number>`), or signals it when it runs. The mirror opens the subject's GitHub issue when it has
@@ -471,7 +540,7 @@ the reason.
 | subject | routes | actions |
 |---|---|---|
 | dataset (`#datasets/<record>`) | `POST /datasets/<record>/actions` | `go` (*Start*, *Restart*, at `debugging` *Restart now*), `resume` (*Resume*), `approve`, `reject` with `note` (*Reject…* opens a dialog for it), `revoke`, `cancel` |
-| buffer (`#buffer/<key>`) | `POST /specs`, `POST /specs/<key>/actions` | `edit` with `spec`, `go` (*Continue* on step 3, *Plan a new version*), `approve` (*Run* at the plan, *Approve and serve* at `staged`), `keep`, `retire`, `revoke` with `records`, `dropped` with `record` (*Files are in place*), `cancel` (also the way back from steps 4 and 5), `stop` |
+| buffer (`#buffer/<key>`) | `POST /specs`, `POST /specs/<key>/actions` | `edit` with `spec`, `go` (*Continue* on step 3, *Plan a new version*), `approve` (*Run* at the plan, *Approve and serve* at `staged`), `retire`, `revoke` with `records`, `dropped` with `record` (*Files are in place*), `cancel` (also the way back from steps 4 and 5), `stop` |
 | preparation request (`#requests/<key>`) | `POST /prep`, `POST /prep/<number>/actions` | `go` (*Restart*), `resume` (*Resume*), `cancel`, `stop` |
 
 `POST /specs` with `{spec}` saves a buffer as a new subject, every time, at `new`: the `name` in its definition
@@ -480,10 +549,10 @@ key, a later one `buffer-<number>`; the subject's view carries `name`). With `ac
 `plan_first: true` makes it a round that waits at the plan (the workflow's `plan` signal).
 
 The definition changes in two ways. `edit` (with `spec`) replaces it where the buffer rests (`new`, `retired`,
-`needs-human`, `cancelled`: the stage table says so): buffer-api stores the text and its name, raises the
+`stopped`, `cancelled`: the stage table says so): buffer-api stores the text and its name, raises the
 subject's revision and writes the timeline entry itself, and no workflow hears of it. A `go` to
 `/specs/<key>/actions` runs the text the buffer holds, or a changed `spec` sent with it, which is stored once the
-stage takes the go; a buffer that serves (`ready`, `idle`) is fixed, and a changed text there is a 409. The page
+stage takes the go; a buffer that serves (`serving`) is fixed, and a changed text there is a 409. The page
 reads a definition into its controls through `POST /specs/parse` (the spec as the service parses it, defaults
 filled in). The page always sends `plan_first`, so a round a person starts stops at its plan and the approve there
 is the button *Run*. The go's payload is the spec text, the round runs exactly that (`admit` reads the action),
@@ -492,13 +561,14 @@ and its timeline entry shows it.
 `POST /prep` with `{spec}` files a preparation request as a new subject `prep-<number>` and runs it. With
 `buffer: <number>` (a buffer's Prepare step) the request's data names that buffer, and `GET
 /subjects/prep?buffer=<number>` lists a buffer's requests; `MiaPrep` and the request's budget are the same either
-way. `GET /subjects/buffer` adds `serving` to each buffer: the id of the version consumers draw from now, or null.
+way. `GET /subjects/buffer` and a buffer's own row add `serving`: the id of the version consumers draw from now, or
+null.
 
 - `cancel` ends a round in progress (`planning`, `plan-review`, `sourcing`, `staged`; a request at `requested`; a
   dataset from `matching` to `merging`): its dataset tasks are cancelled, every cluster job it waits on is killed by
   id, locks are released, reservations settled, a buffer round's buffer is retired, and the stage is `cancelled`.
-  A buffer that is `ready` or `idle` is being served: the route refuses the cancel, and the workflow refuses one
-  that crossed. A buffer's `retire` ends a round the same way and then rests at `retired` (After ready).
+  A buffer that is `serving` has no round in progress: the route refuses the cancel, and the workflow refuses one
+  that crossed. A buffer's `retire` ends a round the same way and then rests at `retired` (While it serves).
   Cancelling a request also cancels the dataset rounds it started (`prep_cancel`: the datasets whose
   latest go this request sent and that are still in a round), no others. If the registry says a round is in
   progress and Temporal has no run for it, the cancel route writes `cancelled` itself.
@@ -524,7 +594,7 @@ task there. An activity already in flight is left to answer (up to `CANCEL_PATIE
 lock it took or a reservation it opened is known to the code that undoes it. A task that is waiting (a job, a
 lock, quota, a drop, a verdict, a snippet PR) is cancelled at its wait. The job is killed first (`kill_job`),
 then its reservation is settled and its raw lock released: the one-writer rule holds until the job is dead. A
-job that cannot be killed ends the round in `failed` (a dataset) or `needs-human` (a buffer, a request) naming
+job that cannot be killed ends the round in `failed` (a dataset) or `stopped` (a buffer, a request) naming
 it, never in `cancelled`. A round that reached
 its end while the cancel was on its way keeps its stage and the cancel is refused. Clean-up activities pass
 `cleanup=True`; anything a best-effort `except ActivityError` wraps cannot swallow a cancel, because the cancel
@@ -647,7 +717,7 @@ the round ends `blocked` saying which host to approve (`NoReachableFiles`).
    `unknown`, one of modality `other` under the family `other`) or whose voxel size is unknown stays out of the
    pool with that reason, and each pool row's voxel size travels to its stage job (1 nm for the plane axis a 2D
    stack keeps). The plan is posted to the timeline (pool table, cut at 60k characters); an
-   invalid plan, or no `tensorizers/<name>` in the harness checkout, ends in `needs-human`. The plan's hash
+   invalid plan, or no `tensorizers/<name>` in the harness checkout, ends in `stopped`. The plan's hash
    (sha256 of the `plan.json` text) goes to the buffer.
 3. **The plan gate** (a `plan_first` round). The stage is `plan-review`. `approve` (the page's *Run*) starts
    sourcing; a new `go` with an edited spec plans again.
@@ -667,24 +737,26 @@ the round ends `blocked` saying which host to approve (`NoReachableFiles`).
    non-empty files), moves them into the cache under the harness's key and lists them in
    `raw_root/<record>/files.json`, which the harness reads instead of a HEAD request. A dataset with no prepared
    binding fails with "not prepared". Each dataset ends `servable`, `failed` or `dropped`, with an entry.
-5. **Staged, then ready.** Sourcing runs until no dataset has a job left: every one servable, failed, dropped, or
+5. **Staged, then serving.** Sourcing runs until no dataset has a job left: every one servable, failed, dropped, or
    waiting on a drop, quota or lock. With something servable the stage is `staged` and the board is posted: each
    dataset's outcome (a failure with its `stage.json` error), each weighting group against `ready.min_fraction`,
    volumes per split, bytes, who is waiting. `approve` serves the buffer as it is: each group's servable fraction
-   becomes its floor (`accepted` in the state, what a later degraded rebuild is judged against), the `approved`
-   and `ready` events are written, the stage is `ready` and its entry holds the `BufferDataset` cell, with a short
-   group named there. No job runs between the approve and `ready`. buffer-api answers consumers `409 buffer not
-   approved` until the `approved` event. A waiting dataset keeps its place and joins when it lands (a new board
+   becomes its floor (`accepted` in the state, what a later degraded rebuild is judged against), the stage is
+   `serving` and its entry holds the `BufferDataset` cell, with a short group named there. No job runs between
+   the approve and `serving`. buffer-api answers consumers `409 buffer not approved` until that stage write,
+   which writes the version's `serving` event. A waiting dataset keeps its place and joins when it lands (a new board
    entry follows); the day limit (`sourcing.dataset_timeout_days`, default 14) drops waiters only until the
    approve. `plan.auto_approve` approves the board without a person when every group meets the fraction. A `go`
    at the gate starts a new round and retires the staged buffer; the keeper retires a staged buffer nobody
    approves for `retire_after_days`. Nothing servable once the day limit has dropped the waiters is
-   `needs-human`.
+   `stopped`.
 
 **The status board and events.** The workflow writes one row per dataset on every status change
-(`PUT /buffers/<id>/datasets/<record>`, `GET /buffers/<id>/datasets`; the `DatasetStatus` values), and each stage
-posts a lifecycle event (`POST`/`GET /buffers/<id>/events`; kinds `created`, `planned`, `sourcing`, `staged`,
-`approved`, `ready`, `idle`, `retired`, `needs-human`). Events need no buffer config: `created` and `planned` precede registration.
+(`PUT /buffers/<id>/datasets/<record>`, `GET /buffers/<id>/datasets`; the `DatasetStatus` values; a row that is
+`servable`, `failed` or `dropped` has in `job` the address of the record of the dataset's last job), and each stage
+writes the version's event under its own word (`POST`/`GET /buffers/<id>/events`; kinds `planning`,
+`plan-review`, `sourcing`, `staged`, `serving`, `stopped`, `retired`). Events need no buffer config: `planning`
+and `plan-review` precede registration.
 `GET /records?ref=` serves the catalog's records (default: the latest synced ref).
 
 **The recipe pin.** `PUT /buffers/<id>` carries `recipe` (tensorizer, params, `harness_commit`, `env_digest`) and
@@ -708,28 +780,35 @@ No job of a round downloads a record, or one of its files, ahead of its reads: a
 record's size upstream decides nothing (the plan row keeps it as `bytes`, for the page to show). A record of
 terabytes whose planned crops touch a few hundred megabytes costs those megabytes.
 
-**One record, from its plan row to its volumes** (`_source_cached` and `_source_locked` in
-`mia_buffers/workflows.py`):
+**One record, from its plan row to its volumes** (`_source_cached`, `_source_slot_first` and `_stage_held` in
+`mia_buffers/workflows.py`). A dataset holds nothing while it waits: no stage slot behind a lock or a full cache,
+no lock behind a slot.
 
 1. **Binding.** `read_binding` copies the prepared binding into the round and names the hosts its job gets: the
    hosts of the binding's urls and what a person approved for the dataset. A pyramid already saved under the same
-   artifact id is registered as it is: no job, no lock, nothing read from the source. A record whose files no
-   job may reach waits here for a person to place them (below).
-2. **Lock.** The worker takes `locks/raw/<record>` and holds it until the volumes are registered.
-3. **Quota wait.** While the raw cache is over `quota.raw_bytes` the dataset is `blocked`, with its lock released
-   and no stage slot held. The check is about what the cache holds now; the record is charged nothing.
-4. **Stage slot.** One of `sourcing.parallel` in all, and one of `sourcing.per_source` on each host the binding's
+   artifact id is registered as it is, with no job and nothing read from the source: it skips the quota wait,
+   takes a stage slot of no source, and is registered under the record's lock (step 4), which the keeper takes
+   before it evicts one. A pyramid the keeper evicted before the lock was taken is staged as any other. A record
+   whose files no job may reach waits here for a person to place them (below).
+2. **Quota wait.** While the raw cache is over `quota.raw_bytes` the dataset is `blocked`, with no stage slot and
+   no lock held. The check is about what the cache holds now; the record is charged nothing.
+3. **Stage slot.** One of `sourcing.parallel` in all, and one of `sourcing.per_source` on each host the binding's
    files are on (`BindingInfo.sources`, the hosts of its URLs), so one archive is asked by few jobs at a time
    while the datasets of other archives go on (`StageSlots` in `mia_buffers/workflows.py`). A job that stages
-   dropped files reads the cache alone and counts against no source. A dataset that had to wait for its slot is
-   checked against the quota once more, and goes back to waiting without the slot when the cache filled
-   meanwhile.
+   dropped files reads the cache alone and counts against no source.
+4. **Lock.** With the slot in hand the worker tries `locks/raw/<record>` once. A lock another owner holds gives
+   the slot back: the dataset is `waiting-lock` until its next try. Once taken, the lock is held until the
+   volumes are registered, and the binding is read again: a pyramid the other owner saved meanwhile is registered
+   as it is. A dataset that had to wait for its slot or its lock is checked against the quota once more, and
+   gives both back to wait when the cache filled meanwhile. The registration renews the lease before and after
+   it writes the volumes (`register_dataset`): one that finds the lock gone or another owner's settles nothing,
+   and the dataset is `waiting-lock` until it takes the lock and looks at the disk again.
 5. **Stage job.** `harness stage`, then `harness check-stage`, with the binding's hosts and the record's raw cache
    read-write. The job opens the binding's arrays and reads the planned regions; each read goes where its reader
    sends it (the table below).
 6. **Report.** `read_stage` saves the pyramid by rename, writes the raw row from the cache as the job left it, and
    the job's reservation is settled with the `bytes_fetched` of its `stage.json`.
-7. **Register**, then release the lock.
+7. **Register**, then release the lock and the slot.
 
 **What a read transfers.** The dataset's reader snippet decides, file by file, through the harness's `IO`
 (`harness/src/mia_harness/io.py` in mia-snippets); mia-data's crop jobs read the same way.
@@ -760,7 +839,7 @@ offline: no hosts, the raw cache read-only, no quota wait, since it adds nothing
 nowhere else, so its drop is marked just used (`verify_drop`) and the keeper's hold rule spares it while the
 record waits for its slot.
 
-**A rebuild** of a pyramid that vanished ("After ready", Degraded) goes the same way and reads the source again,
+**A rebuild** of a pyramid that vanished ("While it serves", Degraded) goes the same way and reads the source again,
 so it works only while the source still answers. For a record staged offline it first asks whether the raw cache
 still holds the binding's files (`raw_ready`) and fails with `pyramid missing and raw cache gone` when not.
 
@@ -771,28 +850,29 @@ filling a record's cache by hand: no workflow runs it.
 
 ## The cache
 
-**The raw lock.** No job writes a record's raw cache unless its worker holds `<local_root>/locks/raw/<record>`, a
-file with `{owner, taken_at, heartbeat_at, ttl_s}` (TTL 900 s). Every `await_job` poll heartbeats it; a stale file
-is renamed aside as `<key>.stale-<time>`. A wait whose heartbeat finds the lock gone (`mia_core.locks.LockLost`)
-kills its job (`csub kill`) and fails the round; a stale lease is never evidence that its writer stopped. mia-data
-takes it around trusted crop jobs (owner `mia-data <round> crop`); mia-buffers from before the
-quota wait through the stage (owner `mia-buffers <round> <record>`), released while the dataset is blocked on quota and
-re-taken after; the keeper takes it (owner `keeper`) before evicting a record's assets and skips a held record.
-Snapshot extraction uses `snapshot/<sha>`. `GET /locks` lists the holders. A worker waiting for a lock (or for
-quota) polls after `poll_minutes`, doubling each try up to 30 minutes. A re-take that had to wait for another
-owner re-reads the binding before going on. Hand-run harness commands bypass all of this: run
-them only on records no round is touching. `assets sync` on a host other than the workers' sees none of their
-locks, so there it refuses to run without `--dry-run`.
+**The raw lock.** No job writes a record's raw cache unless its worker holds `<local_root>/locks/raw/<record>`, a file
+with `{owner, taken_at, heartbeat_at, ttl_s}` (TTL 900 s). Every `await_job` poll heartbeats it; a stale file is renamed
+aside as `<key>.stale-<time>`. A wait whose heartbeat finds the lock gone (`mia_core.locks.LockLost`) kills its job
+(`csub kill`) and fails the round; a stale lease is never evidence that its writer stopped. mia-data takes it around
+trusted crop jobs (owner `mia-data <round> crop`); mia-buffers once the record's stage slot is its own, through the
+stage and the registration (owner `mia-buffers <round> <record>`), so a dataset that waits for a slot or for quota holds
+no lock; the keeper takes it (owner `keeper`) before evicting a record's assets and skips a held record. A round that
+reuses a pyramid on disk registers it under the same lock, so the keeper evicts none between a round's look and its
+reference: whichever takes the lock first decides, and a round that finds the pyramid gone stages it. Snapshot
+extraction uses `snapshot/<sha>`. `GET /locks` lists the holders. A worker waiting for a lock (or for quota) polls after
+`poll_minutes`, doubling each try up to 30 minutes. A buffer round that finds the lock held gives its stage slot back
+until its next try. Hand-run harness commands bypass all of this: run them only on records no round is touching. `assets
+sync` on a host other than the workers' sees none of their locks, so there it refuses to run without `--dry-run`.
 
-**The quota wait.** Before its stage slot a dataset waits while the raw cache is over `quota.raw_bytes`
-(`check_quota`: the registry's total, nothing charged for the record, nothing written on its row), holding no
-slot and with its lock released; once it has waited for a slot the quota is asked again, and over means back to
-waiting without the slot. A record whose files a person dropped has no quota wait. The quota is where staging
-waits and the keeper evicts, not a ceiling: a stage job writes the raw cache only when a reader takes a file
-whole, at most `limits.job_bytes` of it, and jobs that passed the check together, or mia-data's crop jobs, which
-ask nothing, can take the cache past the quota by that much each. The binding is re-read under the lock: if the
-previous holder built the artifact, it is reused ("staged by <holder> while this buffer waited"). `mia-buffers
-check` verifies the harness checkout has `harness stage`.
+**The quota wait.** Before its stage slot a dataset waits while the raw cache is over `quota.raw_bytes` (`check_quota`:
+the registry's total, nothing charged for the record, nothing written on its row), holding neither a slot nor its
+record's lock; once it has waited for a slot or a lock the quota is asked again with both in hand, and over means back
+to waiting without them. A record whose files a person dropped has no quota wait. The quota is where staging waits and
+the keeper evicts, not a ceiling: a stage job writes the raw cache only when a reader takes a file whole, at most
+`limits.job_bytes` of it, and jobs that passed the check together, or mia-data's crop jobs, which ask nothing, can take
+the cache past the quota by that much each. The binding is re-read under the lock: if the previous holder built the
+artifact, it is reused ("staged by <holder> while this buffer waited"). `mia-buffers check` verifies the harness
+checkout has `harness stage`.
 
 **What a raw cache holds.** `mia_core.assets.cache_missing` says whether a cache holds a binding's urls, which
 `raw_ready` asks before a dropped record is staged again: a plain file counts when `files.json` lists it and its
@@ -846,8 +926,15 @@ Registration multiplies a volume's weight by staged / wanted (`register.staged_s
 volume is served about as often as any other, and the timeline line that says a record is servable names what
 came up short (`register.shortfall`). Nothing is handed to another volume or record.
 
-**An artifact id is a recipe hash** (`jobspec.artifact_id`): binding hash, levels key, voxel size, harness commit,
-env digest and plan digest. A pyramid on disk is reused only when all of them match. Changing how the harness
+**An artifact id is a recipe hash** (`jobspec.artifact_id`): binding hash, levels key, voxel size, the harness's
+staging version and plan digest. A pyramid on disk is reused only when all of them match. The staging version is
+the content of `harness/src/mia_harness/STAGE_VERSION` at the commit a round pins (`BufferPins.stage_version`,
+read from the commit's snapshot at admission): the harness changes it when its stage job would write other
+arrays, levels or layout for the same inputs, and a test of the harness compares what it stages for a fixture
+with a digest recorded for the version. So a harness commit that leaves the version alone restages nothing; the
+round's jobs still run from the pinned commit, and the staged row and the volume's provenance keep the commit and
+env digest of the job that wrote it. A round pinned to a harness that names no staging version identifies its
+volumes by commit and env digest. Changing how the harness
 derives samples changes plan digests, so every volume restages; a buffer that re-registers a volume under a new
 artifact loses its frozen eval lists by design. A definition's filters are part of the plan rule, so setting,
 changing or dropping one does the same. The plan digest holds the record's crop count, which follows its
@@ -890,7 +977,7 @@ draws; a row without `last_used` gets its first scan's time. `raw_ready` and a r
    mia-data round in progress on the record and the record's lock not held. An evicted row keeps `state: evicted`,
    `bytes: 0`. A directory is renamed to `.building-evicted-*` before removal, so a half-removed artifact is
    never reused;
-5. the lifecycle signals of ready, idle and staged buffers (see "After ready");
+5. the lifecycle signals of serving and staged versions (see "While it serves");
 6. a catalog sync of `main` when older than `keeper.catalog_sync_hours` (mark file
    `<state_dir>/keeper/catalog-synced-at`).
 
@@ -909,14 +996,15 @@ mia exec mia-buffers assets sync             # a pass by hand; refused on a host
 `--dry-run` still runs the two syncs (reads and idempotent writes) and the catalog sync with its mark, but deletes
 nothing and writes no eviction, stale-build or over-quota state.
 
-## After ready
+## While it serves
 
-**Idle, keep, retire.** The keeper reads `GET /buffers` for each ready or idle buffer of a round (one buffer's
-failure, such as buffer-api refusing its status, is an error entry; the others are still watched). No consumer
-seen and no newer event for `idle.hours` (spec, default 72) signals `idle`: the stage becomes `idle`. `keep`
-returns it to ready. After `retire_after_days` (spec, default 14) of idleness, and only when no consumer was seen
-since the idle event, the keeper signals `retire`; the workflow acts on it only while the stage is `idle` (a keep
-since makes it stale), and it is about that one version. Retire calls `DELETE /buffers/<id>/refs`:
+**Unused, then retired.** A version that no training run draws from stays `serving`: nothing asks a person about
+it, and the Serve step says when a consumer last drew. The keeper reads `GET /buffers` for each serving version
+of a round (one buffer's failure, such as buffer-api refusing its status, is an error entry; the others are still
+watched). A version is unused since the later of its newest event and the last consumer seen; once that is longer
+ago than `idle.hours` (spec, default 72) plus `retire_after_days` (spec, default 365) the keeper signals
+`retire`, which is about that one version, whether it is the one the workflow holds or one a newer round left
+serving. Retire calls `DELETE /buffers/<id>/refs`:
 the buffer's refs are released (the keeper may evict the data once the quota asks) and its draws are gzipped to
 `<state_dir>/archive/<buffer>.draws.jsonl.gz`, from a read-only connection outside the service's lock, then
 deleted up to the last seq seen at the start (a draw recorded meanwhile stays for the next retire). The worker
@@ -928,22 +1016,23 @@ Volumes and the config stay for the page. Both thresholds travel in the buffer c
 **A person's retire.** The `retire` action is accepted at every stage but `retired`, also from a shelved buffer, and
 always ends at `retired`. The workflow keeps it in a queue of its own (`retire_events`), so no step of a round refuses
 it, and acts on it where the buffer is: a round in progress or at a gate is ended as a `cancel` ends it (`_guard`,
-`_cancel_round`), and so is the tail of a round whose late datasets still source behind a `ready` buffer
+`_cancel_round`), and so is the tail of a round whose late datasets still source behind a `serving` buffer
 (`_round_open`); a buffer that serves abandons a rebuild, whose running job is not killed; one that rests has nothing
 to end. Then `_retire_all` reads from the registry which versions of the buffer are still registered (`live_buffers`:
 the buffers whose id names the subject and whose latest event is not `retired`), retires each, and writes `retired`
 with who retired it and what was released, or that nothing was registered. It reads the registry and not its state, so
 a run that began with the retire releases what earlier runs registered. A round whose job could not be killed ends
-`needs-human` saying so, and a retire sent there finishes it. A retire of a buffer that is `retired` is refused, and
+`stopped` saying so, and a retire sent there finishes it. A retire of a buffer that is `retired` is refused, and
 one whose event the workflow handled before is dropped where it arrives. A run with no round writes the sentence as an
 entry of its own. When `retired` is written, buffer-api ends the buffer's hold in the same transaction, with an entry
 (`Ledger.append_entry`), whoever wrote the stage. The signal handler decides by `workflow.patched("retire-anywhere")`:
-a run whose history already holds a person's retire as a lifecycle signal keeps handling them that way (acted on at
-`ready` or `idle`, refused elsewhere) until it rolls over.
+a run whose history already holds a person's retire as a lifecycle signal keeps handling them that way (acted on
+while it serves, refused elsewhere) until it rolls over.
 
-**One live buffer per spec.** A new go after a `needs-human` or cancelled round retires that round's buffer
-before planning (refs released, `retired` event, an entry); a go at a gate retires the staged buffer. The page
-lists a spec's newest round first and marks the older ones superseded. `GET /buffers` lists each buffer with its
+**Which versions stay.** A new go after a `stopped` or cancelled round retires that round's version
+before planning (refs released, `retired` event, an entry); a go at a gate retires the staged version. A go from
+`serving` leaves the version that serves as it is, so a training run that names it keeps drawing. The page's
+menu lists a buffer's versions newest first, each with its state. `GET /buffers` lists each buffer with its
 latest event, volume and `missing` counts, servable volumes per split, the newest consumer `last_seen` and
 today's draws.
 
@@ -952,17 +1041,26 @@ root) and lists the missing ones, which `draw`, `next` and `split` skip. The kee
 reason, buffer)`. The workflow asks buffer-api which of those records are still missing (`missing_records`; a
 re-send for one rebuilt, rebuilding or failed is ignored) and stages them again as a round does, reading the
 source ("Sourcing on demand"), under the same artifact id, with a job key and build directory of their own; the
-save sets the broken final directory aside as `.building-stale-*`. The rebuild runs alongside the ready loop: a
-`go` or a retire abandons it. The spec goes `needs-human` only if a weighting group falls below its floor; a
+save sets the broken final directory aside as `.building-stale-*`. The rebuild runs alongside the serving loop: a
+`go` or a retire abandons it. The spec goes `stopped` only if a weighting group falls below its floor; a
 record whose files a person dropped fails when its raw cache no longer holds them.
 
-**Whose signal.** The keeper's `idle`, `retire` and `degraded` name the buffer they are about; the workflow
-ignores one about another buffer, but for a superseded one: a `go` from ready or idle records the buffer it
-leaves registered in `BufferState.superseded`, and the keeper's `retire` of it releases it (entry "superseded
-buffer `<id>` retired: refs released"); its `idle` writes the `idle` event on that buffer (no stage), so the
-keeper's retire rule runs `retire_after_days` later. A `keep` that reaches the workflow while there is
-no ready or idle buffer is refused at once: while datasets source with "N datasets still sourcing; ask for
-`<action>` again once they settle", otherwise with "this spec has no ready or idle buffer".
+**Whose signal.** The keeper's `retire`, `degraded` and `revoked` name the version they are about; the workflow
+ignores one about another version, but for one a newer round left serving: a `go` from `serving` records the
+version it leaves registered in `BufferState.superseded`, and the keeper's `retire` of it releases it (entry
+"superseded buffer `<id>` retired: refs released"). A `revoke` that reaches the workflow while it holds no
+serving version is refused at once: while datasets source with "N datasets still sourcing; ask for
+`<action>` again once they settle", otherwise with "this buffer has no serving version".
+
+**Runs from before the one list.** `MiaBuffer` still has the signals `idle` and `keep`, which the keeper and the
+page no longer send: an `idle` is dropped where it is read and a `keep` is refused. Two patches hold what such a
+run did (`workflow.patched` in `mia_buffers/workflows.py`). Under `serving-state` a run writes no `approved`
+event before `serving` and no `idle` stage; a run whose history holds one of those replays it and keeps that
+path until it rolls over, and what it writes under an old word buffer-api stores under the new one. Under
+`keeper-retires-serving`, asked only where the keeper's retire reaches a version the run never saw idle, the run
+retires it; a run from before takes that patch too the first time such a retire arrives, since the keeper says
+nothing first. The fixtures `buffer_history_r.json` and `buffer_history_d.json` are runs of the path before and
+are replayed, never recorded again; `buffer_history_serving.json` is a run under both patches.
 
 **Rebuilds of a shared artifact.** Two buffers whose datasets share an artifact both see it degraded; the first
 to take the raw lock rebuilds it. The second asks buffer-api again under the lock and registers the rebuilt
@@ -989,11 +1087,11 @@ max_records: 25                 # optional; a request for more records must say 
 A `select` only selects: no fit, no weights; it reads the catalog's records at `ref`, not the registry.
 `PrepSpec` in `mia_buffers/spec.py` is the model. An id that is not in the catalog at `ref`, a `select` that
 admits nothing, more records than `max_records` (default 25), or more than 200 (`MAX_PREP_RECORDS`, a
-`# ponytail:`: split a larger request) ends the request in `needs-human` at once. Admission reads the spec its
+`# ponytail:`: split a larger request) ends the request in `stopped` at once. Admission reads the spec its
 action carries, once.
 
 **Stages.** `requested`: the records are admitted and handed to mia-data. `done`: every record is `prepared`.
-`needs-human`: the request stopped, and its entry names the records that did not settle, each with its last
+`stopped`: the request stopped, and its entry names the records that did not settle, each with its last
 registry state. `cancelled`: a person cancelled it.
 
 **What it does.** Per record, `prep_nudge` reads the registry first: a row that is `prepared` or shelved settles
@@ -1003,7 +1101,7 @@ and a `go` restarting each. A round that resumes sends a dataset that never ran 
 whose crops wait for a review a `resume`, which keeps what its round has. A round that restarts sends every
 dataset a `go`, a prepared one and one at review too. A dataset that is sent something has its row set to
 `in-progress` at once, so the request follows the round instead of settling on what the last one left; one
-resumed at review keeps its row, since it waits for a verdict unless its judge still has to look. A stopped
+resumed at review keeps its row, a round open there. A stopped
 dataset whose jobs were refused a host that no one approved yet is sent nothing (its note names the hosts,
 which Resume on its page lists to check). Otherwise the dataset's subject says where it stands: one in a round
 is left to it (`in-progress`), one at `done` whose folder has no binding with a matching manifest is
@@ -1011,11 +1109,18 @@ is left to it (`in-progress`), one at `done` whose folder has no binding with a 
 `prep:<number>`, the request's root (who is charged), and the key `<round id>/<record>`, so a retried activity
 sends no second go. The outcome is `opened` for a dataset started for the first time and `nudged` otherwise, and
 `unknown` for a go that failed (its error is the note). One entry lists each record with its outcome. A failed go
-and a `done-unpublished` record settle as `needs-human` at once (a person must act either way); the others are
-followed. The workflow then polls `GET /datasets` on a backoff (`poll_minutes` doubling to 30 minutes). A record
-settles when its row is `prepared` or `needs-human`. The request ends `done` when all records are settled and
-none is `needs-human`. Otherwise it ends `needs-human`, but only once every record has settled or `timeout_days`
-have passed: a `needs-human` record is reported then, not when it turns so.
+and a `done-unpublished` record settle as `needs human` at once (a person must act either way); the others are
+followed. The workflow then polls `GET /datasets` on a backoff (`poll_minutes` doubling to 30 minutes) and reads
+one word for each record (`_followed_state`): what its row says of the data (`prepared`, `shelved`, `revoked`,
+`unprepared`), else its status. A record settles when it is `prepared` or `shelved`, when its status is `needs
+human` (its crops wait for a person's verdict, or its round stopped and nobody is repairing it), or when its
+round was ended by a person (its row says `stopped` and its status asks for nobody). A dataset that is `working`
+or `in repair` is followed, and so is one whose set the crop judge is looking at. A row that says `in-progress`
+before its round wrote a stage is followed too: the go has not been answered yet. The request ends `done` when
+each record is prepared or shelved. Otherwise it ends `stopped`, but only once every record has settled or
+`timeout_days` have passed: a record that needs a human is reported then, not when it turns so. Before it ends
+either way the request looks at every record once more: one that needed a human and is prepared or shelved since
+counts as that, and one that was prepared and is not any more (its saved set was rejected) is followed again.
 
 Workflow id `mia-buffers/<buffers repo>/prep-<number>`, round id `p<number>-e<action id>`. A buffer round hands
 nothing to mia-data: a dataset that was prepared when the plan was made and is not when it is sourced fails with
@@ -1026,10 +1131,14 @@ exists.
 
 ## The repair agent
 
-`MiaCleaner` runs on the schedule `<deployment>-cleaner` every `cleaner.minutes` (`mia-buffers schedule`; the
-schedule is deleted while `cleaner.mode` is `off`). Its one activity, `sweep` (`mia_buffers/sweep.py`), is a pass
-over the whole installation; the rules it applies are pure functions in `mia_buffers/cleaner.py`. Spec:
-`docs/specs/2026-11-15-cleaner.md`.
+`MiaRepair` runs on the schedule `<deployment>-repair` every `repair.minutes` (`mia-buffers schedule`; the
+schedule is deleted while `repair.mode` is `off`). Before it creates that schedule the command deletes a
+`<deployment>-cleaner` schedule and terminates every open run of `MiaCleaner`, a workflow type no worker
+registers: its `sweep` activity would be carried out beside the repair agent's own. A `mia.yaml` that holds a
+`cleaner:` block is refused. Its one activity, `sweep` (`mia_buffers/sweep.py`), is a pass
+over the whole installation; the rules it applies are pure functions in `mia_buffers/repair.py`. Specs:
+`docs/specs/2026-11-15-cleaner.md`, `docs/specs/2026-11-19-overview-and-needs-human.md` (the statuses) and
+`docs/specs/2026-12-06-stage-failure-repair.md` (a failed stage).
 
 **What a pass does.**
 
@@ -1048,12 +1157,16 @@ over the whole installation; the rules it applies are pure functions in `mia_buf
    and has no case of its present revision: its timeline and actions, its run (`GET /run/<kind>/<number>?detail=1`:
    run id, a workflow task that keeps failing, pending activities), the jobs of its round whose record has no end
    (`mia_core.jobrecord.open_records`, each asked of the cluster by id), and the party it waits for (the snippets
-   issue of a dataset in the develop path, a request's datasets).
+   issue of a dataset in the develop path, a request's datasets). A stopped subject whose last case gave up is
+   read once more when its worker runs a commit none of its cases was opened or looked at under (`_given_up`;
+   a case keeps the worker's commit as `commit`, a second look as `looked`): a new case is opened only where
+   the stop was the worker's own and the worker's code is newer than the stop (the rule `fixed since`), so a
+   fault the agent could not repair is run again once its fix is deployed.
 3. **Sightings and cases.** `sighting` says whether the subject is quiet or stopped and which rule covers it;
    `plan_for` turns the rule into steps. A case (ledger table `cases`, routes `POST /cases`, `PUT /cases/<id>`,
    `GET /cases`) holds what was seen, the revision and run it was seen at, the steps done and the steps left.
    `GET /cases` adds `jobs` to each: the addresses of the job records of the round it saw, of autodev's jobs on
-   the snippets issue it is about, and of the repair agent's own jobs for it (`cleaner/case-<id>/diagnose-<n>`),
+   the snippets issue it is about, and of the repair agent's own jobs for it (`repair/case-<id>/diagnose-<n>`),
    which the case links on Overview.
    Leftovers get cases of their own kind: `run` (an open run of a workflow type in no worker, `WORKFLOW_TYPES`),
    `job` (alive after its round ended), `snippets` (an open issue or pull request of ours nobody follows).
@@ -1066,12 +1179,14 @@ over the whole installation; the rules it applies are pure functions in `mia_buf
    left-over thing the agent gave up on is resolved once it is gone. A case that gives up while the subject has
    not yet answered the agent's own last action (a cancel whose stage write is still to come) stays in work
    until it has, so that it ends at the revision the answer leaves. A round the agent ended (`cancel`, `stop`)
-   with nothing run after it ends its case `gave-up`: nobody decided that, so the subject needs a human.
+   with nothing run after it ends its case `gave-up`: nobody decided that, so the subject needs a human. A failed
+   stage's case that ran nothing ends `dropped` or `resolved` instead: a refused step, one that kept failing and a
+   `go` nothing took up drop it, with an entry that nothing was run.
 
 **What keeps a remedy on the round it was decided about.** Before a step the subject is read again; a person's
 action since the case opened drops the case, and so does a subject that moved before the case did anything. An
-action goes to buffer-api as the actor `cleaner` with the revision just read (buffer-api refuses any action whose
-`revision` is not the subject's), the key `cleaner/<case>/<step>` and, for a `stop`, the run id the sweep saw
+action goes to buffer-api as the actor `repair` with the revision just read (buffer-api refuses any action whose
+`revision` is not the subject's), the key `repair/<case>/<step>` and, for a `stop`, the run id the sweep saw
 (`run`). A subject is run again with a `resume`; a `go` stays for a buffer, and where the remedy needs more
 than the round's pins hold (a changed record, a pull request the plan closed, a run with the diagnosing
 agent's advice). Either, after a `cancel` that found no run or after a `stop`, waits for `kill_jobs`: every job
@@ -1080,21 +1195,37 @@ while a job may still write. A dataset's `resume` after a command to autodev wai
 lost `snippets:needs-human` (`await_autodev`). A request gets no `go` from the repair agent, and a `resume` only when
 that runs no dataset round (`_request_may_go`). At most `max_remedies` steps that start work per subject in seven days. The repair agent never
 sends a `stop` to a buffer spec (it retires the spec's buffers), kills a left-over job only where no job of the
-round can be wanted any more (never at a person's turn or at `ready`), acts on a snippets issue only when its
+round can be wanted any more (never at a person's turn or at `serving`), acts on a snippets issue only when its
 first line names the dataset and the bot wrote it, and judges a remedy's outcome only once the subject has moved
 since the remedy's last action.
 
 **The diagnosis.** A case no rule covers, or whose remedy did not help, gets one diagnosis
 (`mia_buffers/diagnose.py`): a read-only agent job (the judge's command, no host, no mount but its workspace
-`<work_root>/cleaner/case-<id>/diagnose-<n>/`) over the evidence the worker wrote. Its answer is read as
+`<work_root>/repair/case-<id>/diagnose-<n>/`) over the evidence the worker wrote. Its answer is read as
 untrusted text and reduced by `reduce_outcome` to steps of the menu, with the issue and pull request of the
-case's own evidence; anything else is dropped. Its cost is reserved against the root `cleaner-<date>` under
-`max_usd_per_day`. A `go` it asks for with a note is sent as the actor `cleaner-advice`: mia-data hands the note
+case's own evidence; anything else is dropped. Its cost is reserved against the root `repair-<date>` under
+`max_usd_per_day`. A `go` it asks for with a note is sent as the actor `repair-advice`: mia-data hands the note
 to the match agent and matches before it resumes an open snippet PR (`ADVISERS` in `mia_data/models.py`). A cause
-in this installation's code is a `report_defect` step: an issue in `cleaner.defects_repo`, one per defect.
+in this installation's code is a `report_defect` step: an issue in `repair.defects_repo`, one per defect.
+
+**A failed stage.** A row of a buffer's board whose stage job failed on a prepared dataset at rest is a sighting too
+(`stage_sighting`, rule `stage failed`), when the buffer's newest version is `staged` or `serving`, the job exited
+non-zero, the dataset is at `done`, not shelved and prepared under the binding the version holds, the row is under
+`CASE_DAYS` old, and no weekly limit or active case or recent action of a person defers it. A case holds the failed
+job's record address (`job`) and the artifact (`artifact`): a job a case holds is never sighted again, and a new failed
+job of the same artifact is looked at unless an earlier case of it was left (`left`) with a cause other than `passing`
+or `service`;
+a case that ended before it had a diagnosis does not keep a new failed job of the artifact from being looked at. It is
+always diagnosed (`STAGE_QUESTION`, `write_stage_evidence`, `reduce_stage_outcome`); the board is read again before the
+diagnosis and before a `go`, which goes only for the cause `data`, with a note. The `leave` step ends a case that runs
+nothing: `resolved` for the causes `passing` and `definition`, else `dropped`, so a dataset at `done` never reads
+`needs human` for it; a `go` nothing took up in 2 h drops the case, and a `go` whose round started and stopped ends the
+case `gave-up`. The round that `go` starts is the rework: its debugger finds the repair agent's entry in the
+timeline, reproduces the failed read with the binding as it is before it briefs, and hands the match agent the
+same probe to run on its binding (`prompts/advise.md`, `prompts/match.md`).
 
 **A new rule** is a pattern or a condition in `stop_rule` or `_quiet`, its steps in `plan_for`, and a test in
-`tests/test_buffers_cleaner.py` named after the incident it comes from; a new step is a branch of `Sweep._do`
+`tests/test_buffers_repair.py` named after the incident it comes from; a new step is a branch of `Sweep._do`
 that returns what it did, None while it has to wait, or raises `Refused`.
 
 ## Serving a buffer by hand
@@ -1128,8 +1259,8 @@ The `MiaBuffer` workflow runs these steps for a round; each can also be run by h
    registers every pooled, staged volume. Planes are split by each plan row's `split` policy (split key = volume
    plus plane). The buffer pins its recipe (tensorizer, params, the harness commit and env digest read from the
    configuration's harness pin) and the plan's hash (default: sha256 of the plan file's text). Unstaged records
-   are listed as skipped, volumes the coarsest crop does not fit as refused. It then writes the `approved` and
-   `ready` events, without which buffer-api refuses consumers.
+   are listed as skipped, volumes the coarsest crop does not fit as refused. It then writes the `serving`
+   event, without which buffer-api refuses consumers.
 5. **Consume.** In an environment with the harness importable (the mia-snippets `harness/` pixi env, with this
    repository on `PYTHONPATH`), plus torch and muvit for training:
 
@@ -1172,7 +1303,7 @@ gets `PATH`, `HOME`, `TMPDIR` and `LANG` of the service's environment and nothin
 5 s for the one before it and is then refused (`503`), so no queue of processes builds up. A harness that
 fails is a `502` with the end of its stderr; a service started without a harness (a test) answers `503`. The
 buffer keeps no trace of a peek: the draw has a generator of its own, no consumer is registered, no draw or
-empty answer is counted, the idle clock does not move, and a `val` or `test` crop is one of the split's
+empty answer is counted, the version does not count as used, and a `val` or `test` crop is one of the split's
 candidates, not a row of its frozen list (`tests/test_buffers_peek.py`). It runs the checkout as it stands, not
 the snapshot the buffer's round pinned. The page shows it on the serve step, under the two lines a training run
 writes: a split, **Previous crop**, **Next crop**, and nothing asked until Next crop is pressed. A crop that is
@@ -1195,7 +1326,7 @@ above it in this table, never in a circle:
 | module | |
 |---|---|
 | `spec.js` | the YAML the page writes (a buffer's definition, a preparation request) and reads back into the controls; no DOM |
-| `steps.js` | a buffer's six steps: which step a stage is, which step an address may show, the list's words; no DOM |
+| `steps.js` | a buffer's six steps: which step a stage is, which step an address may show, how far a version's steps go, the list's words; no DOM |
 | `dom.js` | nodes built from text (never parsed HTML), numbers and times, links and addresses, pills, the tooltip, cards, a lifecycle's line |
 | `api.js` | the page's one `fetch`, the banner its errors go to, and what the service said at boot |
 | `table.js` | a table paged by the server, and what the shared column names mean |
@@ -1205,7 +1336,7 @@ above it in this table, never in a circle:
 | `designer.js`, `buffers.js`, `datasets.js`, `operations.js`, `subjects.js` | the views; `designer.js` is steps 1 and 2 of a buffer (its definition and that definition's plan) |
 | `peek.js` | the serve step's peek: one crop as the tensorizer returns it, its levels side by side; imports `dom.js` and `api.js` only |
 | `overview.js` | Overview, the landing page: the system, the counts by status, what needs a human, what is in repair, what is working, the week's repairs and what is shelved, each a section that folds |
-| `flow.js` | a buffer's page: its heading, the strip of steps, the step shown with its way back and forward, steps 3 to 6, the timeline |
+| `flow.js` | a buffer's page: its heading with the menu of its versions, the strip of steps, the step shown with its way back and forward, steps 3 to 6, the timeline |
 | `app.js` | the Docs view, health, the stream, hash routing and boot |
 
 Every file is sent with `Cache-Control: no-cache`, so a browser never runs the modules of two deployments
@@ -1231,7 +1362,8 @@ Each tab is one kind of thing, and each thing has one page:
   stream at most once in ten seconds and is redrawn by each health check; a redraw keeps the sections, leaves a
   table or a case list alone while a fold in it is open, and loads the cases again at most once a minute.
 - **Datasets** reads `/catalog/datasets`: every record of the newest catalog joined with its preparation row, raw
-  download, staged artifacts and buffers; filters by state, modality, dims, licence and what the record lacks
+  download, staged artifacts and buffers. A row's `state` is `prepared`, `revoked`, `shelved` or `unprepared`, and
+  for any other dataset its status (`working`, `in repair`, `needs human`, `done`). It filters by state, modality, dims, licence and what the record lacks
   (`lacks`: `data URL`, `array shape`, `voxel size`, `readable record`, `anything` or `nothing`; `record_row` names them,
   whatever buffer asks, and the row shows each as a pill). Every row has a check (the
   header's checks the page that is showing). While something is checked, a box says how many datasets are
@@ -1245,10 +1377,19 @@ Each tab is one kind of thing, and each thing has one page:
   request's page lists its datasets (`/catalog/datasets?request=<number>`: the records its stored spec names).
 - **Buffers** reads `/subjects/buffer`: one row per buffer, with its step, what it is doing and the id it serves.
 - **A buffer's page** (`#buffer/<key>`, `#buffer/<key>/<step>`; `#buffers/new` for one that is not saved yet; an old
-  `#specs/<key>` redirects) is `flow.js`: a heading (name, stage, *More* for what is not a step), the strip of six
-  steps, the step shown, and the timeline. `steps.js` says which step a stage is: a stage a round works or waits
-  at is the step of that work, and every stage a buffer rests at is Prepare. An address may ask for a step already
-  passed, never one ahead. Each step draws a footer with the one way back and the one way forward.
+  `#specs/<key>` redirects) is `flow.js`: a heading (name, stage, the menu of its versions, *More* for what is not
+  a step), the strip of six steps, the step shown, and the timeline. `steps.js` says which step a stage is: a stage
+  a round works or waits at is the step of that work, and every stage a buffer rests at is Prepare. An address may
+  ask for a step already passed, never one ahead. Each step draws a footer with the one way back and the one way
+  forward.
+  - The page shows one version of the buffer (`versionShown`), and Plan, Source and Serve are about it. The menu
+    in the heading lists the buffer's versions newest first (`/buffers?spec=<number>`), each with its id, its
+    newest event as a state and when that happened; picking one opens `#buffer/<key>/<version>[/<step>]`. An
+    address that names none shows the version the buffer's stage is about (a round's while it is in progress,
+    else the one being served), then the one being served, then the newest. Only the version the stage is about
+    carries the round's buttons (*Run*, *Approve and serve*, the cancel, *Files are in place*, *Revoke*, *Plan a
+    new version*). Any other opens as far as its own state reached (`versionReach`): Serve when it serves,
+    Source when it was registered, else Plan. A buffer with no version has no menu.
   - *Define* and *Datasets* are `designer.js`. The definition is one text: what the controls write
     (`toSpecYaml`), or, while the YAML tab holds a text the controls did not write, that text (`TEXT`), read back
     into the controls by `POST /specs/parse`; what it holds that no control shows (`specDiff`) makes the controls
@@ -1268,13 +1409,17 @@ Each tab is one kind of thing, and each thing has one page:
     stay the plan's). It also lists the buffer's requests. Its way
     forward is the one `go` a buffer gets from the page (`planRound`). The bar of a step's buttons at the
     window's lower edge brings up no tooltip (`foot`): a button there keeps its help as `aria-description`.
-  - *Plan* shows the plan entry of the timeline; *Source* the version's datasets (`poolTable`, also on the
-    version's page) and *Files are in place*; *Serve* its buttons, then the version's id, the line a training
+  - *Plan* shows the plan entry of the version's round, found by its marker and round (`roundPlan`), and says so
+    when that round has none; *Source* says how many of the version's datasets are on disk and counts the others
+    by what they do (`restLine`), over a bar of the datasets on disk and, in the warning colour, the failed ones,
+    then lists the version's datasets (`poolTable`, also on the version's page), a settled row linking its job's
+    record, and offers *Files are in place*; *Serve* its buttons, then the version's id, the line a training
     script pastes and the version's included datasets (`includedCard`: `/buffers/<id>/datasets?included=1`, the
     rows that are servable or that a `revoke` of the buffer named, each with its plan row's size, splits and
     notes and the bytes of its raw cache and its pyramid; the box of the checked holds *Revoke*). The way back
     from Plan and Source is a `cancel`.
-  - The heading says `serving` for a buffer at `ready` or `idle`, whatever step is shown. The timeline under
+  - Beside the name the heading says the buffer's stage only while it has no version: the menu, at the right
+    before *More*, says the state of the version shown. The timeline under
     the steps (`bufferTimeline`) says how many datasets an entry concerns, never which: an entry about one
     dataset is left out, and the plan, the staged board and a result are shown without their table, their fold
     of jobs and their list of datasets. The registry and the issue on GitHub hold the entries whole.
@@ -1282,18 +1427,20 @@ Each tab is one kind of thing, and each thing has one page:
   `/datasets`, `/volumes`, `/consumers` and `/usage/<id>`.
 - **A lifecycle** tops the page of a dataset, a request and a version: the kind's stages as boxes and arrows
   with the current one filled. The stages are `lines` of `/meta`, which is each stage table in its own order
-  without the stages a round can end in from any step (`failed`, `blocked`, `needs-human`, `cancelled`); those
+  without the stages a round can end in from any step (`failed`, `blocked`, `stopped`, `cancelled`); those
   hang under the step the round stopped at. Under it one line says what the newest timeline entry says and
-  when (`gist` in `markdown.js`: the entry's sentence, at most 220 characters, cut between words); a line that is
-  cut ends in a link that scrolls to the timeline.
+  when (`latestLine`; `gist` in `markdown.js`: the entry's sentence, at most 220 characters, cut between words),
+  and ends in a link that scrolls to the timeline, where that entry is the first. A buffer's page has the same
+  line under its heading, about the newest entry its timeline shows.
 - **A job's record** (`#job/<address>`) reads `/jobs/<address>`. The address is the job's workspace relative to
   `paths.work_root`, slashes included, and buffer-api answers with the file `<work_root>/_jobs/<address>.json.gz`
   as it is on disk (`Content-Encoding: gzip`; the browser inflates it). Every segment of the address is a plain
   name, no symlink is followed, and a file over 16 MB is refused. The view shows how the job ended and what it
-  used, an agent's prompt and conversation (the prompt, the thinking and each tool call folded), the script, what
-  the cluster was asked and what csub answered, and the ends of stdout and stderr. A record holds what a job
-  printed, so all of it is text: none is read as HTML or as markdown. A job without a record is a 404, and the
-  view says so; no tab lists jobs.
+  used, what it fetched from each host (the record's transfer rows: a row per host with its rates, the host's
+  minutes folded), an agent's prompt and conversation (the prompt, the thinking and each tool call folded), the
+  script, what the cluster was asked and what csub answered, and the ends of stdout and stderr. A record holds
+  what a job printed, so all of it is text: none is read as HTML or as markdown. A job without a record is a
+  404, and the view says so; no tab lists jobs.
 - **Cache** reads `/assets/raw|staged`, `/locks`, `/keeper` and the quotas from `/meta`.
 - **Decisions** reads `/decisions` (newest first, by gate, with the judge/human agreement); a human approve that a
   later reject overrules is marked by the server.

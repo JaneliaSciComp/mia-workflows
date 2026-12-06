@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -25,6 +26,7 @@ if TYPE_CHECKING:
 
 PLAN_FILE = "plan-rule.json"  # the sample rule, written beside binding.yaml in the job workspace
 VOXEL_FILE = "voxel_size.json"  # the record's voxel size in nm, likewise
+STAGE_VERSION_RE = re.compile(r"[A-Za-z0-9._-]{1,40}")
 
 
 def levels_key(patch: int, levels: list[int]) -> str:
@@ -39,14 +41,31 @@ def artifact_id(
     harness_commit: str,
     env_digest: str,
     plan_digest: str = "",
+    stage_version: str = "",
 ) -> str:
-    """A staged pyramid's id: 16 hex of the sha256 over every input that changes its bytes, so a pyramid on disk is
-    an immutable artifact a later round can reuse only when all of them match. The plan digest joins the hashed
-    list only when non-empty, so an artifact staged without a plan is identified by the other five."""
+    """A staged pyramid's id: 16 hex of the sha256 over every input that changes what it holds, so a pyramid on
+    disk is an immutable artifact a later round can reuse only when all of them match. The harness is in it by
+    its staging version, which the harness changes when its stage job would write something else: a commit that
+    leaves it alone restages nothing. A harness that names none is in it by its commit and environment digest.
+    The plan digest joins the hashed list only when non-empty, so an artifact staged without a plan is
+    identified by the others."""
     voxel = {axis: float(size) for axis, size in sorted((voxel_size_nm or {}).items())}
-    parts = [binding_hash, levels_key, voxel, harness_commit, env_digest] + ([plan_digest] if plan_digest else [])
+    wrote = [f"stage {stage_version}"] if stage_version else [harness_commit, env_digest]
+    parts = [binding_hash, levels_key, voxel, *wrote] + ([plan_digest] if plan_digest else [])
     payload = json.dumps(parts, separators=(",", ":"))
     return hashlib.sha256(payload.encode()).hexdigest()[:16]
+
+
+def stage_version(snapshot: Path) -> str:
+    """The staging version the harness at `snapshot` (`harness_snapshot`) names, in the file its stage job reads
+    too; "" when it names none."""
+    named = snapshot / "src" / "mia_harness" / "STAGE_VERSION"
+    if not named.is_file():
+        return ""
+    version = named.read_text().strip()
+    if not STAGE_VERSION_RE.fullmatch(version):
+        raise ValueError(f"{named}: not a staging version: {version[:60]!r}")
+    return version
 
 
 def catalog_snapshot(cfg: Config, ref: str, tokens: Callable[[], str | None] = lambda: None) -> Path:

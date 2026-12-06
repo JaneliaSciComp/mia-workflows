@@ -138,6 +138,9 @@ def test_page_holds_no_token_and_calls_only_known_hosts() -> None:
 
 def test_the_docs_are_served_and_link_their_chapters_and_label_their_figures() -> None:
     assert has("send(`/ui/${doc}.html`)") and resolve("GET", "/ui/guide.html") == "read"
+    assert "<code>debugging</code>" in FILES["guide.html"] and "<b>Next crop</b>" in FILES["guide.html"]
+    # a version's page links the buffer whose number its id names, never one whose issue has that number
+    assert has('find(x => x.kind === "buffer" && x.number === Number(n))', squeezed(FILES["buffers.js"]))
     for name in ("guide", "architecture"):
         guide = FILES[f"{name}.html"]
         chapters = re.findall(rf'<h2 id="chapter-{name}-(\d+)">', guide)
@@ -264,7 +267,7 @@ def test_the_page_names_the_repair_agent_and_one_status_for_a_humans_turn() -> N
 
 
 def test_the_banner_says_the_sweeps_findings_and_a_case_is_a_short_row() -> None:
-    assert resolve("GET", "/cleaner") == "read" and resolve("GET", "/cases") == "read"
+    assert resolve("GET", "/repair") == "read" and resolve("GET", "/cases") == "read"
     findings = [
         {"id": "worker snippets", "text": "no worker polls `snippets`"},  # the health check says this itself
         {"id": "restart mia-data", "text": "the `mia-data` worker runs commit `aaaaaaa`: a restart is owed"},
@@ -295,7 +298,7 @@ def test_the_banner_says_the_sweeps_findings_and_a_case_is_a_short_row() -> None
                 "needs": "look",
                 "diagnosis": {"cause": "defect", "diagnosis": "the worker dropped it", "needs": "look"},
             },
-            "jobs": ["issue-224/i224-e1/match-1", "o__s/issue-49/01a1/round-1", "cleaner/case-1/diagnose-0"],
+            "jobs": ["issue-224/i224-e1/match-1", "o__s/issue-49/01a1/round-1", "repair/case-1/diagnose-0"],
         },
         {
             "kind": "job",
@@ -307,7 +310,7 @@ def test_the_banner_says_the_sweeps_findings_and_a_case_is_a_short_row() -> None
         },
     ]
     stuck, job = run_js("print(caseRows(input));", {"operations.js": "caseRows"}, cases)
-    # the row is short: the subject, the problem in a few words, a status and how far the cleaner got
+    # the row is short: the subject, the problem in a few words, a status and how far the repair agent got
     assert (stuck["href"], stuck["about"], stuck["problem"]) == ("#datasets/rec-a", "rec-a", "No workflow run")
     assert (stuck["status"], stuck["progress"]) == ("gave up", "2 done, 1 to go")
     assert (job["href"], job["problem"]) == ("#job/issue-9/i9-e1/crops-1", "Left-over cluster job")
@@ -326,7 +329,7 @@ def test_the_banner_says_the_sweeps_findings_and_a_case_is_a_short_row() -> None
     assert stuck["jobs"] == [
         {"href": "#job/issue-224/i224-e1/match-1", "name": "match-1"},
         {"href": "#job/o__s/issue-49/01a1/round-1", "name": "snippets #49 round-1"},
-        {"href": "#job/cleaner/case-1/diagnose-0", "name": "diagnose-0"},
+        {"href": "#job/repair/case-1/diagnose-0", "name": "diagnose-0"},
     ]
     assert job["jobs"] == []
 
@@ -495,6 +498,27 @@ def test_servable_counts_read_train_val_test() -> None:
     assert out == "train 2 · val 3 · test 1 · extra 4"
 
 
+def test_the_plan_step_shows_the_plan_of_the_newest_round_only() -> None:
+    """The plan is found by its marker and its round, whatever its text says: the newest plan entry of the newest
+    round (a plan posted again without the dropped datasets is newer), and none while that round has no plan, even
+    when an earlier round has one."""
+    marker = "<!-- mia-buffers: {} -->"
+    earlier = [
+        {"marker": marker.format("stage r1 planning"), "round": "r1", "body": "planning"},
+        {"marker": marker.format("plan r1"), "round": "r1", "body": "**Plan** for `x`: the first round's"},
+        {"marker": "<!-- mia: action 2 -->", "round": None, "body": "**Action:** `go`"},
+        {"marker": marker.format("stage r2 planning"), "round": "r2", "body": "planning"},
+    ]
+    planned = [
+        {"marker": marker.format("plan r2"), "round": "r2", "body": "reworded: the second round's"},
+        {"marker": marker.format("plan r2 minus 0a1b2c3d"), "round": "r2", "body": "the second round's, minus one"},
+        {"marker": marker.format("result r2 sourcing 1"), "round": "r2", "body": "**Plan** for nothing: a result"},
+    ]
+    body = "print([input.earlier, [...input.earlier, ...input.planned]].map(e => roundPlan(e)?.body ?? null));"
+    shown = run_js(body, {"flow.js": "roundPlan"}, {"earlier": earlier, "planned": planned})
+    assert shown == [None, "the second round's, minus one"]
+
+
 def test_a_buffers_timeline_says_how_many_datasets_never_which() -> None:
     """The step above the timeline lists the datasets. An entry about one dataset is left out; a plan and a staged
     board lose their table, a result its fold of jobs and its list of what is servable, whose length stays."""
@@ -522,13 +546,22 @@ def test_a_buffers_timeline_says_how_many_datasets_never_which() -> None:
     ]
 
 
-def test_a_buffer_that_is_served_says_so_on_every_step() -> None:
+def test_the_heading_says_the_state_of_the_version_shown_and_the_serve_step_is_about_it() -> None:
     flow = squeezed(FILES["flow.js"])
-    assert has('stepOf(subject.stage) === "serve" ? pill(subject.stage === "idle" ? "serving, idle" : "serving"', flow)
-    assert has("subject ? standing(subject) : pill(", flow)  # the heading, which every step shows
-    serve = flow[flow.index("asyncfunctionserveStep(") : flow.index("constSTEP_VIEWS")]
-    assert serve.index("buttons,") < serve.index('"Theversionbeingserved"')  # the step's buttons are above its cards
+    # the heading, which every step shows: the state beside the name is the buffer's only while it has no version
+    assert has('!subject ? pill("not saved", "") : shown.version ? null : stagePill(subject.stage)', flow)
+    assert has('"Version: ", el("span", { class: "mono" }, version.id)', flow)
+    # the menu of versions is at the right, before Actions…
+    assert has('{ class: "headright" }, shown.version ? versionMenu(subject, versions) : null, el( "details"', flow)
+    serve = flow[flow.index("functionserveStep(") : flow.index("constSTEP_VIEWS")]
+    assert serve.index("buttons,") < serve.index('"Thisversion"')  # the step's buttons are above its cards
     assert has("version ? includedCard(subject, version, redraw) : null", serve)
+    # the step is about the version shown: when a training run last drew from it, and the buffer's newer serving
+    # version when there is one. Its state is the pill in the heading: the step names no state of its own
+    assert has("newer = version && subject.serving && subject.serving !== version.id ? subject.serving : null", serve)
+    assert has('["A training run last drew from it ", when(version.consumers_seen), "."]', serve)
+    assert has('el("a", { href: versionHash(subject, newer) }', serve) and "idle" not in serve
+    assert has('shown.live && subject.actions.includes("go")', serve)  # a new version is planned from the live one
     assert has('can: x => x.status === "servable"', flow) and has("() => ({ included: 1 })", flow)
 
 
@@ -740,8 +773,36 @@ def test_the_gist_of_an_entry_is_its_sentence_cut_between_words() -> None:
     assert plain["text"].startswith("Refused `data:go`: busy,") and empty == {"text": "", "cut": False}
     (whole,) = run_js("print(input.map(body => gist(body)));", {"markdown.js": "gist"}, bodies[:1])
     assert whole == {"text": "autodev is writing the snippet in issue #84", "cut": False}
-    # the subject's page shows it under the lifecycle, and a cut one links down to the timeline
-    assert has("const said = gist(entries.at(-1)?.body") and has("log.scrollIntoView(")
+    # the subject's page shows it under the lifecycle, with a link down to the timeline
+    assert has("parts.push(latestLine(entries, () => log))") and has("timeline().scrollIntoView(")
+
+
+def test_the_line_at_the_top_of_a_page_links_to_an_entry_its_timeline_shows() -> None:
+    """The top line says what the newest entry of the page's timeline says and links to it there. A buffer's
+    timeline leaves out the entries about one dataset (the Source step lists them), so its top line does too:
+    during sourcing it is the round's newest entry, never a dataset's that the page shows nowhere whole."""
+    marker = "<!-- mia-buffers: {} -->"
+    entries = [
+        {"marker": marker.format("stage r sourcing 1"), "at": "2026-11-23T10:00:00+00:00", "body": "Sourcing 3."},
+        {
+            "marker": marker.format("dataset r a failed"),
+            "at": "2026-11-23T10:05:00+00:00",
+            "body": "`a` failed: stage job exited with code 1: no crop passed the filters",
+        },
+    ]
+    script = (
+        "globalThis.location = { hash: '#buffers/b' };\n"
+        "const went = [], line = latestLine(shownEntries(input), () => ({ scrollIntoView: () => went.push(1) }));\n"
+        "const link = walk(line).find(node => node.tag === 'a');\n"
+        "link.listeners.click[0]({ preventDefault() {} });\n"
+        "print([textOf(line), textOf(link), went.length, latestLine([], () => null)]);"
+    )
+    said, link, went, nothing = run_js(script, {"subjects.js": "latestLine", "flow.js": "shownEntries"}, entries)
+    assert "Sourcing 3." in said and "failed" not in said
+    assert link == "in the timeline" and went == 1 and nothing is None
+    flow = squeezed(FILES["flow.js"])
+    assert has('latestLine(shownEntries(entries), () => $("bufferTimeline"))', flow)
+    assert has("timelineCard(shownEntries(entries),", flow)  # the timeline and the top line show the same entries
 
 
 def test_markdown_never_becomes_html_or_a_script_link() -> None:
@@ -775,7 +836,7 @@ def test_a_lifecycle_marks_the_current_stage_on_its_line() -> None:
     its round stopped at, and stands apart at the end when the history names no step."""
     line = ["new", "testing", "review", "done"]
     on, stopped, unknown = lifecycle(
-        [line, "review", []], [line, "needs-human", ["needs-human", "testing", "new"]], [line, "cancelled", [None]]
+        [line, "review", []], [line, "failed", ["failed", "testing", "new"]], [line, "cancelled", [None]]
     )
     step = '<span class="step">{}</span>'.format
     assert on == (
@@ -786,7 +847,7 @@ def test_a_lifecycle_marks_the_current_stage_on_its_line() -> None:
     assert stopped == (
         '<ol class="flow" aria-label="lifecycle">'
         f'<li class="past">{step("new")}</li>'
-        f'<li class="past">{step("testing")}<span class="step off stuck" aria-current="step">needs-human</span></li>'
+        f'<li class="past">{step("testing")}<span class="step off stuck" aria-current="step">failed</span></li>'
         f"<li>{step('review')}</li><li>{step('done')}</li></ol>"
     )
     assert unknown == (
@@ -1086,10 +1147,10 @@ def test_retire_asks_first_and_says_what_it_does_to_this_buffer() -> None:
         {"kind": "buffer", "stage": "sourcing"},
         {"kind": "buffer", "stage": "staged"},
         {"kind": "buffer", "stage": "plan-review"},
-        {"kind": "buffer", "stage": "ready", "serving": "i7-e11"},
-        {"kind": "buffer", "stage": "idle"},
+        {"kind": "buffer", "stage": "serving", "serving": "i7-e11"},
+        {"kind": "buffer", "stage": "serving"},
         {"kind": "buffer", "stage": "cancelled", "shelved": {"reason": "later"}},
-        {"kind": "buffer", "stage": "needs-human"},
+        {"kind": "buffer", "stage": "stopped"},
     ]
     texts = run_js("print(input.map(subject => retireConfirm(subject)));", {"actions.js": "retireConfirm"}, subjects)
     assert all(text.startswith("Retire this buffer?\n\n") for text in texts)
@@ -1098,7 +1159,7 @@ def test_retire_asks_first_and_says_what_it_does_to_this_buffer() -> None:
     assert said[0].startswith("Its round in progress is cancelled first: its cluster jobs are killed")
     assert said[1] == "The round at its approval gate is ended and what it staged is released."
     assert said[2] == "The plan under review is dropped; no job has run for it."
-    assert said[3] == "Version i7-e11 stops serving." and said[4] == "The version being served stops serving."
+    assert said[3] == "Version i7-e11 stops serving." and said[4] == "Its serving version stops serving."
     assert said[5] == said[6] and said[5].startswith("No round is open: this marks the buffer retired")
     assert ["It comes off the shelf." in text for text in texts] == [False] * 5 + [True, False]
     assert has("retire: retireConfirm,") and has("!confirm(actionConfirm(subject, action))")
@@ -1187,7 +1248,7 @@ def test_a_lifecycle_marks_the_step_a_round_is_working_at() -> None:
     """While a round is in progress the current step says so; a stage that waits, or one off the line, does not."""
     line = ["new", "testing", "review", "done"]
     working, waiting, stopped = lifecycle(
-        [line, "testing", [], True], [line, "review", [], False], [line, "needs-human", ["testing"], True]
+        [line, "testing", [], True], [line, "review", [], False], [line, "failed", ["testing"], True]
     )
     assert '<li class="now busy" aria-current="step" title="a round is in progress">' in working
     assert "busy" not in waiting and "busy" not in stopped
@@ -1288,6 +1349,23 @@ def test_the_datasets_list_flags_and_filters_what_a_record_lacks() -> None:
     # step 2 of a buffer counts them and sends the person to Datasets; it never lists them
     assert has('href: "#datasets?lacks=anything"', squeezed(FILES["designer.js"]))
     assert has("m.record_lacks", squeezed(FILES["designer.js"]))
+
+
+def test_the_datasets_list_and_its_counts_say_who_moves_a_dataset_next() -> None:
+    """spec overview §3.4: the state column and Operations' counts have the status of a dataset that is neither
+    prepared, revoked, shelved nor unprepared; the pills of before (`needs-human`, a row's word) are gone."""
+    datasets, operations = squeezed(FILES["datasets.js"]), squeezed(FILES["operations.js"])
+    assert has(
+        'STATUS_TIP[x.state] ? pill(x.state, "", [{ b: x.state, t: STATUS_TIP[x.state] }]) : statePill(x.state)',
+        datasets,
+    )
+    for status in ("working", "done", "not started"):  # `needs human` and `in repair` explain themselves as pills
+        assert has(f'"{status}":', datasets)
+    for status in ("working", "in repair", "needs human"):
+        assert has(f'["{status}",', operations)
+    assert has('href: "#datasets?state=" + encodeURIComponent(state)', operations)
+    assert '"needs-human"' not in FILES["dom.js"] and '"needs-human"' not in FILES["operations.js"]
+    assert has('"needs human", "stopped",', squeezed(FILES["dom.js"]))  # a pill that says so is a warning
 
 
 def test_a_list_of_datasets_shows_its_actions_only_when_something_is_ticked() -> None:
@@ -1436,7 +1514,8 @@ def test_a_buffer_is_one_page_and_the_tabs_name_no_spec_and_no_preparation() -> 
     assert has('buffer: key => "#buffer/" + encodeURIComponent(key)')
     assert "/#buffer/" in (UI_DIR.parent / "mirror.py").read_text()
     # the strip, and what is not a step
-    assert has("stripOf(subject?.stage, step)", flow) and has("stepToShow(subject.stage, asked)", flow)
+    assert has("stripOf(subject?.stage, step, shown.far)", flow)
+    assert has("stepToShow(subject.stage, asked || (shown.named ? null : stepOf(subject.stage)), shown.far)", flow)
     assert has('el("summary", { class: "btn", title: BUTTON_HELP.more }, "Actions…")', flow) and has(
         "actionBar(subject, redraw, ", flow
     )
@@ -1505,17 +1584,37 @@ def test_steps_four_to_six_are_the_rounds_own_buttons_and_back_is_a_cancel() -> 
     assert has("droppedNotices(subject, board, redraw)", flow) and has("poolTable(version.id", flow)
     # step 5's buttons are drawn above its datasets table, in the pane
     assert has(
-        '...droppedNotices(subject, board, redraw), buttons, version ? card("The datasets of this version"', flow
+        '...(here ? droppedNotices(subject, board, redraw) : []), buttons, version ? card("The datasets of this version"',
+        flow,
     )
     assert has("nextLink(subject), buttons, );", flow)
     # while sourcing, the step says what it waits for: the datasets still staging or pending
-    assert has("Sourcing ends, and Approve and serve opens, when none is left.", flow)
+    assert has("restLine(board, S.meta.sourcing)", flow)
     assert has("`Sourcing: ${num(staging + queued)} datasets to go.`", flow)
     # the plan is shown as the round wrote it, as text
-    assert has(r"/^\*\*Plan\*\* for /.test(entry.body)", flow) and has("markdown(plan.body", flow)
+    assert has("planning ? null : roundPlan(entries, shown.version?.id)", flow) and has("markdown(plan.body", flow)
+    # the round's buttons are on the version the buffer's stage is about, never on another one
+    assert has('const here = shown.live && stepOf(subject.stage) === "plan"', flow)
+    assert has('const here = shown.live && stepOf(subject.stage) === "source"', flow)
     # step 6: the id a training run names, never the buffer's name
-    assert has('buffer="${version.id}"', flow) and has("versionsCard(subject)", flow)
+    assert has('buffer="${version.id}"', flow)
     assert count("plan_first: true") == 1  # one place builds a plan's go: step 3 and "Plan a new version" share it
+
+
+def test_the_source_step_counts_every_dataset_that_is_not_on_disk() -> None:
+    """The Source step's sentence counts each dataset that is not on disk by what it does, so the numbers add up
+    to the version's datasets, and names the stage jobs a round runs at once where datasets wait for one. A job
+    on a dataset's row links its record."""
+    statuses = ["servable"] * 2 + ["staging"] * 2 + ["pending"] * 6 + ["waiting-lock", "blocked", "failed"]
+    board = [{"status": status} for status in statuses]
+    body = "print([restLine(input, { parallel: 8, per_source: 3 }), restLine(input), restLine(input.slice(0, 2))]);"
+    limits, bare, none = run_js(body, {"flow.js": "restLine"}, board)
+    assert limits == (
+        " 2 being staged, 6 waiting for a stage slot (8 jobs at once, 3 on one host), "
+        "1 waiting for a lock on the raw cache, 1 waiting for room in the raw cache, 1 failed."
+    )
+    assert "6 waiting for a stage slot, 1 waiting" in bare and none == ""
+    assert has('el("a", { href: "#job/" + x.job }, x.job.replace(/^.*\\//, ""))', squeezed(FILES["buffers.js"]))
 
 
 DESIGNER_STUB = """
@@ -1628,15 +1727,71 @@ def test_yaml_typed_into_one_buffer_never_lands_in_the_next_one_opened() -> None
     assert shown == [True, False]
 
 
-def test_prepare_plans_what_is_stored_and_the_versions_are_under_every_step() -> None:
+def test_prepare_plans_what_is_stored_and_the_versions_are_a_menu_in_the_heading() -> None:
     """Step 3's numbers and its way forward are of the stored definition, which is what the round will run, not of
-    a change that was made on steps 1 and 2 and not saved. A buffer's versions are listed under every step: after a
-    round that failed or was cancelled the buffer rests at Prepare, and its versions are still one click away."""
+    a change that was made on steps 1 and 2 and not saved. A buffer's versions are a menu in the heading, which
+    every step shows: after a round that failed or was cancelled the buffer rests at Prepare, and its versions are
+    still one click away. No step lists them again."""
     flow = squeezed(FILES["flow.js"])
     prepare = flow[flow.index("functionprepareStep(") : flow.index("//----step4")]
     assert has("JSON.stringify({ spec: subject.data.spec, page })", prepare) and "definition()" not in prepare
     assert "ensureDefinition" not in prepare
-    assert has("[versionsCard(subject), bufferTimeline(entries)]", flow) and count("versionsCard(subject)", flow) == 1
+    assert "versionsCard" not in flow
+    # a row of the menu: the id, the state as a pill and when it changed; it opens the buffer's page at that version
+    assert has("[statePill(stateOf(version)), when(version.latest_event.at)]", flow)
+    assert has("href: versionHash(subject, version.id)", flow)
+    assert has("load(`/buffers?limit=200&spec=${subject.number}`)", flow)
+    assert has("viewFlow(fresh ? null : decoded(rest[0]), rest.slice(1).map(decoded))")
+
+
+def test_the_version_shown_is_the_rounds_or_the_served_one_until_another_is_picked() -> None:
+    """A buffer's page shows one of its versions. Named none, that is the version the buffer's stage is about (a
+    round in progress, else the one being served), which carries the round's buttons (`live`). Another one, picked
+    from the menu, opens as far as its own state reached: Serve for one that serves or idles while a newer round
+    plans, Source for one that was registered and then retired, Plan for one that only planned."""
+    event = lambda kind: {"kind": kind, "at": 1}  # noqa: E731
+    versions = [
+        {"id": "i7-e3", "latest_event": event("plan-review"), "config": None},
+        {"id": "i7-e2", "latest_event": event("serving"), "config": {}},
+        {"id": "i7-e1", "latest_event": event("retired"), "config": {}},
+        {"id": "i7-e0", "latest_event": event("retired"), "config": None},
+    ]
+    planning = {"stage": "plan-review", "serving": "i7-e2"}
+    cases = [
+        [planning, versions, None, "i7-e3"],  # the round in progress
+        [planning, versions, "i7-e2", "i7-e3"],  # the one being served, picked while a newer round waits
+        [planning, versions, "i7-e1", "i7-e3"],
+        [planning, versions, "i7-e0", "i7-e3"],
+        [planning, versions, "i9-e9", "i7-e3"],  # an id the buffer has no version of
+        [{"stage": "serving", "serving": "i7-e2"}, versions[1:], None, "i7-e2"],
+        [{"stage": "cancelled", "serving": "i7-e2"}, versions, None, "i7-e3"],  # resting: the one being served
+        [{"stage": "cancelled", "serving": None}, versions, None, "i7-e3"],  # resting, none served: the newest
+        [{"stage": "new", "serving": None}, [], None, None],
+    ]
+    body = (
+        "print([input.cases.map(c => versionShown(...c)).map(s => [s.version?.id ?? null, s.live, s.far ?? null, s.named]),\n"
+        "  stepToShow('plan-review', null, 'serve'), stepToShow('plan-review', 'serve', 'source'),\n"
+        "  stepToShow('cancelled', 'prepare', 'serve'),\n"
+        "  stripOf('plan-review', 'serve', 'serve').map(item => item.state).join(' ')]);"
+    )
+    shown, opened, ahead, resting, strip = run_js(
+        body, {"flow.js": "versionShown", "steps.js": "stepToShow, stripOf"}, {"cases": cases}
+    )
+    assert shown == [
+        ["i7-e3", True, None, None],
+        ["i7-e2", False, "serve", "i7-e2"],
+        ["i7-e1", False, "source", "i7-e1"],
+        ["i7-e0", False, "plan", "i7-e0"],
+        ["i7-e3", True, None, None],
+        ["i7-e2", True, None, None],
+        ["i7-e2", False, "serve", None],
+        ["i7-e3", False, "plan", None],
+        [None, False, None, None],
+    ]
+    # a picked version opens at its furthest step, an address asks for none ahead of it, a resting buffer opens at
+    # Prepare whichever version is shown, and the strip reaches as far as the version does
+    assert [opened, ahead, resting] == ["serve", "source", "prepare"]
+    assert strip == "done done done done done here"
 
 
 def test_a_spec_that_says_why_it_excludes_is_more_than_the_ticks_can_hold() -> None:
@@ -1662,6 +1817,30 @@ def test_a_spec_that_says_why_it_excludes_is_more_than_the_ticks_can_hold() -> N
     assert ids == ["x"] and differs == ["select.exclude.reasons.x"]
 
 
+def test_the_page_has_one_list_of_states_for_a_buffer_and_its_versions() -> None:
+    """spec buffer-states §3.5: a version's state is the kind of its newest event, shown as it is stored, and a
+    buffer's stage is one of the same words. The page maps no state to another word, and names none of the words
+    a state had before; an asset's `ready` is the cache's and is shown as `cached`."""
+    import re
+
+    from mia_buffers.config import OLD_WORDS, STAGE_ACTIONS, VERSION_STATES
+
+    scripts = "\n".join(text for name, text in FILES.items() if name.endswith(".js"))
+    assert has('export const stateOf = version => version?.latest_event?.kind || "";') and "STAGE_OF" not in scripts
+    old = "|".join(word for word in OLD_WORDS if word != "needs-human")
+    named = re.findall(
+        rf"""["'`]({old})["'`]|\b({old}):""", "\n".join(line for line in scripts.splitlines() if "asset" not in line)
+    )
+    assert named == [] and not re.search(r"""\bkeep:|["']keep["']""", scripts)
+    helps, steps = run_js(
+        "print([input.map(stageHelp), input.map(stepOf)]);",
+        {"dom.js": "stageHelp", "steps.js": "stepOf"},
+        list(VERSION_STATES),
+    )
+    assert all(helps), dict(zip(VERSION_STATES, helps, strict=True))  # every state has its sentence
+    assert set(VERSION_STATES) < set(STAGE_ACTIONS) and steps[VERSION_STATES.index("serving")] == "serve"
+
+
 def test_a_stage_opens_at_its_step() -> None:
     """A buffer is six steps. A stage a round works or waits at is the step of that work; every other stage is
     Prepare, where a saved buffer rests. A hash may ask for a step already passed, never one ahead."""
@@ -1678,20 +1857,19 @@ def test_a_stage_opens_at_its_step() -> None:
             "asks": [
                 ["plan-review", "serve"],
                 ["plan-review", "define"],
-                ["ready", "bogus"],
+                ["serving", "bogus"],
                 ["new", None],
                 [None, "prepare"],
                 [None, "datasets"],
                 [None, None],
             ],  # fmt: skip
-            "strips": [["plan-review", "plan"], ["plan-review", "define"], [None, "define"], ["ready", "serve"]],
+            "strips": [["plan-review", "plan"], ["plan-review", "define"], [None, "define"], ["serving", "serve"]],
             "subjects": [
                 {"stage": "new", "status": "not started", "actions": ["edit", "go"]},
                 {"stage": "plan-review", "status": "needs human", "actions": ["approve"]},
                 {"stage": "sourcing", "status": "working", "actions": ["cancel"]},
-                {"stage": "ready", "status": "done", "actions": ["go"]},
-                {"stage": "idle", "status": "needs human", "actions": ["keep"]},
-                {"stage": "needs-human", "status": "in repair", "actions": ["edit", "go"]},
+                {"stage": "serving", "status": "done", "actions": ["go"]},
+                {"stage": "stopped", "status": "in repair", "actions": ["edit", "go"]},
                 {"stage": "retired", "status": "done", "actions": ["edit", "go"]},
                 {"stage": "cancelled", "status": "shelved", "actions": ["unshelve"], "shelved": {"reason": "later"}},
             ],
@@ -1700,10 +1878,10 @@ def test_a_stage_opens_at_its_step() -> None:
     assert steps == ["define", "datasets", "prepare", "plan", "source", "serve"]
     assert at == {
         "new": "prepare", "planning": "plan", "plan-review": "plan", "sourcing": "source", "staged": "source",
-        "ready": "serve", "idle": "serve", "retired": "prepare", "needs-human": "prepare", "cancelled": "prepare",
+        "serving": "serve", "retired": "prepare", "stopped": "prepare", "cancelled": "prepare",
     }  # fmt: skip
     for stage, (status, _actions) in STAGE_ACTIONS.items():  # a round in progress is never shown as resting
-        assert (at[stage] == "prepare") == (status not in ("working", "waiting") and stage not in ("ready",)), stage
+        assert (at[stage] == "prepare") == (status not in ("working", "waiting") and stage != "serving"), stage
     # a buffer that is not saved (no stage) has its first two steps and opens at the first
     assert shown == ["plan", "define", "serve", "prepare", "define", "datasets", "define"]
     assert strips == [
@@ -1711,9 +1889,9 @@ def test_a_stage_opens_at_its_step() -> None:
         "done done done done done here",
     ]  # fmt: skip
     assert words == [
-        "saved, not started", "needs human", "working", "serving", "serving", "in repair", "retired", "shelved",
+        "saved, not started", "needs human", "working", "serving", "in repair", "retired", "shelved",
     ]  # fmt: skip
-    assert can == [True, False, False, False, False, True, True, False, True]  # an unsaved buffer is editable
+    assert can == [True, False, False, False, True, True, False, True]  # an unsaved buffer is editable
 
 
 def test_a_datasets_page_lists_every_address_of_its_catalog_record_in_its_links_card() -> None:
@@ -1806,7 +1984,13 @@ JOB_RECORD = {
     "finished_at": "2026-11-14T10:05:00+00:00",
     "request": {"name": "match", "command": "claude -p … > claude.jsonl", "cpus": 2, "env": ["ANTHROPIC_API_KEY"]},
     "submit": {"queue": "local", "estimated_max_cost_usd": 0.1, "job_group": None},
-    "outcome": {"state": "EXIT", "exit_code": 1, "exec_host": "node-1", "queue": "local"},
+    "outcome": {
+        "state": "EXIT",
+        "exit_code": 1,
+        "exit_reason": "TERM_MEMLIMIT: job killed after reaching LSF memory usage limit",
+        "exec_host": "node-1",
+        "queue": "local",
+    },
     "usage": {"max_mem": "2 Gbytes", "run_time": "61 second(s)"},
     "logs": {"stdout": "out-tail", "stderr": ""},
     "agent": {
@@ -1851,6 +2035,9 @@ def test_a_jobs_record_is_shown_as_text_never_as_markup() -> None:
         assert shown in full["html"], shown
     for shown in ("<dt>peak memory</dt><dd>2 Gbytes</dd>", "<dt>run time</dt><dd>61 second(s)</dd>", "<dd>$0.25</dd>"):
         assert shown in full["html"], shown
+    assert (
+        "<dt>ended by LSF</dt><dd>TERM_MEMLIMIT: job killed after reaching LSF memory usage limit</dd>" in full["html"]
+    )
     assert "average memory" not in full["text"] and "still running" not in full["text"]  # only what the record has
     prompt, thinking, read, write = full["folds"]
     assert not any(fold["open"] for fold in full["folds"])
@@ -1869,6 +2056,41 @@ def test_a_jobs_record_is_shown_as_text_never_as_markup() -> None:
     assert "This job is still running, or its end was not recorded." in bare["text"]
     assert "Conversation" not in bare["text"] and "Output" not in bare["text"] and bare["folds"] == []
     assert '"./markdown.js"' not in FILES["job.js"]  # nothing of a record is read as markdown
+
+
+def test_a_jobs_record_shows_what_it_fetched_per_host_and_minute() -> None:
+    """The record's transfer rows are a card: a row per host (most bytes first) with its rates over the minutes it
+    has rows for and the attempts that failed, then each host's minutes in a closed fold. A host's name stays text,
+    a refusal and the lines left out are said, and a record with none of it has no card."""
+    minute = {"host": "a.example", "requests": 4, "peak": 2, "connection_seconds": 100.0, "backoff_seconds": 1.0}
+    rows = [
+        {**minute, "minute": 29942794, "bytes": 3_000_000, "answers": {"206": 3, "dropped": 1}, "final": {}},
+        {**minute, "minute": 29942795, "bytes": 9_000_000, "answers": {"206": 4}, "final": {"timeout": 1}},
+        {"host": PLANTED, "minute": 29942794, "bytes": 5, "requests": 1, "peak": 1, "answers": {"404": 1}},
+        "not a row",
+    ]
+    full, refused, bare = run_js(
+        JOB_SHOWN
+        + "print(input.map(record => shownOf(el('div', {}, ...jobView(record, 'issue-12/i12-e345/stage-x')))));",
+        {"dom.js": "el", "job.js": "jobView"},
+        [{"transfers": rows, "transfers_dropped": 2}, {"transfers_refused": "too many rows"}, {"outcome": {}}],
+    )
+    assert "<h2>Transfers</h2>" in full["html"] and "script" not in full["tags"]
+    summary = (
+        '<td>a.example</td><td class="num">2</td><td class="num">12.0 MB</td><td class="num">100.0 KB/s</td>'
+        '<td class="num">60.0 KB/s</td><td class="num">2</td><td class="num">8</td><td>dropped ×1</td>'
+        '<td>timeout ×1</td><td class="num">2 s</td>'
+    )
+    assert summary in full["html"]
+    assert full["html"].index("<td>a.example</td>") < full["html"].index(PLANTED.replace("<", "&lt;"))
+    assert "<td>404 ×1</td><td>—</td>" in full["html"]  # the second host: a failed attempt, nothing given up
+    assert [fold["summary"] for fold in full["folds"]] == ["a.example by minute", f"{PLANTED} by minute"]
+    assert not any(fold["open"] for fold in full["folds"])
+    assert '<td>2026-12-06 14:34</td><td class="num">3.0 MB</td>' in full["html"] and "width:100%" in full["html"]
+    assert "206 ×3, dropped ×1" in full["folds"][0]["body"]
+    assert "2 line(s) of the job's transfer files were left out" in full["text"]
+    assert "were not read: too many rows." in refused["text"] and "<table" not in refused["html"]
+    assert "Transfers" not in bare["text"]
 
 
 def test_a_jobs_record_is_read_from_its_address_and_a_job_without_one_says_so() -> None:
@@ -1892,7 +2114,7 @@ def test_a_jobs_record_is_read_from_its_address_and_a_job_without_one_says_so() 
         "  await viewJob('issue-12/i12-e345/match-1');\n"
         "  out.push({ asked: asked.splice(0), text: textOf(body), html: html(body) });\n"
         "}\n"
-        "print([...out, subjectOf({}, 'issue-12/p12-e3/plan-1'), subjectOf({}, 'cleaner/case-1/diagnose-0')]);",
+        "print([...out, subjectOf({}, 'issue-12/p12-e3/plan-1'), subjectOf({}, 'repair/case-1/diagnose-0')]);",
         {"job.js": "viewJob, subjectOf", "dom.js": "$"},
         {
             "answers": [
@@ -1908,12 +2130,12 @@ def test_a_jobs_record_is_read_from_its_address_and_a_job_without_one_says_so() 
             },
         },
     )
-    found, missing, request, cleaner = found
+    found, missing, request, repair = found
     assert found["asked"] == [f"/jobs/{JOB_ADDRESS}", "/lookup?q=12"] and missing["asked"] == [f"/jobs/{JOB_ADDRESS}"]
     assert found["text"].startswith("match" + JOB_ADDRESS + "dataset ds aThis job is still running")
     assert '<a href="#datasets/ds%20a">ds a</a>' in found["html"] and "spec-a" not in found["text"]
     assert missing["text"] == "match-1No record for this job."
-    assert (request, cleaner) == ({"kind": "prep", "number": 12}, None)
+    assert (request, repair) == ({"kind": "prep", "number": 12}, None)
 
 
 def test_the_filters_are_written_only_when_set() -> None:
@@ -2129,7 +2351,7 @@ def test_the_lists_of_a_buffers_datasets_are_narrowed_by_their_preparation() -> 
     """Step 2 can leave out the datasets that stopped, beside its other registry toggles. Step 3 lists all that
     fit, or the unprepared, those being prepared or the prepared: toggle buttons, and the server narrows."""
     index, designer, flow = FILES["index.html"], squeezed(FILES["designer.js"]), squeezed(FILES["flow.js"])
-    assert 'id="noNeedsHuman"> hide needs-human' in index
+    assert 'id="noNeedsHuman"> hide needs human' in index
     assert has('for (const id of ["preparedOnly", "noNeedsHuman", "rawCached", "stagedGeom"])', designer)
     assert has("...(C.noNeedsHuman ? { no_needs_human: true } : {})", designer)
     assert has("fit_only: true, ...(preparation ? { preparation } : {})", flow) and not has('"select"', flow)

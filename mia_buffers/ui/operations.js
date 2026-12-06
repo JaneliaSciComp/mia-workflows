@@ -204,12 +204,13 @@ export async function viewCache() {
 }
 // ---- the repair agent's cases (spec cleaner §4.8), as Overview lists them
 const CASE_HREF = c => (SUBJECT_HASH[c.kind] ? SUBJECT_HASH[c.kind](c.key) : c.kind === "job" ? "#job/" + c.key : null);
-// a step in words, as the repair agent's timeline entries say it (mia_buffers.cleaner.STEP_WORDS)
+// a step in words, as the repair agent's timeline entries say it (mia_buffers.repair.STEP_WORDS)
 const STEP_WORDS = {
   cancel: "cancel the round",
   stop: "force-stop the run",
   kill_jobs: "end the round's cluster jobs",
   go: "run it again",
+  leave: "leave the dataset as it is",
   recheck: "tell the request to look at its datasets again",
   terminate: "terminate the run",
   kill_job: "kill the job",
@@ -221,7 +222,7 @@ const STEP_WORDS = {
   diagnose: "diagnose it",
   report_defect: "report the defect",
 };
-// a rule (mia_buffers.cleaner) for someone who has not read the rules: the problem in a few words, then what it
+// a rule (mia_buffers.repair) for someone who has not read the rules: the problem in a few words, then what it
 // means and what the repair agent does about it
 const RULE_HELP = {
   "no run": [
@@ -288,6 +289,10 @@ const RULE_HELP = {
     "Cause not known",
     "No rule covers this stop, or the rule's remedy did not help. A read-only agent reads the subject's timeline and job records and proposes what to do. The repair agent carries out only what is on its own list of steps and leaves the rest to a person.",
   ],
+  "stage failed": [
+    "Stage job failed",
+    "A prepared dataset's stage job failed in a buffer round, which went on without it. A read-only agent diagnoses the failure. Where the dataset is the cause, the repair agent runs it again from the beginning with the diagnosis as its note; otherwise it leaves the dataset as it is, still prepared.",
+  ],
   "unrunnable run": [
     "Run no worker can run",
     "An open workflow run of a type no worker registers: it logs an error on every task and never ends. The repair agent terminates it.",
@@ -308,14 +313,14 @@ const CASE_STATUS = {
   "waiting": ["waiting", "", "The steps are done; the repair agent is watching whether the subject moves on."],
   "gave-up": ["gave up", "warn", "The repair agent could not repair it; the case says what it takes."],
   "resolved": ["resolved", "pool", "The subject moved on, or the left-over thing is gone."],
-  "dropped": ["dropped", "", "Somebody acted on the subject, so the repair agent let go of it."],
+  "dropped": ["dropped", "", "Somebody acted on the subject, or the repair agent ran nothing and let go of it."],
 };
 const stepWords = step => STEP_WORDS[step.do] || step.do;
 // a job's record under its job's name; one of autodev's on a snippets issue (`<owner>__<repo>/issue-<n>/…`) says so
 const jobName = where => where.replace(/^[^/]+__[^/]+\/issue-(\d+)\/.*\//, "snippets #$1 ").replace(/^.*\//, "");
 export function caseRows(cases) {
   // a case as the page shows it. The row: what it is about, the problem in a few words, a status and how far the
-  // cleaner got. The drill-down: what the problem means, what was found, each step with its result, the steps
+  // repair agent got. The drill-down: what the problem means, what was found, each step with its result, the steps
   // left, what a person must do, the diagnosis, and the records (conversation and cluster logs) of the jobs it is
   // about: its round's, then the repair agent's own
   return cases.map(c => {
@@ -477,13 +482,16 @@ export async function viewPreparation() {
   if (location.hash !== hash) return;
   counts.replaceChildren(
     ...[
-      ["in-progress", "in progress"],
-      ["needs-human", states["needs-human"] === 1 ? "needs a human" : "need a human"],
+      ["working", "working"],
+      ["in repair", "in repair"],
+      ["needs human", states["needs human"] === 1 ? "needs a human" : "need a human"],
       ["prepared", "prepared"],
       ["revoked", "revoked"],
       ["shelved", "shelved"],
       ["unprepared", "unprepared"],
-    ].map(([state, words]) => el("a", { href: "#datasets?state=" + state }, `${num(states[state] || 0)} ${words}`)),
+    ].map(([state, words]) =>
+      el("a", { href: "#datasets?state=" + encodeURIComponent(state) }, `${num(states[state] || 0)} ${words}`),
+    ),
   );
 }
 // ---- decisions: every assessment (spec autonomous-gates §5, §10) and how the judge agrees with the humans

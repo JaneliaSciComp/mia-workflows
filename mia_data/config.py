@@ -18,7 +18,7 @@ from typing import ClassVar, Literal
 from urllib.parse import quote
 
 import yaml
-from pydantic import BaseModel, ValidationError, model_validator
+from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from autodev.config import PROJECT_DIR, AgentCfg, TemporalCfg, is_github_host, load_dotenv
 from mia_core.config import AutonomyCfg, JudgeCfg, ServiceCfg, load_service_config, manifest_path
@@ -36,11 +36,13 @@ STAGES = {
     "testing": ("fbca04", "mia-data: making the crops to review"),
     "review": ("1d76db", "mia-data: waiting for review"),
     "merging": ("1d76db", "mia-data: crops approved; autodev is merging the snippet PR"),
-    "debugging": ("fbca04", "mia-data: a round failed; a debugging agent looks at it and runs it again"),
+    "debugging": (
+        "fbca04",
+        "mia-data: a round stopped and is run again; the new round's debugging agent reads why first",
+    ),
     "done": ("5319e7", "mia-data: crops saved"),
     "failed": ("d93f0b", "mia-data: a step failed; running it again may pass"),
     "blocked": ("b60205", "mia-data: stopped until a person decides or changes something"),
-    "needs-human": ("d93f0b", "mia-data: stopped, with no word on whether it failed or is blocked"),
     "cancelled": ("cccccc", "mia-data: the round was cancelled"),
 }
 HUMAN_LABELS = {  # the actions a person takes
@@ -65,7 +67,7 @@ HUMAN_LABELS = {  # the actions a person takes
 PHASES = ("not started", "working", "waiting", "stopped", "done")
 # stage -> (phase, the actions it accepts); "working" means a round is in progress, and a round in progress
 # accepts only `cancel` (spec webapp-actions §5.1). `debugging` is between two rounds, so it also takes the `go`
-# that runs the next one: the debugger's own, or a person's who does not want to wait for it. A verdict is
+# that runs the next one: the one the stopped round asks for as `debugger`, or a person's who does not want to wait. A verdict is
 # taken at `review`, about the set under review, and at `done` as a `reject` of the saved set (spec
 # judge-decides §5.2). buffer-api refuses any other action and a verdict about another set; the page offers only
 # these. The workflow stays the code that carries a round out. `resume` (spec resume-restart §4.3) goes on with a round that
@@ -83,7 +85,6 @@ STAGE_ACTIONS: dict[str, tuple[str, frozenset[str]]] = {
     "done": ("done", frozenset({"go", "reject", "revoke"})),
     "failed": ("stopped", frozenset({"go", "resume", "revoke"})),
     "blocked": ("stopped", frozenset({"go", "resume", "revoke"})),
-    "needs-human": ("stopped", frozenset({"go", "resume", "revoke"})),
     "cancelled": ("done", frozenset({"go", "resume", "revoke"})),
 }
 
@@ -96,24 +97,39 @@ STAGE_SENTENCES = {
     "testing": "The worker makes the sample crops a reviewer will look at.",
     "review": "The sample crops are ready and wait for a reviewer to approve or reject them.",
     "merging": "The crops are approved; the reader's pull request is being merged.",
-    "debugging": "A debugging agent looks into why the round failed.",
+    "debugging": "The round stopped and is run again shortly; the new round's debugging agent reads why first.",
 }
+
+
+def stage_word(stage: str) -> str:
+    """`stage` as it is called now. A dataset once had a stage `needs-human`, a stop that did not say whether the
+    round failed or was blocked: a run that carries it, or still writes it, means `failed` (spec overview §3.3).
+    It goes once no such run can be open."""
+    return "failed" if stage == "needs-human" else stage
 
 
 def round_open(stage: str | None) -> bool:
     """Whether a dataset at `stage` has a round open: working, or waiting for its review. This is what code asks
-    (the keeper before it evicts a raw cache, the planner before it offers a dataset for preparation); a
-    dataset's state is the word a person reads."""
+    (the keeper before it evicts a raw cache, the planner before it offers a dataset for preparation)."""
     return STAGE_ACTIONS.get(stage or "", ("",))[0] in ("working", "waiting")
 
 
 def dataset_state(stage: str, saved: bool) -> str:
-    """The word a person reads for a dataset at `stage`: `in-progress` while a round works by itself, `prepared`
-    once a round ended `done` with its crops saved, `needs-human` whenever a person has to act (a review, a
-    round that failed, is blocked or was cancelled, a `done` round that saved nothing)."""
-    if STAGE_ACTIONS.get(stage, ("",))[0] == "working":
+    """What a dataset's registry row says of the data at `stage`: `in-progress` while a round is open (working,
+    or waiting at `review`), `prepared` once a round ended `done` with its crops saved, `stopped` when a round
+    ended and the dataset is not prepared. It never says who has to act: the subject's status does."""
+    if round_open(stage):
         return "in-progress"
-    return "prepared" if stage == "done" and saved else "needs-human"
+    return "prepared" if stage == "done" and saved else "stopped"
+
+
+def row_state(state: str, stage: str | None) -> str:
+    """A dataset row's `state` as it is called now, `stage` being the row's stage: a worker that runs the code
+    of before the rename still writes `needs-human` for a round that waits at `review` or has ended. It goes
+    with `stage_word`."""
+    if state != "needs-human":
+        return state
+    return "in-progress" if round_open(stage) else "stopped"
 
 
 EXTRA_LABELS = {  # the plain labels `init-labels` creates beside the stage labels
@@ -126,6 +142,9 @@ class GitHubCfg(BaseModel):
     snippets_repo: str
     catalog_repo: str
     snippets_git_url: str | None = None  # clone URL override for the snippet mirror (default: GitHub https)
+    # the org a new snippet's name carries, `<what-it-reads>-<org>-<K>`, where the snippets repo is a fork whose
+    # snippets may reach another repo's main; unset, the name ends in `-i<K>`
+    snippet_org: str | None = Field(default=None, pattern=r"^[a-z0-9]+$")
     auth: Literal["token", "app"] = "token"
     token_env: str = "GITHUB_TOKEN"
     token_file: Path | None = None
@@ -191,8 +210,8 @@ class LimitsCfg(BaseModel):
     agent_max_budget_usd: float = 5
     max_stage_attempts: int = 1
     max_pr_revisions: int = 5
-    debug_cycles: int = 1  # how often a failed round is debugged and run again before it stops as `failed`; 0 = never
-    debug_wait_min: int = 5  # how long a failed round waits before its debugging agent starts
+    debug_cycles: int = 1  # how often a round that stopped is run again by itself before it rests; 0 = never
+    debug_wait_min: int = 5  # how long a round that stopped waits before its new round starts
     autodev_quiet_hours: float = (
         2  # a round waiting for a snippet ends `blocked` after this long without autodev at work
     )

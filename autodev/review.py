@@ -3,7 +3,7 @@ how CI looks.
 
 These are pure functions over the dicts GitHub returns, so the rules (who counts as a reviewer, which
 approval counts for which commit) are in one place and easy to test. A `Reviewers` says who counts: the
-participants' permissions, the bot's login and the marker prefix that identifies the bot's own comments.
+participants' permissions, the bot's login and the marker prefix that the bot's own comments carry.
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ def _login(item: dict) -> str | None:
 @dataclass(frozen=True)
 class Reviewers:
     """Who counts on a PR: `permissions` maps each participant's login to their repo permission, `bot` is our
-    login and `marker_prefix` starts every comment we posted. `allow_self` lets the bot's own account review
+    login and `marker_prefix` is in every comment we posted. `allow_self` lets the bot's own account review
     (under a personal token the reviewer and the bot are the same user)."""
 
     permissions: dict[str, str]
@@ -50,8 +50,10 @@ class Reviewers:
         login = _login(comment)
         return self.is_human_writer(login) or (login in self.trusted and match.start() == 0)
 
-    def is_ours(self, body: str | None) -> bool:
-        return self.marker_prefix in (body or "")
+    def is_ours(self, comment: dict) -> bool:
+        """Whether we posted `comment`: the bot wrote it and it carries our marker. Our marker in anyone else's
+        comment (pasted, quoted) leaves it theirs."""
+        return _login(comment) == self.bot and self.marker_prefix in (comment.get("body") or "")
 
 
 def approved(head_sha: str, reviews: list[dict], comments: list[dict], reviewers: Reviewers, since: str | None) -> bool:
@@ -71,7 +73,7 @@ def approved(head_sha: str, reviews: list[dict], comments: list[dict], reviewers
     ):
         return True
     for comment in comments:
-        if reviewers.is_ours(comment.get("body")) or (since and (comment.get("created_at") or "") <= since):
+        if reviewers.is_ours(comment) or (since and (comment.get("created_at") or "") <= since):
             continue
         match = APPROVE_RE.search(comment.get("body") or "")
         if match and head_sha.startswith(match.group(1)) and reviewers.may_command(comment, match):
@@ -105,7 +107,7 @@ def feedback(
         text = "\n".join(filter(None, [review.get("body") or "", *inline])) or "(changes requested, no details)"
         items.append(Feedback(f"review-{review['id']}", text, _login(review) or "", review.get("submitted_at") or ""))
     for comment in comments:
-        if reviewers.is_ours(comment.get("body")):
+        if reviewers.is_ours(comment):
             continue
         match = REVISE_RE.search(comment.get("body") or "")
         if match and reviewers.may_command(comment, match):
@@ -119,7 +121,7 @@ def feedback(
             if review.get("state") == "APPROVED" and review.get("commit_id") == head_sha and (login := _login(review)):
                 approved_at[login] = max(approved_at.get(login, ""), review.get("submitted_at") or "")
         for comment in comments:
-            if reviewers.is_ours(comment.get("body")):
+            if reviewers.is_ours(comment):
                 continue
             match = APPROVE_RE.search(comment.get("body") or "")
             if match and head_sha.startswith(match.group(1)) and reviewers.may_command(comment, match):

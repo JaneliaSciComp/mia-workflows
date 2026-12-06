@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import ClassVar, Literal
+from typing import Any, ClassVar, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -25,10 +25,9 @@ STAGES = {
     "plan-review": ("1d76db", "mia-buffers: plan posted, waiting for Run on the page"),
     "sourcing": ("fbca04", "mia-buffers: staging datasets"),
     "staged": ("1d76db", "mia-buffers: staged, waiting for Approve on the page"),
-    "ready": ("5319e7", "mia-buffers: the service is serving this buffer"),
-    "idle": ("cccccc", "mia-buffers: no consumer for a while"),
+    "serving": ("5319e7", "mia-buffers: the service is serving this buffer"),
     "retired": ("cccccc", "mia-buffers: staged data released"),
-    "needs-human": ("d93f0b", "mia-buffers: stopped, needs a human"),
+    "stopped": ("d93f0b", "mia-buffers: the round stopped"),
     "cancelled": ("cccccc", "mia-buffers: the round was cancelled"),
 }
 HUMAN_LABELS = {  # the actions a person takes, each the workflow signal of the same name
@@ -38,7 +37,6 @@ HUMAN_LABELS = {  # the actions a person takes, each the workflow signal of the 
     ),
     "plan": ("0e8a16", "Plan this buffer and wait for approval before staging"),
     "approve": ("0e8a16", "Approve the plan; start sourcing"),
-    "keep": ("0e8a16", "Keep this idle buffer; back to ready"),
     "retire": ("b60205", "Retire this buffer: release its staged data"),
     "revoke": ("b60205", "Revoke the records the action names: their volumes leave"),
 }
@@ -46,7 +44,7 @@ HUMAN_LABELS = {  # the actions a person takes, each the workflow signal of the 
 PREP_STAGES = {
     "requested": ("fbca04", "mia-buffers: the request's datasets are handed to mia-data"),
     "done": ("5319e7", "mia-buffers: every requested dataset is settled"),
-    "needs-human": ("d93f0b", "mia-buffers: the request stopped, needs a human"),
+    "stopped": ("d93f0b", "mia-buffers: the request's round stopped"),
     "cancelled": ("cccccc", "mia-buffers: the request was cancelled"),
 }
 PREP_HUMAN_LABELS = {
@@ -57,10 +55,10 @@ PREP_HUMAN_LABELS = {
 # A round in progress (`working`) accepts `cancel`, `retire` (which ends the round as a cancel does, then
 # releases every version the buffer still has), what feeds it (`dropped`) and the force stop; a new go or a
 # revoke waits until it has ended or been cancelled. `retire` is accepted at every stage but `retired` (spec
-# retire-anywhere): it always ends there, also with nothing to release. `ready` takes `dropped` too: a dataset
+# retire-anywhere): it always ends there, also with nothing to release. `serving` takes `dropped` too: a dataset
 # that waited for its files at the approve keeps its place and joins when they land. The workflow stays the code
 # that carries a round out, and two things a stage does not say stay its refusal: a `staged` buffer whose late
-# datasets still have a job running refuses a go, and a `ready` buffer rebuilding a lost volume abandons the
+# datasets still have a job running refuses a go, and a `serving` buffer rebuilding a lost volume abandons the
 # rebuild on a go or retire. `edit` replaces the definition text where the buffer rests: no round is open and it
 # does not serve. buffer-api settles it itself, so the workflow hears of none.
 STAGE_ACTIONS: dict[str, tuple[str, frozenset[str]]] = {
@@ -69,19 +67,47 @@ STAGE_ACTIONS: dict[str, tuple[str, frozenset[str]]] = {
     "plan-review": ("waiting", frozenset({"approve", "go", "cancel", "retire", "stop"})),
     "sourcing": ("working", frozenset({"cancel", "dropped", "retire", "stop"})),
     "staged": ("waiting", frozenset({"approve", "go", "dropped", "cancel", "retire", "stop"})),
-    "ready": ("done", frozenset({"go", "revoke", "retire", "dropped", "stop"})),
-    "idle": ("waiting", frozenset({"keep", "retire", "go", "revoke", "stop"})),
+    "serving": ("done", frozenset({"go", "revoke", "retire", "dropped", "stop"})),
     "retired": ("done", frozenset({"edit", "go"})),
-    "needs-human": ("stopped", frozenset({"edit", "go", "retire"})),
+    "stopped": ("stopped", frozenset({"edit", "go", "retire"})),
     "cancelled": ("done", frozenset({"edit", "go", "retire"})),
 }
+# The states of a version of a buffer, in the order a round passes them: the kind of the version's newest event
+# (spec buffer-states §3.1). A version hands out crops in `serving` and in no other. A buffer's stage is one of
+# these words while its workflow holds a round or a version, written with the version's event by one stage write;
+# `new` and `cancelled` are stages no version has. `retired` is written by the retire of a version, not by a
+# stage write.
+VERSION_STATES = ("planning", "plan-review", "sourcing", "staged", "serving", "stopped", "retired")
+# The word a buffer's or a request's stage `stopped`, and a version's event `stopped`, had before (spec overview
+# §3.3).
+OLD_STOPPED = "needs-human"
+# The words a buffer's stage and a version's event had before (spec buffer-states §3.1), each with the word it
+# is now. A run that began before a rename still sends the old word and carries it in its state, so every write
+# of a stage or an event takes it and stores the new one. A word goes once no such run can be open.
+OLD_WORDS = {
+    OLD_STOPPED: "stopped",
+    "ready": "serving",
+    "idle": "serving",
+    "approved": "serving",
+    "created": "planning",
+    "planned": "plan-review",
+}
+OLD_STAGES = (OLD_STOPPED, "ready", "idle")  # those of them that were a buffer's stage, with a label of their own
+
+
+def stage_word(stage: str) -> str:
+    """A buffer's or a request's stage, or a version's event, as it is called now: the new word for an old one,
+    anything else as it is."""
+    return OLD_WORDS.get(stage, stage)
+
+
 CANCELLABLE = ("planning", "plan-review", "sourcing", "staged")  # the buffer stages `cancel` ends a round at
 PREP_STAGE_ACTIONS: dict[str, tuple[str, frozenset[str]]] = {
     "new": ("not started", frozenset({"go"})),  # a request has no `new` label: a subject before its first stage
     "requested": ("working", frozenset({"cancel", "stop"})),
     # go: every dataset of the request starts over; resume: each runs what it has left (spec resume-restart §5)
     "done": ("done", frozenset({"go", "resume"})),
-    "needs-human": ("stopped", frozenset({"go", "resume", "recheck"})),  # recheck: look at its datasets again
+    "stopped": ("stopped", frozenset({"go", "resume", "recheck"})),  # recheck: look at its datasets again
     "cancelled": ("done", frozenset({"go", "resume"})),
 }
 # What a round is doing at each stage it works or waits at: the sentence of the stage's start entry when the round
@@ -91,7 +117,6 @@ STAGE_SENTENCES = {
     "plan-review": "The plan is in the timeline; the round waits here for an approve, and no job has run yet.",
     "sourcing": "The pool's datasets are staged and registered with the buffer, several at a time.",
     "staged": "No job is left to run and the board is in the timeline; the round waits for an approve.",
-    "idle": "No consumer has drawn for a while; a keep returns the buffer to ready, otherwise the keeper retires it.",
 }
 PREP_STAGE_SENTENCES = {
     "requested": "The request's datasets are handed to mia-data; the request follows them until each has settled.",
@@ -155,11 +180,11 @@ class SourcingCfg(BaseModel):
     tensorizer: str = "muvit-2d"  # must exist under <harness.dir>/tensorizers/
 
 
-class CleanerCfg(BaseModel):
-    """The cleaner (spec cleaner §4.10): what counts as stuck, how long it waits, and how much it may do."""
+class RepairCfg(BaseModel):
+    """The repair agent (spec cleaner §4.10): what counts as stuck, how long it waits, and how much it may do."""
 
     mode: Literal["off", "report", "act"] = "report"  # report: cases say what would be done; nothing is done
-    minutes: int = Field(default=10, ge=1)  # how often MiaCleaner runs
+    minutes: int = Field(default=10, ge=1)  # how often MiaRepair runs
     quiet_minutes: int = Field(default=30, ge=1)  # a working subject with nothing going on for this long
     stopped_minutes: int = Field(default=30, ge=0)  # a stopped subject is looked at after this long
     retry_hours: float = Field(default=2, gt=0)  # before a stop with a passing cause is run again
@@ -196,9 +221,19 @@ class Config(mia_data_config.Config):
     service: ServiceCfg
     quota: QuotaCfg = QuotaCfg()
     keeper: KeeperCfg = KeeperCfg()
-    cleaner: CleanerCfg = CleanerCfg()
+    repair: RepairCfg = RepairCfg()
     csub: CsubCfg = CsubCfg()
     sourcing: SourcingCfg = SourcingCfg()
+
+    @model_validator(mode="before")
+    @classmethod
+    def _repair_block(cls, data: Any) -> Any:
+        """The repair agent's settings are the block `repair:`. A key no model names is ignored, so settings left
+        under `cleaner:` would run the agent on its defaults (`report` where the file says `act`) without a word:
+        the file is refused."""
+        if isinstance(data, dict) and "cleaner" in data:
+            raise ValueError("the block `cleaner:` is called `repair:`: rename it")
+        return data
 
     def label(self, stage: str) -> str:
         return f"buffer:{stage}"

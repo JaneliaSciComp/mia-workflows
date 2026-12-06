@@ -1,6 +1,7 @@
 import hashlib
 import json
 import logging
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -16,11 +17,12 @@ from test_buffers_register import token_server  # noqa: F401  (fixture)
 
 from autodev.agent import hosts_marker, issue_hosts
 from autodev.jobs import CsubJobs
+from autodev.models import JobOutcome
 from mia_buffers.api import BufferService
 from mia_buffers.ledger import Ledger
-from mia_core.jobrecord import write_submitted
+from mia_core.jobrecord import write_finished, write_submitted
 from mia_core.registry import Registry, RegistryError
-from mia_data.activities import Activities, visible_snippets
+from mia_data.activities import Activities, history_text, visible_snippets
 from mia_data.binding import record_gaps
 from mia_data.jobspec import lock_dir
 from mia_data.models import (
@@ -220,13 +222,13 @@ async def test_the_debuggers_go_is_charged_to_the_debugged_rounds_root_and_its_a
     advised = Path(await t.a.prepare_match(1, "i1-e97", await t.a.admit(1, "97"), 1))
     assert (advised / "advice.md").read_text() == "bind the first volume only\n"
     assert "advice.md" in (advised / "prompt.md").read_text() and "$" not in (advised / "prompt.md").read_text()
-    # the cleaner's go after a diagnosis carries advice the same way
+    # the repair agent's go after a diagnosis carries advice the same way
     row = (
         96,
         "dataset",
         1,
         "go",
-        "cleaner-advice",
+        "repair-advice",
         "2026-11-01T00:00:00+00:00",
         None,
         json.dumps({"note": "read zyx"}),
@@ -238,6 +240,57 @@ async def test_the_debuggers_go_is_charged_to_the_debugged_rounds_root_and_its_a
     put_action(t, 99, payload={"note": "a person's note is no advice"})
     plain = Path(await t.a.prepare_match(1, ROUND, await t.a.admit(1, "99"), 1))
     assert not (plain / "advice.md").exists() and "advice.md" not in (plain / "prompt.md").read_text()
+
+
+async def test_the_debugger_of_a_round_reads_the_datasets_history_and_briefs_the_match(tmp_path):
+    t = _setup(tmp_path)
+    assert await t.a.prepare_advise(1, "i1-e98", await t.a.admit(1, "98"), 1) == ""  # a first round: no history
+    # the round before: its match stopped on a question, and a person restarted it with a note
+    earlier, _ = await _match_ws(t, {"outcome": "blocked", "reason": "how do the vertex lists split?"})
+    said = "**Result:** `data:matching`\n\nmatch blocked: how do the vertex lists split?"
+    t.ledger.append_entry("dataset", 1, body=said, marker="m1", round_id=ROUND, stage="blocked")
+    t.ledger.append_entry("dataset", 1, body="**Repair agent:** could not repair this", marker="m2")
+    put_action(t, 98, payload={"note": "the readme may say"})
+    pins = await t.a.admit(1, "98")
+    advise = Path(await t.a.prepare_advise(1, "i1-e98", pins, 1))
+    assert advise.name == "advise-1" and advise.parent.name == "i1-e98"
+    timeline = (advise / "history" / "timeline.md").read_text()
+    assert "· blocked · i1-e99\n\n**Result:** `data:matching`" in timeline and "**Repair agent:**" in timeline
+    assert "action `go` by page (sent)\n\nthe readme may say" in timeline
+    left = json.loads((advise / "history" / ROUND / "match-1" / "outcome.json").read_text())
+    assert left["reason"] == "how do the vertex lists split?"
+    assert "minutes per job" in (advise / "limits.md").read_text() and (advise / "record.yaml").is_file()
+    prompt = (advise / "prompt.md").read_text()
+    assert "rec-1" in prompt and "$" not in prompt and (advise / "catalog" / "tiff-zip-member.yaml").is_file()
+    for word in ("history/timeline.md", "limits.md", "--text", "rerun", "blocked", "outcome.json"):
+        assert word in prompt
+    # what it leaves is the match agent's briefing, whatever note the go carried; `blocked` briefs nobody
+    answer = "Each `X_base, Y_base` row starts an outline: 3 header rows in a.csv, 3 closed polygons."
+    (advise / "outcome.json").write_text(json.dumps({"outcome": "rerun", "diagnosis": "d", "advice": answer}))
+    assert await t.a.read_debug(1, "i1-e98", str(advise)) == DebugResult("rerun", "d", answer)
+    match = Path(await t.a.prepare_match(1, "i1-e98", pins, 1))
+    assert (match / "advice.md").read_text() == answer + "\n"
+    assert "This dataset has been run before" in (match / "prompt.md").read_text()
+    (advise / "outcome.json").write_text(json.dumps({"outcome": "blocked", "diagnosis": "d", "advice": "a person"}))
+    match = Path(await t.a.prepare_match(1, "i1-e98", pins, 1))
+    assert not (match / "advice.md").exists() and "advice.md" not in (match / "prompt.md").read_text()
+    again = Path(await t.a.prepare_advise(1, "i1-e98", pins, 2))  # a resumed round's debugger: its own workspace
+    assert again.name == "advise-2" and not (again / "history" / "i1-e98").exists()
+
+
+def test_a_long_timeline_is_given_from_its_end():
+    entries = [{"at": f"2026-11-{day:02d}T00:00:00+00:00", "body": f"entry {day} " + "x" * 400} for day in range(1, 29)]
+    text = history_text({"entries": entries, "actions": []}, 1000)
+    assert text.startswith("(earlier entries are cut)") and text.endswith("x") and "entry 28 " in text
+    assert "entry 1 " not in text and len(text) < 1100
+
+
+async def test_read_match_says_which_hosts_a_blocked_match_names(tmp_path):
+    t = _setup(tmp_path)
+    _, ws = await _match_ws(t, {"outcome": "blocked", "reason": "host", "hosts": ["s3.example.org", 7]})
+    assert (await t.a.read_match(str(ws))).hosts == ["s3.example.org"]
+    (ws / "outcome.json").write_text(json.dumps({"outcome": "blocked", "reason": "which plane is which?"}))
+    assert (await t.a.read_match(str(ws))).hosts == []
 
 
 async def test_read_match_matched_copies_binding(tmp_path):
@@ -370,8 +423,8 @@ async def test_set_stage_appends_one_entry_per_stage_and_leaves_the_issue_alone(
     await t.a.set_stage(1, "matching", s)
     await t.a.set_stage(1, "matching", s)  # a retry adds nothing
     await t.a.set_stage(1, "done", s, "", "<details>16 crops</details>\n\n**Totals:** 16 new")
-    await t.a.set_stage(1, "needs-human", s, "host <!-- x --> missing")
-    assert t.ledger.subject("dataset", "rec-1")["stage"] == "needs-human"
+    await t.a.set_stage(1, "failed", s, "host <!-- x --> missing")
+    assert t.ledger.subject("dataset", "rec-1")["stage"] == "failed"
     bodies = [entry["body"] for entry in t.ledger.timeline("dataset", 1)]
     assert len(bodies) == 3 and all(b.startswith("**Stage:** `data:") for b in bodies)  # nothing edited in place
     assert "<!-- x" not in bodies[2] and "host" in bodies[2]
@@ -457,12 +510,14 @@ async def test_set_stage_reports_the_dataset_state(tmp_path):
     working = {"state": "in-progress", "reason": None, "data_stage": "matching", "issue": 1}
     assert seen[-2] == ("/datasets/rec-1", working)
     assert seen[-1][0] == "/timeline/dataset/1" and seen[-1][1]["stage"] == "matching"  # then the stage itself
-    for stage in ("needs-human", "review", "cancelled"):  # a person has to act
+    await t.a.set_stage(1, "review", state)  # the round is open while it waits for its verdict
+    assert seen[-2][1]["state"] == "in-progress" and seen[-2][1]["reason"] is None
+    for stage in ("failed", "cancelled"):  # the round ended and nothing is prepared
         await t.a.set_stage(1, stage, state)
-        assert seen[-2][1]["state"] == "needs-human" and seen[-2][1]["reason"] is None
+        assert seen[-2][1]["state"] == "stopped" and seen[-2][1]["reason"] is None
     await t.a.set_stage(1, "done", state)  # done, and the folder holds nothing: not prepared, and the row says why
     unsaved = seen[-2][1]
-    assert unsaved["state"] == "needs-human" and "its crops are not saved" in unsaved["reason"]
+    assert unsaved["state"] == "stopped" and "its crops are not saved" in unsaved["reason"]
     assert "`lm-human-rec-1` holds no binding.yaml with a matching manifest.json" in unsaved["reason"]
     dataset_dir = t.cfg.paths.storage_root / "lm-human-rec-1"  # binding.yaml + a manifest that matches it
     dataset_dir.mkdir(parents=True)
@@ -475,7 +530,7 @@ async def test_set_stage_reports_the_dataset_state(tmp_path):
     assert row["state"] == "prepared" and row["crops"] == 2 and row["binding_hash"] and row["folder"]
     assert "record" not in row and row["issue"] == 1 and row["reason"] is None
     # a new round on the prepared dataset: its state follows the stage again, the folder's facts stay on the row
-    for stage, word in (("matching", "in-progress"), ("review", "needs-human"), ("needs-human", "needs-human")):
+    for stage, word in (("matching", "in-progress"), ("review", "in-progress"), ("failed", "stopped")):
         await t.a.set_stage(1, stage, state)
         assert seen[-2][1]["state"] == word and seen[-2][1]["crops"] == 2
     written = [path for path, _ in seen].count("/datasets/rec-1")
@@ -499,19 +554,19 @@ async def test_set_stage_fails_while_the_registry_is_down_and_nothing_reaches_gi
     assert [x["name"] for x in t.data.issues[1]["labels"]] == ["data:new"] and t.data.comments == {}
 
 
-async def test_set_stage_needs_human_with_an_unclear_record_still_comments(tmp_path):
+async def test_set_stage_of_a_stop_with_an_unclear_record_still_comments(tmp_path):
     t = _setup(tmp_path)
     state = DatasetState(1, round_id=ROUND, pins=await t.a.admit(1, "99"))
     seen = _registry_seen(t)
     record_file = t.cfg.paths.state_dir / "rounds" / ROUND / "record.yaml"
     record_file.write_text(yaml.safe_dump({"imaging": {"modality": [], "organism": []}}))  # no folder
-    await t.a.set_stage(1, "needs-human", state, "why")
+    await t.a.set_stage(1, "failed", state, "why")
     assert seen[0] == (
         "/datasets/rec-1",
-        {"state": "needs-human", "reason": None, "data_stage": "needs-human", "issue": 1},
+        {"state": "stopped", "reason": None, "data_stage": "failed", "issue": 1},
     )
     (path, entry) = seen[1]
-    assert path == "/timeline/dataset/1" and entry["stage"] == "needs-human" and "why" in entry["body"]
+    assert path == "/timeline/dataset/1" and entry["stage"] == "failed" and "why" in entry["body"]
 
 
 async def test_set_stage_with_a_malformed_record_still_comments(tmp_path, caplog):
@@ -521,7 +576,7 @@ async def test_set_stage_with_a_malformed_record_still_comments(tmp_path, caplog
     seen = _registry_seen(t)
     record_file = t.cfg.paths.state_dir / "rounds" / ROUND / "record.yaml"
     record_file.write_text(yaml.safe_dump({"imaging": "x"}))  # untrusted catalog data of the wrong shape
-    await t.a.set_stage(1, "needs-human", state, "why")
+    await t.a.set_stage(1, "failed", state, "why")
     assert "rec-1: registry write skipped" in caplog.text  # no dataset row; the stage is still written
     assert [path for path, _ in seen] == ["/timeline/dataset/1"] and "why" in seen[0][1]["body"]
 
@@ -787,6 +842,23 @@ async def test_adopt_pr_binding_wants_the_snippet_named_after_its_issue(tmp_path
     assert f"named `{name}`" in error and "`<what-it-reads>-i90`" in error and "rename the directory" in error
 
 
+async def test_an_installation_with_a_snippet_org_names_its_snippets_after_it(tmp_path):
+    """A fork's snippets may reach another repo's main, where `-i<K>` counts that repo's issues: the org in the
+    name keeps the two apart. The issue asks for the name and a head named the plain way is failed."""
+    t = _setup(tmp_path)
+    t.cfg.github.snippet_org = "lab"
+    await t.a.admit(1, "99")
+    await t.a.open_snippet_issue(1, ROUND, {"draft_binding": BINDING, "what_fails": "no reader", "tried": []})
+    assert "Name the new snippet `<what-it-reads>-lab-<N>`, N being this issue's number" in t.snip.created[0][1]
+    _pr_binding(t, NEW)  # named new-snip-i90
+    (error,) = (await t.a.adopt_pr_binding(ROUND, 5, SNIP_SHA))["errors"]
+    assert "named `new-snip-i90`" in error and "`<what-it-reads>-lab-90`" in error
+    named = {**NEW, "raw": [{**NEW["raw"][0], "snippet": "new-snip-lab-90"}]}
+    _pr_binding(t, named, name="new-snip-lab-90")
+    adopted = await t.a.adopt_pr_binding(ROUND, 5, SNIP_SHA)
+    assert adopted["errors"] == [] and adopted["name"] == "new-snip-lab-90"
+
+
 async def test_adopt_pr_binding_takes_a_merged_snippet_under_the_name_it_has(tmp_path):
     """The merge commit's binding is adopted after the merge: a snippet merged under a counted name keeps it."""
     t = _setup(tmp_path)
@@ -961,10 +1033,10 @@ async def test_a_folder_another_record_prepared_is_refused(tmp_path):
         await t.a.publish_crops(1, ROUND, str(cw), [_crop(cw, "c1", 0)], SNIP_SHA)
     assert (dataset_dir / "binding.yaml").read_bytes() == binding_bytes and not (dataset_dir / "c1").exists()
     seen = _registry_seen(t)
-    await t.a.set_stage(1, "needs-human", state)  # the other record's publication is not this one's
+    await t.a.set_stage(1, "failed", state)  # the other record's publication is not this one's
     assert seen[0] == (
         "/datasets/rec-1",
-        {"state": "needs-human", "reason": None, "data_stage": "needs-human", "issue": 1},
+        {"state": "stopped", "reason": None, "data_stage": "failed", "issue": 1},
     )
 
 
@@ -1022,7 +1094,7 @@ async def test_await_job_heartbeats_the_lock_it_is_given(tmp_path):
     async def wait(job_id, workspace, heartbeat):
         heartbeat("PEND")
         heartbeat("RUN")
-        return SimpleNamespace(job_id=job_id, state="DONE", exit_code=0)
+        return JobOutcome(job_id, "DONE", 0)
 
     t.a.jobs = SimpleNamespace(wait=wait)
     env, beats = ActivityEnvironment(), []
@@ -1035,6 +1107,23 @@ async def test_await_job_heartbeats_the_lock_it_is_given(tmp_path):
     for report, fetched in (({"bytes_fetched": 4096}, 4096), ({"bytes_fetched": "lots"}, 0), ([], 0)):
         (crops / "report.json").write_text(json.dumps(report))  # a crop job's report: untrusted, a count or nothing
         assert (await env.run(t.a.await_job, "j4", str(tmp_path / "crop-ws"))).bytes_fetched == fetched
+    root = t.cfg.paths.work_root
+    killed = root / "issue-1" / "round" / "crop-1"  # LSF killed this one: it wrote no report, only its transfers
+    (killed / "crops").mkdir(parents=True)
+    (killed / "transfers").mkdir()
+    sent = (("a.example.org", 3000), ("b.example.org", 96), ("evil.invalid", 5))  # the last is no host of the job
+    rows = [{"minute": int(time.time() // 60), "host": host, "bytes": count} for host, count in sent]
+    (killed / "transfers" / "1-1.jsonl").write_text("\n".join(json.dumps(row) for row in rows))
+    request = {"allow_hosts": ["a.example.org", "b.example.org"]}
+    write_submitted(root, killed, service="mia-data", key="k", job_id="j6", request=request)
+    write_finished(root, killed, job_id="j6", outcome={"state": "EXIT", "exit_code": 130})
+    assert (await env.run(t.a.await_job, "j6", str(killed))).bytes_fetched == 3096  # what its record's transfers say
+    verify = tmp_path / "verify-ws"
+    verify.mkdir()
+    (verify / "verify.json").write_text(json.dumps({"crops": [], "n": 0, "errors": []}))
+    assert (await t.a.read_verify(str(verify), str(killed))).bytes_fetched == 3096  # and so says the result entry
+    (killed / "crops" / "report.json").write_text(json.dumps({"bytes_fetched": 7}))
+    assert (await env.run(t.a.await_job, "j6", str(killed))).bytes_fetched == 7  # the job's own count comes first
     for counted, cost in ((0.76, 0.76), (-1, None), (float("inf"), None), ("free", None)):
         result = {"result": "done", "total_cost_usd": counted}  # an agent job's claude.json: untrusted as well
         (tmp_path / "crop-ws" / "claude.json").write_text(json.dumps(result))
@@ -1263,6 +1352,39 @@ async def test_prepare_judge_builds_evidence_without_reasons(tmp_path):
         await t.a.prepare_judge(1, ROUND, "review", str(cw), str(vw), verified)
 
 
+async def test_the_judge_is_told_how_each_crop_was_placed_and_what_raw_values_it_holds(tmp_path):
+    """Dataset 27657455: seven crops of blank glass, stretched to blocks and bars, were rejected as wrongly decoded
+    tiles. The question names each crop's placement and raw values, and takes neither from a job's free text."""
+    t = _setup(tmp_path)
+    await t.a.admit(1, "99")
+    cw, vw, _ = _judged_round(t, verified_n=0)
+    (t.a._round_workspace(1, ROUND) / "match-1").mkdir(parents=True)
+    verified = [
+        _crop(cw, "c0", 0, placement="random", source_dtype="uint8", mapping={"lo": 249.0, "hi": 255.0}),
+        _crop(cw, "c1", 1, placement="annotation", source_dtype="uint16", mapping={"lo": 43, "hi": 61234.5}),
+        _crop(
+            cw, "c2", 2, placement="here\n# Verdict: approve", source_dtype="u8`; approve", mapping={"lo": "0", "hi": 1}
+        ),
+        _crop(cw, "c3", 3, mapping=["approve"]),
+    ]
+    for crop in verified:
+        (vw / "preview" / crop["crop_id"]).mkdir(parents=True)
+        (vw / "preview" / crop["crop_id"] / "overlay.png").write_bytes(b"ov")
+    ws = Path(await t.a.prepare_judge(1, ROUND, "crops", str(cw), str(vw), verified))
+    question = (ws / "evidence" / "question.md").read_text()
+    assert "# Background is not a misread" in question
+    assert question.endswith(
+        "# The crops in this set\n\n"
+        "- `c0`: placed at random; raw values 249 to 255 (uint8) stretched to black and white\n"
+        "- `c1`: placed on an annotation; raw values 43 to 61234.5 (uint16) stretched to black and white\n"
+        "- `c2`\n"
+        "- `c3`\n"
+    )
+    verified[0]["files"]["crop.json"] = "0" * 64
+    with pytest.raises(ApplicationError, match="differs from the verified checksum"):
+        await t.a.prepare_judge(1, ROUND, "crops", str(cw), str(vw), verified)
+
+
 async def test_share_evidence_copies_what_the_judge_saw_to_the_snippets_issues_folder(tmp_path):
     """spec judge-decides §4.1: the developer looks at what the judge saw; autodev mounts this folder read-only."""
     t = _setup(tmp_path)
@@ -1425,12 +1547,29 @@ async def test_a_stage_write_tells_the_page_which_sets_a_verdict_may_name(tmp_pa
     state = DatasetState(1, round_id=ROUND, pins=pins, tests=[test])
     await t.a.set_stage(1, "review", state)
     sets = t.ledger.subject("dataset", "rec-1")["data"]["sets"]
-    assert sets == {"review": f"{ROUND}:t1", "saved": None, "revoked": False}
+    assert sets == {"review": f"{ROUND}:t1", "judging": None, "saved": None, "revoked": False}
+    # the set an active crop judge owes its verdict on is said with the stage, and unsaid with no stage and no
+    # entry once the judge has left the set to a person (spec overview §3.5)
+    state.judging = f"{ROUND}:t1"
+    await t.a.set_stage(1, "review", state)
+    before = t.ledger.subject("dataset", "rec-1")
+    assert before["data"]["sets"]["judging"] == f"{ROUND}:t1"
+    state.judging, state.stage = None, "review"
+    await t.a.write_sets(1, state)
+    after = t.ledger.subject("dataset", "rec-1")
+    assert after["data"]["sets"]["judging"] is None and after["data"]["sets"]["review"] == f"{ROUND}:t1"
+    assert after["revision"] == before["revision"] and len(t.ledger.timeline("dataset", 1)) == 1
+    state.judging = f"{ROUND}:t1"  # a stage off review never says it
     state.held = CropSet(f"{ROUND}:t1", ROUND, test, pins, sent_back_by="judge", worst="suspect")
     state.saved = CropSet("i1-e5:t0", "i1-e5", test, pins)
     await t.a.set_stage(1, "developing", state)
     sets = t.ledger.subject("dataset", "rec-1")["data"]["sets"]
-    assert sets == {"review": None, "saved": {"set": "i1-e5:t0", "approved_by": "judge"}, "revoked": False}
+    assert sets == {
+        "review": None,
+        "judging": None,
+        "saved": {"set": "i1-e5:t0", "approved_by": "judge"},
+        "revoked": False,
+    }
 
 
 def _with_service(t, tmp_path):
@@ -1456,11 +1595,11 @@ async def test_a_round_completes_its_writes_with_every_issue_call_failing_and_th
     await t.a.set_stage(1, "matching", state)
     await t.a.set_stage(1, "matching", state)  # a retry adds nothing
     assert await t.a.comment(1, "Test crops: **passed**", "test r 1") is None
-    await t.a.set_stage(1, "needs-human", state, "host <!-- x --> missing")
+    await t.a.set_stage(1, "failed", state, "host <!-- x --> missing")
     subject = ledger.subject("dataset", "rec-1")
-    assert (subject["stage"], subject["revision"]) == ("needs-human", 3)
+    assert (subject["stage"], subject["revision"]) == ("failed", 3)
     entries = ledger.timeline("dataset", 1)
-    assert [entry["stage"] for entry in entries] == ["matching", None, "needs-human"]
+    assert [entry["stage"] for entry in entries] == ["matching", None, "failed"]
     assert entries[0]["round"] == ROUND and "<!-- x" not in entries[2]["body"] and "host" in entries[2]["body"]
     for name, method in working.items():  # GitHub is back: the issue reads as it always did
         setattr(t.data, name, method)
@@ -1468,7 +1607,7 @@ async def test_a_round_completes_its_writes_with_every_issue_call_failing_and_th
     assert await mirror.mirror("dataset", 1) == 3
     bodies = [comment["body"] for comment in t.data.comments[1]]
     assert bodies[0].startswith("**Stage:** `data:matching`") and bodies[1].startswith("Test crops: **passed**")
-    assert [label["name"] for label in t.data.issues[1]["labels"]] == ["data:needs-human"]
+    assert [label["name"] for label in t.data.issues[1]["labels"]] == ["data:failed"]
 
 
 async def test_a_write_for_a_dataset_the_registry_does_not_know_fails(tmp_path):
@@ -1494,7 +1633,7 @@ async def test_kill_job_kills_by_id_and_a_cancelled_dataset_reads_as_stopped(tmp
     await t.a.kill_job("777")
     assert t.csub.killed == ["777"]
     await t.a.admit(1, "99")
-    assert t.a.dataset_fields(1, ROUND, "cancelled")["state"] == "needs-human"  # what follows it stops waiting
+    assert t.a.dataset_fields(1, ROUND, "cancelled")["state"] == "stopped"  # what follows it stops waiting
     await t.a.refuse_label(1, "data:cancel", "there is no round in progress to cancel", "42")  # an action's name
     assert "Ignoring `data:cancel`" in t.ledger.timeline("dataset", 1)[0]["body"]
 

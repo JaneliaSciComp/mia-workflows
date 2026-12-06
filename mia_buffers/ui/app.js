@@ -57,7 +57,7 @@ async function loadDoc(doc, article) {
 const HEALTH_MS = 60000; // how often the page asks whether Temporal and every worker are still there
 async function checkHealth() {
   // so that "working" is true: these lines stay until a later check finds everything back
-  const [health, sweep] = await Promise.all([load("/health"), load("/cleaner", true)]);
+  const [health, sweep] = await Promise.all([load("/health"), load("/repair", true)]);
   if (!health) return;
   $("down").replaceChildren(...downLines(health, sweep?.findings).map(line => el("div", {}, el("span", {}, line))));
   // a view that follows the stream also says what is away: a worker that is down writes nothing to the stream
@@ -103,7 +103,7 @@ const VIEWS = {
 const REFRESH_MS = 30000; // the Buffers list, a version's page and a buffer's page poll
 let refreshTimer = 0;
 function route() {
-  const [path, filters] = location.hash.slice(1).split("?"); // #datasets?state=in-progress: a list with its filters set
+  const [path, filters] = location.hash.slice(1).split("?"); // #datasets?state=working: a list with its filters set
   const [name, ...rest] = path.split("/");
   const decoded = text => {
     try {
@@ -115,7 +115,7 @@ function route() {
   const arg = decoded(rest.join("/"));
   // #specs/<key> is another address of a buffer's page
   if (name === "specs" && rest.length) return location.replace(SUBJECT_HASH.buffer(arg));
-  // a buffer's page: #buffer/<key>[/<step>], and #buffers/new[/<step>] for one that is not saved yet
+  // a buffer's page: #buffer/<key>[/<version>][/<step>], and #buffers/new[/<step>] for one that is not saved yet
   const fresh = name === "buffers" && rest[0] === "new",
     flow = fresh || (name === "buffer" && !!rest[0]);
   const kind = arg ? SUBJECT_VIEWS[name] : null; // #datasets/<record>, #requests/<key>: its own page
@@ -135,7 +135,7 @@ function route() {
   onScreen.view = view;
   if (flow) {
     refreshTimer = setInterval(() => onScreen.redraw?.(), REFRESH_MS);
-    return viewFlow(fresh ? null : decoded(rest[0]), rest[1]);
+    return viewFlow(fresh ? null : decoded(rest[0]), rest.slice(1).map(decoded));
   }
   if (kind) return viewSubject(kind, arg);
   if (view === "subject") return viewFind(arg);

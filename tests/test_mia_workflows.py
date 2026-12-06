@@ -119,7 +119,9 @@ class Mocks:
         max_reworks=1,
         publish_error=None,
         resume_root=None,
+        match_hosts=(),
     ):
+        self.match_hosts = list(match_hosts)  # the hosts a blocked match says its jobs were refused
         self.resume_root = resume_root  # who a resume is charged to (resume_root's answer); default: PINS.root
         self.publish_error = publish_error  # a message: publish_crops fails with it, non-retryable
         self.max_reworks = max_reworks  # judge.crops.max_reworks the limits activity reports
@@ -189,7 +191,13 @@ class Mocks:
                 await self.stage_gate.wait()
             if state and state.pass_stage:  # the write carries the open pass's result (spec job-records §3.6)
                 rec("result", state.pass_stage, state.result, stage, list(state.pass_jobs), state.result_binding)
+            if stage == "review":  # the write carries the set the crop judge owes its verdict on, if any
+                rec("look", "review", state.judging if state else None)
             rec("set_stage", stage, detail, extra)
+
+        @activity.defn(name="write_sets")
+        async def write_sets(issue: int, state: DatasetState) -> None:
+            rec("look", "sets", state.judging)
 
         @activity.defn(name="stage_result")
         async def stage_result(issue: int, state: DatasetState) -> None:
@@ -223,6 +231,11 @@ class Mocks:
             rec("prepare_debug", round_id, failure, binding)
             return f"/w/{round_id}/debug-{attempt}"
 
+        @activity.defn(name="prepare_advise")
+        async def prepare_advise(issue: int, round_id: str, pins: Pins, attempt: int = 1) -> str:
+            rec("prepare_advise", round_id)  # a dataset has a history once a second round was admitted
+            return f"/w/{round_id}/advise-{attempt}" if len(self.of("admit")) > 1 else ""
+
         @activity.defn(name="read_debug")
         async def read_debug(issue: int, round_id: str, ws: str) -> DebugResult:
             rec("read_debug", ws)
@@ -252,11 +265,12 @@ class Mocks:
         async def read_match(ws: str) -> MatchResult:
             rec("read_match")
             return MatchResult(
-                self.outcome,
+                turn({"match": self.outcome}, "match", "matched"),  # a list: one outcome per match, the last repeats
                 reason="label class undecidable",
                 binding_path="/s/binding-1.yaml",
                 binding_hash="bh",
                 reasons=["axes from conversion.json"],
+                hosts=self.match_hosts,
             )
 
         @activity.defn(name="take_lock")
@@ -424,12 +438,14 @@ class Mocks:
             close_snippet_issue,
             share_evidence,
             set_stage,
+            write_sets,
             stage_result,
             comment,
             refuse_label,
             prepare_match,
             prepare_job,
             prepare_debug,
+            prepare_advise,
             read_debug,
             debug_go,
             submit,
@@ -1161,101 +1177,139 @@ async def test_the_crop_job_waits_for_the_raw_lock_and_releases_it_after_a_faile
     assert m.stages == ["matching", "testing", "failed"] and "the crops failed" in m.of("set_stage")[-1][1]
 
 
-# --- a failed round is debugged and run again -----------------------------------------------
+# --- a stopped round is run again, and the debugger starts every round with a history ---------
 
 CROP_FAILS = {f"crop-{SHA}": ("EXIT", 1)}
 
 
 async def debugging(h, m):
-    """Wait until the dataset is at `debugging` and its wait for the debugging agent has begun (a timer)."""
+    """Wait until the dataset is at `debugging` and its wait for the new round has begun (a timer)."""
     await until(lambda: m.stages[-1:] == ["debugging"])
     for _ in range(500):
         if (await h.fetch_history()).events[-1].event_type == EventType.EVENT_TYPE_TIMER_STARTED:
             return
         await asyncio.sleep(0.02)
-    raise AssertionError("the wait before the debugging agent never began")
+    raise AssertionError("the wait before the new round never began")
 
 
-async def debugged(env, h, m):
-    """From `debugging` through the wait and the debugging agent, up to its go being asked for."""
+async def asked_again(env, h, m):
+    """From `debugging` through the wait, up to the new round's go being asked for."""
     await debugging(h, m)
-    assert "prepare_debug" not in m.names()  # the wait comes first
+    assert not m.of("debug_go")  # the wait comes first
     await env.sleep(timedelta(minutes=6))
     await until(lambda: m.of("debug_go"))
 
 
-async def test_a_failed_round_is_debugged_and_run_again(env):
+async def run_again(env, h, m):
+    """From `debugging` to the round buffer-api makes of the go that was asked for."""
+    await asked_again(env, h, m)
+    await h.signal(MiaDataDataset.restart, ev("go", "21", actor="debugger"))
+
+
+async def test_a_failed_round_is_run_again_and_the_new_rounds_debugger_reads_it_first(env):
     m = Mocks(debug_cycles=1, states={f"crop-{SHA}": [("EXIT", 1), ("DONE", 0)]})
     async with started(env, m, signal="restart") as h:
-        await debugged(env, h, m)
-        await h.signal(MiaDataDataset.restart, ev("go", "21", actor="debugger"))  # what buffer-api makes of its go
+        await run_again(env, h, m)
         await idle(h, m, "review")
         st = await h.query(MiaDataDataset.status)
         assert (await h.describe()).run_id != h.first_run_id  # the re-run is a round of its own, in a new run
     assert m.stages == ["matching", "testing", "debugging", "matching", "testing", "review"]
-    assert "A debugging agent looks into this in 5 minutes" in m.of("set_stage")[2][1]
+    assert "A new round starts in 5 minutes" in m.of("set_stage")[2][1]
     stage, failed, then, jobs, _ = m.of("result")[1]  # testing's own result carries the failure and its jobs
     assert (stage, then, len(jobs)) == ("testing", "debugging", 2)
     assert "**failed**: the crops failed" in failed and "1 of" not in m.of("set_stage")[2][1]
-    ((round_id, failure, binding),) = m.of("prepare_debug")
-    assert (round_id, binding) == ("i7-e11", "/s/binding-1.yaml") and "the crops failed" in failure
-    assert "debugging agent" not in failure  # the debugger reads why the round failed, not what happens next
-    assert [a[1] for a in m.of("submit")][:4] == ["match", "crop", "verify", "debug"]
-    assert m.of("submit")[3][0].endswith("-debug-1")
-    assert [a[3] for a in m.of("reserve") if a[2] == "debug"] == [5.0]  # an agent run, reserved like the match
-    assert m.of("debug_go") == [("i7-e11", "bind the first volume only")]
+    assert "prepare_debug" not in m.names() and m.of("debug_go") == [("i7-e11", "")]  # no agent where it stopped
     stage, found, then, jobs, _ = next(r for r in m.of("result") if r[0] == "debugging")
-    assert found.startswith("**Debugger:** the host sent 30 KB/s") and then is None  # written by stage_result
-    assert jobs == ["/w/i7-e11/debug-1"] and not m.of("comment")
+    assert found.startswith("A new round follows") and then is None and jobs == []  # written by stage_result
+    assert m.of("prepare_advise") == [("i7-e11",), ("i7-e21",)]  # asked every round; the first has no history
+    assert [a[1] for a in m.of("submit")] == ["match", "crop", "verify", "debug", "match", "crop", "verify"]
+    assert m.of("submit")[3][0].endswith("i7-e21-advise-1") and m.of("read_debug") == [("/w/i7-e21/advise-1",)]
+    assert [a[3] for a in m.of("reserve") if a[2] == "debug"] == [5.0]  # an agent run, reserved like the match
+    stage, found, then, jobs, _ = [r for r in m.of("result") if r[0] == "matching"][1]
+    assert found.startswith("**Debugger:** the host sent 30 KB/s\n\nMatched: an existing reader snippet fits.")
+    assert jobs == ["/w/i7-e21/advise-1", "/w/i7-e21/match-1"] and not m.of("comment")
     assert (st.round_id, st.debugs) == ("i7-e21", 1) and m.of("admit") == [("11",), ("21",)]
 
 
 async def test_a_re_run_that_fails_stops_and_a_persons_go_gets_its_own_cycle(env):
     m = Mocks(debug_cycles=1, states=CROP_FAILS)
     async with started(env, m, signal="restart") as h:
-        await debugged(env, h, m)
-        await h.signal(MiaDataDataset.restart, ev("go", "21", actor="debugger"))
+        await run_again(env, h, m)
         await idle(h, m, "failed")
         assert m.stages == ["matching", "testing", "debugging", "matching", "testing", "failed"]
         assert m.of("set_stage")[-1][1].endswith("nothing more is tried automatically.")
-        assert len(m.of("prepare_debug")) == 1
-        await h.signal(MiaDataDataset.restart, ev("go", "31"))  # a person: Run again
+        assert len(m.of("debug_go")) == 1
+        await h.signal(MiaDataDataset.restart, ev("go", "31"))  # a person: Restart
         await until(lambda: m.stages.count("debugging") == 2)  # their round has a cycle of its own
+        assert [a[0] for a in m.of("read_debug")] == ["/w/i7-e21/advise-1", "/w/i7-e31/advise-1"]  # and a debugger
+
+
+async def test_a_match_that_stops_on_a_question_is_run_again_for_the_debugger_to_answer(env):
+    """The incident: a match agent stopped `blocked` on how a table's rows split into outlines, which the
+    deposit's own files answer, and the dataset rested until a person read them."""
+    m = Mocks(debug_cycles=1, outcome=["blocked", "matched"])
+    async with started(env, m, signal="restart") as h:
+        await run_again(env, h, m)
+        await idle(h, m, "review")
+    assert m.stages == ["matching", "debugging", "matching", "testing", "review"]
+    assert "**blocked**: match blocked: label class undecidable" in m.of("result")[0][1]
+    assert [a[1] for a in m.of("submit")] == ["match", "debug", "match", "crop", "verify"]
+
+
+async def test_a_question_the_debugger_could_not_answer_rests_blocked(env):
+    m = Mocks(debug_cycles=1, outcome="blocked")
+    async with started(env, m, signal="restart") as h:
+        await run_again(env, h, m)
+        await idle(h, m, "blocked")
+    assert m.stages == ["matching", "debugging", "matching", "blocked"] and len(m.of("debug_go")) == 1
+
+
+async def test_a_debugger_that_finds_no_round_can_pass_ends_the_round_blocked(env):
+    result = DebugResult("blocked", "a 65 MB plane is read per volume", "raise job_walltime_min")
+    m = Mocks(debug_cycles=1, states=CROP_FAILS, debug_result=result)
+    async with started(env, m, signal="restart") as h:
+        await run_again(env, h, m)
+        await idle(h, m, "blocked")
+    assert m.stages == ["matching", "testing", "debugging", "matching", "blocked"]
+    assert (
+        m.of("set_stage")[-1][1]
+        == "**Debugger:** a 65 MB plane is read per volume\n\n**What it needs:** raise job_walltime_min"
+    )
+    assert len(m.of("debug_go")) == 1 and [a[1] for a in m.of("submit")][3:] == ["debug"]  # no match, no new cycle
 
 
 @pytest.mark.parametrize(
-    "mocks, stage, said",
+    "mocks, said",
     [
-        (  # no round can pass until a person changes something
-            {"debug_result": DebugResult("blocked", "a 65 MB plane is read per volume", "raise job_walltime_min")},
-            "blocked",
-            ["the crops failed", "**Debugger:** a 65 MB plane", "**What it needs:** raise job_walltime_min"],
-        ),
         (  # the debugging agent's own job failed
-            {"states": {**CROP_FAILS, "debug": ("EXIT", 1)}, "debug_result": DebugResult("failed", "no outcome")},
-            "failed",
-            ["the crops failed", "The debugging agent did not finish: debug job job-mia-7-i7-e11-debug-1 ended EXIT"],
+            {"states": {f"crop-{SHA}": [("EXIT", 1), ("DONE", 0)], "advise": ("EXIT", 1)}},
+            "so the match has no advice from it: debug job job-mia-7-i7-e21-advise-1 ended EXIT",
         ),
         (  # its job ran, and left nothing readable
-            {"debug_result": DebugResult("failed", "the debugging agent left no readable outcome.json")},
-            "failed",
-            ["The debugging agent did not finish: the debugging agent left no readable outcome.json"],
-        ),
-        (  # the operator's pause refuses its job, as it would refuse a new round's
-            {"reservations": {"debug": Reservation(False, "max_usd reached")}},
-            "blocked",
-            ["the crops failed", "The debugging agent did not run: root budget: max_usd reached"],
+            {"states": {f"crop-{SHA}": [("EXIT", 1), ("DONE", 0)]}},
+            "so the match has no advice from it: the debugging agent left no readable outcome.json",
         ),
     ],
 )
-async def test_a_debugger_that_finds_no_way_on_stops_the_round_with_both_reasons(env, mocks, stage, said):
-    m = Mocks(debug_cycles=1, **{"states": CROP_FAILS, **mocks})
+async def test_a_debugger_that_does_not_finish_leaves_the_round_to_match_without_it(env, mocks, said):
+    result = DebugResult("failed", "the debugging agent left no readable outcome.json")
+    m = Mocks(debug_cycles=1, debug_result=result, **mocks)
+    async with started(env, m, signal="restart") as h:
+        await run_again(env, h, m)
+        await idle(h, m, "review")
+    assert m.stages == ["matching", "testing", "debugging", "matching", "testing", "review"]
+    found = [r for r in m.of("result") if r[0] == "matching"][1][1]
+    assert said in found and "Matched: an existing reader snippet fits." in found
+
+
+async def test_a_new_round_that_is_never_started_leaves_the_dataset_where_its_round_stopped(env):
+    m = Mocks(debug_cycles=1, outcome="blocked")
     async with started(env, m) as h:
         await debugging(h, m)
-        await env.sleep(timedelta(minutes=6))
-        await idle(h, m, stage)
-    assert m.stages == ["matching", "testing", "debugging", stage] and not m.of("debug_go")
-    assert all(text in m.of("set_stage")[-1][1] for text in said), m.of("set_stage")[-1][1]
+        await env.sleep(timedelta(hours=2))  # the go is asked for, and buffer-api sends none
+        await idle(h, m, "blocked")
+    assert m.stages == ["matching", "debugging", "blocked"]
+    assert "match blocked: label class undecidable\n\nThe new round did not start." in m.of("set_stage")[-1][1]
 
 
 async def test_run_again_at_debugging_starts_a_persons_round_without_the_debugger(env):
@@ -1281,12 +1335,12 @@ async def test_a_cancel_at_debugging_ends_it(env):
 @pytest.mark.parametrize(
     "mocks, stages",
     [
-        ({"outcome": "blocked"}, ["matching", "blocked"]),  # a person has to act: no round can pass
+        ({"outcome": "blocked", "match_hosts": ["data.example.org"]}, ["matching", "blocked"]),  # a person's click
         ({"admit_error": "rec-1: no such record"}, ["blocked"]),
         ({"debug_cycles": 0, "states": CROP_FAILS}, ["matching", "testing", "failed"]),  # switched off
     ],
 )
-async def test_only_a_failed_round_with_a_cycle_left_is_debugged(env, mocks, stages):
+async def test_a_round_no_debugger_could_help_is_not_run_again(env, mocks, stages):
     m = Mocks(**{"debug_cycles": 1, **mocks})
     async with started(env, m) as h:
         await idle(h, m, stages[-1])
@@ -1702,17 +1756,18 @@ async def test_go_after_needs_human_resumes_the_snippet_pr(env):
 
 
 async def debugged_in_develop(env, h, m):
-    """needs_snippet → snippets issue → h1's crop job is lost → debugging → the debugger asks for its go."""
+    """needs_snippet → snippets issue → h1's crop job is lost → debugging → the new round's go is asked for."""
     await idle(h, m, "developing")
     await wake(h, m, head(H1))
-    await debugged(env, h, m)
+    await asked_again(env, h, m)
 
 
-@pytest.mark.parametrize("adviser", ["debugger", "cleaner-advice"])
+@pytest.mark.parametrize("adviser", ["debugger", "repair-advice", "cleaner-advice"])
 async def test_a_go_with_advice_matches_again_while_the_snippet_pr_is_open(env, adviser):
-    """A develop round that failed and was debugged: a go that carries advice (the debugger's, the cleaner's
-    after its diagnosis) starts from the match, whose agent reads the advice, and a reader on main that fits
-    ends the round at review. Any other go resumes the PR."""
+    """A develop round that failed: the debugger's go, and the repair agent's after its diagnosis, start from the
+    match, whose agent reads the new round's debugger, and a reader on main that fits ends the round at review.
+    Any other go resumes the PR. A run that recorded the repair agent's go under the
+    actor `cleaner-advice` reads it as the same actor (spec overview §6)."""
     m = Mocks(debug_cycles=1, outcome="needs_snippet", states={f"crop-{H1}": ("UNKNOWN", None)})
     async with started(env, m, signal="restart") as h:
         await debugged_in_develop(env, h, m)
@@ -1748,7 +1803,9 @@ async def test_go_after_needs_human_with_a_finished_pr_matches_again(env, now):
         await idle(h, m, "developing")
         st = await h.query(MiaDataDataset.status)
     assert m.stages == ["matching", "developing", "testing", "failed", "matching", "developing"]
-    assert m.of("pr_state") == [(5,), (5,)] and [a[1] for a in m.of("submit")] == ["match", "crop", "match"]
+    assert m.of("pr_state") == [(5,), (5,)]
+    assert [a[1] for a in m.of("submit")] == ["match", "crop", "debug", "match"]  # a person's go: the debugger first
+    assert m.of("submit")[2][0].endswith("i7-e12-advise-1")
     assert m.of("open_snippet_issue") == [("i7-e11", None), ("i7-e12", None)]
     assert (st.round_id, st.snippet_issue, st.pr) == ("i7-e12", 100, None) and not m.of("refuse_label")
 
@@ -1872,23 +1929,48 @@ async def test_resume_of_a_closed_pull_request_matches_again(env):
     assert (st.pr, st.binding, st.round_id) == (None, None, "i7-e11")
 
 
-async def test_resume_waits_for_a_new_head_after_a_failing_one(env):
+async def resumed_on_a_failing_head(h, m):
+    """A pull request's head fails its crops, the round stops, and it is resumed with nothing new from autodev:
+    the same head's crops are made again, and pass."""
+    await idle(h, m, "developing")
+    await wake(h, m, head(H1))
+    await until(lambda: statuses(m)[-1:] == [(H1, "failure")])
+    await wake(h, m, head(H1, "closed"))  # something stops the round: here, a pull request closed ...
+    await idle(h, m, "blocked")
+    m.pr_now, m.test_ok_by = head(H1), {}  # ... and reopened; what failed the crops (a host, say) has passed
+    await h.signal(MiaDataDataset.restart, resumed())
+    await idle(h, m, "review")
+
+
+async def test_a_resumed_round_tests_again_the_head_whose_crops_failed(env):
+    m = Mocks(outcome="needs_snippet", test_ok_by={H1: 0})
+    async with started(env, m) as h:
+        await resumed_on_a_failing_head(h, m)
+        st = await h.query(MiaDataDataset.status)
+    assert m.stages[-3:] == ["blocked", "testing", "review"] and not m.of("ask_autodev")
+    assert statuses(m)[-2:] == [(H1, "pending"), (H1, "success")]
+    # the set made again is a set of its own: its job, its id and its report carry the attempt
+    assert [test.ok for test in st.tests] == [False, True] and st.tests[1].test_id == st.tests[0].test_id + "-a2"
+    assert [a[0].rsplit("-", 1)[1] for a in m.of("submit") if a[1] == "crop"] == ["1", "2"]
+    assert not pr_comments(m)[-1].startswith("/revise")
+
+
+async def test_a_head_that_fails_again_on_a_resume_goes_back_to_the_developer(env):
     m = Mocks(outcome="needs_snippet", test_ok_by={H1: 0})
     async with started(env, m) as h:
         await idle(h, m, "developing")
         await wake(h, m, head(H1))
         await until(lambda: statuses(m)[-1:] == [(H1, "failure")])
-        await wake(h, m, head(H1, "closed"))  # something stops the round: here, a pull request closed ...
+        await wake(h, m, head(H1, "closed"))
         await idle(h, m, "blocked")
-        jobs = len(m.of("submit"))
-        m.pr_now = head(H1)  # ... and reopened
+        m.pr_now = head(H1)
         await h.signal(MiaDataDataset.restart, resumed())
-        await until(lambda: m.stages.count("developing") == 2)
-        await idle(h, m, "developing")
-        assert len(m.of("submit")) == jobs and not m.of("ask_autodev")  # the failing head is not tested again
-        await wake(h, m, head(H2))
+        await until(lambda: statuses(m)[-1:] == [(H1, "failure")] and len(statuses(m)) >= 4)
+        await idle(h, m, "testing")
+        revises = [body for body in pr_comments(m) if body.startswith("/revise the crops")]
+        assert len(revises) == 2 and len((await h.query(MiaDataDataset.status)).tests) == 2
+        await wake(h, m, head(H2))  # the developer's next head is tested as any is
         await idle(h, m, "review")
-    assert m.stages[-4:] == ["blocked", "developing", "testing", "review"]
 
 
 async def merge_commits_own_set(h, m):
@@ -2123,6 +2205,11 @@ AWAITED_HISTORY = HISTORY.with_name("dataset_history_b.json")
 RESULTS_HISTORY = HISTORY.with_name("dataset_history_r.json")
 VERDICT_HISTORY = HISTORY.with_name("dataset_history_v.json")
 DECIDES_HISTORY = HISTORY.with_name("dataset_history_j.json")
+LOOK_HISTORY = HISTORY.with_name("dataset_history_l.json")
+DEBUG_HISTORY = HISTORY.with_name("dataset_history_d.json")
+WAITS_HISTORY = HISTORY.with_name("dataset_history_w.json")
+RETEST_HISTORY = HISTORY.with_name("dataset_history_t.json")
+ADVISE_HISTORIES = [HISTORY.with_name(name) for name in ("dataset_history_a.json", "dataset_history_a2.json")]
 
 
 def _scrub(obj):
@@ -2194,6 +2281,67 @@ async def test_replay_dataset_history_j(recorder):
             await idle(h, m, "developing")
             DECIDES_HISTORY.write_text(json.dumps(_scrub((await h.fetch_history()).to_json_dict()), indent=1) + "\n")
     history = WorkflowHistory.from_json("mia-judge-decides", DECIDES_HISTORY.read_text())
+    await Replayer(workflows=[MiaDataDataset]).replay_workflow(history)
+
+
+async def test_replay_dataset_history_d():
+    """A run whose debugging agent ran where its round failed, and whose go carried the advice: recorded
+    without the `advise-before-match` patch, which no new run is. It is never recorded again."""
+    history = WorkflowHistory.from_json("mia-debug", DEBUG_HISTORY.read_text())
+    await Replayer(workflows=[MiaDataDataset]).replay_workflow(history)
+
+
+async def test_replay_dataset_history_w():
+    """A run that was resumed on a pull request whose head had failed its crops, and waited for the next head:
+    recorded without the `resume-retests` patch, which no new run is. It is never recorded again."""
+    history = WorkflowHistory.from_json("mia-resume-waits", WAITS_HISTORY.read_text())
+    await Replayer(workflows=[MiaDataDataset]).replay_workflow(history)
+
+
+async def test_replay_dataset_history_t(recorder):
+    """A run under the `resume-retests` patch: resumed on a pull request whose head had failed its crops, it
+    tests that head again. Re-record this one alone:
+    MIA_DATA_RECORD_HISTORY=1 pixi run pytest tests/test_mia_workflows.py -k replay_dataset_history_t"""
+    if os.environ.get("MIA_DATA_RECORD_HISTORY"):
+        m = Mocks(outcome="needs_snippet", test_ok_by={H1: 0})
+        async with started(recorder, m) as h:
+            await resumed_on_a_failing_head(h, m)
+            RETEST_HISTORY.write_text(json.dumps(_scrub((await h.fetch_history()).to_json_dict()), indent=1) + "\n")
+    history = WorkflowHistory.from_json("mia-resume-retests", RETEST_HISTORY.read_text())
+    await Replayer(workflows=[MiaDataDataset]).replay_workflow(history)
+
+
+async def test_replay_dataset_history_a(recorder):
+    """Two runs under the `advise-before-match` patch: a round fails and is run again with no agent where it
+    stopped, and the new round's debugger reads the dataset's history before its match. Re-record these alone:
+    MIA_DATA_RECORD_HISTORY=1 pixi run pytest tests/test_mia_workflows.py -k replay_dataset_history_a"""
+    if os.environ.get("MIA_DATA_RECORD_HISTORY"):
+        m = Mocks(debug_cycles=1, states={f"crop-{SHA}": [("EXIT", 1), ("DONE", 0)]})
+        async with started(recorder, m, signal="restart") as h:
+            await run_again(recorder, h, m)
+            await idle(h, m, "review")
+            stopped = recorder.client.get_workflow_handle(h.id, run_id=h.first_run_id)
+            for path, run in zip(ADVISE_HISTORIES, (stopped, h), strict=True):
+                path.write_text(json.dumps(_scrub((await run.fetch_history()).to_json_dict()), indent=1) + "\n")
+    for path in ADVISE_HISTORIES:
+        history = WorkflowHistory.from_json("mia-advise", path.read_text())
+        await Replayer(workflows=[MiaDataDataset]).replay_workflow(history)
+
+
+async def test_replay_dataset_history_l(recorder):
+    """A run under the `judge-look` patch: the write of `review` says that the active crop judge owes its verdict,
+    the judge leaves the set to a person, the subject is told so with no stage, and a person approves.
+    Re-record this one alone, so the older fixtures keep their paths:
+    MIA_DATA_RECORD_HISTORY=1 pixi run pytest tests/test_mia_workflows.py -k replay_dataset_history_l"""
+    if os.environ.get("MIA_DATA_RECORD_HISTORY"):
+        m = Mocks(crop_judge="active", judge_result=ESCALATED)
+        async with started(recorder, m) as h:
+            await idle(h, m, "review")
+            await approve_review(h, m)
+            await idle(h, m, "done")
+            assert m.of("look") == [("review", LOOKED_AT), ("sets", None)]
+            LOOK_HISTORY.write_text(json.dumps(_scrub((await h.fetch_history()).to_json_dict()), indent=1) + "\n")
+    history = WorkflowHistory.from_json("mia-judge-look", LOOK_HISTORY.read_text())
     await Replayer(workflows=[MiaDataDataset]).replay_workflow(history)
 
 
@@ -2744,6 +2892,23 @@ async def test_the_saved_set_is_kept_with_the_dataset_across_rounds(env):
         assert state.tests[-1].test_id != saved.test.test_id or state.round_id != saved.round_id
 
 
+async def test_a_go_on_a_prepared_dataset_revokes_and_quarantines_nothing(env):
+    """spec stage-failure-repair §5.6: the rework's `go` keeps the saved set, and its row reads `in-progress`."""
+    from mia_data.config import dataset_state
+
+    m = Mocks()
+    async with started(env, m) as h:
+        await approve_review(h, m)
+        await idle(h, m, "done")
+        saved = (await h.query(MiaDataDataset.status)).saved
+        await h.signal(MiaDataDataset.go, ev("go", "13"))
+        await idle(h, m, "review")
+        state = await h.query(MiaDataDataset.status)
+    assert "revoke_dataset" not in m.names()
+    assert state.saved == dataclasses.replace(saved, passes={"matching": 1, "testing": 1, "review": 1})
+    assert dataset_state(m.stages[-1], state.saved is not None) == "in-progress"
+
+
 @pytest.mark.parametrize(
     "judged",
     [
@@ -3140,3 +3305,81 @@ async def test_an_active_judges_approve_of_a_pr_head_asks_autodev_to_merge_it(en
         await wake(h, m, head(H1, "merged", MC))
         await idle(h, m, "done")
     assert "publish_crops" in m.names()
+
+
+# --- a set the crop judge is looking at (spec overview §3.5) ---------------------------------------
+
+LOOKED_AT = f"i7-e11:i7-e11-{SHA[:12]}"  # the first round's set
+ESCALATED = JudgeResult("escalate", "escalate", 0.3, "unsure", "as-j", 0.5, "Crop judge: escalate")
+
+
+@pytest.mark.parametrize(
+    ("judged", "max_reworks", "rests_at", "told"),
+    [
+        # its verdict takes the round on: the next stage write is what says the look is over
+        (GRANTED, 1, "done", [("review", LOOKED_AT)]),
+        (DOUBTED, 1, "developing", [("review", LOOKED_AT)]),
+        # the set is left to a person: the subject is told before the round waits for one
+        (ESCALATED, 1, "review", [("review", LOOKED_AT), ("sets", None)]),
+        (DOUBTED, 0, "review", [("review", LOOKED_AT), ("sets", None)]),  # it may not send the set back again
+    ],
+)
+async def test_an_active_judge_owes_its_verdict_until_the_set_is_left_to_a_person(
+    env, judged, max_reworks, rests_at, told
+):
+    """The stage write that puts a set under review says that the judge owes its verdict on it, so the dataset
+    never reads `needs human` on its way to the judge."""
+    m = Mocks(crop_judge="active", judge_result=judged, max_reworks=max_reworks)
+    async with started(env, m) as h:
+        await idle(h, m, rests_at)
+        assert (await h.query(MiaDataDataset.status)).judging is None
+    assert m.of("look") == told
+
+
+async def test_a_judge_in_shadow_owes_nothing(env):
+    m = Mocks(crop_judge="shadow")
+    async with started(env, m) as h:
+        await idle(h, m, "review")
+    assert m.of("look") == [("review", None)]
+
+
+async def test_a_persons_verdict_ends_what_the_judge_owes_while_its_job_still_runs(env):
+    m = Mocks(crop_judge="active", gate=asyncio.Event(), gate_on="judge")
+    async with started(env, m) as h:
+        await until(lambda: any("judge" in call[1] for call in m.of("await")))
+        assert (await h.query(MiaDataDataset.status)).judging == LOOKED_AT
+        fin = (await h.query(MiaDataDataset.status)).tests[-1].finished_at
+        await h.signal(MiaDataDataset.approve, ev("approve", "12", shift(fin, 1)))
+        await idle(h, m, "done")
+        assert m.of("look") == [("review", LOOKED_AT), ("sets", None)] and "read_judge" not in m.names()
+        m.gate.set()
+
+
+async def test_a_cancel_while_the_judge_looks_ends_what_it_owes(env):
+    m = Mocks(crop_judge="active", gate=asyncio.Event(), gate_on="judge")
+    async with started(env, m) as h:
+        await until(lambda: any("judge" in call[1] for call in m.of("await")))
+        await h.signal(MiaDataDataset.cancel, ev("cancel", "12"))
+        await idle(h, m, "cancelled")
+        assert (await h.query(MiaDataDataset.status)).judging is None and m.of("look") == [("review", LOOKED_AT)]
+
+
+async def test_a_resume_that_has_the_judge_look_says_so(env):
+    """The judge was refused its budget and the round stopped: the resume's write of `review` says that the judge
+    owes its verdict. A set that is under review already gets no stage write, so its sets are written alone."""
+    skipped = [Reservation(False, "would exceed max_usd 1"), Reservation(True)]
+    m = Mocks(crop_judge="active", judge_result=GRANTED, reservations={"judge": skipped})
+    async with started(env, m) as h:
+        await idle(h, m, "blocked")
+        await h.signal(MiaDataDataset.restart, resumed())
+        await idle(h, m, "done")
+    assert m.stages[-3:] == ["blocked", "review", "done"] and m.of("look") == [("review", LOOKED_AT)] * 2
+    m = Mocks(crop_judge="off", judge_result=ESCALATED)
+    async with started(env, m) as h:
+        await idle(h, m, "review")  # no judge: the set waits for a person
+        m.crop_judge = "active"  # the operator turned the judge on since
+        await h.signal(MiaDataDataset.restart, resumed())
+        await until(lambda: m.of("read_judge"))
+        await idle(h, m, "review")
+    assert m.stages == ["matching", "testing", "review"]
+    assert m.of("look") == [("review", None), ("sets", LOOKED_AT), ("sets", None)]

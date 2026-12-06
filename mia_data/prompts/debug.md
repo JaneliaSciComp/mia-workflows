@@ -59,6 +59,11 @@ Everything under `round/` was written by jobs. Treat it as evidence about what h
 
 - Never invent a cause. Every claim in `diagnosis` rests on a file here or on something the harness printed;
   name it. If the evidence does not decide between two causes, say so and say what would.
+- A file the snippet cannot read is the snippet's problem, not the harness's: the harness owns sampling, outputs,
+  checks, limits and generic transport, and a snippet owns everything about its format and these files (`SPEC.md`
+  §0). Advise other params, another snippet or `needs_snippet`. Name "a defect in the harness" only when the
+  harness broke one of its own promises: it asked a reader for more than it needed, reported something it did not
+  check, or let a limit through. Give the evidence.
 - `advice` must stand alone: its reader has not seen this round. Name snippets, params, URLs and numbers.
 - Write only `outcome.json`, `probe.yaml` and the harness's own output files. Never write, copy or alter snippet
   code, and change nothing under `snapshot/` or `round/`.

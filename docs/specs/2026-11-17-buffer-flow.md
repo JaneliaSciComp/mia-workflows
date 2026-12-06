@@ -269,7 +269,9 @@ its end as datasets arrive and is never reordered, so it is not complete when se
   and its events are already written under it. The form does not change, and a consumer treats it as opaque.
 - The version **number** the page shows (version 2) is a count: this is the second version of the buffer that
   served. It is computed from the buffer's versions and their events when the page asks, and nothing stores it.
-- At most one version of a buffer serves at a time.
+- At most one version of a buffer serves at a time. (Note, 2026-12-05: this is not what runs. A go from a
+  serving buffer plans a new version and leaves the one that serves as it is, so several versions may serve;
+  see [one list of states](2026-12-05-buffer-states.md) §3.4.)
 - An earlier version stays readable: step 6 lists the buffer's versions (number, id, when it served, how it
   ended), each opening the read-only view a buffer id has today, with the definition its round ran.
 - A consumer that names a retired version gets 410 as today, and the message names the version that replaced it
