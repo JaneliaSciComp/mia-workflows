@@ -1408,7 +1408,9 @@ class BufferService:
         return 200, {"subjects": [self._subject_view(row) for row in unique.values()]}, {}
 
     def _stream(self, *, query: dict[str, str], body: bytes) -> Response:
-        return 200, self.changes.stream(), {"Content-Type": "text/event-stream", "Cache-Control": "no-cache"}
+        # `X-Accel-Buffering`: an nginx in front passes each event on as it is written, never a full buffer of them
+        headers = {"Content-Type": "text/event-stream", "Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
+        return 200, self.changes.stream(), headers
 
     # --- the timeline: what happened to a subject; rounds write it, the page reads it, the mirror copies it ---
 

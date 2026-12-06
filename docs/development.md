@@ -487,7 +487,8 @@ that takes the round on (an approval, a set sent back) is said by the stage writ
 `GET /subjects/<kind>` lists a kind, `GET /subjects?status=` lists the subjects of every kind with one status
 (`needs human` when none is named), with every kind's count by status and the actions of the last day that did not
 reach Temporal; it builds a view only for the subjects it lists, `GET /lookup?q=` finds subjects from an issue number, an issue URL or a
-key, and `GET /stream` is a server-sent event per change (`{kind, number}`; the reader fetches the subject again).
+key, and `GET /stream` is a server-sent event per change (`{kind, number}`; the reader fetches the subject again;
+the answer carries `X-Accel-Buffering: no`, so an nginx in front passes each event on as it is written).
 A subject's number comes from the clock (whole seconds since 2026-01-01; action ids are milliseconds since the
 epoch), so a ledger restored from a backup issues no id twice.
 
