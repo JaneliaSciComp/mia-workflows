@@ -1692,6 +1692,32 @@ def test_a_definition_changed_elsewhere_is_not_overwritten_by_an_edit_made_befor
     assert has("revision: baseRevision()", squeezed(FILES["flow.js"]))
 
 
+def test_an_empty_pool_is_said_in_the_numbers_words_and_never_as_a_plan_error() -> None:
+    """105 datasets fit and none is prepared: the planner's `no dataset admitted` is what the numbers show, so the
+    page says how many fit and are not prepared, or that none fits. Any other error stays an error."""
+    plan = {"errors": ["no dataset admitted", "splits.stratify_by is not implemented; remove it"]}
+    body = "print(input.map(plan => [emptyPool(plan), planErrors(plan)]));"
+    waiting, one, none, served, unread = run_js(
+        body,
+        {"designer.js": "emptyPool, planErrors"},
+        [
+            plan | {"summary": {"not_prepared": 105}},
+            plan | {"summary": {"not_prepared": 1}},
+            plan | {"summary": {"not_prepared": 0}},
+            {"errors": [], "summary": {"not_prepared": 3}},
+            None,
+        ],
+    )
+    other = ["splits.stratify_by is not implemented; remove it"]
+    assert waiting == ["None of the 105 datasets that fit is prepared yet", other]
+    assert one == ["The one dataset that fits is not prepared yet", other]
+    assert none == ["No dataset fits this definition", other]
+    assert served == [None, []] and unread == [None, []]
+    designer_text, flow = squeezed(FILES["designer.js"]), squeezed(FILES["flow.js"])
+    assert has("for (const msg of planErrors(S.plan))", designer_text)  # step 1 and 2's messages
+    assert has('return errors.length ? "the plan has errors: " + errors.join("; ") : emptyPool(plan);', flow)
+
+
 def test_a_redraw_leaves_a_number_being_typed_alone() -> None:
     """A crop count is taken when its field is left. A redraw of the step (the stream, the poll) before that does
     not put the old number back into the field."""
