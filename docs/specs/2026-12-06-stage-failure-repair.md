@@ -1,12 +1,13 @@
 # MIA: a failed stage reaches the repair agent — Spec
 
-**Status:** v0.3 · 2026-12-06 · draft for approval. The direction is the user's (2026-12-06): a dataset that fails
+**Status:** v0.4 · 2026-12-06 · draft for approval. The direction is the user's (2026-12-06): a dataset that fails
 to stage in a buffer round is picked up by the repair agent and repaired there, for the buffer's next round;
 nobody fixes it by hand. The user also accepted that a dataset being reworked is out of the prepared pool until
 its new crops are saved (§5.6). v0.2 takes in a second reading of one failure of §2: the note describes and
 never prescribes, and the rework reads what failed (§5.3, §5.5). v0.3 takes in a builder's reading against
 the code: which rows are a failed stage, what makes a failure the same one, and how a case ends when nothing is
-run (§5.1, §5.2, §5.4). What is marked *call* is the author's. Rests
+run (§5.1, §5.2, §5.4). v0.4 says how the rework reproduces a failed read with the commands its agents
+have (§5.5). What is marked *call* is the author's. Rests
 on the cleaner spec (the repair agent), the advice-step spec (the debugger starts every round) and the
 sample-filters spec.
 
@@ -38,7 +39,7 @@ at the files, and by whom; where nobody looked it says so.
 | Dataset | What the stage job said | What is known |
 |---|---|---|
 | `air-ug-intestinal-parasites-phonecamera-boxes` | `no crop passed the filters (content, labelled)`: every draw of `v1` rejected by `labelled` | The binding (files read). 1,067 of the 1,217 images are bound to placeholder label files, all the same file with no box; the binding's own reasons say so and ask for a decision nobody made. The record's six crops are shared among its two raws by planes, all six went to that raw, and none could pass. |
-| `zenodo-7024893-nnpipe-catalyst-hrtem` | `ValueError: …/gt/055_gt.tif: samples differ … drop params.samples to read the samples as a c axis` | The reader, and its message names a change that does not work (files read in another session). The first file has one sample, so with `params.samples` dropped the three-sample file 051 fails the reader's check against the first file's shape: no binding reads these files with this reader. Three of 93 label files carry an alpha sample, in two layouts (036: grey and alpha; 055 and 087: four samples), and the message names one. The sample crops the set was approved on met none of them. |
+| `zenodo-7024893-nnpipe-catalyst-hrtem` | `ValueError: …/gt/055_gt.tif: samples differ … drop params.samples to read the samples as a c axis` | The reader, and its message names a change that does not work (files read in another session). The first file has one sample, so with `params.samples` dropped the three-sample file 051 fails the reader's check against the first file's shape: no binding reads these files with this reader. Three of 93 label files carry an alpha sample, in two layouts (036: grey and alpha; 055 and 087: four samples), and the message names one. Inferred, not read: the sample crops the set was approved on met none of the three, since the reader would have raised on them. |
 | `zenodo-15547911-mibi-swog-s1616-melanoma` | `ValueError: label dtype float32 is not an integer type` | Not established. The stage refuses a label array of a float type; whether the binding or the reader hands it over takes a look at the file. |
 | `mendeley-457x9c7rp3-fossil-diatom-eucampia` | `502 Bad Gateway` from the record's host | Passing, as far as this failure says. The round before, the same dataset failed with no crop passing `labelled`, so more may be wrong than the host. |
 
@@ -231,15 +232,24 @@ is a stuck subject like any other: the sweep sights it afresh, by rule or by the
 The debugger starts the round, as it starts every round on a dataset run before, and the note is history to
 it. For a round whose history holds a failed stage its prompt asks for three things more:
 
-1. **Reproduce the failure first.** It reads what the note says the stage failed on, with the binding as it
-   is: the named file and plane, or draws of the named volume under the named filter. A failure it cannot
-   reproduce it says so; the briefing then rests on what it did find.
+1. **Reproduce the failure first**, with the binding as it is and the commands the agents have (`harness
+   smoke`, `list` and `describe`). None of them takes a plane by name: `describe --binding` measures a count
+   of evenly spaced planes, and raising `--planes` may still pass the one that failed. So the prompt says how:
+   - *a read that failed on a file*: a draft binding that is the dataset's own with the array's URL set to
+     that one file, run through `harness smoke`. Where the reader wants more than one file (a count, a pair),
+     the draft gives it the least that includes the named one;
+   - *a selection no draw passed*: `harness describe --binding` on the binding as it is, read for what it
+     measures on the label arrays of the named raw.
+
+   A failure it cannot reproduce it says so, with the command it ran; the briefing then rests on what it did
+   find.
 2. **Look past the named file.** The stage stopped at its first failure. The debugger looks at how many of the
    array's files are like the one named and whether they are all alike, as far as a listing and a few reads
    tell, and says what it did not look at.
-3. **Carry the failed read in the briefing**, as a read the new binding must pass: the match agent tries it
-   before it ends, and where the round asks autodev for a reader, the request names it as a file the reader's
-   test must read. For a selection the briefing says which raw must yield a draw the filter keeps.
+3. **Carry the failed read in the briefing**, as a read the new binding must pass, with the draft that
+   reproduced it: the match agent runs the same one-file draft with the binding it proposes before it ends,
+   and where the round asks autodev for a reader, the request names the file as one the reader's test must
+   read. For a selection the briefing says which raw must yield a draw the filter keeps.
 
 That is one read, tried by the round's agents. The round's own steps check nothing new: its crops are still a
 sample, and a plane like the one that failed but not named can be missed again, as it was the first time.
@@ -309,8 +319,11 @@ Doing: run it again from the beginning. Its job.
 ## 8. Left out of this build
 
 - **Preventing it.** The first row of §2 reached `prepared` with a decision its binding's reasons left open,
-  the second on sample crops that met none of three odd files. What a round does with an open decision, and
-  how a set's sample is chosen, are the judge's and the debugger's, and a spec of their own.
+  the second, as far as inferred, on sample crops that met none of three odd files. What a round does with an
+  open decision, and how a set's sample is chosen, are the judge's and the debugger's, and a spec of their
+  own.
+- **A harness command that reads a named plane.** The one-file draft does it with what there is
+  (§5.5).
 - **A check by the round.** The failed read is tried by the rework's agents (§5.5). A step of the round that
   reads it, or stages the dataset once under the definition that failed, would prove more and is workflow
   logic this build does not add.
