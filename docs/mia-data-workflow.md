@@ -113,7 +113,9 @@ snippet for each raw and label array and writes a **binding**, a small YAML sayi
 snippet and parameters, with reasons. It may run `harness smoke` to try bindings, `harness list` to see a
 directory URL's files and `harness describe` to see what a file says about itself (channel and object names,
 headers, a palette) or to measure a draft binding's arrays (ids and connected components per label plane), but may
-not change snippet code. The job runs Claude Code restricted to five built-in
+not change snippet code. What the record leaves open it asks the snippet first: a snippet given a param that does
+not fit its file says what the file offers in the error of `harness smoke`, and `harness describe` is where the
+agent looks when the snippet does not. The job runs Claude Code restricted to five built-in
 tools, with no settings files and no MCP servers; the sandbox mounts are the other half of that restriction. Its
 outcome is `matched`, `needs_snippet`, `blocked` or `failed`. The agent chooses between the last two by what a
 person would have to do: `blocked` when something has to be decided or changed before any run can bind the dataset,
@@ -130,39 +132,40 @@ agent mounts no writable cache and takes no lock.
 
 ### 3. Develop (only when no snippet fits)
 
-When the agent answers `needs_snippet`, the worker opens an issue in mia-snippets labelled `snippets:go`, with the
-draft binding and what failed. A second autodev deployment, `snippets`, turns that issue into a PR adding
-`snippets/<name>/` and an example binding. A new snippet is named `<what-it-reads>-i<K>`, K being its issue's
-number, so no two pull requests can add the same name; an open PR's head whose snippet is named otherwise fails,
-and the developer renames it. The dataset sits in `developing` and wakes up whenever the PR changes: `MiaDataPoll`,
-a Temporal schedule, looks at the snippets repo's pull requests and signals the dataset whose PR moved. Every new
-PR head gets the round's crops (step 4), made by an untrusted job with a private cache, and a required
-`mia-data/crops` commit status on that exact commit. The example may read some arrays with snippets that are
-already merged; one of those that another snippet superseded while the PR was open is still accepted (at a head and
-at the merge), a withdrawn one never. A head whose crops pass goes to `review` like a matched binding's; one whose
-crops fail gets the report as a `/revise` on the PR, and autodev fixes it. When autodev stops instead (a failed
-round, its revision limit, a merge that fails), the snippets issue is labelled `snippets:needs-human` and the round
-ends `blocked`, naming the PR and quoting why (`autodev_said`): what the agent wrote when its round made no
-commits, else autodev's last comment (a merge refused for conflicts says so there). The round does not rely on
-being told: while it waits for autodev (`developing`, `testing` after a failed head, `merging`; not `review`, where
-a person is awaited) it looks at the snippets issue itself every 15 minutes. A PR is acted on as it is then; an
-issue that stopped before any PR was opened ends the round `blocked`; and so does `limits.autodev_quiet_hours`
-(default 2) with no change and no agent round running (`snippets:working` starts the limit over). Either end quotes
-why autodev stopped, as above. Nobody merges the PR by hand: *Approve* on the dataset's page makes the worker post
-`/approve <head>` on the PR (stage `merging`), autodev merges, and if the merged snippet tree is the approved
-head's, the approved crops are saved; otherwise the merge commit gets its own crops, reviewed again. If the round
-stops (`failed` or `blocked`) while the PR is still open (a lost job, a failed status write), *Resume* goes on with
-the same round and acts on the PR as it is then (see "Resume and Restart"), and *Restart* picks the PR up under a
-new round: the current head is tested again, and no second snippets issue is opened. The new round has its own
-pins: the PR's example binding is adopted whatever catalog commit it names (the round that asked for the reader
-wrote it), and the stored binding names the commits of the round that adopted it. A PR closed or merged by then
-means a new match, and a reader that match asks for gets a new snippets issue: closing a snippet PR is how a person
-has the reader written again. The go a stopped round asks for (actor `debugger`) and the repair agent's after its
-diagnosis (actor `repair-advice`) match first even while the PR is open, so that the round's debugger and its match
-agent look again; the PR is resumed only if that match asks for a reader again. The repair agent (actor `repair`) sends a `resume`, and a `go` only where
-the remedy needs more than the round's pins hold (a changed record, a pull request it closed). Components: autodev
-(its own namespace; the two workflows interact only through GitHub, and autodev takes `/approve` and `/revise` from
-the worker because its login is in autodev's `github.trusted_bots`), mia-snippets CI, the GitHub client.
+When the agent answers `needs_snippet`, the worker opens an issue in mia-snippets labelled `snippets:go`, with the draft
+binding and what failed. A second autodev deployment, `snippets`, turns that issue into a PR adding `snippets/<name>/`
+and an example binding. A new snippet is named `<what-it-reads>-i<K>`, K being its issue's number, so no two pull
+requests can add the same name; an open PR's head whose snippet is named otherwise fails, and the developer renames it.
+Where the snippets repo is a fork, `github.snippet_org` puts the installation's org into the name,
+`<what-it-reads>-<org>-<K>`: the fork counts its own issues, and a snippet taken from it into the repo it was forked
+from meets no name of that repo's. The dataset sits in `developing` and wakes up whenever the PR changes: `MiaDataPoll`,
+a Temporal schedule, looks at the snippets repo's pull requests and signals the dataset whose PR moved. Every new PR
+head gets the round's crops (step 4), made by an untrusted job with a private cache, and a required `mia-data/crops`
+commit status on that exact commit. The example may read some arrays with snippets that are already merged; one of those
+that another snippet superseded while the PR was open is still accepted (at a head and at the merge), a withdrawn one
+never. A head whose crops pass goes to `review` like a matched binding's; one whose crops fail gets the report as a
+`/revise` on the PR, and autodev fixes it. When autodev stops instead (a failed round, its revision limit, a merge that
+fails), the snippets issue is labelled `snippets:needs-human` and the round ends `blocked`, naming the PR and quoting
+why (`autodev_said`): what the agent wrote when its round made no commits, else autodev's last comment (a merge refused
+for conflicts says so there). The round does not rely on being told: while it waits for autodev (`developing`, `testing`
+after a failed head, `merging`; not `review`, where a person is awaited) it looks at the snippets issue itself every 15
+minutes. A PR is acted on as it is then; an issue that stopped before any PR was opened ends the round `blocked`; and so
+does `limits.autodev_quiet_hours` (default 2) with no change and no agent round running (`snippets:working` starts the
+limit over). Either end quotes why autodev stopped, as above. Nobody merges the PR by hand: *Approve* on the dataset's
+page makes the worker post `/approve <head>` on the PR (stage `merging`), autodev merges, and if the merged snippet tree
+is the approved head's, the approved crops are saved; otherwise the merge commit gets its own crops, reviewed again. If
+the round stops (`failed` or `blocked`) while the PR is still open (a lost job, a failed status write), *Resume* goes on
+with the same round and acts on the PR as it is then (see "Resume and Restart"), and *Restart* picks the PR up under a
+new round: the current head is tested again, and no second snippets issue is opened. The new round has its own pins: the
+PR's example binding is adopted whatever catalog commit it names (the round that asked for the reader wrote it), and the
+stored binding names the commits of the round that adopted it. A PR closed or merged by then means a new match, and a
+reader that match asks for gets a new snippets issue: closing a snippet PR is how a person has the reader written again.
+The go a stopped round asks for (actor `debugger`) and the repair agent's after its diagnosis (actor `repair-advice`)
+match first even while the PR is open, so that the round's debugger and its match agent look again; the PR is resumed
+only if that match asks for a reader again. The repair agent (actor `repair`) sends a `resume`, and a `go` only where
+the remedy needs more than the round's pins hold (a changed record, a pull request it closed). Components: autodev (its
+own namespace; the two workflows interact only through GitHub, and autodev takes `/approve` and `/revise` from the
+worker because its login is in autodev's `github.trusted_bots`), mia-snippets CI, the GitHub client.
 
 ### 4. Crops, review and saving
 
@@ -236,11 +239,14 @@ cache of `<record>`: held by <owner>``, and the workflow tries again after `temp
 try up to 30 minutes. After the verify report the worker puts the cache's `raw` asset row (files, bytes, the state
 `ready`, `last_used`) to buffer-api. A trusted crop job that was refused a host (a redirect to one that is not
 allowed) ends the round `blocked`, naming the host. A PR head's crop job mounts the cache read-only, writes a
-private one and takes no lock.
+private one and takes no lock. What a crop job downloaded is charged to the round's root from its
+`crops/report.json`; a job that ended before it wrote one (LSF killed it) is charged the bytes of the transfers
+its job record holds.
 
 ## The debugger, and when a round stops
 
-Every round that matches on a dataset that has been run before starts with the **debugger** (spec advice-step): a
+Every round that matches on a dataset that has been run before starts with the **debugger** (spec
+[`2026-12-04-advice-step.md`](specs/2026-12-04-advice-step.md)): a
 Claude agent with the match agent's tools, mounts and budget, run as job `advise` of the `matching` pass. Whoever
 started the round (a person's *Restart*, a *Resume* that starts at the match, the repair agent, a stopped round
 itself), the debugger reads what happened so far and writes the match agent's briefing. Its workspace holds what the
@@ -266,6 +272,24 @@ It writes one of two outcomes:
 
 A debugger that leaves no readable outcome leaves the round to match without a briefing, and the pass's result says
 so: its advice is help, never a gate. A dataset's first round has no history and no debugger.
+
+The debugger and the match agent can change a binding and ask for a snippet; neither can change the harness, and
+a file the harness cannot read is no reason to (mia-snippets SPEC §0, spec
+[`2026-12-05-harness-boundary.md`](specs/2026-12-05-harness-boundary.md)). A format's variants, one dataset's
+files and one host's quirks go to the snippet, the binding or the briefing; the debugger reports a harness defect
+only where the harness broke one of its own promises (it asked a reader for more than it needed, reported what it
+did not check, let a limit through), and that is a `blocked`.
+
+**The rework of a failed stage.** A prepared dataset whose stage job failed in a training buffer can be sent a
+`go` by the repair agent, with its diagnosis as the note (`docs/development.md`, The repair agent). That round's
+debugger finds the repair agent's entry in the timeline, which says what failed and where. Before it briefs, it
+reproduces the failure with the binding as it is: a probe that reads the file that failed and keeps the
+comparison that failed (for a reader that takes an array's shape from its first file, a draft binding of an
+ordinary file followed by the named one), or, for a filter that kept no draw, `harness describe --binding` on the
+label arrays of the named raw. It names the result `reproduced` or `not reproduced`, never passed, says how many
+of the array's files are like the one named as far as it looked, and carries the failed read in the briefing.
+The match agent runs the same probe on its own binding, and a snippets issue it asks for names that file as one
+the reader's test must read after an ordinary one.
 
 A round that fails does not stop at once, and neither does one whose match agent stops `blocked` on a question
 (a block that names hosts to approve rests: only a person's click approves a host). While it has a cycle left

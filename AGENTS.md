@@ -1,12 +1,13 @@
 # Working in this repository
 
-Four Python packages: `mia_core/` (what every package shares: the `mia.yaml` loader, filesystem checks,
-untrusted-output helpers, the job record), `autodev/` (GitHub issue → PR by Claude Code) and `mia_data/` (dataset →
-saved crops), both Temporal workflows with activities that talk to GitHub and the LSF cluster via csub, and
-`mia_buffers/` (training buffers: the `MiaBuffer` and `MiaPrep` workflows, the planner, the cache keeper, the
-buffer-api service with its ledger, registry and page, and the `BufferDataset` client). `mia_data` imports from
-`autodev`, `mia_buffers` from both, never the reverse; every package may import `mia_core`, which imports none of them.
-Full guide: [`docs/development.md`](docs/development.md); what each part is for: the [README](README.md).
+Four Python packages hold the applications: `mia_core/` (what every package shares: the `mia.yaml` loader, filesystem
+checks, untrusted-output helpers, the job record), `autodev/` (GitHub issue → PR by Claude Code) and `mia_data/`
+(dataset → saved crops), both Temporal workflows with activities that talk to GitHub and the LSF cluster via csub, and
+`mia_buffers/` (training buffers: the `MiaBuffer` and `MiaPrep` workflows, the planner, the cache keeper, the repair
+agent, the buffer-api service with its ledger, registry and page, and the `BufferDataset` client). `mia_data` imports
+from `autodev`, `mia_buffers` from both, never the reverse; every package may import `mia_core`, which imports none of
+them. A fifth, `mia_ops/`, is the `mia` command that starts, stops and releases the services. Full guide:
+[`docs/development.md`](docs/development.md); what each part is for: the [README](README.md).
 
 How the pieces meet: mia-data prepares a dataset (approved binding, reviewed crops) and writes its row to buffer-api's
 registry; a buffer plans over prepared rows only and stages one **sparse

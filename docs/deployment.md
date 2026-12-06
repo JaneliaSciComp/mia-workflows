@@ -44,6 +44,7 @@ disk): what only this host's processes read, and what must not be on NFS.
 | `paths.local_root` | local, required | locks and the ledger; refused on NFS |
 | `temporal.state_dir` (managed) | local, required | the Temporal dev server's SQLite; refused on NFS |
 | `csub.run_dir` | local | the broker or relay socket (default `/scratch/<user>`) |
+| `github.token_file`, `service.token_file`, the ssh key | local or home | this host's worker, buffer-api and relay |
 
 **Who may write it.** The operator's account alone writes what an installation runs or trusts: the checkout,
 `mia.yaml`, `sandbox_dir`, `harness.dir`, the state and host-local directories, and any script a timer runs for it
@@ -51,14 +52,16 @@ disk): what only this host's processes read, and what must not be on NFS.
 directory on the way to it, runs code as the operator at the next start. Jobs write the roots as the operator and
 clients only read, so nothing needs group write: clone and install a release under `umask 022`, and where a parent
 directory belongs to a group, keep what a timer runs on the host's own disk.
-| `github.token_file`, `service.token_file`, the ssh key | local or home | this host's worker, buffer-api and relay |
 
 **GitHub.** Everything an installation writes on GitHub is its own: autodev's `snippets` deployment answers every
 `snippets:go` label on `github.snippets_repo`, the mirror finds a subject's issue by `<deployment>: subject` in
 `github.data_repo` and `buffers_repo`, and this repository's own `autodev` service polls its issues. Two
 installations on one repo would both answer. Dev points at repos of its own for all of these (a fork of mia-snippets,
 a dev datasets repo, a dev buffers repo); `catalog_repo` is only read and stays shared; the `autodev` service for this
-repository runs in one installation only.
+repository runs in one installation only. An installation whose snippets repo is a fork also sets
+`github.snippet_org`: its new snippets are named `<what-it-reads>-<org>-<issue>`, so one taken into the repository
+the fork came from meets no name there. A worker's git mirror of a repository follows the URL its config names, so
+pointing `snippets_repo` at another repository needs no hand work on the mirror.
 
 ## The relay
 
@@ -119,6 +122,12 @@ From dev, `mia release <tag> --to <host>:<root>` pushes the tag to `origin` and 
 <root>/current/.pixi/envs/default/bin/mia release <tag>`, so the whole release is one command typed on dev. The
 operator tags; the command never makes a tag.
 
+What is released is `main`. Work is committed on `dev`, which the dev installation's checkout runs; when `dev` is
+ready for prod it is opened as one pull request against `main`, merged with a merge commit and tagged, and `dev`
+goes on from `main`. The harness deploys first: a round pins the head of `harness.dir`, so a release that needs a
+harness change comes after mia-snippets' `dev` is merged into the prod repository's `main` and pulled into prod's
+harness checkout ([`development.md`](development.md), Pull requests).
+
 What a user sees: buffer-api is away for the seconds between down and up, the page's buttons fail during them,
 running jobs run on, every workflow continues. A release whose `workflows.py` changed carries its
 `workflow.patched()` guard by the rule in [`development.md`](development.md).
@@ -175,7 +184,8 @@ On a host with a local scratch volume and the cluster filesystems mounted:
 3. For the relay: the ssh key to the submit host, tested by hand with `CSUB_TRANSPORT=ssh CSUB_SSH_HOST=<host>
    CSUB_SSH_KEY=<key> CSUB_BROKER_CMD="<checkout>/.pixi/envs/default/bin/csub-broker --policy <policy>" csub probe`.
 4. The GitHub token file (`gh auth token > <file>`, mode 600) and `mia init-token` for the service token; for dev,
-   `github.snippets_repo`, `data_repo` and `buffers_repo` naming dev's own repos.
+   `github.snippets_repo`, `data_repo` and `buffers_repo` naming dev's own repos, and `github.snippet_org` where
+   the snippets repo is a fork.
 5. `temporal.state_dir`, `paths.local_root` and `csub.run_dir` on the scratch volume, named for the installation;
    `host:` naming this host; the roots on the shared filesystem, small for dev.
 6. `mia up`.

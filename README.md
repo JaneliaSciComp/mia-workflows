@@ -2,14 +2,14 @@
 
 A prototype for running agentic workflows for MIA on the Janelia cluster, built on Temporal for orchestration and LSF
 for compute. autodev is driven from GitHub issues and pull requests; mia-data and mia-buffers are driven from a web
-page. Three workflows so far: **autodev** turns a labelled GitHub
-issue into a PR written by Claude Code, revises it on request, and merges it after human approval; **mia-data**
-turns a dataset in the MIA catalog into an approved reader binding and reviewed crops, with a human approving every
-binding; **mia-buffers** turns a training-buffer spec into staged OME-Zarr pyramids and a service that hands
-multi-resolution crops to training jobs. The three meet in **buffer-api**'s registry and its web page, where a
-person starts, approves and cancels rounds.
-Setup: [`docs/autodev-local-setup.md`](docs/autodev-local-setup.md). Running it under a bot identity:
-[`docs/github-app.md`](docs/github-app.md). Installations, releases and the relay: [`docs/deployment.md`](docs/deployment.md).
+page. Three workflows so far: **autodev** turns a labelled GitHub issue into a PR written by Claude Code, revises it on
+request, and merges it after human approval; **mia-data** turns a dataset in the MIA catalog into an approved reader
+binding and reviewed crops, each set approved by a person or by the crop judge before it is saved; **mia-buffers** turns
+a training-buffer spec into staged OME-Zarr pyramids and a service that hands multi-resolution crops to training jobs.
+The three meet in **buffer-api**'s registry and its web page, where a person starts, approves and cancels rounds. Setup:
+[`docs/autodev-local-setup.md`](docs/autodev-local-setup.md). Running it under a bot identity:
+[`docs/github-app.md`](docs/github-app.md). Installations, releases and the relay:
+[`docs/deployment.md`](docs/deployment.md).
 
 ## autodev
 
@@ -42,7 +42,15 @@ withdraws a prepared dataset later: nothing is deleted, the buffers that drew fr
 verdict is recorded beside the human's and decides nothing, and the buffers page's Decisions tab shows how often
 they agree; with the crop gate active, the judge decides: a set it finds in order is saved, a set it doubts
 goes back to the developer once (which fixes the reader, or answers that the crops are right as they are), and
-a person sees what is left. A saved set can be rejected later, which revokes it and starts the rework. Every
+a person sees what is left. A saved set can be rejected later, which revokes it and starts the rework.
+
+A round on a dataset that has been run before starts with the **debugger**: an agent that reads the dataset's
+timeline and what the jobs of its last rounds left, looks at the data, and writes the match agent's briefing, or
+says that no round can pass until a person changes something. A round that fails, or whose match stops on a
+question, is run again once by itself, and the new round's debugger reads why the last one stopped; nobody is
+asked for advice. What an agent can change is the snippet and the binding, never the harness: the harness holds
+only what every dataset needs (which pixels are read, what is written, the checks, the limits and generic
+transport), and one format's, dataset's or host's quirks go to the snippet. Every
 stage is an entry in the dataset's timeline, with links to the folders involved. The whole flow, with a diagram and the component for each
 step: [`docs/mia-data-workflow.md`](docs/mia-data-workflow.md). Design: [`docs/specs/2026-10-12-mia-crops.md`](docs/specs/2026-10-12-mia-crops.md).
 
@@ -70,7 +78,9 @@ quotas and is the only code that deletes.
 A repair agent looks every few minutes for rounds that read "in progress" with nothing running, rounds that stopped
 for a reason with a known remedy, and jobs, issues and pull requests a round left behind; it says what is wrong
 with the installation, resolves what it can through the same actions the page's buttons send, and leaves the
-rest under *Needs human* on the Overview page with what it takes.
+rest under *Needs human* on the Overview page with what it takes. A stage job that failed on a prepared dataset
+is a case too: a read-only agent diagnoses it, and where the dataset's data is the cause the dataset is prepared
+again with that diagnosis as its note; any other cause is recorded and asks nobody.
 
 **A buffer is sourced on demand.** Nothing is downloaded ahead of a stage, and a dataset's size upstream decides
 nothing: a record of terabytes costs what its few hundred planned crops touch. The stage job is online, and the
@@ -137,10 +147,10 @@ Agents are untrusted code driven by text from issues, so they never run on the h
 
 | path | |
 |---|---|
-| `mia_core/` | what every package shares: the `mia.yaml` loader, host-local-disk and secret-file checks, the worker-side registry client, untrusted-output helpers |
+| `mia_core/` | what every package shares: the `mia.yaml` loader, host-local-disk and secret-file checks, the lock directory, the worker-side registry client, untrusted-output helpers, the job record and its transfer rows, the generated csub policy, the judge |
 | `autodev/` | autodev: workflows, activities, CLI; GitHub client and csub job runner shared with the others |
 | `mia_data/` | mia-data: workflows, activities, harness job specs, CLI (`pixi run mia exec mia-data ...`) |
-| `mia_buffers/` | mia-buffers: the `MiaBuffer` and `MiaPrep` workflows, the planner, stage job specs, the cache keeper, buffer-api with its ledger, registry and page, and the `BufferDataset` client |
+| `mia_buffers/` | mia-buffers: the `MiaBuffer` and `MiaPrep` workflows, the planner, stage job specs, the cache keeper, the repair agent, buffer-api with its ledger, registry and page, and the `BufferDataset` client |
 | `mia_ops/` | `pixi run mia`: starts, stops and inspects every service in `mia.yaml` (Temporal, autodev, snippets, mia-data, mia-buffers, buffer-api), and `mia exec <service> <cmd>` runs an app command with that service's config; `mia pause` / `mia resume` stop and release every workflow at its next job |
 | `docs/` | setup guides, the [mia-data workflow overview](docs/mia-data-workflow.md) and the [development guide](docs/development.md); design notes, the runbook, `specs/` and `plans/` |
 | `tests/` | unit tests (`pixi run test`); no GitHub, LSF or Temporal server needed. `pixi run lint` runs ruff, `pixi run typecheck` runs mypy |
