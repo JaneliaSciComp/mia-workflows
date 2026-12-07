@@ -291,12 +291,10 @@ class Sweep:
             return await self._snippets(issue, subject["number"])
         if subject["kind"] == "prep":
             datasets = await self._request_datasets(subject)
-            # the datasets it still waits for: neither prepared nor shelved
-            unsettled = [view["key"] for view in datasets if standing(view) != "shelved" and view["stage"] != "done"]
             return {
                 "working": not datasets or any(standing(view) in ("working", "waiting") for view in datasets),
-                "settled": bool(datasets) and not unsettled,
-                "open": unsettled,
+                "settled": bool(datasets)
+                and all(standing(view) == "shelved" or view["stage"] == "done" for view in datasets),
             }
         return None
 
@@ -719,6 +717,9 @@ class Sweep:
             elif self.now - went["at"] > STEP_WAIT_S:
                 await self._not_helped(case, f"nothing changed in {STEP_WAIT_S // 3600} h")
             return
+        if standing(view) == "stopped" and case["kind"] == "prep":
+            # the request ran and came to rest: what it still waits for is its datasets' to repair
+            return await self._save(case, "resolved", f"now at `{view['stage']}`: it waits for its datasets")
         if standing(view) == "stopped":
             return await self._not_helped(case, f"stopped again at `{view['stage']}`")
         if standing(view) != "working":
