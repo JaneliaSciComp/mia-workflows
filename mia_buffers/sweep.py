@@ -291,10 +291,12 @@ class Sweep:
             return await self._snippets(issue, subject["number"])
         if subject["kind"] == "prep":
             datasets = await self._request_datasets(subject)
+            # the datasets it still waits for: neither prepared nor shelved
+            unsettled = [view["key"] for view in datasets if standing(view) != "shelved" and view["stage"] != "done"]
             return {
                 "working": not datasets or any(standing(view) in ("working", "waiting") for view in datasets),
-                "settled": bool(datasets)
-                and all(standing(view) == "shelved" or view["stage"] == "done" for view in datasets),
+                "settled": bool(datasets) and not unsettled,
+                "open": unsettled,
             }
         return None
 

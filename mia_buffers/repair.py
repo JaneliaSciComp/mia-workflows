@@ -288,9 +288,14 @@ def sighting(item: dict, cfg: RepairCfg, now: float) -> dict | None:
         if now - since < cfg.stopped_minutes * 60:
             return None
         said = entry_text(stop) if stop else ""
-        if subject["kind"] == "prep" and (item.get("party") or {}).get("settled"):
+        party = item.get("party") or {}
+        if subject["kind"] == "prep" and party.get("settled"):
             seen = f"at `{stage}` for {_age(now - since)} though each of its datasets is prepared or shelved"
             return {"what": "stopped", "rule": "request behind", "seen": seen}
+        if subject["kind"] == "prep" and party.get("open"):
+            # it rests until its datasets are prepared or shelved, and is told when one is: each of them is a
+            # subject with a status and cases of its own, and nothing done to the request would move one
+            return None
         seen = f"stopped at `{stage}` {_age(now - since)} ago" + (f": {said}" if said else "")
         return {"what": "stopped", "rule": stop_rule(item, said, since), "seen": seen}
     return None  # a person's turn, done, not started, shelved

@@ -1175,7 +1175,10 @@ over the whole installation; the rules it applies are pure functions in `mia_buf
    the stop was the worker's own and the worker's code is newer than the stop (the rule `fixed since`), so a
    fault the agent could not repair is run again once its fix is deployed.
 3. **Sightings and cases.** `sighting` says whether the subject is quiet or stopped and which rule covers it;
-   `plan_for` turns the rule into steps. A case (ledger table `cases`, routes `POST /cases`, `PUT /cases/<id>`,
+   `plan_for` turns the rule into steps. A request that rests at `stopped` while a dataset it names is neither
+   prepared nor shelved (the party's `open`) is no sighting: it waits for its datasets, each a subject with a
+   status and cases of its own, and buffer-api tells it when one settles. A case (ledger table `cases`, routes
+   `POST /cases`, `PUT /cases/<id>`,
    `GET /cases`) holds what was seen, the revision and run it was seen at, the steps done and the steps left.
    `GET /cases` adds `jobs` to each: the addresses of the job records of the round it saw, of autodev's jobs on
    the snippets issue it is about, and of the repair agent's own jobs for it (`repair/case-<id>/diagnose-<n>`),

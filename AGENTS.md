@@ -183,7 +183,8 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   on old code. What it does to a subject goes through the action routes as the actor `repair`, with the
   revision it just read, a key per step and for a `stop` the run it saw; it writes no stage. It sends no `go`
   while a job of a round it ended is alive, none to a subject a person acted on since the case opened, and
-  none to a request that would start a dataset round. Its diagnosing agent is read-only and proposes;
+  none to a request that would start a dataset round. A request at rest that still waits for a dataset is no
+  case: its datasets' cases say what it takes. Its diagnosing agent is read-only and proposes;
   `reduce_outcome` keeps only steps of the menu. A failed stage job of a prepared dataset at rest is a case about the
   dataset (`stage_sighting`): always diagnosed, answered only by a `go` with a note for the cause `data`, and never a
   `needs human` on a dataset at `done`. A new remedy is a rule with a test named after its incident.

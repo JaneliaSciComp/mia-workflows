@@ -130,6 +130,18 @@ def test_no_run_behind_a_working_subject_is_cancelled_and_run_again():
     )
 
 
+def test_incident_2026_12_04_a_request_that_waits_for_its_datasets_is_no_case():
+    """prep-27786707 stopped with 43 of 50 datasets prepared and three waiting for a person, which is what a
+    request does. No rule covered a request, so a diagnosis job was run to say that it had stopped on purpose,
+    and the case read "Cause not known" and "gave up". A request at rest has one remedy, the recheck."""
+    waits = item(kind="prep", phase="stopped", stage="stopped", party={"settled": False, "open": ["rec-a"]})
+    assert sighting(waits, CFG, NOW) is None
+    behind = item(kind="prep", phase="stopped", stage="stopped", party={"settled": True, "open": []})
+    assert sighting(behind, CFG, NOW)["rule"] == "request behind"
+    unread = item(kind="prep", phase="stopped", stage="stopped", party={"settled": False, "open": []})
+    assert sighting(unread, CFG, NOW)["rule"] is None  # no dataset of it is known: what it waits for is not either
+
+
 def test_a_run_whose_workflow_task_keeps_failing_is_stopped_and_run_again():
     # every workflow task failed for 94 minutes after the checkout changed under the workers
     evidence = item(task=40)

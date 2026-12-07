@@ -475,6 +475,16 @@ def test_a_request_whose_datasets_are_all_prepared_is_told_to_look_again(world):
     assert dataset
 
 
+def test_a_request_that_rests_while_a_dataset_needs_a_person_gets_no_case(world):
+    number = act(world.service, "/prep", {"spec": PREP_TEXT})[1]["number"]
+    world.temporal.runs[number] = dict(RUN)
+    world.stage("prep", number, "stopped")
+    dataset = world.dataset("rec-a", stage="blocked", run=False)
+    world.stage("dataset", dataset, "blocked", "match blocked: Someone has to decide the label classes")
+    world.sweep()
+    assert [case["kind"] for case in world.cases()] == ["dataset"]  # the dataset's own case says what it takes
+
+
 # --- stopped rounds and what they left behind (spec §4.5: remedies, leftovers) ---
 
 
