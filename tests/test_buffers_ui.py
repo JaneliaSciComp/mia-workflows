@@ -165,7 +165,7 @@ globalThis.localStorage = {
 """
 
 
-def test_overview_is_the_landing_page_and_names_seven_folding_sections() -> None:
+def test_overview_is_the_landing_page_and_names_six_folding_sections() -> None:
     """spec overview §5: one page for the whole system; the tabs Needs you and Cleaner are gone."""
     index = FILES["index.html"]
     tabs = re.findall(r'data-tab="(\w+)"', index)
@@ -174,9 +174,9 @@ def test_overview_is_the_landing_page_and_names_seven_folding_sections() -> None
     assert has("overview: viewOverview") and has('VIEWS[name] ? name : "overview"')
     assert not has("viewNeeds") and not has("viewCleaner")
     assert run_js("print(SECTIONS);", {"overview.js": "SECTIONS"}) == [
-        "system", "counts", "needs", "repair", "working", "repairs", "shelved",
+        "system", "needs", "repair", "working", "repairs", "shelved",
     ]  # fmt: skip
-    for title in ("System", "Counts", "Needs human", "In repair", "Working", "Repairs in the last week", "Shelved"):
+    for title in ("System", "Needs human", "In repair", "Working", "Repairs in the last week", "Shelved"):
         assert has(f'"{title}"', squeezed(FILES["overview.js"])), title
 
 

@@ -6,10 +6,9 @@ import { actionBar, BUTTON_HELP, onScreen, sendAction, undelivered } from "./act
 import { caseDetail, caseList, caseRows } from "./operations.js";
 import { keepTyping } from "./subjects.js";
 
-export const SECTIONS = ["system", "counts", "needs", "repair", "working", "repairs", "shelved"];
+export const SECTIONS = ["system", "needs", "repair", "working", "repairs", "shelved"];
 const TITLES = {
   system: "System",
-  counts: "Counts",
   needs: "Needs human",
   repair: "In repair",
   working: "Working",
@@ -82,7 +81,7 @@ const NEEDS_KINDS = [
 const KIND_ROWS = { dataset: "Datasets", buffer: "Buffers", prep: "Requests" };
 const KIND_LIST = { dataset: "#datasets", buffer: "#buffers", prep: "#preparation" };
 const STATUS_ORDER = ["needs human", "in repair", "working", "shelved", "done", "not started"];
-// what a status means, said on the hover of its column in Counts
+// what a status means, said on the hover of its column in the counts
 const STATUS_HELP = {
   "needs human": PILL_HELP["needs human"],
   "in repair": PILL_HELP["in repair"],
@@ -266,17 +265,26 @@ function build(root) {
     }),
   };
   const folds = {
-    system: fold("system", TITLES.system, null, "", bodies.system),
-    counts: fold("counts", TITLES.counts, null, SUBS.counts, bodies.counts),
+    // one section: the version and the problems, and beside them the counts where the window is wide enough
+    system: fold(
+      "system",
+      TITLES.system,
+      null,
+      "",
+      el(
+        "div",
+        { class: "grid2" },
+        bodies.system,
+        el("div", {}, el("div", { class: "sub" }, SUBS.counts), bodies.counts),
+      ),
+    ),
     needs: fold("needs", TITLES.needs, null, SUBS.needs, kinds, failed, tables.needs),
     repair: fold("repair", TITLES.repair, null, "", bodies.repair),
     working: fold("working", TITLES.working, null, SUBS.working, tables.working),
     repairs: fold("repairs", TITLES.repairs, null, SUBS.repairs, bodies.repairs),
     shelved: fold("shelved", TITLES.shelved, null, SUBS.shelved, tables.shelved),
   };
-  // System and Counts stand side by side where the window is wide enough for both
-  const [system, counts, ...rest] = SECTIONS.map(id => folds[id]);
-  root.replaceChildren(el("div", { class: "grid2" }, system, counts), ...rest);
+  root.replaceChildren(...SECTIONS.map(id => folds[id]));
   // a count opens the section it counts, narrowed to its kind where the section can be
   const open = (section, kind) => {
     folds[section].open = true;
