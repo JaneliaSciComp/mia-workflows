@@ -14,6 +14,7 @@ import functools
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -213,6 +214,7 @@ class Activities:
             self.create_buffer,
             self.register_dataset,
             self.mark_dataset,
+            self.mark_board,
             self.staged_summary,
             self.buffer_event,
             self.retire_buffer,
@@ -1469,25 +1471,47 @@ class Activities:
             result.lost = True
         return result
 
+    def _put_board_row(
+        self, buffer: str, record: str, status: str, reason: str, job: str | None, at: float | None
+    ) -> None:
+        """Put one row on the buffer's status board. `job`: the workspace of the dataset's last job; the row
+        names its record's address, if it left one. A write buffer-api refuses is logged and dropped; one that
+        does not reach it is raised, so Temporal runs the activity again, which keeps its scheduled time."""
+        work_root = self.cfg.paths.work_root
+        where = address(work_root, job) if job else None
+        if where and not record_path(work_root, where).is_file():
+            where = None
+        try:
+            self.registry.put_buffer_dataset(buffer, record, status, reason, where, at)
+        except RegistryError as error:
+            if error.status is None or error.status >= 500:
+                raise
+            log.warning("board %s %s: registry write skipped: %s", buffer, record, error)
+
     @activity.defn(name="mark_dataset")
     @mia_permanent_errors
     async def mark_dataset(
         self, buffer: str, record: str, status: str, reason: str = "", job: str | None = None
     ) -> None:
-        """Put the dataset's row on the buffer's status board, best effort: an outage is logged, never raised.
-        `job`: the workspace of the dataset's last job; the row names its record's address, if it left one. The
-        row carries the time the workflow scheduled this write: a run's board writes are activities of their own
-        and start in any order, and the board keeps the row scheduled last."""
-        registry, work_root = self.registry, self.cfg.paths.work_root
+        """Put the dataset's row on the buffer's status board (`_put_board_row`). The row carries the time the
+        workflow scheduled this write: a run's board writes are activities of their own and start in any order,
+        and the board keeps the row scheduled last."""
         at = activity.info().scheduled_time.timestamp() if activity.in_activity() else None
+        await asyncio.to_thread(self._put_board_row, buffer, record, status, reason, job, at)
+
+    @activity.defn(name="mark_board")
+    @mia_permanent_errors
+    async def mark_board(self, buffer: str, rows: list[list[str | None]]) -> None:
+        """Put every row of the buffer's status board as the workflow holds it: (record, status, reason, job)
+        each. The rows carry the instant before the time the workflow scheduled this write, so a row's own write
+        scheduled at that time, which the workflow decided with or after the board, is the one kept."""
+        at = math.nextafter(activity.info().scheduled_time.timestamp(), 0) if activity.in_activity() else None
 
         def put() -> None:
-            where = address(work_root, job) if job else None
-            if where and not record_path(work_root, where).is_file():
-                where = None
-            registry.put_buffer_dataset(buffer, record, status, reason, where, at)
+            for record, status, reason, job in rows:
+                self._put_board_row(buffer, str(record), str(status), reason or "", job, at)
 
-        await asyncio.to_thread(best_effort, put, f"board {buffer} {record}", log)
+        await asyncio.to_thread(put)
 
     @activity.defn(name="missing_records")
     @mia_permanent_errors

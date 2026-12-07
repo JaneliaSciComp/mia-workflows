@@ -1032,6 +1032,18 @@ class BufferService:
         datasets settled with nobody telling it (Temporal was away, or they settled before it rested) is found."""
         self._recheck_requests(None)
 
+    def write_boards(self) -> None:
+        """Tell every buffer whose workflow runs to write its status board again (`MiaBuffer.write_board`): run
+        at start, so a row whose write never arrived, or one a ledger put back from a copy holds, is the
+        workflow's again. Best effort: a buffer not told now is told at the next start."""
+        if self.dispatcher is None:
+            return
+        for buffer in self.ledger.find_subjects(kind="buffer"):
+            try:
+                self.dispatcher.signal_running("buffer", buffer["number"], "write_board")
+            except DispatchError as error:
+                log.warning("buffer %s not told to write its board again: %s", buffer["key"], error)
+
     def _recheck_requests(self, record: str | None) -> None:
         """A dataset was shelved or became prepared: tell each request resting at `stopped` that names it to
         look at its datasets again (`MiaPrep.recheck`); the request moves itself to `done` when each is prepared
@@ -2933,6 +2945,7 @@ def serve(cfg: Config) -> None:
     service.kick_unmirrored()  # what a crash, or Temporal being away, left unposted
     # a request whose datasets settled with nobody telling it; beside the start, which Temporal being away must not hold
     threading.Thread(target=service.recheck_resting, daemon=True).start()
+    threading.Thread(target=service.write_boards, daemon=True).start()  # what a board write that never arrived left
     server = make_server(service, url.hostname or "127.0.0.1", url.port)
     backups = cfg.paths.state_dir / "backups"
     stop = threading.Event()

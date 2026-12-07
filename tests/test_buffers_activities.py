@@ -1,12 +1,14 @@
 """mia_buffers.activities against fake GitHub clients, the fixture catalog as the catalog snapshot, and a live
 buffer-api for registration."""
 
+import dataclasses
 import hashlib
 import json
 import os
 import shutil
 import sqlite3
 import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1750,10 +1752,39 @@ async def test_mark_dataset_and_retire(acts, server):
     assert (retired["kind"], retired["issue"], retired["detail"]) == ("retired", 7, "archive none")
     assert await acts.live_buffers(7) == []  # a retired version is not one a retire still has to release
     acts.registry = Registry("http://127.0.0.1:9")
-    await acts.mark_dataset(ROUND, U937, "staging")
+    with pytest.raises(RegistryError):  # buffer-api away: the write is run again, and keeps its time
+        await acts.mark_dataset(ROUND, U937, "staging")
+    with pytest.raises(RegistryError):
+        await acts.mark_board(ROUND, [[U937, "staging", "", None]])
     await acts.buffer_event(ROUND, "serving")  # best effort: logged, not raised
     with pytest.raises(RegistryError):  # the workflow retries a retire
         await acts.retire_buffer(ROUND, ROUND)
+
+
+async def test_mark_board_writes_every_row_and_loses_a_tie_with_a_rows_own_write(acts, server):
+    """`mark_board` puts the whole board as the workflow holds it. Its rows carry the instant before the time
+    the workflow scheduled it, so a row's own write scheduled at the same time, which is never the older of the
+    two, stays whichever of them starts first."""
+    await planned_and_bound(acts)
+    await admitted(acts)
+    await acts.create_buffer(ROUND, ROUND)
+    work_root = acts.cfg.paths.work_root
+    record_path(work_root, "issue-7/stage-u937").parent.mkdir(parents=True)
+    record_path(work_root, "issue-7/stage-u937").touch()
+    await acts.mark_dataset(ROUND, U937, "staging")  # the row the board holds wrongly
+    later = datetime.now(UTC) + timedelta(seconds=10)
+    env = ActivityEnvironment()
+    env.info = dataclasses.replace(env.info, scheduled_time=later)
+    rows = [[U937, "servable", "", str(work_root / "issue-7" / "stage-u937")], ["bcss", "waiting-drop", "why", None]]
+    await env.run(acts.mark_board, ROUND, rows)
+    board = {row["record"]: row for row in acts.registry.buffer_datasets(ROUND)}
+    assert (board[U937]["status"], board[U937]["job"]) == ("servable", "issue-7/stage-u937")
+    assert (board["bcss"]["status"], board["bcss"]["reason"]) == ("waiting-drop", "why")
+    assert board[U937]["updated_at"] < later.timestamp()
+    await env.run(acts.mark_dataset, ROUND, U937, "failed", "lock lost")  # scheduled with the board, decided after
+    await env.run(acts.mark_board, ROUND, rows)  # the board's write starts last: the row's own stays
+    assert {row["record"]: row["status"] for row in acts.registry.buffer_datasets(ROUND)}[U937] == "failed"
+    await env.run(acts.mark_board, ROUND, [[U937, "exploded", "", None]])  # refused by the service: logged, not raised
 
 
 async def test_retire_of_a_round_never_registered_writes_its_retired_event(acts, server):

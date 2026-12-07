@@ -345,6 +345,10 @@ class Mocks:
             rec("mark_dataset", buffer, record, status, reason, job)
             self.board.append((record, status))
 
+        @activity.defn(name="mark_board")
+        async def mark_board(buffer: str, rows: list[list[str | None]]) -> None:
+            rec("mark_board", buffer, [tuple(row) for row in rows])
+
         @activity.defn(name="buffer_event")
         async def buffer_event(buffer_id: str, kind: str, detail: str = "") -> None:
             rec("buffer_event", buffer_id, kind, detail)
@@ -405,6 +409,7 @@ class Mocks:
             check_quota,
             mark_asset,
             mark_dataset,
+            mark_board,
             staged_summary,
             buffer_event,
             retire_buffer,
@@ -856,6 +861,23 @@ async def test_the_gate_opens_once_the_finished_datasets_carry_enough_of_the_wei
         state = await h.query(MiaBuffer.status)
     assert m.stages == ["planning", "sourcing", "staged", "serving"] and state.ready
     assert dataset(state, "b").status == "servable" and not m.of("refuse_label")
+
+
+async def test_buffer_api_starting_has_the_whole_board_written_again(env):
+    """`write_board` (buffer-api sends it at its start): the run writes every row of its status board again, in
+    one write and as it holds them, so a row the board lost or holds wrongly is the workflow's again."""
+    m = Mocks()
+    async with started(env, m, signal="go") as h:
+        await idle(h, m, "staged")
+        await h.signal(MiaBuffer.write_board)
+        await until(lambda: m.of("mark_board"), m=m)
+        state = await h.query(MiaBuffer.status)
+    [(buffer, rows)] = m.of("mark_board")
+    last = {record: status for record, status in m.board}  # each row as its own last write left it
+    assert buffer == "i7-e11" and {row[0]: row[1] for row in rows} == last
+    assert last == {"u937": "servable", "bcss": "waiting-drop"}
+    assert {row[0]: row[2] for row in rows} == {d.record: d.reason for d in state.datasets}
+    assert {row[0]: row[3] for row in rows} == {"u937": "/w/i7-e11/stage-u937", "bcss": None}  # a settled row's job
 
 
 async def at(m, stage):
