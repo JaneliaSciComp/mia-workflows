@@ -765,7 +765,9 @@ the round ends `blocked` saying which host to approve (`NoReachableFiles`).
 (`PUT /buffers/<id>/datasets/<record>`, `GET /buffers/<id>/datasets`; the `DatasetStatus` values; a row that is
 `servable`, `failed` or `dropped` has in `job` the address of the record of the dataset's last job; the row's `at`
 is when the workflow scheduled the write, and the board keeps the row scheduled last, since the writes of one
-dataset start in any order), and each stage
+dataset start in any order; a write that does not reach buffer-api is run again for ten minutes and keeps its
+time; and buffer-api at its start tells each buffer whose workflow runs to write its whole board again,
+`write_board`, which is one `mark_board` activity of the rows as the run holds them), and each stage
 writes the version's event under its own word (`POST`/`GET /buffers/<id>/events`; kinds `planning`,
 `plan-review`, `sourcing`, `staged`, `serving`, `stopped`, `retired`). Events need no buffer config: `planning`
 and `plan-review` precede registration.

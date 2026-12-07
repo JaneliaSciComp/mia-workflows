@@ -1959,6 +1959,19 @@ def test_a_start_tells_every_request_at_needs_human_to_look_again(tmp_path):
     s.recheck_resting()  # logged, not raised: the service starts
 
 
+def test_a_start_tells_every_buffer_to_write_its_board_again(tmp_path):
+    """At start each buffer's workflow, if one runs, gets a `write_board`: the status board is the workflow's
+    again where a write was lost or the ledger was put back from a copy. Best effort."""
+    s, gateway = _acting(tmp_path)
+    for number in (20, 21):
+        worker(s, "PUT", f"/subjects/buffer/{number}", {"key": f"buffer-{number}", "stage": "serving", "data": {}})
+    worker(s, "PUT", "/subjects/prep/10", {"key": "prep-10", "stage": "stopped", "data": {}})
+    s.write_boards()
+    assert gateway.sent == [("buffer", 20, "write_board"), ("buffer", 21, "write_board")]
+    gateway.fail = "Temporal is away"
+    s.write_boards()  # logged, not raised: the service starts
+
+
 def test_a_shelve_at_review_cancels_the_round_first(tmp_path):
     """A round that waits for a person's verdict is cancelled by the shelve that sets its subject aside: its
     workflow gets the cancel, then the hold is written. A cancel that is not delivered shelves nothing."""

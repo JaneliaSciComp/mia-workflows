@@ -309,6 +309,18 @@ def test_staged_last_used_comes_from_draws(tmp_path):
     assert ledger.asset("staged", "art1")["last_used"] == after + 100
 
 
+def test_a_start_leaves_the_board_row_of_a_dataset_under_rebuild(tmp_path):
+    """A version keeps the volume of a dataset whose pyramid went missing while the round stages it again, so a
+    volume in the ledger never says its dataset is servable: opening the ledger changes no board row."""
+    path = tmp_path / "l.sqlite"
+    ledger = Ledger(path)
+    ledger.put_volume("b1", vol("rec/a"))
+    ledger.set_volume_missing("b1", "rec/a", True, "/staged/rec/a")
+    row = ledger.put_buffer_dataset("b1", "rec", "waiting-lock", "another round holds the record", at=100.0)
+    ledger.close()
+    assert Ledger(path).buffer_datasets("b1") == [row]
+
+
 def test_status_board_and_events(tmp_path):
     ledger = Ledger(tmp_path / "l.sqlite")
     ledger.put_buffer_dataset("b1", "rec", "staging", job="j1")

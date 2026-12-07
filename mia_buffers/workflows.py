@@ -341,6 +341,13 @@ class MiaBuffer:
         else:
             self.lifecycle.append(("retire", label, buffer))
 
+    @workflow.signal
+    def write_board(self) -> None:
+        """buffer-api started: write the whole status board again, as this run holds it. A row the board lost,
+        or holds wrongly, is the workflow's again; a buffer with no version registered has no board."""
+        if self.lifecycle_on and self.state.buffer_id and workflow.patched("write-board"):
+            self.board.append(asyncio.create_task(self._mark_all(self.state.buffer_id)))
+
     @workflow.query
     def status(self) -> BufferState:
         return self.state
@@ -1375,13 +1382,16 @@ class MiaBuffer:
             self.progress += 1
             self._post(dataset)
 
+    @staticmethod
+    def _row(dataset: DatasetStatus) -> tuple[str, str, str, str | None]:
+        """The dataset's row for the status board; one that is settled names the workspace of its last job."""
+        job = dataset.jobs[-1] if dataset.jobs and dataset.status in SETTLED else None
+        return dataset.record, dataset.status, dataset.reason, job
+
     def _post(self, dataset: DatasetStatus) -> None:
-        """Write the dataset's row on the buffer's status board without waiting: the board is best effort. A row
-        that is settled names the workspace of the last job the dataset ran."""
+        """Write the dataset's row on the buffer's status board without waiting: the board is best effort."""
         if self.lifecycle_on and self.state.buffer_id:
-            job = dataset.jobs[-1] if dataset.jobs and dataset.status in SETTLED else None
-            args = (self.state.buffer_id, dataset.record, dataset.status, dataset.reason, job)
-            self.board.append(asyncio.create_task(self._mark(*args)))
+            self.board.append(asyncio.create_task(self._mark(self.state.buffer_id, *self._row(dataset))))
 
     async def _mark(self, buffer_id: str, record: str, status: str, reason: str, job: str | None) -> None:
         try:
@@ -1392,6 +1402,14 @@ class MiaBuffer:
             workflow.logger.warning(
                 "issue #%d: board %s %s: %s", self.state.issue, record, status, error_message(error)
             )
+
+    async def _mark_all(self, buffer_id: str) -> None:
+        """Write every dataset's row on the status board in one activity, best effort as a single row is."""
+        rows = [list(self._row(dataset)) for dataset in self.state.datasets]
+        try:
+            await self._act("mark_board", buffer_id, rows, seconds=300, budget=timedelta(minutes=10), cleanup=True)
+        except ActivityError as error:
+            workflow.logger.warning("issue #%d: board of %s: %s", self.state.issue, buffer_id, error_message(error))
 
     async def _flush_board(self) -> None:
         """Wait for the board writes in flight, so none outlives the round."""
