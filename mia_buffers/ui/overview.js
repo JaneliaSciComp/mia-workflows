@@ -274,7 +274,9 @@ function build(root) {
     repairs: fold("repairs", TITLES.repairs, null, SUBS.repairs, bodies.repairs),
     shelved: fold("shelved", TITLES.shelved, null, SUBS.shelved, tables.shelved),
   };
-  root.replaceChildren(...SECTIONS.map(id => folds[id]));
+  // System and Counts stand side by side where the window is wide enough for both
+  const [system, counts, ...rest] = SECTIONS.map(id => folds[id]);
+  root.replaceChildren(el("div", { class: "grid2" }, system, counts), ...rest);
   // a count opens the section it counts, narrowed to its kind where the section can be
   const open = (section, kind) => {
     folds[section].open = true;
