@@ -807,6 +807,59 @@ export function restLine(board, limits) {
       .map(status => `${num(counts[status])} ${DOING[status] || status}${status === "pending" ? slots : ""}`);
   return rest.length ? ` ${parts.join(", ")}.` : "";
 }
+// At the staged gate a round may still run stage jobs: enough of the sampling weight in play has finished, and
+// the rest joins the version as it lands. In play is a dataset that waits for nothing outside the round.
+const RUNNING = new Set(["staging", "pending"]),
+  OUTSIDE = new Set(["blocked", "waiting-lock", "waiting-drop", "waiting-dataset"]);
+const stillRunning = board => board.filter(dataset => RUNNING.has(dataset.status));
+const weightOf = rows => rows.reduce((sum, dataset) => sum + (dataset.weight || 0), 0);
+// `rows`' share of the board's weight in play as a percentage, or "" for a board whose plan gives no weights
+const shareOf = (rows, board) => {
+  const inPlay = weightOf(board.filter(dataset => !OUTSIDE.has(dataset.status)));
+  return inPlay ? `${Math.round((100 * weightOf(rows)) / inPlay)}%` : "";
+};
+// What an approve at the gate serves: the shares of the weight in play that are on disk and that failed, and the
+// datasets still being staged with theirs. A board whose plan gives no weights names the datasets alone.
+export function gateLine(board) {
+  const running = stillRunning(board);
+  if (!running.length) return " All staging jobs done.";
+  const share = rows => shareOf(rows, board),
+    settled = board.filter(dataset => !RUNNING.has(dataset.status) && !OUTSIDE.has(dataset.status)),
+    onDisk = settled.filter(dataset => dataset.status === "servable"),
+    one = running.length === 1,
+    joins = `${one ? "is" : "are"} still being staged and ${one ? "joins" : "join"} the buffer as ${one ? "it lands" : "they land"}.`;
+  return share(running)
+    ? ` Enough has finished to approve: ${share(onDisk)} of the sampling weight in play is on disk and ` +
+        `${share(settled.filter(dataset => dataset.status !== "servable"))} failed. ` +
+        `${plural(running.length, "dataset")} with ${share(running)} ${joins}`
+    : ` ${plural(running.length, "dataset")} ${joins}`;
+}
+// What the approve leaves to land, beside what it serves.
+export const joinLater = board => {
+  const running = stillRunning(board).length;
+  return running ? ` ${plural(running, "dataset")} ${running === 1 ? "joins" : "join"} later.` : "";
+};
+// What a version that serves still lacks or got late: the datasets still being staged with their share of the
+// weight in play, and those that became servable after its first `serving` event (`events`: newest first).
+export function lateLines(board, events) {
+  const running = stillRunning(board),
+    served = events.filter(event => event.kind === "serving").at(-1)?.at,
+    late = served == null ? [] : board.filter(d => d.status === "servable" && d.updated_at > served),
+    names = rows => rows.map(dataset => dataset.record).join(", "),
+    one = running.length === 1,
+    share = shareOf(running, board);
+  return [
+    running.length
+      ? `${plural(running.length, "dataset")}${share ? ` with ${share} of the sampling weight in play` : ""} ` +
+        `${one ? "is" : "are"} still being staged and ${one ? "joins" : "join"} this version as ` +
+        `${one ? "it lands" : "they land"}: ${names(running)}.`
+      : "",
+    late.length
+      ? `Became servable after this version began to serve: ${names(late)}. A validation or test list read ` +
+        "before a dataset landed was drawn without it."
+      : "",
+  ].filter(Boolean);
+}
 async function sourceStep(pane, subject, redraw, wanted) {
   const version = shown.version,
     board = await boardOf(version);
@@ -829,7 +882,7 @@ async function sourceStep(pane, subject, redraw, wanted) {
       el("b", {}, `${num(onDisk)} of ${num(board.length)}`),
       " datasets of this version are on disk.",
       restLine(board, S.meta.sourcing),
-      here && subject.stage === "staged" ? " All staging jobs done." : "",
+      here && subject.stage === "staged" ? gateLine(board) : "",
     ),
     el("div", { class: "progress" }, bar, failedBar),
     ...(here ? droppedNotices(subject, board, redraw) : []),
@@ -846,7 +899,7 @@ async function sourceStep(pane, subject, redraw, wanted) {
     here ? cancelBack(subject, redraw) : backLink(subject, "plan"),
     here
       ? subject.stage === "staged"
-        ? "The approve serves what is on disk now."
+        ? "The approve serves what is on disk now." + joinLater(board)
         : `Sourcing: ${num(staging + queued)} datasets to go.`
       : null,
     here
@@ -872,11 +925,18 @@ async function sourceStep(pane, subject, redraw, wanted) {
 }
 // ---- step 5: a version that serves, by the id a training run names. The step opens only for such a version
 // (`versionShown`): a newer round that is not approved yet leaves it serving, and so does a newer version.
-function serveStep(pane, subject, redraw) {
+function serveStep(pane, subject, redraw, wanted) {
   const version = shown.version,
     newer = version && subject.serving && subject.serving !== version.id ? subject.serving : null;
   const url = S.meta.service_url || location.origin,
-    buttons = el("div", { class: "stepfoot above" }); // above the cards, where a long table cannot hide them
+    buttons = el("div", { class: "stepfoot above" }), // above the cards, where a long table cannot hide them
+    late = el("div", { class: "small" }); // filled once the board and the events are read
+  if (version)
+    Promise.all([boardOf(version), load(`/buffers/${encodeURIComponent(version.id)}/events?limit=200`)]).then(
+      ([board, events]) => {
+        if (wanted()) late.replaceChildren(...lateLines(board, events?.events || []).map(line => el("p", {}, line)));
+      },
+    );
   const parts = [
     buttons,
     version
@@ -909,6 +969,7 @@ function serveStep(pane, subject, redraw) {
                 ]
               : null,
           ),
+          late,
           el(
             "pre",
             { class: "snippet" },

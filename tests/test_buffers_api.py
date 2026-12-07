@@ -3115,6 +3115,7 @@ def test_a_buffers_events_pool_volumes_and_consumers_paged(tmp_path):
         "reason",
         "job",
         "updated_at",
+        "weight",
     }
     out = call(s, "GET", "/buffers/b/datasets", {"limit": "5", "sort": "dataset"})[1]
     assert [(row["record"], row["issue"], row["folder"]) for row in out["datasets"]] == [
@@ -3170,6 +3171,20 @@ def test_a_versions_included_datasets_carry_the_plans_row_their_sizes_and_what_a
         ("rec-b", True, None, None, None, None, {}, []),  # named by a revoke; rec-c failed for a reason of its own
     ]
     assert out["total"] == 2 and call(s, "GET", "/buffers/b/datasets", {"limit": "5"})[1]["total"] == 3
+
+
+def test_a_board_row_carries_its_datasets_weight_in_the_plan(tmp_path, _home):
+    """The page takes the shares of the sampling weight at the staged gate from the whole board (spec
+    finished-weight §5.5): each row has the plan's weight, none where the plan has no row for it."""
+    s = _checking(tmp_path)
+    plan = [{"id": "rec-a", "admitted": True, "fit": {"ok": True}, "weight": 0.25}]
+    (tmp_path / "rounds" / "b").mkdir(parents=True)
+    (tmp_path / "rounds" / "b" / "plan.json").write_text(json.dumps({"rows": plan}))
+    worker(s, "PUT", "/buffers/b", CFG)
+    for record in ("rec-a", "rec-b"):
+        worker(s, "PUT", f"/buffers/b/datasets/{record}", {"status": "staging"})
+    rows = call(s, "GET", "/buffers/b/datasets")[1]["datasets"]
+    assert [(row["record"], row["weight"]) for row in rows] == [("rec-a", 0.25), ("rec-b", None)]
 
 
 def test_usage_days_paged(tmp_path):

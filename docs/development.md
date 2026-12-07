@@ -741,13 +741,19 @@ the round ends `blocked` saying which host to approve (`NoReachableFiles`).
    non-empty files), moves them into the cache under the harness's key and lists them in
    `raw_root/<record>/files.json`, which the harness reads instead of a HEAD request. A dataset with no prepared
    binding fails with "not prepared". Each dataset ends `servable`, `failed` or `dropped`, with an entry.
-5. **Staged, then serving.** Sourcing runs until no dataset has a job left: every one servable, failed, dropped, or
-   waiting on a drop, quota or lock. With something servable the stage is `staged` and the board is posted: each
+5. **Staged, then serving.** Sourcing runs until the finished datasets (servable, failed or dropped) carry
+   `ready.finished_weight` (default 0.9) of the sampling weight in play. In play is every dataset that waits for
+   nothing outside the round: one waiting on a drop, quota, a lock or its dataset is on neither side of the share,
+   so a plan larger than the disk opens on what can run now. At 1 the gate opens when no dataset has a job left.
+   With something servable the stage is `staged` and the board is posted: each
    dataset's outcome (a failure with its `stage.json` error), each weighting group against `ready.min_fraction`,
-   volumes per split, bytes, who is waiting. `approve` serves the buffer as it is: each group's servable fraction
+   volumes per split, bytes, who is waiting, and while jobs still run the datasets they are for and the shares of
+   the weight in play that are servable, failed and unfinished. A dataset that lands at the gate gets a fresh
+   board, and joins the serving version when it lands after the approve; a `go` is refused (busy) while a stage
+   job runs, a `cancel` kills what runs. `approve` serves the buffer as it is: each group's servable fraction
    becomes its floor (`accepted` in the state, what a later degraded rebuild is judged against), the stage is
    `serving` and its entry holds the `BufferDataset` cell, with a short group named there. No job runs between
-   the approve and `serving`. buffer-api answers consumers `409 buffer not approved` until that stage write,
+   the approve and `serving` but the stage jobs already running. buffer-api answers consumers `409 buffer not approved` until that stage write,
    which writes the version's `serving` event. A waiting dataset keeps its place and joins when it lands (a new board
    entry follows); the day limit (`sourcing.dataset_timeout_days`, default 14) drops waiters only until the
    approve. `plan.auto_approve` approves the board without a person when every group meets the fraction. A `go`

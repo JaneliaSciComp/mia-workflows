@@ -53,6 +53,7 @@ class PlanResult:
     plan_hash: str = ""  # sha256 of the round's plan.json text, as the buffer config records it
     idle_hours: float = 72  # spec idle.hours and retire_after_days: how long nobody draws before the keeper
     retire_after_days: float = 365  # retires the version
+    finished_weight: float = 1.0  # spec ready.finished_weight; a plan made without it waits for every dataset
 
 
 @dataclass
@@ -240,6 +241,7 @@ class BufferState:
     datasets: list[DatasetStatus] = field(default_factory=list)
     ready: bool = False
     min_fraction: float = 1.0
+    finished_weight: float = 1.0  # the plan's: the finished share of the weight in play that opens the staged gate
     timeout_days: float = 14
     levels: list[int] = field(default_factory=list)
     patch: int = 0
@@ -276,12 +278,16 @@ class BoardAssessed:
 @dataclass
 class StagedSummary:
     """What the staged gate's comment takes from buffer-api: servable volumes per split, bytes of the staged assets
-    the buffer references; `waiting` is filled by the workflow (the datasets still waiting on a drop, quota or
-    lock)."""
+    the buffer references. The workflow fills the rest: `waiting` (the datasets still waiting on a drop, quota or
+    lock), and at a gate that opened while jobs run `running` (the datasets still staging or queued), `shares`
+    (the weight in play that is servable, failed and unfinished) and the `finished_weight` the gate opened at."""
 
     servable: dict[str, int] = field(default_factory=dict)
     bytes: int = 0
     waiting: list[str] = field(default_factory=list)
+    running: list[str] = field(default_factory=list)
+    shares: dict[str, float] = field(default_factory=dict)
+    finished_weight: float = 1.0
 
 
 @dataclass

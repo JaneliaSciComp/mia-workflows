@@ -608,6 +608,7 @@ class Activities:
             list(spec.sampling.levels),
             int(patch),
             auto_approve=spec.plan.auto_approve,
+            finished_weight=spec.ready.finished_weight,
             plan_hash=plan_hash(plan_json),
             idle_hours=spec.idle.hours,
             retire_after_days=spec.retire_after_days,

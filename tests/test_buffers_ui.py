@@ -1630,6 +1630,56 @@ def test_the_source_step_counts_every_dataset_that_is_not_on_disk() -> None:
         "1 waiting for a lock on the raw cache, 1 waiting for room in the raw cache, 1 failed."
     )
     assert "6 waiting for a stage slot, 1 waiting" in bare and none == ""
+
+
+def test_the_source_step_says_what_an_approve_at_a_gate_with_jobs_running_serves() -> None:
+    """Spec finished-weight §5.5: at `staged` with stage jobs still running the step gives the weight in play that
+    is on disk and that failed, and how many datasets with how much of it still run. Weight that waits for room,
+    a lock or files is on neither side; with nothing running the step says so as before."""
+    board = [
+        {"status": "servable", "weight": 0.44},
+        {"status": "failed", "weight": 0.03},
+        {"status": "staging", "weight": 0.02},
+        {"status": "pending", "weight": 0.01},
+        {"status": "blocked", "weight": 0.5},
+    ]
+    body = "print([gateLine(input), joinLater(input), gateLine(input.slice(0, 2)), joinLater(input.slice(0, 2)),"
+    body += " gateLine(input.map(d => ({ status: d.status })))]);"
+    line, later, quiet, none, bare = run_js(body, {"flow.js": "gateLine, joinLater"}, board)
+    assert line == (
+        " Enough has finished to approve: 88% of the sampling weight in play is on disk and 6% failed."
+        " 2 datasets with 6% are still being staged and join the buffer as they land."
+    )
+    assert later == " 2 datasets join later." and quiet == " All staging jobs done." and none == ""
+    assert bare == " 2 datasets are still being staged and join the buffer as they land."  # a plan with no weights
+    flow = squeezed(FILES["flow.js"])
+    assert has('here && subject.stage === "staged" ? gateLine(board) : ""', flow)
+    assert has('"The approve serves what is on disk now." + joinLater(board)', flow)
+
+
+def test_the_serve_step_names_the_datasets_still_to_land_and_those_that_landed_after_it_began_to_serve() -> None:
+    """Spec finished-weight §5.5, §5.6: a version may serve while its last stage jobs run. The step names the
+    datasets still being staged with their share of the weight in play, and those that became servable after the
+    version's first `serving` event, which a validation or test list read before then was drawn without."""
+    board = [
+        {"record": "a", "status": "servable", "weight": 0.9, "updated_at": 50},
+        {"record": "late", "status": "servable", "weight": 0.04, "updated_at": 150},
+        {"record": "slow", "status": "staging", "weight": 0.06, "updated_at": 90},
+        {"record": "big", "status": "blocked", "weight": 1.0, "updated_at": 10},
+    ]
+    events = [{"kind": "serving", "at": 200}, {"kind": "serving", "at": 100}, {"kind": "staged", "at": 80}]
+    body = "print([lateLines(input.board, input.events), lateLines(input.board.slice(0, 1), input.events),"
+    body += " lateLines(input.board, [])]);"
+    both, none, unserved = run_js(body, {"flow.js": "lateLines"}, {"board": board, "events": events})
+    assert both == [
+        "1 dataset with 6% of the sampling weight in play is still being staged and joins this version as it"
+        " lands: slow.",
+        "Became servable after this version began to serve: late. A validation or test list read before a"
+        " dataset landed was drawn without it.",
+    ]
+    assert none == [] and len(unserved) == 1  # a version that never served has nothing that landed after
+    flow = squeezed(FILES["flow.js"])
+    assert has("lateLines(board, events?.events || [])", flow)
     assert has('el("a", { href: "#job/" + x.job }, x.job.replace(/^.*\\//, ""))', squeezed(FILES["buffers.js"]))
 
 

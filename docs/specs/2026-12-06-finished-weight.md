@@ -1,7 +1,7 @@
 # MIA: a buffer does not wait for its slowest datasets — Spec
 
-**Status:** v0.1 · 2026-12-06 · approved 2026-12-06 with the defaults of §8; nothing built. The direction is
-the user's (2026-12-06): a
+**Status:** v0.2 · 2026-12-06 · approved 2026-12-06 with the defaults of §8; built 2026-12-06 (§7 says what
+the build settled). The direction is the user's (2026-12-06): a
 round is offered for serving once enough of it has finished, measured by sampling weight, at 90%; and whatever
 rule is made must hold when a buffer serves a moving window over a plan larger than the disk. What is marked
 *call* is the author's, and §8 lists the decisions the user made. Rests on the
@@ -98,6 +98,13 @@ planned and is already on each dataset's row of the round's state.
 The rule is looked at whenever a dataset's status changes. With `ready.finished_weight: 1` it is the rule of
 today: the gate opens when every dataset in play has finished.
 
+**What this gives up.** The staged gate was made so that every error of a round is on the board before a person
+approves it (prep and buffering §15, the ruling of 2026-10-28: what a human approves should be sure to work, no
+progressive ready). Below 1 that holds for the finished share only: the datasets still running, at most 10% of
+the weight in play with the default, can fail after the approve. Such a failure is written to the dataset's row
+and its own entry, and the repair agent looks at it as at any failed stage job of a serving version. A buffer
+that needs every error before its approve sets `ready.finished_weight: 1`.
+
 ### 5.2 What is in play
 
 A dataset is *in play* unless it waits for something outside the round:
@@ -126,8 +133,10 @@ The round writes the stage `staged` with its board, as today. What differs is th
   `ready.min_fraction`. Otherwise it waits for a person, and the check is made again each time a dataset lands.
 - **An approve** serves the buffer as it is. The unfinished datasets go on: each ends `servable` or `failed`,
   writes its entry with its jobs' records, and a servable one is registered with the serving version, under the
-  same id.
-- **A go** is refused while a stage job of the round runs, at the gate and after the approve, as today.
+  same id. The fraction of each weighting group the approve accepts, the floor a later rebuild is judged
+  against, is the fraction of that moment: a group whose datasets still run is accepted short.
+- **A go** is refused while a stage job of the round runs, at the gate and after the approve. After the approve
+  it is refused when it is sent, not when the job ends.
 - **A cancel, a retire or a stop** ends the round and its running jobs the way each does at `sourcing`.
 - **The round's day limit** is unchanged.
 
@@ -144,11 +153,12 @@ It is not part of a dataset's sample rule, so changing it restages nothing.
 
 ### 5.5 What a person sees
 
-- **Step 5, Source.** One line above the board: the finished share against the setting, split into servable and
-  failed, and how many datasets with how much weight still run. It links to the board's entry in the timeline.
-- **The approve button** at a gate with jobs running says how many datasets will join later.
-- **Step 6, Serve.** The datasets still staging, with their share of the weight, and afterwards the ones that
-  landed after the buffer began to serve.
+- **The Source step.** One sentence above the datasets: the shares of the weight in play that are on disk and
+  that failed, and how many datasets with how much weight still run. The setting itself is on the board's entry
+  in the timeline under the step, which gives the same shares.
+- **Beside the approve button** at a gate with jobs running: how many datasets join later.
+- **The Serve step.** The datasets still staging by name, with their share of the weight, and the ones that
+  became servable after the version's first `serving` event.
 - **The buffer's status** reads `needs human` at the gate, as it does today, unless the buffer approves itself.
 
 ### 5.6 What a consumer gets
@@ -198,21 +208,29 @@ the quota, chooses what to stage next; and the evaluation lists (§5.6).
 
 ## 7. Build notes
 
-- **The gate.** `_gate_open` in `mia_buffers/workflows.py` takes the share; `_quiet` stays for the places that
-  ask whether a job runs (a go, the abandon). The gate's own loop assumes today that no job runs: its cancel,
-  retire and stop must end running jobs as the sourcing loop does.
-- **Determinism.** The new condition changes the commands a round issues. It goes behind a `workflow.patched`
-  marker, and a round planned before it keeps the rule of today: the setting reaches the workflow as a field of
-  the plan result and of the state, both with the default 1, and the plan activity fills it from the
-  definition.
-- **The stage pass.** The sourcing pass's result is written when the gate opens and links the jobs finished by
-  then. A job that ends later is linked from its dataset's own entry, once.
-- **The repair agent.** A buffer at `staged` may now have live jobs. Its rules must not read that as a round
-  that ended with jobs left behind.
-- **Tests.** The gate opens at 0.9 with a job running; at 1 the recorded histories replay unchanged; a plan
-  whose datasets mostly wait for space opens on the weight in play (the window's case); a failed dataset
-  counts as finished; a dataset that lands after the approve is registered with the serving version; a go is
-  refused while a job runs; a cancel at a gate with jobs running ends them.
+- **The gate.** `_enough` in `mia_buffers/workflows.py` takes the share (`_shares`) and `_gate_open` asks it;
+  `_quiet` stays for the places that ask whether a job runs (a go, the abandon). A cancel and a person's retire
+  at the gate end the round through `_cancel_round`, which kills what runs, as at `sourcing`. The keeper's
+  retire of a staged version comes after `retire_after_days`, when no job of the round can still run.
+- **Determinism.** The setting reaches the workflow as a field of the plan result and of the state, both with
+  the default 1, and the plan activity fills it from the definition. So the recorded plan result is the
+  switch: a round planned before the build replays with 1 and issues the commands it always did, and no patch
+  marker is needed for the gate. The go that is refused at once after the approve is behind the marker
+  `busy-go-at-once`.
+- **The stage pass.** The sourcing pass's result is written when the gate opens and links the jobs submitted by
+  then, those still running too: a job's record exists from its submission. A job submitted at the gate is
+  linked by the `serving` write, one submitted later by its dataset's own entry.
+- **The repair agent.** Nothing changes: `staged` is a person's turn, which no rule opens a case about, and the
+  rule for jobs left behind looks only at rounds that ended (`_left_jobs`).
+- **The page.** buffer-api gives each row of a version's board the dataset's weight in the plan
+  (`GET /buffers/<id>/datasets`), and the page takes the shares from the board (`gateLine`, `lateLines` in
+  `flow.js`).
+- **Tests.** The gate opens at 0.9 with a job running and stays shut below it; at 1 the recorded histories
+  replay unchanged; a plan whose datasets mostly wait for space opens on the weight in play (the window's
+  case); a failed dataset counts as finished; a dataset that lands at the gate gets a fresh board, and a buffer
+  that approves itself serves when that landing completes its groups; a dataset that lands after the approve
+  is registered with the serving version; a go is refused while a job runs, at the gate and after the approve;
+  a cancel at a gate with jobs running kills them.
 
 ## 8. Decisions for the user (defaults in bold; the user took every default, 2026-12-06)
 

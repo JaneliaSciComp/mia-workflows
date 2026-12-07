@@ -358,6 +358,15 @@ splits:
   after approval. A failed dataset does not join merely because the buffer version was approved. The repair agent
   looks at the failure and, where the dataset is the cause, has it prepared again for the next version.
 </p>
+<p>
+  <code>ready.finished_weight</code> (default 0.9) decides when a staged buffer version is offered for approval: once
+  the datasets that have finished, on disk or failed, carry that share of the sampling weight the round can work on
+  now. A dataset that waits for room in the raw cache, for a lock or for files counts on neither side. The datasets
+  still being staged go on and join the buffer version as they land, also after it serves. Until a late dataset lands,
+  training draws go to the others in proportion, and a validation or test list read before then is drawn without
+  it: the Serve step names the datasets that landed late. Set it to 1 for a buffer that must not be offered before
+  every dataset has finished.
+</p>
 <h3>Use a buffer version</h3>
 <p>
   The Serve step lists the included datasets and the buffer version ID to use in training. That ID identifies

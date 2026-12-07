@@ -258,9 +258,12 @@ class Cache(_Strict):
 
 
 class Ready(_Strict):
-    """When a sourcing buffer is announced ready: the servable share each weighting group must reach (spec §1)."""
+    """When a round may serve: `finished_weight`, the share of the sampling weight in play that must have finished
+    (servable, failed or dropped) before the round is offered at `staged`, 1 meaning that no job is left; and
+    `min_fraction`, the servable share each weighting group must reach for a buffer to approve itself."""
 
     min_fraction: float = Field(default=1.0, gt=0, le=1)
+    finished_weight: float = Field(default=0.9, gt=0, le=1)
 
 
 class Sourcing(_Strict):

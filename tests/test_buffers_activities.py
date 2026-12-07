@@ -222,6 +222,7 @@ async def test_plan_writes_files_and_summarises(acts):
     # the harness would otherwise report as "voxel size unknown" after downloading the whole dataset
     assert by_record[U937].voxel_size_nm == {"z": 1.0, "y": 45.0718, "x": 45.0718}
     assert (result.min_fraction, result.timeout_days, result.levels, result.patch) == (1.0, 14, [1, 2, 4], 256)
+    assert result.finished_weight == 0.9  # the definition's default, which a round takes from here
     round_dir, workspace = acts.cfg.paths.state_dir / "rounds" / ROUND, acts.cfg.paths.work_root / "issue-7" / ROUND
     assert json.loads((round_dir / "plan.json").read_text())["spec_hash"] == pins.spec_hash
     assert (workspace / "plan.md").read_text() == (round_dir / "plan.md").read_text()
@@ -325,7 +326,20 @@ def test_render_staged_lists_outcomes_groups_and_the_call_to_action():
         "`brightfield` 0/1 **below**" in text and "`confocal` 1/1," in text and "`confocal` 1/1 **below**" not in text
     )
     assert "ready.min_fraction 1" in text and "train 2, val 1, test 0" in text and "2.0 MB" in text
-    assert "Waiting: `bcss`" in text and CALL_TO_ACTION in text
+    assert "Waiting: `bcss`" in text and CALL_TO_ACTION in text and "Still running" not in text
+
+
+def test_render_staged_at_a_gate_with_jobs_running_names_them_and_the_shares():
+    """Spec finished-weight §5.3: the datasets still running, the weight in play as servable, failed and
+    unfinished against the setting, and a call to action that says the rest joins."""
+    shares = {"servable": 0.882, "failed": 0.059, "unfinished": 0.059}
+    summary = StagedSummary(servable={"train": 1}, running=["b", "c"], shares=shares, finished_weight=0.9)
+    text = render_staged(
+        [("a", "servable", ""), ("b", "staging", ""), ("c", "pending", "")], {"TEM": (1, 3)}, 1.0, summary
+    )
+    assert "Still running: `b`, `c`." in text
+    assert "Of the weight in play: 88% servable, 6% failed, 6% unfinished (ready.finished_weight 0.9)." in text
+    assert "the datasets still running join the buffer as they land" in text and CALL_TO_ACTION not in text
 
 
 def test_render_staged_is_cut_at_the_comment_limit():
