@@ -182,11 +182,13 @@ The stage is `review`, and the dataset is listed under *Needs human* on Overview
 **The crop judge.** With `judge.crops.mode: shadow` or `active`, a second model looks at the same set before the
 person does: the worker builds an evidence directory under the round's workspace
 (`judge-crops-<tested commit>-<attempt>/evidence/`: the
-question, every verified crop's raw and overlay PNG, `verify.json`, the binding without the agent's reasons, the
+question, every verified crop's raw and overlay PNG and its `crop.json`, `verify.json`, the binding without the agent's reasons, the
 record) and runs a read-only Claude Code job over it, budgeted against the root like the match agent. Its verdict
 is written as an assessment `by: judge` on the same subject the person's verdict will use, and posted as a second
 entry under the crop table (verdict, findings per crop, confidence, model, prompt version, spend, and the line
-what the verdict does). The question lists each crop with how the crop job placed it (on an annotation, at
+what the verdict does). The question lists each crop with the entry of the binding's `raw` list it was cut from and how
+many labels pair with that entry (a crop of a channel nobody labelled has no boundary to show), its plane and box,
+how the crop job placed it (on an annotation, at
 random) and which raw values its stretch to 8 bit spread over black to white: a crop of empty background, a few
 grey levels stretched into blocks and speckle, is told apart from a plane that was read wrong by those numbers,
 and with no label in it the judge takes it as right. A judge job that fails leaves a one-line entry instead. In shadow the dataset still
