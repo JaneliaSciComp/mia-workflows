@@ -347,6 +347,24 @@ def test_the_banner_says_the_sweeps_findings_and_a_case_is_a_short_row() -> None
         {"href": "#job/repair/case-1/diagnose-0", "name": "diagnose-0"},
     ]
     assert job["jobs"] == []
+    # a case no rule covered is named after what its diagnosis found, and the diagnosis is said once
+    diagnosed = {
+        "kind": "dataset",
+        "key": "rec-b",
+        "rule": "diagnosis",
+        "state": "gave-up",
+        "data": {
+            "steps": [{"do": "diagnose", "result": "record: the record names no la"}],
+            "diagnosis": {"cause": "record", "diagnosis": "the record names no label"},
+        },
+    }
+    undiagnosed = {**diagnosed, "data": {"steps": [{"do": "diagnose", "result": "refused: no budget"}]}}
+    rows = run_js("print(caseRows(input));", {"operations.js": "caseRows"}, [diagnosed, undiagnosed])
+    assert [row["problem"] for row in rows] == ["Diagnosed: the catalog record", "Cause not known"]
+    assert [row["did"] for row in rows] == [
+        [{"what": "diagnose it"}],
+        [{"what": "diagnose it", "result": "refused: no budget"}],
+    ]
 
 
 def test_page_has_a_decisions_tab() -> None:

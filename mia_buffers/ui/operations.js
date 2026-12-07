@@ -315,6 +315,18 @@ const CASE_STATUS = {
   "resolved": ["resolved", "pool", "The subject moved on, or the left-over thing is gone."],
   "dropped": ["dropped", "", "Somebody acted on the subject, or the repair agent ran nothing and let go of it."],
 };
+// what a diagnosis found the cause to be (`CAUSES` in mia_buffers/diagnose.py), as a case's row says it
+const CAUSE_WORDS = {
+  passing: "a passing failure",
+  data: "the dataset's files",
+  definition: "the buffer's definition",
+  record: "the catalog record",
+  defect: "a defect of this installation",
+  service: "a service that was away",
+  autodev: "the snippet agent",
+  unknown: "no cause found",
+};
+const causeWords = cause => CAUSE_WORDS[cause] || cause;
 const stepWords = step => STEP_WORDS[step.do] || step.do;
 // a job's record under its job's name; one of autodev's on a snippets issue (`<owner>__<repo>/issue-<n>/…`) says so
 const jobName = where => where.replace(/^[^/]+__[^/]+\/issue-(\d+)\/.*\//, "snippets #$1 ").replace(/^.*\//, "");
@@ -333,7 +345,8 @@ export function caseRows(cases) {
       href: CASE_HREF(c),
       about: c.key,
       rule: c.rule,
-      problem,
+      // a case no rule covered is named after what its diagnosis found, once it has one
+      problem: c.rule === "diagnosis" && found?.cause ? "Diagnosed: " + causeWords(found.cause) : problem,
       meaning,
       state: c.state,
       status: (CASE_STATUS[c.state] || [c.state])[0],
@@ -343,7 +356,8 @@ export function caseRows(cases) {
       found: data.seen || "",
       did: done.map(step => ({
         what: stepWords(step),
-        result: step.result,
+        // the diagnosis has a part of its own: its step's result is the same words, cut short
+        result: step.do === "diagnose" && found ? undefined : step.result,
         at: step.at,
         title: step.title,
         evidence: step.evidence,
@@ -367,23 +381,11 @@ export function caseDetail(row) {
     { class: "casebody" },
     part("What it takes", row.needs && said(row.needs)),
     part(
-      "What this kind of problem is",
-      row.meaning ? el("p", {}, row.meaning) : null,
-      el(
-        "p",
-        { class: "small" },
-        `Rule “${row.rule}”. Opened `,
-        when(row.opened),
-        ", last change ",
-        when(row.updated),
-        ".",
-      ),
+      "Diagnosis",
+      row.diagnosis &&
+        said((row.diagnosis.cause ? `**Cause: ${causeWords(row.diagnosis.cause)}.** ` : "") + row.diagnosis.text),
     ),
     part("What the repair agent found", row.found && said(row.found)),
-    part(
-      "Diagnosis",
-      row.diagnosis && said((row.diagnosis.cause ? `**${row.diagnosis.cause}:** ` : "") + row.diagnosis.text),
-    ),
     part(
       "What the repair agent did",
       row.did.length
@@ -409,6 +411,19 @@ export function caseDetail(row) {
       row.next.length ? el("ol", {}, ...row.next.map(words => el("li", {}, words))) : null,
     ),
     part("Note", row.note && said(row.note)),
+    part(
+      "What this kind of problem is",
+      row.meaning ? el("p", {}, row.meaning) : null,
+      el(
+        "p",
+        { class: "small" },
+        `Rule “${row.rule}”. Opened `,
+        when(row.opened),
+        ", last change ",
+        when(row.updated),
+        ".",
+      ),
+    ),
     part(
       "Job logs",
       row.jobs.length
