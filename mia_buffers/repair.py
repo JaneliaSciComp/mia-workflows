@@ -274,7 +274,8 @@ def standing(view: dict) -> str:
 def sighting(item: dict, cfg: RepairCfg, now: float) -> dict | None:
     """Whether the subject is stuck, and how: {what: quiet | stopped, rule, seen}; None when it is not. `item`
     is the subject's evidence: {subject, entries, actions, run, jobs, party}. A rule of None is for the
-    diagnosis."""
+    diagnosis. A request is sighted only for what is wrong with its own run (none, a frozen one, an activity
+    that keeps failing) or for datasets it has not noticed: what it waits for is its datasets' to repair."""
     subject, entries = item["subject"], item.get("entries") or []
     status, stage = standing(subject), subject["stage"]
     if status == "working":
@@ -288,14 +289,13 @@ def sighting(item: dict, cfg: RepairCfg, now: float) -> dict | None:
         if now - since < cfg.stopped_minutes * 60:
             return None
         said = entry_text(stop) if stop else ""
-        party = item.get("party") or {}
-        if subject["kind"] == "prep" and party.get("settled"):
-            seen = f"at `{stage}` for {_age(now - since)} though each of its datasets is prepared or shelved"
-            return {"what": "stopped", "rule": "request behind", "seen": seen}
-        if subject["kind"] == "prep" and party.get("open"):
+        if subject["kind"] == "prep":
             # it rests until its datasets are prepared or shelved, and is told when one is: each of them is a
             # subject with a status and cases of its own, and nothing done to the request would move one
-            return None
+            if not (item.get("party") or {}).get("settled"):
+                return None
+            seen = f"at `{stage}` for {_age(now - since)} though each of its datasets is prepared or shelved"
+            return {"what": "stopped", "rule": "request behind", "seen": seen}
         seen = f"stopped at `{stage}` {_age(now - since)} ago" + (f": {said}" if said else "")
         return {"what": "stopped", "rule": stop_rule(item, said, since), "seen": seen}
     return None  # a person's turn, done, not started, shelved
@@ -320,6 +320,8 @@ def _quiet(item: dict, where: str) -> dict | None:
         return None  # an activity in flight
     if party.get("working"):
         return None  # who it waits for is at work
+    if item["subject"]["kind"] == "prep":
+        return None  # its run is open: it follows its datasets, whose own cases say what is wrong with them
     return {
         "what": "quiet",
         "rule": None,

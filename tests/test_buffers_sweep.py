@@ -688,6 +688,23 @@ def test_the_repair_agent_resumes_a_request_and_never_restarts_its_prepared_data
     assert repair_actions(world, dataset) == []
 
 
+def test_incident_2026_12_06_a_request_that_ran_again_and_rests_on_its_datasets_is_repaired(world):
+    """prep-29367022 rested while 14 of its datasets needed a person. Its case ended "the remedy did not help",
+    after a diagnosis job and a recheck that had nothing to find. A request that answered and came to rest
+    again waits for its datasets, which is where its round ends: nothing about it is diagnosed."""
+    request = act(world.service, "/prep", {"spec": PREP_TEXT})[1]["number"]
+    world.stage("prep", request, "requested")
+    world.dataset("rec-a", stage="review", run=False)  # at a person's turn: a resume runs no round of it
+    world.sweep()
+    assert repair_actions(world, request, "prep") == ["cancel", "resume"]
+    world.stage("prep", request, "stopped", "needs a human: `rec-a`")  # it ran, and stopped on its dataset
+    world.sweep()
+    (case,) = [case for case in world.cases() if case["kind"] == "prep"]
+    assert case["state"] == "resolved" and "waits for its datasets" in case["data"]["note"]
+    world.sweep(1.0)
+    assert len([case for case in world.cases() if case["kind"] == "prep"]) == 1 and not world.submitted
+
+
 def test_a_case_that_holds_a_go_for_a_request_sends_it_a_resume(world):
     """A stored plan may hold a `go` for a request. A request's `go` starts every dataset it names over, so
     what the repair agent sends is the `resume`."""

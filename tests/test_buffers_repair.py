@@ -134,12 +134,14 @@ def test_incident_2026_12_04_a_request_that_waits_for_its_datasets_is_no_case():
     """prep-27786707 stopped with 43 of 50 datasets prepared and three waiting for a person, which is what a
     request does. No rule covered a request, so a diagnosis job was run to say that it had stopped on purpose,
     and the case read "Cause not known" and "gave up". A request at rest has one remedy, the recheck."""
-    waits = item(kind="prep", phase="stopped", stage="stopped", party={"settled": False, "open": ["rec-a"]})
+    waits = item(kind="prep", phase="stopped", stage="stopped", party={"working": False, "settled": False})
     assert sighting(waits, CFG, NOW) is None
-    behind = item(kind="prep", phase="stopped", stage="stopped", party={"settled": True, "open": []})
+    behind = item(kind="prep", phase="stopped", stage="stopped", party={"working": False, "settled": True})
     assert sighting(behind, CFG, NOW)["rule"] == "request behind"
-    unread = item(kind="prep", phase="stopped", stage="stopped", party={"settled": False, "open": []})
-    assert sighting(unread, CFG, NOW)["rule"] is None  # no dataset of it is known: what it waits for is not either
+    # nor is one whose run is open while none of its datasets is in a round: it follows them until its time is up
+    following = item(kind="prep", stage="requested", party={"working": False, "settled": False})
+    assert sighting(following, CFG, NOW) is None
+    assert sighting(item(kind="prep", stage="requested", run=None), CFG, NOW)["rule"] == "no run"  # its own run
 
 
 def test_a_run_whose_workflow_task_keeps_failing_is_stopped_and_run_again():
