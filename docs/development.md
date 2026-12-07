@@ -1371,8 +1371,8 @@ a button that has none.
 Each tab is one kind of thing, and each thing has one page:
 
 - **Overview**, the landing page, is sections that fold and stay as the viewer left them (`overview.js`): *System* (the
-  last sweep's findings, and left-behind things the repair agent could not remove) and *Counts* (every kind's subjects
-  by status), side by side in a wide window, *Needs human* (`/subjects`: the subjects with that status, why, and the
+  last sweep's findings, left-behind things the repair agent could not remove and, beside them in a wide window, every
+  kind's subjects counted by status), *Needs human* (`/subjects`: the subjects with that status, why, and the
   buttons that answer it; also the actions that were not delivered), *In repair* and *Repairs in the last week*
   (`/cases`), *Working* and *Shelved* (`/subjects?status=`). *Shelve…* on a row (or on the subject's page) takes it out
   of *Needs human* with a reason; *Shelved* lists those, each with its reason and *Unshelve*. Overview follows the
