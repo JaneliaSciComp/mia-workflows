@@ -341,15 +341,15 @@ def test_a_match_that_was_refused_a_host_waits_for_the_host_not_for_its_record()
     assert stopped("match blocked: no class is named", hosts=["s3.example.org"])[0] == "record gap"
 
 
-def test_a_stop_on_a_host_that_is_approved_by_now_is_resumed_once():
-    """Incident 2026-12-07: five datasets stopped on a redirect target the policy allowed already. No host of
-    theirs waited, so the repair agent read `match blocked:` as a gap in the record and asked for a correction."""
-    said = "match blocked: Approve the host `s3.example.org` for this job: the record's only URL redirects there."
-    assert stopped(said, approved=["s3.example.org"]) == ("host approved since", [{"do": "resume"}])
-    assert stopped(said, hosts=["s3.example.org"], approved=["cdn.example.org"])[0] == "host not approved"
-    assert stopped("match blocked: no class is named", approved=["s3.example.org"])[0] == "record gap"
-    tried = [{"rule": "host approved since", "data": {}}]  # it stopped there again: not for another resume
-    assert stopped(said, approved=["s3.example.org"], earlier=tried)[1] == [{"do": "diagnose"}]
+def test_a_stop_that_names_an_approved_host_is_not_resumed_for_that():
+    """Incident 2026-12-08, dryad-3xsj3txht: its debugger said no byte could be fetched and named the record's
+    host, which its jobs had been refused once and a person had approved since. The repair agent took the name
+    for the cause and resumed the dataset into the same stop. What a stop says never tells that an approval
+    lifted it: the pass that finds a waiting dataset's hosts approved resumes it (`MiaRepair._hosts_approved`)."""
+    said = "**Debugger:** No byte of this dataset can be fetched: `data.example.org` answers 401 without a token."
+    assert stopped(said, approved=["data.example.org"]) == (None, [{"do": "diagnose"}])
+    assert stopped("match blocked: no class is named", approved=["data.example.org"])[0] == "record gap"
+    assert stopped(said, hosts=["data.example.org"])[0] == "host not approved"  # it still waits for a click
 
 
 def test_a_reader_whose_job_could_reach_no_file_waits_for_the_host():
