@@ -147,6 +147,8 @@ class Sweep:
             await self._try("snippet work", self._left_snippets(by_subject))
         for case in [case for case in self.cases if case["state"] == "gave-up" and case["rule"] == "record gap"]:
             await self._try(case["key"], self._record_changed(case, by_subject))
+        for case in [case for case in self.cases if case["state"] == "gave-up" and case["rule"] == "host not approved"]:
+            await self._try(case["key"], self._hosts_approved(case, by_subject))
         for case in [case for case in self.cases if case["state"] == "gave-up" and case["kind"] not in ALL_KINDS]:
             await self._try(case["key"], self._gone(case))
         for case in [case for case in self.cases if case["state"] in ACTIVE]:
@@ -411,6 +413,19 @@ class Sweep:
         seen = f"{case['data']['seen']}. Its catalog record has changed since"
         data = {"seen": seen, "what": "stopped", "revision": view["revision"], "plan": [{"do": "go"}], "steps": []}
         await self._open(case["kind"], case["number"], case["key"], "input changed", data)
+
+    async def _hosts_approved(self, case: dict, views: dict) -> None:
+        """A dataset that waits for a person to approve hosts (`host not approved`), none of which waits any
+        more: a person approved them, for this dataset or another. Its case is closed and a new one resumes it."""
+        view = views.get((case["kind"], case["number"]))
+        if view is None or view["revision"] != case["data"].get("revision"):
+            return
+        if view.get("hosts") or not view.get("hosts_approved"):
+            return
+        await self._save(case, "resolved", "its hosts were approved")
+        seen = f"{case['data']['seen']}. Every host its jobs were refused is approved by now"
+        data = {"seen": seen, "what": "stopped", "revision": view["revision"], "plan": [{"do": "resume"}], "steps": []}
+        await self._open(case["kind"], case["number"], case["key"], "host approved since", data)
 
     async def _failed_stages(self, views: list[dict], skipped: set[str]) -> None:
         """Stage jobs that failed on a dataset in a buffer round that went on without it (spec stage-failure-repair

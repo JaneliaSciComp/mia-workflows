@@ -1262,7 +1262,7 @@ class BufferService:
     ) -> dict:
         """The row plus its name, its phase (what its round does at its stage: what a worker decides by), its
         status (what a person reads), the actions it accepts (`_rules`; sorted, for a stable page), its
-        hold when it is shelved, a dataset's `hosts` (`_unapproved`), and `asked`: the action that was sent to its workflow and that the workflow has not
+        hold when it is shelved, a dataset's `hosts` (`_unapproved`) and `hosts_approved`, and `asked`: the action that was sent to its workflow and that the workflow has not
         answered yet. Until it does the stage is still the old one, and the page must not offer that stage's
         buttons as if nothing was clicked. `repair` is the repair agent's result for the subject as it stands.
         `holds` (`Ledger.shelved()`) and `repairs` (`_repairs`) are read once by a caller with many rows."""
@@ -1277,6 +1277,8 @@ class BufferService:
         view |= {"actions": sorted(actions), "asked": asked, "gaps": gaps, "shelved": hold}
         if row["kind"] == "dataset":
             view["hosts"] = self._unapproved(row["key"])
+            refused = (self.ledger.kv("refused_hosts") or {}).get(row["key"], [])
+            view["hosts_approved"] = sorted(set(refused) - set(view["hosts"]))  # refused once, allowed by now
         view["name"] = (row.get("data") or {}).get("name") or row["key"]  # a buffer's name is not its key
         return view
 

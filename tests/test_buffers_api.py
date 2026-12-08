@@ -3438,7 +3438,9 @@ def test_a_host_a_datasets_job_was_refused_is_offered_at_its_next_start(tmp_path
     assert act(s, "/datasets/rec-b/actions", {"action": "go", "approve_hosts": ["cdn.example.net"]})[0] == 202
     assert _missing(s, {"records": ["rec-b"]})[1] == {"hosts": []} and len(gateway.sent) == 1
     worker(s, "PUT", "/datasets/rec-b/hosts", {"hosts": ["files.example.net"]})
-    assert call(s, "GET", "/subjects/dataset/rec-b")[1]["hosts"] == ["files.example.net"]  # the page's notice
+    view = call(s, "GET", "/subjects/dataset/rec-b")[1]
+    assert view["hosts"] == ["files.example.net"]  # the page's notice
+    assert view["hosts_approved"] == ["cdn.example.net"]  # refused once, allowed by now: its next job reaches it
 
 
 def test_raw_github_is_approved_for_one_dataset_at_a_time(tmp_path, _home):

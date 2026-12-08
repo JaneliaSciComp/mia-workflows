@@ -625,6 +625,38 @@ def test_a_record_gap_waits_for_a_person_and_runs_again_once_the_record_changed(
     assert new["rule"] == "input changed" and repair_actions(world, number) == ["go"]
 
 
+class Policy:
+    """buffer-api's host check over a csub policy that allows `allowed`."""
+
+    def __init__(self):
+        self.allowed: set[str] = set()
+
+    def group(self, hosts_by_record):
+        return {host: [record] for record, hosts in hosts_by_record.items() for host in hosts}
+
+    def missing(self, needed, approved=None):
+        return {host: records for host, records in needed.items() if host not in self.allowed}
+
+
+def test_a_stop_on_an_unapproved_host_is_resumed_once_the_host_is_approved(world):
+    """2026-12-07: a redirect target approved through one dataset's Resume leaves every other dataset that
+    stopped on it where it is, and nothing else brings a subject that does not move back to the agent."""
+    number = world.dataset(run=False)
+    world.service.hosts = Policy()
+    assert worker(world.service, "PUT", "/datasets/rec-a/hosts", {"hosts": ["s3.example.org"]})[0] == 200
+    world.stage("dataset", number, "blocked", "match blocked: Approve the host `s3.example.org`: all files are there")
+    world.sweep()
+    (case,) = world.cases()
+    assert case["rule"] == "host not approved" and case["state"] == "gave-up" and repair_actions(world, number) == []
+    world.sweep()
+    assert len(world.cases()) == 1  # nobody approved it: nothing new
+    world.service.hosts.allowed.add("s3.example.org")
+    world.sweep()
+    new, old = world.cases()
+    assert (old["state"], old["data"]["note"]) == ("resolved", "its hosts were approved")
+    assert new["rule"] == "host approved since" and repair_actions(world, number) == ["resume"]
+
+
 def test_snippet_work_nobody_follows_is_closed_pull_request_first(world):
     number = world.dataset(stage="done", run=False)
     world.snippets.issue(72, number)

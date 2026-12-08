@@ -231,9 +231,10 @@ def test_entry_text_and_the_last_person():
 # --- stopped rounds: which remedy a stop calls for (spec §4.5, the incidents of §2 B) ---
 
 
-def stopped(said, party=None, worker=None, earlier=(), minutes=120.0, hosts=()):
+def stopped(said, party=None, worker=None, earlier=(), minutes=120.0, hosts=(), approved=()):
     evidence = item(phase="stopped", stage="blocked", minutes=minutes, party=party)
     evidence["subject"]["hosts"] = list(hosts)  # the hosts its jobs were refused that no one approved yet
+    evidence["subject"]["hosts_approved"] = list(approved)  # ... and those the policy allows by now
     evidence["entries"][0]["body"] = f"**Result:** `data:developing`\n\n**blocked**: {said}"
     evidence |= {"worker": worker, "earlier": list(earlier), "retry_hours": CFG.retry_hours}
     found = sighting(evidence, CFG, NOW)
@@ -338,6 +339,17 @@ def test_a_match_that_was_refused_a_host_waits_for_the_host_not_for_its_record()
     assert rule == "host not approved" and step["do"] == "needs" and "cdn.example.org, s3.example.org" in step["text"]
     assert stopped(said)[0] == "record gap"  # no host of its jobs waits: what is left is the record's
     assert stopped("match blocked: no class is named", hosts=["s3.example.org"])[0] == "record gap"
+
+
+def test_a_stop_on_a_host_that_is_approved_by_now_is_resumed_once():
+    """Incident 2026-12-07: five datasets stopped on a redirect target the policy allowed already. No host of
+    theirs waited, so the repair agent read `match blocked:` as a gap in the record and asked for a correction."""
+    said = "match blocked: Approve the host `s3.example.org` for this job: the record's only URL redirects there."
+    assert stopped(said, approved=["s3.example.org"]) == ("host approved since", [{"do": "resume"}])
+    assert stopped(said, hosts=["s3.example.org"], approved=["cdn.example.org"])[0] == "host not approved"
+    assert stopped("match blocked: no class is named", approved=["s3.example.org"])[0] == "record gap"
+    tried = [{"rule": "host approved since", "data": {}}]  # it stopped there again: not for another resume
+    assert stopped(said, approved=["s3.example.org"], earlier=tried)[1] == [{"do": "diagnose"}]
 
 
 def test_a_reader_whose_job_could_reach_no_file_waits_for_the_host():
