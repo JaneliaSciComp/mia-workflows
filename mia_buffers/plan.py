@@ -21,7 +21,7 @@ from mia_data.catalog import organism_of
 from .assume import channel_recipes, voxel_size
 from .select import Decision, decide_all
 from .spec import Spec, Weighting
-from .specmap import ArrayFacts, Facts, facts
+from .specmap import ArrayFacts, Facts, array_facts, facts
 
 UNREADABLE = "_unreadable"  # set by load_records on a file that is not a YAML mapping
 NOT_PREPARED = "not prepared"  # the rule of a fitting row whose dataset is not prepared (server-side plans only)
@@ -236,6 +236,17 @@ def lacks_shape(f: Facts) -> bool:
         or largest.extent_x is None
         or (three_d and largest.extent_z is None)
     )
+
+
+def with_measured(f: Facts, shapes: list[dict[str, int]] | None) -> Facts:
+    """`f`, or, for a record that lacks the shape of its largest raw array, `f` with the arrays its binding reads
+    as its raw arrays (`shapes`: axis -> extent of each, what the crop job of the prepared dataset measured).
+    A record that gives its shapes keeps them: `shapes` then only refuses (`fit`)."""
+    if not shapes or not lacks_shape(f):
+        return f
+    entries = [{"role": "raw", "axes": "".join(shape), "shape": list(shape.values())} for shape in shapes]
+    arrays = [array for entry in entries if (array := array_facts(entry))]
+    return dataclasses.replace(f, raw_arrays=arrays) if arrays else f
 
 
 def bound_shapes(rows: list[dict]) -> dict[str, list[dict[str, int]]]:
@@ -530,7 +541,8 @@ def build_plan(
     """Fit, weigh and split the records the spec admits. With `prepared` (the ids of prepared datasets), a row
     that fits but is not prepared is out of the pool with the rule `not prepared`; None skips that rule. With
     `stage_bytes` (the deployment's cap on one staged artifact), rows estimated over it are a warning. With
-    `bound` (`bound_shapes` of the dataset rows), a record is also fitted against the arrays its binding reads;
+    `bound` (`bound_shapes` of the dataset rows), a record is also fitted against the arrays its binding reads,
+    and one that gives no shape is planned from them (`with_measured`);
     with `labels` (`bound_labels` of them), against the labels a `labelled` filter needs."""
     all_facts: list[Facts] = []
     rows: list[Row] = []
@@ -539,7 +551,8 @@ def build_plan(
             rows.append(_unreadable_row(path, record, str(record[UNREADABLE])))
             continue
         try:
-            all_facts.append(facts(path, record))
+            found = facts(path, record)
+            all_facts.append(with_measured(found, (bound or {}).get(found.id)))
         except Exception as error:  # one malformed record is a row with a reason, never a failed plan
             rows.append(_unreadable_row(path, record, f"{type(error).__name__}: {error}"))
     decisions: list[Decision] = decide_all(all_facts, spec.select)

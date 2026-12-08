@@ -98,24 +98,19 @@ def paged(
 UNUSABLE = ("evicted", "missing")  # a staged artifact in one of these states is not on disk
 
 
-SHAPE_GAP = (
-    "it gives no shape for its largest raw array (`technical.arrays`: `axes` and `shape` with y and x, and z for "
-    "3D), so no buffer could place a crop in it; add the shape to the catalog record"
-)
-
-
 UNREADABLE_GAP = "the planner cannot read it, so no buffer could take the dataset; correct the catalog record"
 
 
 def start_gaps(record: dict) -> list[str]:
     """What a catalog record lacks for its dataset to be started (empty = nothing): what a round needs
-    (`record_gaps`), and what a plan needs to place a crop in the dataset, a record it can read with the shape
-    of its largest raw array. Without those a round would prepare what no buffer can take."""
+    (`record_gaps`), and a record the planner can read, without which a round would prepare what no buffer can
+    take. A record that gives no array shape can be started: its round measures the arrays its binding reads,
+    and a plan takes those (`plan.with_measured`)."""
     try:
-        unplanned = [SHAPE_GAP] if lacks_shape(facts("", record)) else []
+        facts("", record)
     except (TypeError, ValueError, AttributeError):
-        unplanned = [UNREADABLE_GAP]
-    return [*record_gaps(record), *unplanned]
+        return [*record_gaps(record), UNREADABLE_GAP]
+    return record_gaps(record)
 
 
 def record_row(path: str | None, record: dict) -> dict:

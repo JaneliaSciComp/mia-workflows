@@ -1645,13 +1645,12 @@ def test_a_dataset_whose_record_names_no_data_url_cannot_be_started(tmp_path):
     subject = call(s, "GET", "/subjects/dataset/rec-a")[1]
     assert "go" in subject["actions"] and subject["gaps"] == []
     assert call(s, "GET", "/catalog/datasets/rec-a")[1]["row"]["gaps"] == []
-    # nor can one no buffer could take: a record without the shape of its raw array, or one the planner cannot read
+    # a record without the shape of its raw array can be: its round measures the arrays, and a plan takes those
     sync("d" * 40, {"id": "rec-a", "data": {"download_url": "https://data.example.org/rec-a.zip"}})
-    status, refused, _ = act(s, "/datasets/rec-a/actions", {"action": "go", "key": "click-3"})
-    assert status == 409 and "it gives no shape for its largest raw array" in refused["error"]
     row = call(s, "GET", "/catalog/datasets/rec-a")[1]["row"]
-    assert len(row["gaps"]) == 1 and "array shape" in row["lacks"] and "data URL" not in row["lacks"]
-    assert "go" not in call(s, "GET", "/subjects/dataset/rec-a")[1]["actions"]
+    assert row["gaps"] == [] and "array shape" in row["lacks"] and "data URL" not in row["lacks"]
+    assert "go" in call(s, "GET", "/subjects/dataset/rec-a")[1]["actions"]
+    # one the planner cannot read cannot: no buffer could take the dataset
     sync("e" * 40, {"id": "rec-a", "data": {"download_url": ["https://data.example.org/rec-a.zip"]}, **SHAPE})
     assert "the planner cannot read it" in call(s, "GET", "/subjects/dataset/rec-a")[1]["gaps"][0]
 
