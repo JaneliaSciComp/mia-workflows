@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from mia_core.hosts import csub_hosts
 from mia_core.jobrecord import RECORDS_DIR, address, usage_of, write_finished, write_submitted
 from mia_core.locks import LockLost
 from mia_core.transfers import TRANSFERS_DIR, TRANSFERS_ENV
@@ -116,7 +117,7 @@ class CsubJobs:
             "cpus": spec.cpus,
             "mem_mb": spec.mem_mb,
             "walltime_min": spec.walltime_min,
-            "allow_hosts": list(spec.allow_hosts),
+            "allow_hosts": csub_hosts(spec.allow_hosts),  # a pattern `*.<domain>` as its domain
             "agent": spec.agent,
             "session": self.session,
             "mounts": [

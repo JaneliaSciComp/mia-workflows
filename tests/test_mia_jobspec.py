@@ -28,6 +28,7 @@ from mia_data.jobspec import (
     smoke_job,
     snapshot,
     verify_job,
+    with_hosts,
 )
 from mia_data.models import JobArgs, Pins
 
@@ -269,6 +270,19 @@ def test_verify_job(tmp_path):
     assert str(m.parent) in s.ro_mounts and str(m) not in s.ro_mounts  # csub mounts directories only
     assert s.rw_mounts == [] and s.env["MIA_HARNESS_CACHE_DIR"] == "" and "harness preview" in s.command
     assert "verify.json; v=$?" in s.command  # preview runs even when a crop fails verification
+
+
+def test_a_granted_pattern_is_in_the_jobs_hosts_and_in_the_harness_list(tmp_path):
+    cfg, ws = _cfg(tmp_path), _ws(tmp_path)
+    plain = smoke_job(cfg, _args(ws, _pins(cfg)), tmp_path / "snap")
+    s = with_hosts(plain, ["*.dl.example.org"])
+    assert s.allow_hosts == sorted({*plain.allow_hosts, "*.dl.example.org"})
+    assert s.env["MIA_HARNESS_ALLOWED_HOSTS"] == ",".join(s.allow_hosts)
+    allowed = ["*.example.org", *cfg.network.package_hosts]
+    check_hosts_allowed(s, [*allowed, "*.dl.example.org", "dl.example.org"])
+    with pytest.raises(HostsNotAllowed) as e:  # the pattern is not approved: no job
+        check_hosts_allowed(s, ["data.example.org", *cfg.network.package_hosts])
+    assert e.value.missing == ["*.dl.example.org"]
 
 
 def test_check_hosts_allowed(tmp_path):
