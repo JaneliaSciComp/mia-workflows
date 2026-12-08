@@ -108,7 +108,9 @@ def test_a_stage_job_carries_a_granted_pattern_into_the_harness_list(tmp_path):
     cfg = _cfg(tmp_path)
     out = cfg.paths.staged_root / "p256-l1-2-4" / "rec"
     hosts = ["*.dl.example.org", "zenodo.org"]
-    spec = stage_job(cfg, _args(cfg, cfg.paths.work_root / "issue-1" / "i1-e2" / "stage-rec", hosts, str(out)), tmp_path / "snap")
+    spec = stage_job(
+        cfg, _args(cfg, cfg.paths.work_root / "issue-1" / "i1-e2" / "stage-rec", hosts, str(out)), tmp_path / "snap"
+    )
     assert spec.allow_hosts == hosts and spec.env["MIA_HARNESS_ALLOWED_HOSTS"] == "*.dl.example.org,zenodo.org"
 
 

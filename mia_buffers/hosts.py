@@ -37,9 +37,7 @@ def asked_for(pattern: str, names: Iterable[str]) -> bool:
     """Whether a dataset may ask for the pattern `*.<domain>`: one of the names its jobs were refused is one label
     in front of the domain. No agent gets a family that none of its dataset's jobs ran into."""
     domain = pattern_domain(pattern)
-    return domain is not None and any(
-        not name.startswith("*") and name.partition(".")[2] == domain for name in names
-    )
+    return domain is not None and any(not name.startswith("*") and name.partition(".")[2] == domain for name in names)
 
 
 @dataclass(frozen=True)
