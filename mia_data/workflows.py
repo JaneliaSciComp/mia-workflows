@@ -115,6 +115,7 @@ RAW_LOCK_TTL_S = 900  # a job lock lapses this long after its last heartbeat (aw
 STOPPED = ("failed", "blocked")  # a round that stopped
 # activity errors a person has to resolve: the same run would stop on them again
 BLOCKING = ("Conflict", "HostsNotAllowed", "NoReachableFiles")
+MATCH_AGAIN = 2  # how often a round matches again because its job was refused hosts the policy allows
 
 
 class RoundFailed(Exception):
@@ -1192,12 +1193,21 @@ class MiaDataDataset:
             return
 
         # Match: the agent picks a snippet and writes a binding; the worker's crop job is what tests that binding.
-        workspace = await self._act(
-            "prepare_match", state.issue, state.round_id, state.pins, state.attempt, seconds=600, result_type=str
-        )
-        if not job_succeeded(job := await self._job("match", workspace)):
-            return await self._finish("failed", describe_failure("match", job))
-        match = await self._act("read_match", workspace, seconds=300, result_type=MatchResult)
+        for runs_left in reversed(range(1 + MATCH_AGAIN)):
+            workspace = await self._act(
+                "prepare_match", state.issue, state.round_id, state.pins, state.attempt, seconds=600, result_type=str
+            )
+            if not job_succeeded(job := await self._job("match", workspace)):
+                return await self._finish("failed", describe_failure("match", job))
+            match = await self._act("read_match", workspace, seconds=300, result_type=MatchResult)
+            # refused hosts a person approved already (a redirect target, for another dataset): the job that
+            # was refused had not been granted them and the next one is, so the match runs again by itself
+            again = runs_left and match.outcome == "blocked" and match.granted
+            if not (again and workflow.patched("match-again-granted")):
+                break
+            named = ", ".join(f"`{host}`" for host in match.hosts)
+            self._found_too(f"The match was refused {named}, which the policy allows: it runs again with them.")
+            state.attempt += 1
         no_size_verdict = workflow.patched(
             "h-no-eligibility"
         )  # a history without the patch carries an `ineligible` outcome

@@ -471,6 +471,24 @@ class Activities:
         put = functools.partial(self.registry.add_refused_hosts, record, named[:20])
         await asyncio.to_thread(best_effort, put, f"refused hosts of {record}", log)
 
+    async def _next_job_reaches(self, record: str, hosts: list[str]) -> bool:
+        """Whether a job of the dataset submitted now would reach every one of `hosts`, which the job before it
+        was refused: the csub policy allows them all (a person approved each, for some dataset), and one is new
+        to this dataset, so the job that was refused had not been granted it (`granted_hosts`). False when the
+        registry cannot say."""
+        named = {host.lower() for host in hosts}
+        if not named:
+            return False
+        try:
+            noted = await asyncio.to_thread(self.registry.dataset_hosts, record)
+        except RegistryError as error:
+            log.warning("refused hosts of %s: registry read skipped: %s", record, error)
+            return False
+        patterns = await asyncio.to_thread(self.probe)
+        return (
+            bool(named - set(noted.get("hosts") or [])) and set(granted_hosts({"hosts": [*named]}, patterns)) == named
+        )
+
     def _round_workspace(self, issue: int, round_id: str) -> Path:
         """work_root/issue-<n>/<round>, the parent of the round's job workspaces; a test-pr round's is
         work_root/test-pr/<pr>/<head>."""
@@ -1021,9 +1039,12 @@ class Activities:
         return str(workspace)
 
     def _briefing(self, issue: int, round_id: str, attempt: int) -> str:
-        """What the debugger that started this attempt of the round advises its match agent; "" when none ran,
-        it left no readable outcome, or it found that no round can pass."""
-        outcome = _job_json(self._round_workspace(issue, round_id) / f"advise-{attempt}", "outcome.json")
+        """What the round's newest debugger up to this attempt advises its match agent (a match that runs again
+        in its round has none of its own); "" when none ran, it left no readable outcome, or it found that no
+        round can pass."""
+        round_workspace = self._round_workspace(issue, round_id)
+        newest = next((n for n in range(attempt, 0, -1) if (round_workspace / f"advise-{n}").is_dir()), attempt)
+        outcome = _job_json(round_workspace / f"advise-{newest}", "outcome.json")
         if not isinstance(outcome, dict) or outcome.get("outcome") != "rerun":
             return ""
         return self._clean(_text(outcome.get("advice"), ADVICE_CHARS))
@@ -1291,15 +1312,13 @@ class Activities:
         if not isinstance(outcome, dict):
             return MatchResult("failed", "outcome.json is missing, unreadable or not a JSON object")
         kind = outcome.get("outcome")
-        await self._note_refused(round_id, outcome.get("hosts"))
+        hosts = outcome.get("hosts")
+        named = [host for host in hosts if isinstance(host, str)][:20] if isinstance(hosts, list) else []
+        granted = kind == "blocked" and await self._next_job_reaches(pins.record, named)  # before they are noted
+        await self._note_refused(round_id, hosts)
         if kind in ("blocked", "failed"):
             reason = _text(outcome.get("reason")) or f"the match agent reported {kind}, with no reason"
-            hosts = outcome.get("hosts")
-            return MatchResult(
-                kind,
-                reason,
-                hosts=[host for host in hosts if isinstance(host, str)][:20] if isinstance(hosts, list) else [],
-            )
+            return MatchResult(kind, reason, hosts=named, granted=granted)
         if kind == "needs_snippet":
             draft = _small_dict({key: outcome.get(key) for key in ("draft_binding", "what_fails", "tried")}, 32768)
             return MatchResult("needs_snippet", draft=draft or {"what_fails": "(the agent's draft was too large)"})
