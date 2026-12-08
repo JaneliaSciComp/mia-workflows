@@ -95,6 +95,18 @@ def test_fit_is_refused_when_no_bound_array_holds_the_footprint(spec, spec_2d):
     assert rows[BCSS].in_pool and rows[BCSS].weight == 1.0  # no shapes on its row: the record's array decides
 
 
+def test_a_record_with_no_array_shape_is_planned_from_the_arrays_its_binding_reads(spec_2d):
+    """2026-12-07: nine of ninety datasets had no shape in their record, and one in six of the catalog. The crop
+    job of a prepared dataset measured what the record does not say."""
+    bare = [(path, {**record, "technical": {}} if record["id"] == U937 else record) for path, record in records()]
+    assert build_plan(spec_2d, "h", None, bare).rows_by_id[U937].fit.reason == "no array shape"
+    measured = {U937: [{"z": 5, "c": 2, "y": 2048, "x": 2048}, {"y": 64, "x": 64}]}
+    row = build_plan(spec_2d, "h", None, bare, prepared={U937}, bound=measured).rows_by_id[U937]
+    assert row.in_pool and row.fit.ok and row.positions > 0 and row.channels == 2
+    whole = build_plan(spec_2d, "h", None, records(), prepared={U937}, bound=measured).rows_by_id[U937]
+    assert whole.positions == 100  # a record that gives its shapes is planned from them
+
+
 def test_a_labelled_filter_leaves_out_a_dataset_whose_binding_reads_no_label(spec_2d):
     """Buffer 28161271: 27 datasets whose bindings read no label array each ran a stage job that drew 2000 times
     per split and failed `no crop passed the filters`."""

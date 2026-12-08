@@ -349,6 +349,8 @@ def stop_rule(item: dict, said: str, since: float) -> str | None:
         return None
     if any(host in said for host in item["subject"].get("hosts") or ()):  # a host its jobs were refused, unapproved
         return "host not approved"
+    if any(host in said for host in item["subject"].get("hosts_approved") or ()):  # ... and approved by now
+        return "host approved since"
     for rule, pattern in (
         ("budget used up", BUDGET_RE),  # first: its numbers read like a passing cause's
         ("host not approved", HOSTS_RE),
@@ -428,6 +430,8 @@ def plan_for(found: dict, item: dict) -> list[dict]:
         if any(case["data"].get("commit") == commit for case in earlier):  # once per commit
             return [{"do": "diagnose"}]
         return [again]
+    if rule == "host approved since":
+        return [{"do": "diagnose"}] if earlier else [again]  # once: its next job reaches what the last was refused
     if rule == "budget used up":
         refusal = BUDGET_RE.search(found["seen"])
         named = refusal.group(1) if refusal else "see its page"

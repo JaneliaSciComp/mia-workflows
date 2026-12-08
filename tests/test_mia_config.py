@@ -15,7 +15,6 @@ def test_defaults(tmp_path):
     [
         {"paths": {"state_dir": "{tmp}/work/s"}},
         {"network": {"package_hosts": ["api.github.com"]}},
-        {"network": {"redirect_hosts": {"a.example": ["*.b.example"]}}},
         {"limits": {"max_pr_revisions": 0}},
         {"limits": {"max_stage_attempts": 2}},  # retries aren't implemented
     ],

@@ -93,13 +93,10 @@ def test_record_urls_include_sample_and_patterns():
     assert len(record_urls(REC)) == 1 + 2 + 2
 
 
-def test_hosts_add_redirects_and_packages(tmp_path):
-    cfg = make_cfg(
-        tmp_path,
-        network={"redirect_hosts": {"data.broadinstitute.org": ["cdn.broad.example"]}, "package_hosts": ["pypi.org"]},
-    )
+def test_hosts_are_the_url_hosts_and_the_package_hosts(tmp_path):
+    cfg = make_cfg(tmp_path, network={"package_hosts": ["pypi.org"]})
     urls = B["raw"][0]["urls"] + ["s3://bucket/key", "https://DATA.broadinstitute.org/y"]
-    assert hosts(urls, cfg) == ["bucket.s3.amazonaws.com", "cdn.broad.example", "data.broadinstitute.org", "pypi.org"]
+    assert hosts(urls, cfg) == ["bucket.s3.amazonaws.com", "data.broadinstitute.org", "pypi.org"]
     github = ["https://raw.githubusercontent.com/o/r/x", "https://github.com/o/r", "https://h.example.org/x"]
     assert hosts(github, cfg) == ["h.example.org", "pypi.org"]  # a job's hosts never hold a GitHub one
     assert "raw.githubusercontent.com" in network_hosts(github, cfg.network, raw_github=True)  # approvable

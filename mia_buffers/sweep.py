@@ -147,6 +147,8 @@ class Sweep:
             await self._try("snippet work", self._left_snippets(by_subject))
         for case in [case for case in self.cases if case["state"] == "gave-up" and case["rule"] == "record gap"]:
             await self._try(case["key"], self._record_changed(case, by_subject))
+        for case in [case for case in self.cases if case["state"] == "gave-up" and case["rule"] == "host not approved"]:
+            await self._try(case["key"], self._hosts_approved(case, by_subject))
         for case in [case for case in self.cases if case["state"] == "gave-up" and case["kind"] not in ALL_KINDS]:
             await self._try(case["key"], self._gone(case))
         for case in [case for case in self.cases if case["state"] in ACTIVE]:
@@ -412,6 +414,19 @@ class Sweep:
         data = {"seen": seen, "what": "stopped", "revision": view["revision"], "plan": [{"do": "go"}], "steps": []}
         await self._open(case["kind"], case["number"], case["key"], "input changed", data)
 
+    async def _hosts_approved(self, case: dict, views: dict) -> None:
+        """A dataset that waits for a person to approve hosts (`host not approved`), none of which waits any
+        more: a person approved them, for this dataset or another. Its case is closed and a new one resumes it."""
+        view = views.get((case["kind"], case["number"]))
+        if view is None or view["revision"] != case["data"].get("revision"):
+            return
+        if view.get("hosts") or not view.get("hosts_approved"):
+            return
+        await self._save(case, "resolved", "its hosts were approved")
+        seen = f"{case['data']['seen']}. Every host its jobs were refused is approved by now"
+        data = {"seen": seen, "what": "stopped", "revision": view["revision"], "plan": [{"do": "resume"}], "steps": []}
+        await self._open(case["kind"], case["number"], case["key"], "host approved since", data)
+
     async def _failed_stages(self, views: list[dict], skipped: set[str]) -> None:
         """Stage jobs that failed on a dataset in a buffer round that went on without it (spec stage-failure-repair
         §5.1): each `failed` row of the board of a newest version at `staged` or `serving` is one `_try`."""
@@ -635,7 +650,8 @@ class Sweep:
     async def _work(self, case: dict, timeline: dict | None) -> None:
         """Do the case's remaining steps in order until one has to wait, one fails, or none is left."""
         data = case["data"]
-        if case["state"] == "open":
+        taken = case["state"] == "open"  # it takes one of the places for cases in work, and gives it back if it ends
+        if taken:
             if self.working >= self.rules.max_parallel:
                 return
             self.working += 1
@@ -703,6 +719,8 @@ class Sweep:
         if state == "gave-up" and not told:
             await self._say(case, f"could not repair this: {data['needs']}", "needs")
         await self._save(case, state, note)
+        if taken and state != "working":
+            self.working -= 1
 
     async def _outcome(self, case: dict, view: dict) -> None:
         """A case whose remedy is done: resolved when the subject came to rest somewhere good, not helped when

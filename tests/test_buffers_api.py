@@ -1645,13 +1645,12 @@ def test_a_dataset_whose_record_names_no_data_url_cannot_be_started(tmp_path):
     subject = call(s, "GET", "/subjects/dataset/rec-a")[1]
     assert "go" in subject["actions"] and subject["gaps"] == []
     assert call(s, "GET", "/catalog/datasets/rec-a")[1]["row"]["gaps"] == []
-    # nor can one no buffer could take: a record without the shape of its raw array, or one the planner cannot read
+    # a record without the shape of its raw array can be: its round measures the arrays, and a plan takes those
     sync("d" * 40, {"id": "rec-a", "data": {"download_url": "https://data.example.org/rec-a.zip"}})
-    status, refused, _ = act(s, "/datasets/rec-a/actions", {"action": "go", "key": "click-3"})
-    assert status == 409 and "it gives no shape for its largest raw array" in refused["error"]
     row = call(s, "GET", "/catalog/datasets/rec-a")[1]["row"]
-    assert len(row["gaps"]) == 1 and "array shape" in row["lacks"] and "data URL" not in row["lacks"]
-    assert "go" not in call(s, "GET", "/subjects/dataset/rec-a")[1]["actions"]
+    assert row["gaps"] == [] and "array shape" in row["lacks"] and "data URL" not in row["lacks"]
+    assert "go" in call(s, "GET", "/subjects/dataset/rec-a")[1]["actions"]
+    # one the planner cannot read cannot: no buffer could take the dataset
     sync("e" * 40, {"id": "rec-a", "data": {"download_url": ["https://data.example.org/rec-a.zip"]}, **SHAPE})
     assert "the planner cannot read it" in call(s, "GET", "/subjects/dataset/rec-a")[1]["gaps"][0]
 
@@ -3438,7 +3437,9 @@ def test_a_host_a_datasets_job_was_refused_is_offered_at_its_next_start(tmp_path
     assert act(s, "/datasets/rec-b/actions", {"action": "go", "approve_hosts": ["cdn.example.net"]})[0] == 202
     assert _missing(s, {"records": ["rec-b"]})[1] == {"hosts": []} and len(gateway.sent) == 1
     worker(s, "PUT", "/datasets/rec-b/hosts", {"hosts": ["files.example.net"]})
-    assert call(s, "GET", "/subjects/dataset/rec-b")[1]["hosts"] == ["files.example.net"]  # the page's notice
+    view = call(s, "GET", "/subjects/dataset/rec-b")[1]
+    assert view["hosts"] == ["files.example.net"]  # the page's notice
+    assert view["hosts_approved"] == ["cdn.example.net"]  # refused once, allowed by now: its next job reaches it
 
 
 def test_raw_github_is_approved_for_one_dataset_at_a_time(tmp_path, _home):

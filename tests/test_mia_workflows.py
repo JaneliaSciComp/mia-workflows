@@ -40,6 +40,7 @@ from mia_data.models import (
     RoundLimits,
     Test,
     VerifyResult,
+    job_key,
     resume_step,
     sets_view,
 )
@@ -120,7 +121,9 @@ class Mocks:
         publish_error=None,
         resume_root=None,
         match_hosts=(),
+        match_granted=False,
     ):
+        self.match_granted = match_granted  # whether a blocked match's next job would reach the hosts it names
         self.match_hosts = list(match_hosts)  # the hosts a blocked match says its jobs were refused
         self.resume_root = resume_root  # who a resume is charged to (resume_root's answer); default: PINS.root
         self.publish_error = publish_error  # a message: publish_crops fails with it, non-retryable
@@ -271,6 +274,7 @@ class Mocks:
                 binding_hash="bh",
                 reasons=["axes from conversion.json"],
                 hosts=self.match_hosts,
+                granted=self.match_granted,
             )
 
         @activity.defn(name="take_lock")
@@ -1345,6 +1349,25 @@ async def test_a_round_no_debugger_could_help_is_not_run_again(env, mocks, stage
     async with started(env, m) as h:
         await idle(h, m, stages[-1])
     assert m.stages == stages
+
+
+async def test_a_match_refused_hosts_the_policy_allows_is_run_again_in_its_round(env):
+    """Incident 2026-12-07: a redirect target a person approved for another dataset stopped five rounds. The
+    round matches again, as its next attempt, with no person and no debugger in between."""
+    m = Mocks(outcome=["blocked", "matched"], match_hosts=["s3.example.org"], match_granted=True)
+    async with started(env, m) as h:
+        await idle(h, m, "review")
+        st = await h.query(MiaDataDataset.status)
+    matches = [key for key, kind, _ in m.of("submit") if kind == "match"]
+    assert m.stages == ["matching", "testing", "review"] and st.attempt == 2
+    assert matches == [job_key(7, st.round_id, "match", 1), job_key(7, st.round_id, "match", 2)]
+
+
+async def test_a_match_refused_ever_new_hosts_stops_after_two_more_runs(env):
+    m = Mocks(outcome="blocked", match_hosts=["s3.example.org"], match_granted=True)
+    async with started(env, m) as h:
+        await idle(h, m, "blocked")
+    assert m.stages == ["matching", "blocked"] and len([1 for _, kind, _ in m.of("submit") if kind == "match"]) == 3
 
 
 # --- the development path (§7.3) ------------------------------------------------------------

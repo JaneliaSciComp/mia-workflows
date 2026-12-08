@@ -40,9 +40,7 @@ BINDING = {
 
 
 def _cfg(tmp_path):
-    cfg = make_cfg(
-        tmp_path, limits={"job_bytes": 1e6}, network={"redirect_hosts": {"data.example.org": ["cdn.example.net"]}}
-    )
+    cfg = make_cfg(tmp_path, limits={"job_bytes": 1e6})
     h = cfg.harness.dir
     (h / "harness").mkdir()
     (h / "harness" / "pixi.lock").write_text("lock v1\n")
@@ -225,7 +223,7 @@ def test_match_job(tmp_path):
     cfg, ws = _cfg(tmp_path), _ws(tmp_path)
     pins = _pins(cfg)
     s = match_job(cfg, _args(ws, pins))
-    assert s.allow_hosts == sorted(["data.example.org", "cdn.example.net", *cfg.network.package_hosts])
+    assert s.allow_hosts == sorted(["data.example.org", *cfg.network.package_hosts])
     assert not any("github" in h or "anthropic" in h or "claude" in h for h in s.allow_hosts)
     assert s.agent == "claude" and f"--max-budget-usd {cfg.limits.agent_max_budget_usd}" in s.command
     assert (
@@ -250,7 +248,7 @@ def test_crop_job_cache_mode(tmp_path, trusted):
     cache = str(cfg.paths.work_root / "_cache" / "rec-1")
     assert (cache in s.rw_mounts, cache in s.ro_mounts) == (trusted, not trusted)
     assert s.env["MIA_HARNESS_CACHE_WRITABLE"] == ("1" if trusted else "0") and Path(cache).is_dir()
-    assert s.allow_hosts == sorted(["data.example.org", "cdn.example.net", *cfg.network.package_hosts])
+    assert s.allow_hosts == sorted(["data.example.org", *cfg.network.package_hosts])
     assert "--n 4 --seed s-t --round i1-e2 --batch 0 --out crops" in s.command and s.agent is None
 
 
@@ -276,9 +274,9 @@ def test_verify_job(tmp_path):
 def test_check_hosts_allowed(tmp_path):
     cfg, ws = _cfg(tmp_path), _ws(tmp_path)
     s = smoke_job(cfg, _args(ws, _pins(cfg)), tmp_path / "snap")
-    check_hosts_allowed(s, ["*.example.org", "cdn.example.net", *cfg.network.package_hosts])
+    check_hosts_allowed(s, ["*.example.org", *cfg.network.package_hosts])
     with pytest.raises(HostsNotAllowed, match="data.example.org") as e:
-        check_hosts_allowed(s, ["cdn.example.net", "*.pypi.org", *cfg.network.package_hosts])
+        check_hosts_allowed(s, ["*.pypi.org", *cfg.network.package_hosts])
     assert e.value.missing == ["data.example.org"]
 
 

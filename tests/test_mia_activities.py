@@ -52,7 +52,7 @@ ROUND = "i1-e99"
 
 
 def _setup(tmp_path, probe=None, csub=None):
-    cfg = make_cfg(tmp_path, network={"redirect_hosts": {}}, service={"url": "http://svc.example.org:8765"})
+    cfg = make_cfg(tmp_path, service={"url": "http://svc.example.org:8765"})
     h = cfg.harness.dir
     (h / "harness").mkdir()
     (h / "harness" / "pixi.lock").write_text("lock v1\n")
@@ -271,6 +271,8 @@ async def test_the_debugger_of_a_round_reads_the_datasets_history_and_briefs_the
     match = Path(await t.a.prepare_match(1, "i1-e98", pins, 1))
     assert (match / "advice.md").read_text() == answer + "\n"
     assert "This dataset has been run before" in (match / "prompt.md").read_text()
+    second = Path(await t.a.prepare_match(1, "i1-e98", pins, 2))  # matched again with no debugger in between
+    assert second.name == "match-2" and (second / "advice.md").read_text() == answer + "\n"
     (advise / "outcome.json").write_text(json.dumps({"outcome": "blocked", "diagnosis": "d", "advice": "a person"}))
     match = Path(await t.a.prepare_match(1, "i1-e98", pins, 1))
     assert not (match / "advice.md").exists() and "advice.md" not in (match / "prompt.md").read_text()
@@ -374,6 +376,19 @@ async def test_submit_refuses_host_missing_from_probe(tmp_path):
     with pytest.raises(ApplicationError) as e:
         await _submit_match(t)
     assert e.value.non_retryable and "data.example.org" in str(e.value) and t.csub.submitted == []
+
+
+async def test_a_blocked_match_says_when_its_next_job_would_reach_the_hosts_it_names(tmp_path):
+    """Incident 2026-12-07: five datasets rested for a person on a redirect target approved long before. A match
+    refused hosts that the policy allows, one of them new to its dataset, is worth running again: its job had
+    not been granted them, and the next one is."""
+    t = _setup(tmp_path)  # the policy allows *.example.org
+    _, ws = await _match_ws(t, {"outcome": "blocked", "reason": "refused", "hosts": ["cdn.example.org"]})
+    assert (await t.a.read_match(str(ws))).granted
+    assert not (await t.a.read_match(str(ws))).granted  # noted by now: the job that was refused it had it
+    refused = {"outcome": "blocked", "reason": "refused", "hosts": ["s3.example.org", "cdn.elsewhere.net"]}
+    (ws / "outcome.json").write_text(json.dumps(refused))
+    assert not (await t.a.read_match(str(ws))).granted  # nobody approved the second: a person's click
 
 
 async def test_a_refused_host_is_noted_and_the_datasets_jobs_reach_it_once_the_policy_allows_it(tmp_path):

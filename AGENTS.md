@@ -230,8 +230,10 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
 - **The plan refuses what is already known; only the stage job knows what a filter keeps.** A dataset that its
   record or its registry row says cannot be staged under the definition is out of the plan with the reason
   (`plan.fit`: no array that holds the footprint, no voxel size, under a `labelled` filter no label on such an
-  array), and the designer's plan says the same before a round exists. A new check of that kind goes there, with
-  the fact it needs on the prepared row (`mia_data.publish.prepared_row`), never into sourcing.
+  array), and the designer's plan says the same before a round exists. A record that gives no array shape can
+  still be started, and is planned from the shapes its prepared row holds (`plan.with_measured`). A new check
+  of that kind goes there, with the fact it needs on the prepared row (`mia_data.publish.prepared_row`), never
+  into sourcing.
   `sampling.filters` (`content`, `labelled`) are tested by the stage job on each draw, the labels over its whole
   footprint (the coarsest level's box) before the raw's full-resolution box; a rejected draw is drawn again until
   the count or 2000 rejections in a row. The plan's crops are then an upper bound (`up to`), stage.json's
@@ -251,7 +253,7 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   what `dom.js` does. What a job or a record wrote is inserted as text, never parsed as HTML.
 - **Only a person's click approves a host.** Brokers read `<csub.policy_dir>/broker.toml`, generated from the operator's
   `csub.base_policy` plus `approved-hosts.jsonl`, which buffer-api alone appends to, on a start action, with hosts
-  that run's jobs need (records' URL hosts, bindings' too if the record names them, redirect targets, package hosts,
+  that run's jobs need (records' URL hosts, bindings' too if the record names them, package hosts,
   the hosts a dataset's jobs were refused; never an IP or the deployment's own host); nothing writes the operator's
   `broker.toml`. A job that is refused a host notes it for its dataset; noting approves nothing, and the dataset's
   jobs, and the job of the reader autodev writes for it (its snippets issue names them), get the host only once

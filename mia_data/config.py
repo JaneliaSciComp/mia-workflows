@@ -223,7 +223,6 @@ class HarnessCfg(BaseModel):
 
 class NetworkCfg(BaseModel):
     package_hosts: list[str] = ["pypi.org", "files.pythonhosted.org", "conda.anaconda.org", "repo.prefix.dev"]
-    redirect_hosts: dict[str, list[str]] = {}  # data host -> hosts it redirects to; exact names, no patterns
 
 
 class EvaluateCfg(BaseModel):
@@ -302,14 +301,10 @@ class Config(BaseModel):
                 )
 
     def _check_network(self) -> None:
-        """No GitHub host may be allowed to a job, and redirect targets must be exact hosts."""
-        network = self.network
-        redirect_targets = [target for targets in network.redirect_hosts.values() for target in targets]
-        for host in network.package_hosts + list(network.redirect_hosts) + redirect_targets:
+        """No GitHub host may be allowed to a job."""
+        for host in self.network.package_hosts:
             if is_github_host(host):
                 raise ValueError(f"network: {host!r} is a GitHub host")
-        if bad := [target for target in redirect_targets if "*" in target]:
-            raise ValueError(f"network.redirect_hosts: {bad} must be exact hosts, no '*'")
 
     @property
     def task_queue(self) -> str:

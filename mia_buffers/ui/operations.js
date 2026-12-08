@@ -277,6 +277,10 @@ const RULE_HELP = {
     "Host not approved",
     "A job needs a host nobody has approved. Only a person approves hosts: Resume on the subject's page, and check them.",
   ],
+  "host approved since": [
+    "Host approved since",
+    "The round stopped because a job was refused a host, and a person has approved that host since, for this dataset or another. The repair agent resumes the dataset, once: its next job reaches the host.",
+  ],
   "record gap": [
     "Catalog record is incomplete",
     "The round could not go on because the dataset's catalog record lacks something or needs a decision. The repair agent cannot change a record; it restarts the dataset once the record has changed.",

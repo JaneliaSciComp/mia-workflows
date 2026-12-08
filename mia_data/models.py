@@ -265,6 +265,7 @@ class MatchResult:
     draft: dict | None = None  # needs_snippet: draft_binding, what_fails, tried
     reasons: list[str] = field(default_factory=list)  # matched: the binding's reasons
     hosts: list[str] = field(default_factory=list)  # blocked: the hosts the agent says its jobs were refused
+    granted: bool = False  # blocked: the dataset's next job would reach every one of `hosts`, and this one could not
 
 
 @dataclass

@@ -27,7 +27,7 @@ def check(tmp_path) -> HostCheck:
     return HostCheck(
         base_policy=base,
         policy_dir=policy_dir,
-        network=NetworkCfg(package_hosts=["pypi.org"], redirect_hosts={"data.example.org": ["cdn.example.net"]}),
+        network=NetworkCfg(package_hosts=["pypi.org"]),
         storage_root=tmp_path / "storage",
         rounds_dir=tmp_path / "rounds",
         own_hosts=("buffer-api.internal.example", "temporal.internal.example"),
@@ -38,9 +38,9 @@ def record(url: str) -> dict:
     return {"data": {"download_url": url}}
 
 
-def test_a_records_needs_are_its_url_hosts_their_redirect_targets_and_the_package_hosts(tmp_path):
+def test_a_records_needs_are_its_url_hosts_and_the_package_hosts(tmp_path):
     needed = check(tmp_path).for_records({"rec-a": record("https://data.example.org/f.zip")})
-    assert set(needed) == {"data.example.org", "cdn.example.net", "pypi.org"}
+    assert set(needed) == {"data.example.org", "pypi.org"}
     assert needed["pypi.org"] == ["rec-a"]
 
 
@@ -89,7 +89,6 @@ def test_a_bindings_needs_skip_manual_bindings_unreadable_bindings_and_folders_o
     (hosts.storage_root / "rec-b" / "binding.yaml").write_text(": : not yaml [")
     folders = {name: name for name in ("rec-a", "rec-m", "rec-b", "rec-c", "../outside")}
     assert hosts.for_bindings(folders) == {
-        "cdn.example.net": ["rec-a"],
         "data.example.org": ["rec-a"],
         "pypi.org": ["rec-a"],
     }
@@ -101,7 +100,7 @@ NEVER_APPROVED = ["https://buffer-api.internal.example:8443/a", "http://10.1.2.3
 def test_an_ip_literal_and_the_deployments_own_hosts_are_left_out_and_the_records_other_hosts_kept(tmp_path):
     hosts = check(tmp_path)
     urls = [*NEVER_APPROVED, "http://temporal.internal.example:7233/a", "https://data.example.org/a"]
-    expected = {"cdn.example.net": ["rec-a"], "data.example.org": ["rec-a"], "pypi.org": ["rec-a"]}
+    expected = {"data.example.org": ["rec-a"], "pypi.org": ["rec-a"]}
     assert hosts.for_records({"rec-a": {"data": {"download_url": urls}}}) == expected
     (hosts.storage_root / "rec-a").mkdir(parents=True)
     (hosts.storage_root / "rec-a" / "binding.yaml").write_text(yaml.safe_dump({"raw": [{"urls": urls}]}))
