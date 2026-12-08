@@ -650,7 +650,8 @@ class Sweep:
     async def _work(self, case: dict, timeline: dict | None) -> None:
         """Do the case's remaining steps in order until one has to wait, one fails, or none is left."""
         data = case["data"]
-        if case["state"] == "open":
+        taken = case["state"] == "open"  # it takes one of the places for cases in work, and gives it back if it ends
+        if taken:
             if self.working >= self.rules.max_parallel:
                 return
             self.working += 1
@@ -718,6 +719,8 @@ class Sweep:
         if state == "gave-up" and not told:
             await self._say(case, f"could not repair this: {data['needs']}", "needs")
         await self._save(case, state, note)
+        if taken and state != "working":
+            self.working -= 1
 
     async def _outcome(self, case: dict, view: dict) -> None:
         """A case whose remedy is done: resolved when the subject came to rest somewhere good, not helped when

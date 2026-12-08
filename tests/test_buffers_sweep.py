@@ -625,6 +625,16 @@ def test_a_record_gap_waits_for_a_person_and_runs_again_once_the_record_changed(
     assert new["rule"] == "input changed" and repair_actions(world, number) == ["go"]
 
 
+def test_a_case_that_ends_at_once_keeps_no_other_waiting(tmp_path, monkeypatch):
+    """2026-12-07: 24 datasets stopped for a person's click, and the agent took an hour to say so, three a pass:
+    a case that ended in the pass still counted against the cases in work at once."""
+    world = World(tmp_path, monkeypatch, max_parallel=1)
+    for record in ("rec-a", "rec-b"):
+        world.stage("dataset", world.dataset(record, run=False), "blocked", "match blocked: no class is named")
+    world.sweep()
+    assert [case["state"] for case in world.cases()] == ["gave-up", "gave-up"]
+
+
 class Policy:
     """buffer-api's host check over a csub policy that allows `allowed`."""
 
