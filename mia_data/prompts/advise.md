@@ -77,7 +77,16 @@ weigh it, check it, and carry forward what holds.
 
          {"outcome": "blocked", "diagnosis": "<the cause, with the evidence for it>",
           "advice": "<what a person has to decide or change, as exactly as you can name it, and what you tried>",
-          "hosts": ["<each host the harness refused with host_not_allowed; leave out when there is none>"]}
+          "hosts": ["<each host the harness refused with host_not_allowed, or the pattern described below;
+                     leave out when there is none>"]}
+
+     A host that makes a new server name for each download cannot be approved by name: the next round is
+     refused the next name. You see it when the hosts this dataset was refused, in the timeline, in the job
+     files or in your own probes, come from the same redirect and differ only in their first label
+     (`uc1a2b.dl.example.org`, then `uc9f8e.dl.example.org`). Then ask for the family: list `*.dl.example.org`
+     in `hosts` beside the names you saw, and name those names and the redirect in `diagnosis`. The pattern is
+     one of those names with its first label replaced by `*`, nothing wider. One refused name is not a family:
+     probe the same URL once more before you decide. A name that stays the same is asked for as it is.
 
    Choose by what would be different this time. If an earlier round stopped on something and you can name
    nothing that is different now, it is `blocked`: an identical stop costs a whole round and helps nobody.

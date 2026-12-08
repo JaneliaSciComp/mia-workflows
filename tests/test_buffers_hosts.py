@@ -115,6 +115,29 @@ def test_check_refuses_an_ip_literal_and_the_deployments_own_hosts_though_needed
         check(tmp_path).check([host], {host: ["rec-a"]})
 
 
+def test_a_pattern_that_covers_an_own_host_a_github_host_or_an_ip_is_never_approved(tmp_path):
+    hosts = check(tmp_path)
+    for pattern in ("*.internal.example", "*.buffer-api.internal.example", "*.github.com", "*.o.github.io.github.com"):
+        assert hosts.never_approved(pattern), pattern
+    assert hosts.never_approved("*.raw.githubusercontent.com") == "is a GitHub host"
+    assert hosts.never_approved("*.10.0.0.1") == "is an IP address"
+    assert hosts.never_approved("*.data.internal.example") is None
+    assert hosts.never_approved("*.dl.example.org") is None
+
+
+def test_a_records_pattern_is_needed_and_the_names_it_covers_are_not(tmp_path):
+    hosts = check(tmp_path)
+    refused = {"rec-a": ["uc1.dl.example.org", "*.dl.example.org", "cdn.example.org"], "rec-b": ["uc2.dl.example.org"]}
+    assert hosts.group(refused) == {
+        "*.dl.example.org": ["rec-a"],
+        "cdn.example.org": ["rec-a"],
+        "uc2.dl.example.org": ["rec-b"],  # another dataset's name stays: the pattern is not its to use
+    }
+    hosts.check(["*.dl.example.org"], hosts.group(refused))
+    with pytest.raises(ValueError, match="not a host this run needs"):
+        hosts.check(["*.example.org"], hosts.group(refused))
+
+
 def test_from_config_names_the_deployments_own_hosts(tmp_path):
     cfg = make_cfg(
         tmp_path,

@@ -668,7 +668,8 @@ accepts only hosts that run needs (never a GitHub host but `raw.githubuserconten
 on every request, so an approved host needs no restart: the next job sees it. Every generation checks that `policy_dir`
 is under home, apart from every read-write sandbox mount, and that its `broker.toml` is not the base policy file.
 Withdrawing an approval is a hand edit: remove the host's lines, then `mia up` (or the next approval) regenerates. A
-pattern or a host wanted before any run is added to the base policy by hand.
+host wanted before any run, or a pattern for every dataset, is added to the base policy by hand; a pattern is
+written with its domain beside it (`*.dl.example.org` and `dl.example.org`), which is what a job names to csub.
 
 A host nobody could name before the run, a redirect target mostly, is learned from the refusal. A dataset job that the
 harness refuses a host (`host_not_allowed` in `smoke.json` or the crop job's `report.json`, or `hosts` in a match or
@@ -676,7 +677,22 @@ debug agent's `outcome.json`) has it noted for its dataset (`PUT /datasets/<reco
 `refused_hosts`). From then on it is one of the hosts the dataset's runs need: the dataset's page says so, and its next
 start (or a request's that names it) lists the host to check. A noted host the policy allows is granted to every job of
 that dataset that reaches any host (`with_hosts` in `submit`; a buffer's stage jobs through `read_binding`),
-and to no other dataset's. Nothing names a redirect target ahead of the first refusal: a match that is refused
+and to no other dataset's.
+
+A host that names a server per download (`uc<random>.dl.example.org`, another name for each link) is approved as a
+family. The match agent, refused a host a redirect led to, runs the command once more, and when the second name
+differs from the first in its first label alone it lists the pattern `*.dl.example.org` in its `blocked` answer's
+`hosts`: the round that met the host asks for the family. A refusal no agent saw (a reader's test job, a stage
+job) is the next round's debugger's to read, which asks the same way. `PUT /datasets/<record>/hosts` keeps a
+pattern only when the dataset's noted names hold one directly under its domain (`asked_for`) and the pattern could
+be approved (`HostCheck.never_approved`: no GitHub host, no IP, no domain that is the deployment's own host or
+that it is under). A kept pattern is one of the dataset's noted hosts: `/hosts/missing` lists it in place of the names it
+covers, an approval appends it to `approved-hosts.jsonl`, and the generated policy gets the pattern and its domain.
+`granted_hosts` hands it to the dataset's jobs as it is: `MIA_HARNESS_ALLOWED_HOSTS` holds the pattern, which the
+harness matches by suffix, and the csub request holds the domain (`csub_hosts` in `CsubJobs.submit`), under which
+the sandbox proxy lets every host through. `missing_hosts` counts a pattern as allowed only when its domain is too.
+
+Nothing names a redirect target ahead of the first refusal: a match that is refused
 hosts the policy allows is run again in its round with them (`MATCH_AGAIN` in `mia_data/workflows.py`).
 
 No job reaches GitHub: a GitHub host among a record's or a binding's URLs is left out of the job's hosts

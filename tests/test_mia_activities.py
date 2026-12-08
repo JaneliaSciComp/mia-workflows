@@ -391,6 +391,17 @@ async def test_a_blocked_match_says_when_its_next_job_would_reach_the_hosts_it_n
     assert not (await t.a.read_match(str(ws))).granted  # nobody approved the second: a person's click
 
 
+async def test_a_match_refused_two_names_of_a_host_family_notes_the_pattern_it_asks_for(tmp_path):
+    """Incident 2026-12-08: Dropbox names a server per download. The match agent that is refused asks for the
+    family in its own round."""
+    t = _setup(tmp_path)
+    family = ["uc1a2b.dl.elsewhere.net", "uc9f8e.dl.elsewhere.net", "*.dl.elsewhere.net"]
+    _, ws = await _match_ws(t, {"outcome": "blocked", "reason": "a name per download", "hosts": family})
+    match = await t.a.read_match(str(ws))
+    assert match.hosts == family and not match.granted  # nobody approved it: the round rests
+    assert t.a.registry.dataset_hosts("rec-1")["hosts"] == sorted(family)
+
+
 async def test_a_refused_host_is_noted_and_the_datasets_jobs_reach_it_once_the_policy_allows_it(tmp_path):
     """Incident 2026-11-17: a redirect target no record names. What a job was refused is the dataset's to ask
     for; its jobs get it when a person approved it, and only then."""

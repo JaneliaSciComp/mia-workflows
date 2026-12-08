@@ -42,10 +42,42 @@ def is_ip_literal(host: str) -> bool:
     return bool(re.fullmatch(r"[0-9]+|0x[0-9a-f]*", host.lower().rstrip(".").rsplit(".", 1)[-1]))
 
 
+def pattern_domain(host: str) -> str | None:
+    """The domain of a pattern `*.<domain>` (the domain an exact host name), or None for anything else. A pattern
+    stands for every host under its domain: a host that names a server per download is approved as one."""
+    domain = host.removeprefix("*.")
+    return domain if host.startswith("*.") and HOST_RE.fullmatch(domain) else None
+
+
+def is_host_or_pattern(host: str) -> bool:
+    """Whether this is an exact host name or a pattern `*.<domain>`: what an approval can be about."""
+    return bool(HOST_RE.fullmatch(host)) or pattern_domain(host) is not None
+
+
+def covered(host: str, pattern: str) -> bool:
+    """Whether the host, or a narrower pattern, is under the pattern's domain; the domain itself is not, a
+    pattern does not cover itself, and nothing is under a name."""
+    domain = pattern_domain(pattern)
+    return domain is not None and host != pattern and host.endswith(f".{domain}")
+
+
+def csub_hosts(hosts: Sequence[str]) -> list[str]:
+    """The hosts as a csub job names them, each once: a pattern as its domain. csub takes exact names on a job,
+    and its sandbox proxy lets a job that names a domain reach every host under it."""
+    return list(dict.fromkeys(pattern_domain(host) or host for host in hosts))
+
+
+def _matched(host: str, patterns: list[str]) -> bool:
+    return any(host == pattern or fnmatch.fnmatchcase(host, pattern) for pattern in patterns)
+
+
 def missing_hosts(hosts: list[str], patterns: list[str]) -> list[str]:
-    """Hosts no `csub probe` allowed_hosts pattern matches (csub/broker/resolve.py: check_hosts)."""
+    """Hosts no `csub probe` allowed_hosts pattern matches (csub/broker/resolve.py: check_hosts). A pattern
+    `*.<domain>` is missing unless its domain is matched too, which is what its jobs name to csub."""
     return [
-        host for host in hosts if not any(host == pattern or fnmatch.fnmatchcase(host, pattern) for pattern in patterns)
+        host
+        for host in hosts
+        if not (_matched(host, patterns) and ((domain := pattern_domain(host)) is None or _matched(domain, patterns)))
     ]
 
 
@@ -61,8 +93,8 @@ def approved_hosts(policy_dir: Path) -> list[str]:
         try:
             record = json.loads(line)
             host = record["host"]
-            if not (isinstance(host, str) and HOST_RE.fullmatch(host)):
-                raise ValueError(f"not a hostname: {host!r}")
+            if not (isinstance(host, str) and is_host_or_pattern(host)):
+                raise ValueError(f"not a hostname or a pattern: {host!r}")
         except (ValueError, KeyError, TypeError) as error:
             raise PolicyError(f"{path} line {number}: {error}") from error
         if host not in hosts:
@@ -108,11 +140,15 @@ def approve_hosts(
     number: int,
     writable: Sequence[Path] = (),
 ) -> list[str]:
-    """Append an approval line for each host not yet approved, regenerate the policy, return the hosts added. The
+    """Append an approval line for each host or pattern not yet approved, regenerate the policy, return those
+    added. The
     policy for the known and the new hosts is rendered first, and an append whose generation then fails is cut
     back off, so a failed approval records nothing."""
-    if bad := [host for host in hosts if not HOST_RE.fullmatch(host) or is_ip_literal(host)]:
-        raise PolicyError(f"not an approvable hostname (lowercase, exact, no port, not an IP): {', '.join(bad)}")
+    if bad := [host for host in hosts if not is_host_or_pattern(host) or is_ip_literal(pattern_domain(host) or host)]:
+        raise PolicyError(
+            f"not an approvable hostname or pattern (lowercase, no port, not an IP, `*.` only in front): "
+            f"{', '.join(bad)}"
+        )
     with _approval_lock:
         _check_placement(base_policy, policy_dir, writable)
         path = policy_dir / APPROVALS_NAME
@@ -204,14 +240,16 @@ def _publish(text: str, policy_dir: Path) -> None:
 
 
 def _render(base_policy: Path, approved: list[str]) -> str:
-    """The policy text: the base with each approved host it lacks added to allowed_hosts, checked to read back."""
+    """The policy text: the base with each approved host it lacks added to allowed_hosts, checked to read back.
+    An approved pattern adds itself and its domain, each unless the base already matches it."""
     merged = _read_base(base_policy)
     if not isinstance(merged.get("broker", {}), dict):
         raise PolicyError(f"base policy {base_policy}: broker is not a table")
     allowed = merged.get("broker", {}).get("allowed_hosts", [])
     if not (isinstance(allowed, list) and all(isinstance(host, str) for host in allowed)):
         raise PolicyError(f"base policy {base_policy}: broker.allowed_hosts is not a list of strings")
-    if added := missing_hosts(approved, allowed):
+    wanted = [entry for host in approved for entry in (host, pattern_domain(host)) if entry]
+    if added := [entry for entry in dict.fromkeys(wanted) if not _matched(entry, allowed)]:
         merged.setdefault("broker", {})["allowed_hosts"] = allowed + added
     text = f"# Generated by mia from {base_policy}; edits are overwritten.\n" + dump_toml(merged)
     try:

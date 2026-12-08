@@ -18,7 +18,7 @@ from mia_buffers.dispatch import DispatchError
 from mia_buffers.hosts import HostCheck
 from mia_buffers.ledger import Ledger
 from mia_buffers.plan import NO_LABELS, load_records
-from mia_core.hosts import generate_policy
+from mia_core.hosts import allowed_patterns, generate_policy
 from mia_core.jobrecord import record_path
 from mia_core.locks import LockDir
 from mia_data.config import NetworkCfg
@@ -3440,6 +3440,52 @@ def test_a_host_a_datasets_job_was_refused_is_offered_at_its_next_start(tmp_path
     view = call(s, "GET", "/subjects/dataset/rec-b")[1]
     assert view["hosts"] == ["files.example.net"]  # the page's notice
     assert view["hosts_approved"] == ["cdn.example.net"]  # refused once, allowed by now: its next job reaches it
+
+
+PATTERN = "*.dl.dropboxusercontent.com"
+UC1, UC2 = "uc1.dl.dropboxusercontent.com", "uc2.dl.dropboxusercontent.com"
+
+
+def _note(s, hosts, record="rec-b"):
+    return worker(s, "PUT", f"/datasets/{record}/hosts", {"hosts": hosts})[1]["hosts"]
+
+
+def test_a_pattern_is_kept_only_beside_a_name_the_dataset_was_refused_under_it(tmp_path, _home):
+    s, _ = _starting(tmp_path)
+    assert _note(s, [PATTERN]) == []  # no job of the dataset ran into the family
+    assert _note(s, [UC1, "*.dropboxusercontent.com"]) == [UC1]  # two labels above the refused name
+    assert _note(s, [PATTERN]) == [PATTERN, UC1]  # the name was refused in an earlier round
+    assert _note(s, [UC2, PATTERN], record="rec-a") == [PATTERN, UC2]  # and in the same answer
+    assert _note(s, [PATTERN], record="rec-c") == []  # another dataset's refusal is not this one's
+
+
+def test_a_pattern_over_one_label_a_github_host_or_an_own_host_is_dropped(tmp_path, _home):
+    s, _ = _starting(tmp_path)
+    asked = ["a.com", "*.com", "x.github.com", "*.github.com", "x.internal.example", "*.internal.example", "*a.com"]
+    assert _note(s, asked) == ["a.com", "x.github.com", "x.internal.example"]
+
+
+def test_a_host_family_is_asked_for_and_approved_once(tmp_path, _home):
+    """Incident 2026-12-08: Dropbox answers each download with a redirect to `uc<random>.dl.dropboxusercontent.com`,
+    another name every time. Approved by name, the dataset was refused the next name on every round."""
+    s, gateway = _starting(tmp_path)
+    number = act(s, "/datasets/rec-b/actions", {"action": "go", "key": "start"})[1]["number"]
+    _note(s, [UC1])
+    _note(s, [UC2, PATTERN])  # the debugger's `blocked` answer
+    worker(s, "POST", f"/timeline/dataset/{number}", {"stage": "blocked"})
+    assert _missing(s, {"records": ["rec-b"]})[1] == {"hosts": [{"host": PATTERN, "records": ["rec-b"]}]}
+    view = call(s, "GET", "/subjects/dataset/rec-b")[1]
+    assert (view["hosts"], view["hosts_approved"]) == ([PATTERN], [])  # the names wait with their pattern
+    wide = {"action": "go", "approve_hosts": ["*.dropboxusercontent.com"]}
+    assert act(s, "/datasets/rec-b/actions", wide)[0] == 422  # not what the dataset asked for
+    assert act(s, "/datasets/rec-a/actions", {"action": "go", "approve_hosts": [PATTERN]})[0] == 422  # not rec-a's
+    assert act(s, "/datasets/rec-b/actions", {"action": "go", "approve_hosts": [PATTERN]})[0] == 202
+    assert [line["host"] for line in _approvals(s)] == [PATTERN]
+    assert f"**Hosts approved:** `{PATTERN}` by `page`" in _bodies(s, "dataset", number)
+    assert allowed_patterns(s.hosts.policy_dir) == ["zenodo.org", PATTERN, "dl.dropboxusercontent.com"]
+    assert _missing(s, {"records": ["rec-b"]})[1] == {"hosts": []} and len(gateway.sent) == 2
+    view = call(s, "GET", "/subjects/dataset/rec-b")[1]
+    assert (view["hosts"], view["hosts_approved"]) == ([], [PATTERN, UC1, UC2])
 
 
 def test_raw_github_is_approved_for_one_dataset_at_a_time(tmp_path, _home):

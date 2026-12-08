@@ -60,6 +60,16 @@ async def test_reattach_by_cwd(tmp_path):
     assert fake.submitted == [] and (tmp_path / "ids" / "k1.id").read_text() == "556"
 
 
+async def test_a_pattern_goes_to_csub_as_its_domain_and_stays_in_the_harness_list(tmp_path):
+    fake, ws = FakeCsub(), str(tmp_path / "ws")
+    hosts = ["zenodo.org", "*.dl.example.org", "dl.example.org"]
+    env = {"MIA_HARNESS_ALLOWED_HOSTS": ",".join(hosts)}
+    await _jobs(tmp_path, fake).submit("k1", JobSpec("harness", "true", ws, 30, allow_hosts=hosts, env=env))
+    sent = fake.submitted[0]
+    assert sent["allow_hosts"] == ["zenodo.org", "dl.example.org"]
+    assert sent["env"]["MIA_HARNESS_ALLOWED_HOSTS"] == "zenodo.org,*.dl.example.org,dl.example.org"
+
+
 async def test_plain_job_spec(tmp_path):
     fake = FakeCsub()
     ws = str(tmp_path / "ws")

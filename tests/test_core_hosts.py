@@ -18,7 +18,12 @@ from mia_core.hosts import (
     allowed_patterns,
     approve_hosts,
     approved_hosts,
+    covered,
+    csub_hosts,
     generate_policy,
+    is_host_or_pattern,
+    missing_hosts,
+    pattern_domain,
 )
 
 BASE = r"""[broker]
@@ -125,7 +130,7 @@ def test_a_name_whose_last_label_is_not_a_number_is_approved(base, policy_dir, h
 @pytest.mark.parametrize(
     "host",
     [
-        "*.example.org",
+        "*.Example.org",
         "Data.Example.org",
         "data.example.org.",
         "data.example.org:443",
@@ -351,3 +356,51 @@ def test_a_generation_that_read_older_approvals_catches_up(base, policy_dir, mon
     monkeypatch.setattr(hosts_module, "dump_toml", dump_after_a_late_approval)
     generate_policy(base, policy_dir)
     assert "late.example.org" in allowed_patterns(policy_dir)
+
+
+# --- patterns: `*.<domain>`, a host that names a server per download --------------------------------------------
+
+PATTERN = "*.dl.dropboxusercontent.com"
+DOMAIN = "dl.dropboxusercontent.com"
+
+
+@pytest.mark.parametrize("bad", ["*.com", "*dl.example.org", "a.*.example.org", "*.*.example.org", "*", "*."])
+def test_only_a_star_label_before_a_host_name_is_a_pattern(bad):
+    assert pattern_domain(bad) is None and not is_host_or_pattern(bad)
+    assert pattern_domain(PATTERN) == DOMAIN and is_host_or_pattern(PATTERN) and is_host_or_pattern(DOMAIN)
+
+
+def test_a_pattern_covers_what_is_under_its_domain_only():
+    assert covered(f"uc1.{DOMAIN}", PATTERN) and covered(f"a.b.{DOMAIN}", PATTERN)
+    assert not covered(DOMAIN, PATTERN) and not covered(f"x{DOMAIN}", PATTERN)
+    assert not covered(f"uc1.{DOMAIN}", DOMAIN)
+    assert not covered(PATTERN, PATTERN) and covered(f"*.eu.{DOMAIN}", PATTERN)
+
+
+def test_csub_gets_a_patterns_domain():
+    assert csub_hosts(["zenodo.org", PATTERN, DOMAIN]) == ["zenodo.org", DOMAIN]
+
+
+def test_a_pattern_is_missing_until_its_domain_is_allowed_too():
+    assert missing_hosts([PATTERN], ["zenodo.org"]) == [PATTERN]
+    assert missing_hosts([PATTERN], [PATTERN]) == [PATTERN]  # a hand-written pattern without its domain
+    assert missing_hosts([PATTERN, f"uc1.{DOMAIN}"], [PATTERN, DOMAIN]) == []
+
+
+def test_an_approved_pattern_renders_both_entries_and_is_read_back(base, policy_dir):
+    assert approve(base, policy_dir, [PATTERN]) == [PATTERN]
+    assert approved_hosts(policy_dir) == [PATTERN]
+    assert allowed_patterns(policy_dir)[-2:] == [PATTERN, DOMAIN]
+    assert approve(base, policy_dir, [PATTERN]) == []
+
+
+def test_a_pattern_the_base_already_covers_adds_only_what_lacks(base, policy_dir):
+    approve(base, policy_dir, ["*.cdn.huggingface.co"])
+    assert allowed_patterns(policy_dir) == ["zenodo.org", "*.huggingface.co"]  # the base's pattern matches both forms
+
+
+@pytest.mark.parametrize("bad", ["*.com", "*.10.0.0.1", "a.*.example.org"])
+def test_an_unapprovable_pattern_is_refused_before_anything_is_written(base, policy_dir, bad):
+    with pytest.raises(PolicyError):
+        approve(base, policy_dir, [bad])
+    assert not (policy_dir / APPROVALS_NAME).exists()
