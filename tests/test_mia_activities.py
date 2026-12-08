@@ -52,7 +52,7 @@ ROUND = "i1-e99"
 
 
 def _setup(tmp_path, probe=None, csub=None):
-    cfg = make_cfg(tmp_path, network={"redirect_hosts": {}}, service={"url": "http://svc.example.org:8765"})
+    cfg = make_cfg(tmp_path, service={"url": "http://svc.example.org:8765"})
     h = cfg.harness.dir
     (h / "harness").mkdir()
     (h / "harness" / "pixi.lock").write_text("lock v1\n")

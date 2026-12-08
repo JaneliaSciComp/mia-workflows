@@ -659,7 +659,7 @@ checkout's `csub-broker` on `csub.ssh_host`, reading the same generated policy t
 sockets live under `csub.run_dir`, host-local disk. Before a run starts, the page posts to `/hosts/missing` and lists the hosts
 the run needs that the policy lacks: the hosts of the URLs its catalog records name (a dataset round, a request) or its
 saved bindings name that its catalog records also name (a buffer at `plan-review`, over its round's `plan.json`
-pool), their `network.redirect_hosts` targets, the package hosts, and for a dataset the hosts its jobs were refused
+pool), the package hosts, and for a dataset the hosts its jobs were refused
 (below). Checked hosts travel as `approve_hosts` on a
 dataset's `go`, filing a request (`POST /prep`), a request's `go` and a buffer's `approve` at `plan-review`; any other
 action carrying a non-empty `approve_hosts` (a buffer's `go` too) is refused with 422. buffer-api, the only appender,
@@ -676,7 +676,8 @@ debug agent's `outcome.json`) has it noted for its dataset (`PUT /datasets/<reco
 `refused_hosts`). From then on it is one of the hosts the dataset's runs need: the dataset's page says so, and its next
 start (or a request's that names it) lists the host to check. A noted host the policy allows is granted to every job of
 that dataset that reaches any host (`with_hosts` in `submit`; a buffer's stage jobs through `read_binding`),
-and to no other dataset's. `network.redirect_hosts` names such targets ahead of the first refusal.
+and to no other dataset's. Nothing names a redirect target ahead of the first refusal: a match that is refused
+hosts the policy allows is run again in its round with them (`MATCH_AGAIN` in `mia_data/workflows.py`).
 
 No job reaches GitHub: a GitHub host among a record's or a binding's URLs is left out of the job's hosts
 (`network_hosts`). The one exception is `raw.githubusercontent.com` (file contents, read only), approved for one
@@ -690,7 +691,7 @@ job that writes its reader gets it too and no other issue's does. No job gets an
 names its `agent.allow_hosts` plus the hosts its issue names, where the policy allows them
 (`autodev.agent.agent_hosts`); a job that would need more than csub's 64 is not started and its round fails saying so. An issue names hosts with `<!-- autodev: hosts a.org b.org -->` in its body
 (`hosts_marker`), and only when a bot of `github.trusted_bots` opened it: a dataset round writes there the hosts
-of its record's URLs and their configured redirect targets, and what a person has approved for the dataset since
+of its record's URLs, and what a person has approved for the dataset since
 (`granted_hosts`: the hosts its own jobs were refused, where a download host hands the file to a storage host, and
 `raw.githubusercontent.com`), so a reader's job reaches its own dataset's files and no other approved host. An open
 issue of an earlier round gets that line written again when a round comes back to it (`open_snippet_issue`, and

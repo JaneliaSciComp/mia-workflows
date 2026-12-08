@@ -77,14 +77,8 @@ def _mirror_gh(cfg: Config, gh: GitHub) -> GitHub:
 
 
 def _wanted_hosts(cfg: Config) -> list[str]:
-    """Every host a mia-data job may need: package indexes, redirect sources and targets, the data hosts."""
-    network = cfg.network
-    return [
-        *network.package_hosts,
-        *network.redirect_hosts,
-        *(target for targets in network.redirect_hosts.values() for target in targets),
-        *DATA_HOSTS,
-    ]
+    """Every host a mia-data job may need: package indexes and the data hosts."""
+    return [*cfg.network.package_hosts, *DATA_HOSTS]
 
 
 def _csub_problems(cfg: Config, probe: Any, lsf_queues: set[str] | None) -> list[str]:
@@ -96,8 +90,7 @@ def _csub_problems(cfg: Config, probe: Any, lsf_queues: set[str] | None) -> list
 
     hint = "approve it on the page when a run is started, or add it to the base policy"
     problems = [
-        f"host not allowed: {host} ({hint}; a redirect target also goes into network.redirect_hosts)"
-        for host in missing_hosts(_wanted_hosts(cfg), list(probe.allowed_hosts))
+        f"host not allowed: {host} ({hint})" for host in missing_hosts(_wanted_hosts(cfg), list(probe.allowed_hosts))
     ]
     if "claude" not in probe.agents:
         problems.append(

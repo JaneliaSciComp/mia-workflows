@@ -101,8 +101,7 @@ def check_binding(binding: dict, record: dict, catalog_names: set[str], *, pins:
 
 
 def hosts(urls: list[str], cfg: Config) -> list[str]:
-    """Exact hosts a job may reach: the URLs' hosts (never a GitHub one), their configured redirect targets, and
-    the package hosts."""
+    """Exact hosts a job may reach: the URLs' hosts (never a GitHub one) and the package hosts."""
     return network_hosts(urls, cfg.network)
 
 
@@ -122,10 +121,7 @@ def network_hosts(urls: list[str], network: NetworkCfg, raw_github: bool = False
     that way which hosts a person could approve, and a job gets it through `granted_hosts` alone."""
     url_hosts = {host for url in urls if (host := _host(url))}
     url_hosts = {host for host in url_hosts if not is_github_host(host) or (raw_github and host == RAW_GITHUB)}
-    redirects = {host.lower(): targets for host, targets in network.redirect_hosts.items()}
-    configured = {target.lower() for host in url_hosts for target in redirects.get(host, [])} | {
-        host.lower() for host in network.package_hosts
-    }
-    if bad := sorted(host for host in configured if is_github_host(host)):
+    packages = {host.lower() for host in network.package_hosts}
+    if bad := sorted(host for host in packages if is_github_host(host)):
         raise ValueError(f"GitHub hosts {bad} must never be granted to a job")
-    return sorted(url_hosts | configured)
+    return sorted(url_hosts | packages)

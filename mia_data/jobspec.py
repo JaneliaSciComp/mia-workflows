@@ -102,8 +102,7 @@ class HostsNotAllowed(RuntimeError):
         self.missing = missing
         super().__init__(
             f"hosts not allowed by the csub policy: {', '.join(missing)} "
-            "(approve them on the page when the run is started, or add them to the base policy; "
-            "a redirect target also goes into network.redirect_hosts)"
+            "(approve them on the page when the run is started, or add them to the base policy)"
         )
 
 
