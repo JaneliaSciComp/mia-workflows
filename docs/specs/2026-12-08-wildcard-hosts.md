@@ -1,8 +1,8 @@
 # MIA: a host family is approved once — Spec
 
-**Status:** v0.2 · 2026-12-08 · approved 2026-12-08. The direction is the user's (2026-12-08): approvals
-may be wildcards; the agent determines when one is necessary and asks for that pattern specifically; it looks
-when it runs today, at the start of the next round; a pattern's domain has at least two labels and no further
+**Status:** v0.3 · 2026-12-08 · v0.2 approved 2026-12-08; v0.3 lets the match agent ask too. The direction is the user's (2026-12-08): approvals
+may be wildcards; the agent determines when one is necessary and asks for that pattern specifically; the agent
+that is refused asks in its own round, with no rerun; a pattern's domain has at least two labels and no further
 width rule. Rests on the
 [host approval](2026-11-12-host-approval.md) and [advice step](2026-12-04-advice-step.md) specs.
 
@@ -24,11 +24,11 @@ refused another.
 
 ## 3. Goals, non-goals, anti-goals
 
-- **Goal.** The debugger can ask for `*.<domain>` for a dataset; a person approves it at the next Start like
-  any host; from then on that dataset's jobs reach every host under the domain.
+- **Goal.** The match agent and the debugger can ask for `*.<domain>` for a dataset; a person approves it at
+  the next Start like any host; from then on that dataset's jobs reach every host under the domain.
 - **Non-goal.** No button that turns a host into a pattern, and no automatic rerun after a refusal: a refused
-  host still stops the round and asks for the exact name, and the next round's debugger asks for the pattern.
-  The first dataset of a family costs one extra Start.
+  host still stops the round. A refusal no agent saw (a reader's test job, a stage job) asks for the exact
+  name, and the next round's debugger asks for the pattern: that case costs one extra Start.
 - **Non-goal.** No change to csub. Patterns for every dataset stay a hand edit of the base policy.
 - **Anti-goals.** A pattern that an agent asked for and nobody clicked reaches no job. A pattern never reaches
   a dataset that did not ask for it. Nothing accepts a pattern over a single label (`*.com`), a GitHub host, or one that covers the
@@ -36,8 +36,10 @@ refused another.
 
 ## 4. Approaches
 
-1. **The debugger asks at the start of the next round (chosen).** It runs there already, reads every refusal
-   and can probe the URL. No workflow change.
+1. **The agent that is refused asks (chosen).** The match agent meets the host first, in nearly every round,
+   and already lists refused hosts: it runs its command once more and asks for the family in the same round.
+   The debugger, which reads every refusal at the start of the next round, asks for what no agent saw. No
+   workflow change.
 2. **The round reruns itself after a refusal, and the debugger asks before a person is.** One ask instead of
    two, for a debugger job on every refused host, nearly all of which are plain redirects. Left out; it can be
    added on top of this.
@@ -51,9 +53,11 @@ refused another.
 two labels or more). It covers every name that ends in `.<that name>`. How wide a pattern may be is decided
 by the evidence rule below and by the person who approves it, not by a count of labels.
 
-**Asking.** The debugger's `blocked` outcome lists the pattern in `hosts`, where it lists refused hosts today,
-and says in `diagnosis` which names it saw. `prompts/advise.md` tells it when: the hosts this dataset was
-refused differ from round to round, or from probe to probe, in their first label only. A name that stays the
+**Asking.** An agent's `blocked` outcome lists the pattern in `hosts`, where it lists refused hosts today, and
+says which names it saw. The match agent (`prompts/match.md`), refused a host a redirect led to, runs the
+command once more and asks when the second name differs in its first label only. The debugger
+(`prompts/advise.md`) asks when the hosts this dataset was refused differ that way from round to round, or
+from probe to probe. A name that stays the
 same is asked for as it is.
 
 **Noting.** `PUT /datasets/<record>/hosts` keeps a pattern only when the dataset's noted hosts, those of the
@@ -85,5 +89,5 @@ Tests, named after the incident: a pattern with no sibling name noted is dropped
 forms and a job of another dataset neither; the harness follows a redirect to a name under an allowed pattern
 and refuses one beside it.
 
-Live check on dev: Start the dataset of §2, see the debugger ask for the pattern, approve it, Start again, see
+Live check on dev: Start the dataset of §2, see the match agent ask for the pattern, approve it, Start again, see
 the files read.

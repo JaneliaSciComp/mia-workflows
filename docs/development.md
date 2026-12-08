@@ -680,8 +680,10 @@ that dataset that reaches any host (`with_hosts` in `submit`; a buffer's stage j
 and to no other dataset's.
 
 A host that names a server per download (`uc<random>.dl.example.org`, another name for each link) is approved as a
-family. The debugger, which starts the round after the refusal, sees names that differ in their first label alone
-and lists the pattern `*.dl.example.org` in its `blocked` answer's `hosts`. `PUT /datasets/<record>/hosts` keeps a
+family. The match agent, refused a host a redirect led to, runs the command once more, and when the second name
+differs from the first in its first label alone it lists the pattern `*.dl.example.org` in its `blocked` answer's
+`hosts`: the round that met the host asks for the family. A refusal no agent saw (a reader's test job, a stage
+job) is the next round's debugger's to read, which asks the same way. `PUT /datasets/<record>/hosts` keeps a
 pattern only when the dataset's noted names hold one directly under its domain (`asked_for`) and the pattern could
 be approved (`HostCheck.never_approved`: no GitHub host, no IP, no domain that is the deployment's own host or
 that it is under). A kept pattern is one of the dataset's noted hosts: `/hosts/missing` lists it in place of the names it

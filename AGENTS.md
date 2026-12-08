@@ -255,8 +255,8 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   `csub.base_policy` plus `approved-hosts.jsonl`, which buffer-api alone appends to, on a start action, with hosts
   that run's jobs need (records' URL hosts, bindings' too if the record names them, package hosts,
   the hosts a dataset's jobs were refused; never an IP or the deployment's own host); nothing writes the operator's
-  `broker.toml`. A host that names a server per download is approved as a pattern `*.<domain>`: the debugger asks
-  for it, buffer-api keeps it only for a dataset whose jobs were refused a name directly under that domain, the
+  `broker.toml`. A host that names a server per download is approved as a pattern `*.<domain>`: the agent that
+  is refused (the match agent, else the next round's debugger) asks for it, buffer-api keeps it only for a dataset whose jobs were refused a name directly under that domain, the
   generated policy holds the pattern and its domain, and a job gets the pattern for the harness and the domain for
   csub (`csub_hosts`). A job that is refused a host notes it for its dataset; noting approves nothing, and the dataset's
   jobs, and the job of the reader autodev writes for it (its snippets issue names them), get the host only once
