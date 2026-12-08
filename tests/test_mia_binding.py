@@ -109,6 +109,16 @@ def test_hosts_are_the_url_hosts_and_the_package_hosts(tmp_path):
     assert granted_hosts(approved, ["*.example.org"]) == []
 
 
+def test_a_noted_pattern_is_granted_once_the_policy_allows_it_and_its_domain():
+    """Incident 2026-12-08: Dropbox names a server per download, so a dataset approved by name was refused the
+    next name every round."""
+    pattern, name = "*.dl.dropboxusercontent.com", "uc1.dl.dropboxusercontent.com"
+    noted = {"hosts": [name, pattern, "*.github.com"], "approved": []}
+    assert granted_hosts(noted, [pattern, "dl.dropboxusercontent.com", "*.github.com", "github.com"]) == [name, pattern]
+    assert granted_hosts(noted, [pattern]) == [name]  # the pattern without its domain: csub would refuse the job
+    assert granted_hosts(noted, []) == []
+
+
 def test_missing_hosts():
     pats = ["*.huggingface.co", "pypi.org"]
     assert missing_hosts(["cdn-lfs.huggingface.co", "pypi.org", "evil.org"], pats) == ["evil.org"]

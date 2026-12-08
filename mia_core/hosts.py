@@ -55,9 +55,10 @@ def is_host_or_pattern(host: str) -> bool:
 
 
 def covered(host: str, pattern: str) -> bool:
-    """Whether the host is under the pattern's domain; the domain itself is not, and nothing is under a name."""
+    """Whether the host, or a narrower pattern, is under the pattern's domain; the domain itself is not, a
+    pattern does not cover itself, and nothing is under a name."""
     domain = pattern_domain(pattern)
-    return domain is not None and host.endswith(f".{domain}")
+    return domain is not None and host != pattern and host.endswith(f".{domain}")
 
 
 def csub_hosts(hosts: Sequence[str]) -> list[str]:

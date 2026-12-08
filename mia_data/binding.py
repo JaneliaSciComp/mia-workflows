@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 
 from autodev.config import RAW_GITHUB, is_github_host
 from mia_core.hosts import missing_hosts as missing_hosts  # re-exported: importers use it from here
+from mia_core.hosts import pattern_domain
 
 if TYPE_CHECKING:
     from .config import Config, NetworkCfg
@@ -109,8 +110,8 @@ def granted_hosts(noted: dict, patterns: list[str]) -> list[str]:
     """What a dataset's jobs may reach beside its URLs' hosts, of what buffer-api holds for it (`noted`): the
     hosts its jobs were refused (`hosts`) that the csub policy allows by now, since a person approved them, and
     `raw.githubusercontent.com` when a person approved it for this dataset (`approved`) and the policy allows
-    it. No other GitHub host, ever."""
-    wanted = [host for host in noted.get("hosts") or [] if not is_github_host(host)]
+    it. A noted pattern `*.<domain>` is granted as it is. No other GitHub host, ever."""
+    wanted = [host for host in noted.get("hosts") or [] if not is_github_host(pattern_domain(host) or host)]
     wanted += [host for host in noted.get("approved") or [] if host == RAW_GITHUB]
     return [host for host in wanted if not missing_hosts([host], patterns)]
 

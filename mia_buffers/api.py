@@ -33,7 +33,7 @@ from autodev.config import RAW_GITHUB
 from mia_core.assets import ASSET_STATES
 from mia_core.checkout import code_version
 from mia_core.fs import require_local_dir
-from mia_core.hosts import HOST_RE, PolicyError, generate_policy, is_ip_literal
+from mia_core.hosts import HOST_RE, PolicyError, covered, generate_policy, is_ip_literal
 from mia_core.jobrecord import RECORDS_DIR
 from mia_core.judge.policy import GATES, SUBJECT_KINDS, VERDICTS
 from mia_core.locks import LockDir
@@ -63,7 +63,7 @@ from .explore import (
     record_row,
     start_gaps,
 )
-from .hosts import HostCheck, Needed
+from .hosts import HostCheck, Needed, asked_for
 from .jobspec import levels_key
 from .ledger import BOARD_STATUSES, EVENT_KINDS, Ledger, head_of
 from .peek import Peeker, PeekFailed
@@ -1074,12 +1074,20 @@ class BufferService:
     def _put_refused_hosts(self, record: str, *, query: dict[str, str], body: bytes) -> Response:
         """A worker says which hosts a job of the dataset was refused (a redirect target, mostly). They join the
         hosts the dataset's runs need, so its next start asks a person to approve them; a name that is no exact
-        hostname is dropped."""
+        hostname is dropped. A pattern `*.<domain>`, which the debugger asks for when a host names a server per
+        download, is kept only beside a name the dataset was refused directly under that domain (`asked_for`),
+        and never one that cannot be approved."""
         parsed = _parse(RefusedHostsBody, body)
         with self._lock:
             refused = self.ledger.kv("refused_hosts") or {}
             named = (host for host in parsed.hosts if HOST_RE.fullmatch(host) and not is_ip_literal(host))
-            refused[record] = sorted({*refused.get(record, []), *named})
+            names = {*refused.get(record, []), *named}
+            patterns = (
+                host
+                for host in parsed.hosts
+                if asked_for(host, names) and (self.hosts is None or self.hosts.never_approved(host) is None)
+            )
+            refused[record] = sorted({*names, *patterns})
             self.ledger.put_kv("refused_hosts", refused)
         return 200, {"hosts": refused[record]}, {}
 
@@ -1278,7 +1286,11 @@ class BufferService:
         if row["kind"] == "dataset":
             view["hosts"] = self._unapproved(row["key"])
             refused = (self.ledger.kv("refused_hosts") or {}).get(row["key"], [])
-            view["hosts_approved"] = sorted(set(refused) - set(view["hosts"]))  # refused once, allowed by now
+            # refused once, allowed by now; a name under a pattern that still waits is neither
+            waiting = view["hosts"]
+            view["hosts_approved"] = sorted(
+                host for host in set(refused) - set(waiting) if not any(covered(host, pattern) for pattern in waiting)
+            )
         view["name"] = (row.get("data") or {}).get("name") or row["key"]  # a buffer's name is not its key
         return view
 

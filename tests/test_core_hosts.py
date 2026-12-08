@@ -374,6 +374,7 @@ def test_a_pattern_covers_what_is_under_its_domain_only():
     assert covered(f"uc1.{DOMAIN}", PATTERN) and covered(f"a.b.{DOMAIN}", PATTERN)
     assert not covered(DOMAIN, PATTERN) and not covered(f"x{DOMAIN}", PATTERN)
     assert not covered(f"uc1.{DOMAIN}", DOMAIN)
+    assert not covered(PATTERN, PATTERN) and covered(f"*.eu.{DOMAIN}", PATTERN)
 
 
 def test_csub_gets_a_patterns_domain():

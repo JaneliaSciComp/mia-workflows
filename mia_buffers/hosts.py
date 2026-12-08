@@ -4,6 +4,7 @@ approving them: what buffer-api uses to answer an approval."""
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -11,7 +12,15 @@ from urllib.parse import urlsplit
 import yaml
 
 from autodev.config import RAW_GITHUB, is_github_host
-from mia_core.hosts import HOST_RE, allowed_patterns, approve_hosts, is_ip_literal, missing_hosts
+from mia_core.hosts import (
+    allowed_patterns,
+    approve_hosts,
+    covered,
+    is_host_or_pattern,
+    is_ip_literal,
+    missing_hosts,
+    pattern_domain,
+)
 from mia_core.untrusted import read_untrusted
 from mia_data.binding import network_hosts, record_urls
 from mia_data.config import NetworkCfg
@@ -22,6 +31,15 @@ from .status import _in_pool
 BINDING_LIMIT = 1_000_000  # a binding is a few KB
 PLAN_LIMIT = 100_000_000  # a plan for a large catalog is several MB
 Needed = dict[str, list[str]]  # host -> the sorted ids of the records that need it
+
+
+def asked_for(pattern: str, names: Iterable[str]) -> bool:
+    """Whether a dataset may ask for the pattern `*.<domain>`: one of the names its jobs were refused is one label
+    in front of the domain. No agent gets a family that none of its dataset's jobs ran into."""
+    domain = pattern_domain(pattern)
+    return domain is not None and any(
+        not name.startswith("*") and name.partition(".")[2] == domain for name in names
+    )
 
 
 @dataclass(frozen=True)
@@ -52,23 +70,30 @@ class HostCheck:
             own_hosts=tuple(sorted({host.rstrip(".") for url in urls if url and (host := urlsplit(url).hostname)})),
         )
 
-    def _never_approved(self, host: str) -> str | None:
+    def never_approved(self, host: str) -> str | None:
         """Why a host is never approved (a GitHub host other than `raw.githubusercontent.com`, an IP address, this
-        deployment's own host), or None."""
-        if is_github_host(host) and host != RAW_GITHUB:
+        deployment's own host), or None. A pattern `*.<domain>` is judged by its domain, which is what its jobs
+        name to csub: never a GitHub one, an IP address, an own host or a domain an own host is under."""
+        domain = pattern_domain(host)
+        name = domain or host
+        if is_github_host(name) and (domain is not None or host != RAW_GITHUB):
             return "is a GitHub host"
-        if is_ip_literal(host):
+        if is_ip_literal(name):
             return "is an IP address"
-        if host.lower().rstrip(".") in self.own_hosts:
+        if name.lower().rstrip(".") in self.own_hosts:
             return "is this deployment's own host"
+        if any(covered(own, host) for own in self.own_hosts):
+            return "covers this deployment's own host"
         return None
 
     def group(self, hosts_by_record: dict[str, list[str]]) -> Needed:
-        """Host -> the sorted ids of the records that need it, leaving out every host that cannot be approved."""
+        """Host -> the sorted ids of the records that need it, leaving out every host that cannot be approved and,
+        for a record that needs a pattern, the names the pattern covers: the pattern is what a person approves."""
         needed: dict[str, list[str]] = {}
         for record, hosts in hosts_by_record.items():
-            for host in hosts:
-                if HOST_RE.fullmatch(host) and self._never_approved(host) is None:
+            wanted = [host for host in hosts if is_host_or_pattern(host) and self.never_approved(host) is None]
+            for host in wanted:
+                if not any(covered(host, pattern) for pattern in wanted):
                     needed.setdefault(host, []).append(record)
         return {host: sorted(records) for host, records in sorted(needed.items())}
 
@@ -134,12 +159,12 @@ class HostCheck:
         return dict(sorted({**lacking, **({RAW_GITHUB: unapproved} if unapproved else {})}.items()))
 
     def check(self, hosts: list[str], needed: Needed) -> None:
-        """Raise ValueError naming the first host that is not an exact hostname, is never approved, or is not
-        needed."""
+        """Raise ValueError naming the first host that is neither an exact hostname nor a pattern `*.<domain>`, is
+        never approved, or is not needed."""
         for host in hosts:
-            if not HOST_RE.fullmatch(host):
-                raise ValueError(f"{host!r} is not an approvable hostname (lowercase, exact, no port)")
-            if reason := self._never_approved(host):
+            if not is_host_or_pattern(host):
+                raise ValueError(f"{host!r} is not an approvable hostname or pattern (lowercase, no port)")
+            if reason := self.never_approved(host):
                 raise ValueError(f"{host!r} {reason} and is never approved")
             if host not in needed:
                 raise ValueError(f"{host!r} is not a host this run needs")
