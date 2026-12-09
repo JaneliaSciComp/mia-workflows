@@ -635,6 +635,20 @@ def test_a_case_that_ends_at_once_keeps_no_other_waiting(tmp_path, monkeypatch):
     assert [case["state"] for case in world.cases()] == ["gave-up", "gave-up"]
 
 
+def test_a_case_whose_diagnosis_ended_keeps_no_other_waiting(tmp_path, monkeypatch):
+    """Incident 2026-12-08: five datasets stopped, three diagnoses ran at once, and the two cases behind them
+    began a pass after those ended: a case in work since an earlier pass kept its place through the pass it
+    ended in."""
+    world = World(tmp_path, monkeypatch, max_parallel=1)
+    for record in ("rec-a", "rec-b"):
+        world.dataset(record)
+    world.sweep()
+    assert len(world.submitted) == 1  # the other case waits for the place
+    world.answer({"diagnosis": "no labels", "cause": "data", "remedies": [], "needs": "drop it"})
+    world.sweep()
+    assert sorted(case["state"] for case in world.cases()) == ["gave-up", "working"] and len(world.submitted) == 2
+
+
 class Policy:
     """buffer-api's host check over a csub policy that allows `allowed`."""
 

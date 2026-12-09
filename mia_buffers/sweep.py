@@ -151,7 +151,8 @@ class Sweep:
             await self._try(case["key"], self._hosts_approved(case, by_subject))
         for case in [case for case in self.cases if case["state"] == "gave-up" and case["kind"] not in ALL_KINDS]:
             await self._try(case["key"], self._gone(case))
-        for case in [case for case in self.cases if case["state"] in ACTIVE]:
+        active = [case for case in self.cases if case["state"] in ACTIVE]
+        for case in sorted(active, key=lambda case: case["state"] == "open"):  # one that ends frees a place first
             await self._try(case["key"], self._advance(case, by_subject, skipped))
         return await self._done()
 
@@ -650,11 +651,12 @@ class Sweep:
     async def _work(self, case: dict, timeline: dict | None) -> None:
         """Do the case's remaining steps in order until one has to wait, one fails, or none is left."""
         data = case["data"]
-        taken = case["state"] == "open"  # it takes one of the places for cases in work, and gives it back if it ends
-        if taken:
+        held = case["state"] == "working"  # a place for cases in work: taken here if not held, given back at the end
+        if case["state"] == "open":
             if self.working >= self.rules.max_parallel:
                 return
             self.working += 1
+            held = True
         state, told, note = "working", False, ""  # told: an entry says already what a person must do
         stage_case = case["rule"] == STAGE_FAILED  # its endings that ran nothing are `dropped`: it stays prepared
         while data["plan"]:
@@ -719,7 +721,7 @@ class Sweep:
         if state == "gave-up" and not told:
             await self._say(case, f"could not repair this: {data['needs']}", "needs")
         await self._save(case, state, note)
-        if taken and state != "working":
+        if held and state != "working":
             self.working -= 1
 
     async def _outcome(self, case: dict, view: dict) -> None:
