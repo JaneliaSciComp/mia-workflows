@@ -1937,17 +1937,30 @@ class BufferService:
         number: int | None,
         round_id: str = "",
     ) -> list[dict]:
-        """Approve each host for each of the records (`records=None`: for all datasets), writing a row where there
-        is no approved one yet, then regenerate the policy; returns the rows it wrote. The rows are committed
-        before the policy is written, so a generation elsewhere (`mia up`) reads them; when the policy cannot be
-        written they are put back as they were and the PolicyError is raised."""
-        assert self.hosts is not None
+        """Approve each host for each of the records (`records=None`: for all datasets): `_approve_pairs`."""
+        scope = records if records is not None else [""]
+        pairs = [(host, record) for host in hosts for record in scope]
+        return self._approve_pairs(pairs, by=by, kind=kind, number=number, round_id=round_id)
+
+    def _approve_pairs(
+        self, pairs: list[tuple[str, str]], *, by: str, kind: str | None, number: int | None, round_id: str = ""
+    ) -> list[dict]:
+        """Approve each host for its record (`""`: for all datasets), writing a row where there is no approved one
+        yet, then regenerate the policy once; returns the rows it wrote. The rows are committed before the policy
+        is written, so a generation elsewhere (`mia up`) reads them; when the policy cannot be written they are
+        put back as they were and the PolicyError is raised. ValueError, with nothing written, for a host that is
+        never approved, or `raw.githubusercontent.com` for all datasets."""
+        check = self.hosts
+        assert check is not None
+        for host, record in pairs:
+            if reason := check.never_approved(host):
+                raise ValueError(f"{host!r} {reason} and is never approved")
+            if host == RAW_GITHUB and not record:
+                raise ValueError(f"{host!r} is approved for one dataset at a time, never for all")
         now = datetime.now(UTC).isoformat()
         with self._lock:
             before = {(row["host"], row["record"]): row for row in self.ledger.host_approvals()}
-            scope = records if records is not None else [""]
-            pairs = dict.fromkeys((host, record) for host in hosts for record in scope)
-            new = [pair for pair in pairs if (before.get(pair) or {}).get("state") != "approved"]
+            new = [pair for pair in dict.fromkeys(pairs) if (before.get(pair) or {}).get("state") != "approved"]
             fields = {"state": "approved", "at": now, "by": by, "kind": kind, "number": number, "round": round_id}
             written = [{"host": host, "record": record, **fields} for host, record in new]
             if not written:
@@ -2016,22 +2029,18 @@ class BufferService:
             raise HttpError(503, "this service has no way to Temporal: no workflow can be started from it")
         if (wanted := self._check_hosts(parsed, needed, kind, number)) is not None:
             everyone = parsed.approve_for == "all"
-            written: list[dict] = []
+            system = [host for host in parsed.approve_hosts if everyone and host != RAW_GITHUB]
+            pairs = [(host, "") for host in system]
+            pairs += [(host, record) for host in parsed.approve_hosts if host not in system for record in wanted[host]]
             try:
-                if system := [host for host in parsed.approve_hosts if everyone and host != RAW_GITHUB]:
-                    written += self._approve(system, None, by=actor, kind=kind, number=number)
-                for host in parsed.approve_hosts:
-                    if host not in system:
-                        written += self._approve([host], wanted[host], by=actor, kind=kind, number=number)
+                written = self._approve_pairs(pairs, by=actor, kind=kind, number=number)
             except PolicyError as error:
                 raise HttpError(503, str(error)) from None
-            if added := list(dict.fromkeys(row["host"] for row in written)):
-                names = ", ".join(f"`{neutralize(host)}`" for host in added)
-                scope = "all datasets" if everyone else "the datasets that need them"
+            if written:
                 self.ledger.append_entry(
                     kind,
                     number,
-                    body=f"**Hosts approved:** {names} for {scope} by `{neutralize(actor)}`",
+                    body=f"**Hosts approved:** {_approved_scopes(written)} by `{neutralize(actor)}`",
                     marker=f"<!-- mia: hosts {time.time_ns()} -->",
                 )
         try:
@@ -3025,6 +3034,19 @@ def page_meta(cfg: Config) -> dict:
         "sourcing": {"parallel": cfg.sourcing.parallel, "per_source": cfg.sourcing.per_source},
         "lines": LINES,
     }
+
+
+def _approved_scopes(written: list[dict]) -> str:
+    """The hosts of the written approval rows by scope, for one timeline entry: "`a.org` for all datasets, and
+    `b.org` for the datasets that need them,"."""
+    system = dict.fromkeys(row["host"] for row in written if not row["record"])
+    own = dict.fromkeys(row["host"] for row in written if row["record"])
+    parts = [
+        ", ".join(f"`{neutralize(host)}`" for host in hosts) + f" for {scope}"
+        for hosts, scope in ((system, "all datasets"), (own, "the datasets that need them"))
+        if hosts
+    ]
+    return ", and ".join(parts) + ("," if len(parts) > 1 else "")
 
 
 def prepare_hosts(ledger: Ledger, check: HostCheck, service: BufferService) -> None:

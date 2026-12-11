@@ -3834,9 +3834,52 @@ def test_a_start_can_approve_for_all_datasets(tmp_path, _home):
     )
     assert _missing(s, {"records": ["rec-b"]})[1] == {"hosts": []}
     go = {"action": "go", "approve_hosts": [RAW_GITHUB, "g.example.org"], "approve_for": "all"}
-    assert act(s, "/datasets/rec-g/actions", go)[0] == 202
+    status, action, _ = act(s, "/datasets/rec-g/actions", go)
+    assert status == 202
     assert _pairs(s) == [("data.example.org", ""), ("g.example.org", ""), (RAW_GITHUB, "rec-g")]
+    assert _bodies(s, "dataset", action["number"])[0] == (
+        f"**Hosts approved:** `g.example.org` for all datasets, and `{RAW_GITHUB}` for the datasets that need them,"
+        " by `page`"
+    )
     assert act(s, "/datasets/rec-a/actions", {**go, "approve_for": "some"})[0] == 422
+
+
+def test_raw_github_alone_for_all_datasets_is_approved_and_told_for_its_datasets(tmp_path, _home):
+    s, _ = _sharing(tmp_path)
+    go = {"action": "go", "approve_hosts": [RAW_GITHUB], "approve_for": "all"}
+    status, action, _ = act(s, "/datasets/rec-g/actions", go)
+    assert status == 202 and _pairs(s) == [(RAW_GITHUB, "rec-g")]
+    assert _bodies(s, "dataset", action["number"])[0] == (
+        f"**Hosts approved:** `{RAW_GITHUB}` for the datasets that need them by `page`"
+    )
+
+
+def test_a_start_that_approves_two_hosts_while_generation_fails_leaves_no_row(tmp_path, _home, monkeypatch):
+    s, gateway = _sharing(tmp_path)
+    calls, failing = [], [True]
+    real = api_module.generate_policy
+
+    def counted(*args, **kwargs):
+        calls.append(1)
+        if failing:
+            raise api_module.PolicyError("cannot write the policy")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(api_module, "generate_policy", counted)
+    go = {"action": "go", "approve_hosts": [RAW_GITHUB, "g.example.org"]}
+    assert act(s, "/datasets/rec-g/actions", go)[0] == 503
+    assert _approvals(s) == [] and len(calls) == 1 and gateway.sent == []
+    failing.clear()
+    assert act(s, "/datasets/rec-g/actions", go)[0] == 202
+    assert _pairs(s) == [("g.example.org", "rec-g"), (RAW_GITHUB, "rec-g")] and len(calls) == 2  # one generation
+
+
+@pytest.mark.parametrize("hosts, records", [([RAW_GITHUB], None), (["github.com"], ["rec-a"]), (["10.1.2.3"], None)])
+def test_approve_refuses_what_is_never_approved_and_writes_nothing(tmp_path, _home, hosts, records):
+    s, _ = _sharing(tmp_path)
+    with pytest.raises(ValueError, match="never|one dataset at a time"):
+        s._approve(["ok.example.org", *hosts], records, by="page", kind="dataset", number=None)
+    assert _approvals(s) == []
 
 
 def test_a_datasets_hosts_say_what_is_usable_and_how_each_stands(tmp_path, _home):
