@@ -1,6 +1,6 @@
 # MIA: the host ledger — Spec
 
-**Status:** v0.4 · 2026-12-11 · draft, awaiting approval. Written from the code on `dev` (457c6b7). Builds on
+**Status:** v0.5 · 2026-12-11 · draft, awaiting approval. Written from the code on `dev` (457c6b7). Builds on
 the [host approval](2026-11-12-host-approval.md), [host throughput](2026-11-21-host-throughput.md) and
 [wildcard hosts](2026-12-08-wildcard-hosts.md) specs.
 
@@ -19,6 +19,8 @@ the [host approval](2026-11-12-host-approval.md), [host throughput](2026-11-21-h
 - Automatic approval may trust the host name that a job reports, because a job can reach only its dataset's
   hosts and write only to its dataset's directories, and every approval is recorded and shown.
 - When a run stops over a host outside its first step, waiting about ten minutes for it to restart is fine.
+- A person can approve any host at the system level, whether or not a dataset needs it yet, and can turn a
+  dataset's approval into a system approval when many datasets turn out to need the host.
 
 Everything else in this document is the author's choice. The choices that change what a person sees or what
 a job may do are listed in §10 so they can be overruled.
@@ -49,11 +51,13 @@ that nobody could have known beforehand.
    the operator's base policy file, the hosts approved for all datasets, and the hosts approved for that
    dataset. A host approved only for another dataset is refused.
 3. **A dataset's page gets a Hosts card.** It lists the hosts the dataset needs and whether each is approved.
-   Each unapproved host has two buttons: approve for this dataset, approve for all datasets. Approving does
-   not start a run.
+   Each unapproved host has two buttons: approve for this dataset, approve for all datasets. A host that is
+   approved for this dataset keeps the second button. Approving does not start a run.
 4. **There is a new Hosts page.** It lists the hosts approved for all datasets, the hosts approved for
    single datasets and the hosts that wait for approval, each with how much was downloaded, how fast, and
-   how often it failed. Clicking a host shows the datasets that use it.
+   how often it failed. Clicking a host shows the datasets that use it. A person can type in any host or
+   pattern and approve it for all datasets, and can move a host from "single datasets" to "all datasets"
+   with one click.
 5. **Hosts can be approved automatically.** With `network.auto_approve: true` in `mia.yaml`, the system
    approves a host for a dataset as soon as that dataset needs it, and the run retries. Nobody has to click.
 6. **Existing approvals stay with their datasets.** At the upgrade, each approval on file is attached to the
@@ -112,6 +116,8 @@ such trick is bounded:
   this dataset or for all datasets at any time, without starting anything.
 - A Hosts page lists the hosts with their approvals and their download statistics. A host's page lists the
   datasets that need it.
+- A person can approve any host for all datasets on the Hosts page, including one no dataset needs yet, and
+  can widen a dataset's approval to all datasets wherever the host is shown.
 - With automatic approval on, a dataset's hosts are approved when its run starts and when a job is refused
   one, and the run continues by itself.
 - A person can take an approval back on the page, and that host is then not approved automatically again.
@@ -121,7 +127,6 @@ such trick is bounded:
 **Non-goals**
 
 - Download statistics per dataset and host. The statistics stay per host.
-- Approving a host that no dataset needs.
 - Any change to csub or to the harness.
 - An immediate retry for steps other than the first. Those wait for the repair agent (about ten minutes).
 
@@ -323,9 +328,12 @@ only, same origin only.
 
 **Approve** writes the missing rows and regenerates the policy.
 
-- It is refused (422) for a host that can never be approved, for `raw.githubusercontent.com` with `all`, for
-  a host that a named dataset does not need, and with `all` for a host that no dataset needs. So the page
-  cannot be used to approve an arbitrary host.
+- With `all`, any host name or pattern `*.<domain>` is accepted, whether or not a dataset needs it. This is
+  how a person approves a host ahead of time, and how a host approved for a few datasets is widened to all
+  of them. The datasets' own rows stay, so taking the system approval back later leaves them as they were.
+- It is refused (422) for a host that can never be approved (a GitHub host, an IP address, the
+  installation's own host), for `raw.githubusercontent.com` with `all`, for a name that is not a valid host
+  or pattern, and with `records` for a host that a named dataset does not need.
 - Each affected dataset that has been run before gets a timeline entry: `**Hosts approved:** … for this
   dataset by …` or `… for all datasets by …`. A dataset that was never run gets the row and no entry.
 - Approving a host that is already approved changes nothing and is answered with 200.
@@ -360,7 +368,7 @@ Hosts
   host                          needed because        status
   borealisdata.example          record URL            approved for all datasets  2026-12-07 by page (prep 29457523)
   pkg.example.org               record URL            allowed by the base policy
-  olrc2.storage.example         a job was refused it  approved for this dataset  2026-12-11 automatically   [Withdraw]
+  olrc2.storage.example         a job was refused it  approved for this dataset  2026-12-11 automatically   [For all datasets] [Withdraw]
   *.dl.files.example            a job was refused it  not approved         [For this dataset] [For all datasets]
   raw.githubusercontent.com     record URL            not approved         [For this dataset]
 ```
@@ -369,7 +377,8 @@ Hosts
   both), its `state` (`base`, `system`, `dataset` or `waiting`) and the `approval` row if there is one.
 - An approval links to the dataset, request or buffer it was made on, and to the run that asked for it where
   there is one.
-- The buttons call `/hosts/actions` with this dataset, or with `all`.
+- The buttons call `/hosts/actions` with this dataset, or with `all`. A host approved for this dataset
+  alone keeps the button `For all datasets`.
 - The card is shown at every stage, also for a shelved dataset.
 - Every message that today tells a person to press Resume in order to approve a host points at the card
   instead: the notice "A host is not approved", the texts of `HostsNotAllowed` and `NoReachableFiles`
@@ -386,6 +395,8 @@ been run, or had downloads in the time window.
 
 ```
 Hosts                                      Hosts a dataset needs are approved automatically for that dataset.
+
+Approve a host for all datasets   [ host or *.domain          ] [Approve]
 
 Waiting for approval
   host                      datasets   why
@@ -405,6 +416,10 @@ Withdrawn
   files.example.net         all datasets   2026-12-12 by page                                    [Approve again]
 ```
 
+- **The field at the top** approves whatever host or pattern is typed into it for all datasets (§6.4). The
+  host then shows under "Approved for all datasets", with 0 datasets until one needs it.
+- **`For all datasets`** on a row of "Approved for single datasets" widens that host to all datasets and
+  moves it to the table above. The **datasets** column shows where that is worth doing.
 - **datasets** is how many datasets need the host.
 - **fetched**, **speed**, **failed** and **last used** come from the statistics the route already returns
   for the time window. Speed is bytes per second over the minutes in which something was downloaded. Failed
@@ -538,7 +553,9 @@ The only change to a workflow is what the end of a run writes.
   dataset is not dropped.
 - **What a job can write.** For each kind of job, the writable directories are the job's workspace and
   directories of its own dataset, nothing else.
-- **`/hosts/actions`.** Each refusal of §6.4. Approving what is already approved. A policy file that cannot
+- **`/hosts/actions`.** Each refusal of §6.4. A host no dataset needs is approved for all datasets and
+  reaches the first dataset that names it. A host approved for two datasets is approved for all and reaches
+  a third; taking the system approval back leaves the two. Approving what is already approved. A policy file that cannot
   be written leaves no row. Taking an approval back removes the host from the policy unless another row
   still approves it, keeps who and when, and a person can approve it again.
 - **The start dialog's choice.** Both values of `approve_for`; `raw.githubusercontent.com` under `all`.
