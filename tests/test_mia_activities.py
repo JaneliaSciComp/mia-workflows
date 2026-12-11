@@ -528,6 +528,19 @@ def _registry_seen(t, handler=None):
     return seen
 
 
+async def test_set_stage_says_the_class_of_the_error_that_ended_the_round(tmp_path):
+    """The repair agent reads a worker's own stop by this field, never by an error name in the stop's text."""
+    t = _setup(tmp_path)
+    state = DatasetState(1, round_id=ROUND, pins=await t.a.admit(1, "99"))
+    t.a.registry.adopt_subject("dataset", 1, "rec-1")
+    state.error = "GitHubError"
+    await t.a.set_stage(1, "failed", state, "422 body is too long")
+    assert t.ledger.subject("dataset", "rec-1")["data"]["error"] == "GitHubError"
+    state.error = ""
+    await t.a.set_stage(1, "matching", state)  # the next stage write unsays it
+    assert t.ledger.subject("dataset", "rec-1")["data"]["error"] == ""
+
+
 async def test_set_stage_reports_the_dataset_state(tmp_path):
     t = _setup(tmp_path)
     state = DatasetState(1, round_id=ROUND, pins=await t.a.admit(1, "99"))

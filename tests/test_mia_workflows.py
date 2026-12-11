@@ -197,6 +197,8 @@ class Mocks:
             if stage == "review":  # the write carries the set the crop judge owes its verdict on, if any
                 rec("look", "review", state.judging if state else None)
             rec("set_stage", stage, detail, extra)
+            # the write carries the class of the activity error that ended the round, if one did
+            rec("stage_error", stage, state.error if state else "")
 
         @activity.defn(name="write_sets")
         async def write_sets(issue: int, state: DatasetState) -> None:
@@ -744,6 +746,19 @@ async def test_a_stop_says_whether_it_failed_or_is_blocked(env, mocks, stages, s
     async with started(env, m) as h:
         await idle(h, m, stages[-1])
     assert m.stages == stages and said in m.of("set_stage")[-1][1]
+
+
+async def test_a_round_that_an_activitys_error_ended_says_the_errors_class_with_its_stop(env):
+    """Incident 2026-12-11: the repair agent took a stop that quoted an error name for the worker's own. The
+    round says which stop is: the class of the error, written with the stage it rests at."""
+    m = Mocks(submit_error="csub refused the job")
+    async with started(env, m) as h:
+        await idle(h, m, "failed")
+    assert m.of("stage_error") == [("matching", ""), ("failed", "ApplicationError")]
+    m = Mocks(outcome="failed")  # what a job found is no error of the worker
+    async with started(env, m) as h:
+        await idle(h, m, "failed")
+    assert m.of("stage_error") == [("matching", ""), ("failed", "")]
 
 
 async def test_blocked_goes_needs_human(env):

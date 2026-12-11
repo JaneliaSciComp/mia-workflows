@@ -1192,7 +1192,10 @@ over the whole installation; the rules it applies are pure functions in `mia_buf
    read once more when its worker runs a commit none of its cases was opened or looked at under (`_given_up`;
    a case keeps the worker's commit as `commit`, a second look as `looked`): a new case is opened only where
    the stop was the worker's own and the worker's code is newer than the stop (the rule `fixed since`), so a
-   fault the agent could not repair is run again once its fix is deployed.
+   fault the agent could not repair is run again once its fix is deployed. A stop is the worker's own when the
+   dataset rests at `failed` and its round says so: a round that an activity's error ended writes the error's
+   class into the subject's data (`error`, `error_class` in `mia_data/workflows.py`) with the stage it rests
+   at, and every other stage write empties it. An error name that a stop's text quotes says nothing.
    A dataset whose case gave up for a person's click on a host (`host not approved`) is resumed once, in the
    pass that finds every host its jobs were refused approved, for this dataset or another (the rule `host
    approved since`, `_hosts_approved`). What a later stop says never opens that case: a stop that names an

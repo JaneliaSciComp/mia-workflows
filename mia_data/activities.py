@@ -865,7 +865,9 @@ class Activities:
         still open in `state` gets its result entry first: what it found (`state.result`), its binding and the
         records of its jobs. A stage the dataset rests at is written by the open pass's result itself, which
         says how the pass ended and where the dataset rests; with no pass open it has an entry of its own.
-        Entries are never edited: each start and each result is a new one."""
+        Entries are never edited: each start and each result is a new one. The subject's data gets, with
+        the stage, the sets a verdict may name and the class of the activity error that ended the round there
+        (`state.error`, empty when none did)."""
         if stage not in STAGES:
             raise ValueError(f"unknown stage {stage!r}")
         round_id = state.round_id if state else None
@@ -902,7 +904,7 @@ class Activities:
         view = sets_view(state, stage)  # which sets a verdict may name now: the page reads it with the stage
         for body, marker_text, sets in entries:
             marker = self.cfg.marker(marker_text)
-            data = {"sets": view} if sets else None
+            data = {"sets": view, "error": state.error} if sets else None
             await self._post(issue, f"{body}\n{marker}", marker, round_id=round_id, stage=sets, data=data)
 
     def _shown(self, state: DatasetState) -> str:

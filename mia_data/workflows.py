@@ -136,6 +136,16 @@ def stop_stage(error: BaseException) -> str:
     return "blocked" if getattr(error, "type", None) in BLOCKING else "failed"
 
 
+def error_class(error: BaseException) -> str:
+    """The class of the error an activity ended a round with (an `ApplicationError` that names none is one);
+    empty when the round itself decided to stop (`RoundFailed`: what a job or an agent found)."""
+    if isinstance(error, RoundFailed):
+        return ""
+    while isinstance(error, ActivityError) and error.cause:
+        error = error.cause
+    return getattr(error, "type", None) or type(error).__name__
+
+
 def autodev_said(look: AutodevLook) -> str:
     """Why autodev stopped, as the words that end a `blocked` entry: what its agent wrote when autodev stopped
     because the agent's round made no commits (autodev's own last comment then only points at that summary),
@@ -382,7 +392,7 @@ class MiaDataDataset:
             else:
                 await self._cancel_round(round_task)
         except (ActivityError, RoundFailed) as error:
-            await self._finish(stop_stage(error), error_message(error))
+            await self._finish(stop_stage(error), error_message(error), error=error_class(error))
         except asyncio.CancelledError:  # the workflow itself is being cancelled: let the round clean up
             self.unwinding = True
             round_task.cancel()
@@ -472,7 +482,7 @@ class MiaDataDataset:
             try:
                 ended = await self._revoke(event) or ended
             except (ActivityError, RoundFailed) as error:
-                await self._finish(stop_stage(error), error_message(error))
+                await self._finish(stop_stage(error), error_message(error), error=error_class(error))
                 ended = True
             await self._settle_stage_write(cancel=False)
         return ended
@@ -516,15 +526,24 @@ class MiaDataDataset:
         return False
 
     async def _stage(
-        self, stage: str, detail: str = "", budget: timedelta = timedelta(hours=6), extra: str = "", wait: bool = False
+        self,
+        stage: str,
+        detail: str = "",
+        budget: timedelta = timedelta(hours=6),
+        extra: str = "",
+        wait: bool = False,
+        error: str = "",
     ) -> None:
         """Move the dataset to `stage`: `set_stage` writes the registry row, the subject's stage and its entry.
+        `error`: the class of the activity error that ends the round there (`error_class`); the write says it
+        in the subject's data, and every other stage write unsays it.
 
         Every stage write is awaited (`stage-write-awaited`; spec webapp-actions §6): the registry's stage is what
         buffer-api checks an action against and what the page shows as waiting on a person, so it may not lag
         the round. The write is a call to buffer-api. A history without that patch replays
         `stage-write-async`: a stage inside a round runs beside it and only a final stage (`wait`) is
         awaited."""
+        self.state.error = error  # it rides on the state: a stage write's arguments are wire format
         await self._write_stage(stage, detail, budget, extra, wait)
         self.told_judging = self._owed()  # the write carried the subject's sets, the judge's look among them
         if self._results():
@@ -633,9 +652,10 @@ class MiaDataDataset:
             )
 
     async def _finish(
-        self, stage: str, detail: str = "", extra: str = "", debug: bool = True, question: bool = False
+        self, stage: str, detail: str = "", extra: str = "", debug: bool = True, question: bool = False, error: str = ""
     ) -> None:
         """End the round in a dataset stage, then refuse whatever queued up while it ran. Never raises.
+        `error`: the class of the activity error that ended it, which the repair agent reads the stop by.
 
         A round that failed, or that stopped on a `question` a debugger may answer (spec advice-step §3.2), goes
         to `debugging` instead while a debugging cycle is left (`debug`: unless the caller rules that out):
@@ -655,9 +675,9 @@ class MiaDataDataset:
         elif stage == "failed" and self.state.debugs:
             detail = f"{detail}\n\n{DEBUGGED}"
         try:
-            await self._stage(stage, detail, budget=timedelta(hours=24), extra=extra, wait=True)
-        except ActivityError as error:
-            workflow.logger.error("issue #%d: could not set %s: %s", self.state.issue, stage, error_message(error))
+            await self._stage(stage, detail, budget=timedelta(hours=24), extra=extra, wait=True, error=error)
+        except ActivityError as failure:
+            workflow.logger.error("issue #%d: could not set %s: %s", self.state.issue, stage, error_message(failure))
         await self._refuse_queued()
 
     async def _debuggable(self) -> bool:
@@ -768,7 +788,7 @@ class MiaDataDataset:
             if self.go_events:
                 return
             why = f"{failure}\n\nThe debugging agent did not run: {error_message(error)}"
-            return await self._finish(stop_stage(error), why, debug=False)
+            return await self._finish(stop_stage(error), why, debug=False, error=error_class(error))
         if self.go_events:
             return
         if result.outcome == "failed":
