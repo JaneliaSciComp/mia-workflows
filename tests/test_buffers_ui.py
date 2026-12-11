@@ -2682,6 +2682,20 @@ def test_the_hosts_card_says_how_each_host_stands_and_offers_what_fits() -> None
     ]
 
 
+def test_a_row_with_no_date_reads_without_one() -> None:
+    """A row the upgrade took from an approvals line that had no date carries an empty one."""
+    approval = CARD_ENTRIES[-1]["approval"]
+    entries = [{**CARD_ENTRIES[-1], "approval": {**approval, "at": at}} for at in ("", None)]
+    out = run_js("print(input.map(standingWords));", {"hosts.js": "standingWords"}, entries)
+    assert out == ["approved for this dataset by page"] * 2
+
+
+def test_the_start_dialog_says_what_approving_does() -> None:
+    """The default approves a host for the datasets that need it, not for every job of the deployment."""
+    assert not has("Jobs of this deployment may download from an approved host from then on.")
+    assert has("Each host is approved for the datasets of this run that need it")
+
+
 def test_the_card_and_the_dialog_call_the_hosts_action_route() -> None:
     """A button of the card posts its host to `/hosts/actions` for this dataset or for all, and the card is reloaded
     when it is done; a refusal goes to the banner. With no base policy the card says so; with no host, there is none."""

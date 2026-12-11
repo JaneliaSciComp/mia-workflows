@@ -19,11 +19,16 @@ const HOST_HELP = {
     "Take back this dataset's approval of the host. A job that is running keeps it; the dataset's later jobs do not get it.",
 };
 
+// Who approved a row and when, as the card and the tables say it; a row the upgrade took from a line with no date
+// has an empty one.
+const approvedWords = row =>
+  [String(row.at || "").slice(0, 10), row.by === "auto" ? "automatically" : `by ${row.by}`].filter(Boolean).join(" ");
+
 // How an entry of `needs` stands, in words: who approved it and when, or that nobody did. Its `approval` is the row
 // that makes it stand so: the system's, the dataset's own, or for a host that waits the dataset's withdrawn one.
 export function standingWords(entry) {
   const row = entry.approval,
-    by = row ? ` ${row.at.slice(0, 10)} ${row.by === "auto" ? "automatically" : `by ${row.by}`}` : "";
+    by = row ? ` ${approvedWords(row)}` : "";
   if (entry.state === "base") return "allowed by the base policy";
   if (entry.state === "system") return "approved for all datasets" + by;
   if (entry.state === "dataset") return "approved for this dataset" + by;
@@ -217,8 +222,6 @@ const CARRIED_HEADS = [
   ["last used", "The last minute in which a job downloaded from it."],
 ];
 const hostLink = host => el("a", { class: "mono", href: "#hosts/" + encodeURIComponent(host) }, host);
-// who approved a row and when, as the tables say it
-const approvedWords = row => `${row.at.slice(0, 10)} ${row.by === "auto" ? "automatically" : `by ${row.by}`}`;
 
 // The buttons of a host that datasets wait for: raw GitHub is never offered for all datasets.
 const waitingButtons = entry =>
@@ -256,6 +259,8 @@ const DATASETS_HEAD = ["datasets", "How many datasets of the newest catalog need
 const ACT_HEAD = ["", "What can be done about it here."];
 
 // One table of the Hosts page by its name, or null when it has no row.
+// ponytail: every row in one answer and one table, unpaged, which holds for some hundreds of hosts; page them by
+// the server (`GET /hosts` with a page, as the datasets table is) when an installation lists thousands.
 function hostsTable(name, items, reload) {
   if (!items.length) return null;
   const titles = {

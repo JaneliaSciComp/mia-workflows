@@ -361,7 +361,11 @@ export async function askHosts(run, send) {
       "form",
       { method: "dialog" },
       el("h2", { id: "askTitle" }, "Hosts to approve"),
-      el("p", { class: "small" }, "Jobs of this deployment may download from an approved host from then on."),
+      el(
+        "p",
+        { class: "small" },
+        "Each host is approved for the datasets of this run that need it, or for every dataset when that is chosen below.",
+      ),
       el("label", {}, all, " Select all"),
       ...rows,
       el(
