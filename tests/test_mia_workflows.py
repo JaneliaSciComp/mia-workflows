@@ -122,7 +122,9 @@ class Mocks:
         resume_root=None,
         match_hosts=(),
         match_granted=False,
+        match_answerable=True,
     ):
+        self.match_answerable = match_answerable  # whether a blocked match says another look could lift its stop
         self.match_granted = match_granted  # whether a blocked match's next job would reach the hosts it names
         self.match_hosts = list(match_hosts)  # the hosts a blocked match says its jobs were refused
         self.resume_root = resume_root  # who a resume is charged to (resume_root's answer); default: PINS.root
@@ -279,6 +281,7 @@ class Mocks:
                 reasons=["axes from conversion.json"],
                 hosts=self.match_hosts,
                 granted=self.match_granted,
+                answerable=self.match_answerable,
             )
 
         @activity.defn(name="take_lock")
@@ -1388,6 +1391,8 @@ async def test_a_cancel_at_debugging_ends_it(env):
     "mocks, stages",
     [
         ({"outcome": "blocked", "match_hosts": ["data.example.org"]}, ["matching", "blocked"]),  # a person's click
+        # incident 2026-12-11: the record named no URL to read the images from, and a second round ran to say so
+        ({"outcome": "blocked", "match_answerable": False}, ["matching", "blocked"]),
         ({"admit_error": "rec-1: no such record"}, ["blocked"]),
         ({"debug_cycles": 0, "states": CROP_FAILS}, ["matching", "testing", "failed"]),  # switched off
     ],

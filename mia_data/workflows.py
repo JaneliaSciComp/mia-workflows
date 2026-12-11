@@ -1260,13 +1260,14 @@ class MiaDataDataset:
             return await self._develop(match.draft or {}, snippet_issue)
         if match.outcome not in (("matched",) if no_size_verdict else ("matched", "ineligible")):
             stopped = "failed" if match.outcome == "failed" else "blocked"  # the agent says which of the two
-            # a block that names no host to approve is a question, and the next round's debugger may answer it:
-            # what is missing is the record's to say, so the stop waits for the record
+            # a block that names no host to approve is a question, and the next round's debugger may answer it,
+            # unless the match agent says no look can (`answerable`): what is missing is the record's to say, so
+            # the stop waits for the record
             asks = stopped == "blocked" and not match.hosts
             return await self._finish(
                 stopped,
                 f"match {stopped}: {match.reason}",
-                question=asks and self._advises(),
+                question=asks and match.answerable and self._advises(),
                 waits_for=RECORD if asks else "",
             )
         state.binding, state.binding_hash = match.binding_path, match.binding_hash

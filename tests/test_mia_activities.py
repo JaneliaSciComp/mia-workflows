@@ -300,6 +300,16 @@ async def test_read_match_says_which_hosts_a_blocked_match_names(tmp_path):
     assert (await t.a.read_match(str(ws))).hosts == []
 
 
+async def test_read_match_says_whether_another_look_could_lift_a_blocked_match(tmp_path):
+    t = _setup(tmp_path)
+    _, ws = await _match_ws(t, {"outcome": "blocked", "reason": "which plane is which?"})
+    assert (await t.a.read_match(str(ws))).answerable  # an agent that does not say is given the look
+    for said, answerable in ((True, True), (False, False), ("no", True)):
+        blocked = {"outcome": "blocked", "reason": "the record names no file", "answerable": said}
+        (ws / "outcome.json").write_text(json.dumps(blocked))
+        assert (await t.a.read_match(str(ws))).answerable is answerable
+
+
 async def test_read_match_matched_copies_binding(tmp_path):
     t = _setup(tmp_path)
     _, ws = await _match_ws(t, {"outcome": "matched"}, BINDING)

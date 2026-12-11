@@ -268,6 +268,9 @@ class MatchResult:
     reasons: list[str] = field(default_factory=list)  # matched: the binding's reasons
     hosts: list[str] = field(default_factory=list)  # blocked: the hosts the agent says its jobs were refused
     granted: bool = False  # blocked: the dataset's next job would reach every one of `hosts`, and this one could not
+    # blocked: another look at the deposit's documents and files might lift the stop; False when the agent says
+    # that only a changed record or a person can
+    answerable: bool = True
 
 
 # What a stop may say it waits for, outside any round: the round writes the word into the subject's data with

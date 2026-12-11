@@ -292,7 +292,9 @@ The match agent runs the same probe on its own binding, and a snippets issue it 
 the reader's test must read after an ordinary one.
 
 A round that fails does not stop at once, and neither does one whose match agent stops `blocked` on a question
-(a block that names hosts to approve rests: only a person's click approves a host). While it has a cycle left
+(a block that names hosts to approve rests: only a person's click approves a host; so does one the match agent
+calls unanswerable, `"answerable": false` in its outcome: no reading of the deposit would lift it). While it has
+a cycle left
 (`limits.debug_cycles`, default 1, counted since the last go that was not the debugger's), its stage is
 `debugging`, which is a round in progress: nothing is asked of a person. After `limits.debug_wait_min` (default 5)
 the worker sends the dataset a `go` as `debugger` through buffer-api (the stopped round's root, no note). That go
