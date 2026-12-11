@@ -1322,6 +1322,7 @@ class Activities:
         answer = await self._note_refused(round_id, hosts)
         granted = (
             kind == "blocked"
+            and bool(named)
             and answer is not None
             and answer.get("usable") is not None
             and bool(answer["new"])

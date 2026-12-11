@@ -402,6 +402,15 @@ async def test_a_match_runs_again_not_when_its_host_was_refused_before(tmp_path)
     assert not (await t.a.read_match(str(ws))).granted  # the job that was refused it had been given it
 
 
+async def test_a_match_runs_again_not_when_its_hosts_are_no_list(tmp_path):
+    """The agent wrote one host as a bare string: it is noted, but a match names no host it was refused."""
+    t = _setup(tmp_path, base=())
+    _, ws = await _match_ws(t, {"outcome": "blocked", "reason": "refused", "hosts": "cdn.elsewhere.net"})
+    match = await t.a.read_match(str(ws))
+    assert match.hosts == [] and not match.granted
+    assert t.a.registry.dataset_hosts("rec-1")["hosts"] == ["cdn.elsewhere.net"]
+
+
 async def test_a_job_is_refused_a_host_approved_for_another_dataset_alone(tmp_path):
     """The csub policy holds every dataset's approvals; a job gets those of its own dataset alone."""
     t = _setup(tmp_path, base=())  # the probe allows *.example.org
