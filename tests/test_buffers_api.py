@@ -22,7 +22,7 @@ from mia_buffers.hosts import HostCheck
 from mia_buffers.ledger import Ledger
 from mia_buffers.plan import NO_LABELS, load_records
 from mia_buffers.repair import APPROVED_SINCE, sighting
-from mia_core.hosts import IMPORTED_KEY, allowed_patterns, covered, generate_policy, missing_hosts
+from mia_core.hosts import IMPORTED_KEY, allowed_patterns, covered, generate_policy, missing_hosts, pattern_domain
 from mia_core.jobrecord import record_path
 from mia_core.locks import LockDir
 from mia_data.config import NetworkCfg
@@ -3987,13 +3987,16 @@ def _given_before(s, record, lines):
     """The hosts the approvals file gave the dataset's jobs before the upgrade: those of its record's URLs and those
     its jobs were refused that a line's host or pattern matched (raw GitHub went by `dataset_hosts` alone)."""
     old = [line["host"] for line in lines if line["host"] != RAW_GITHUB]
+    old += [domain for host in old if (domain := pattern_domain(host))]  # the policy held a pattern's domain too
     catalog = s._catalog_record(record)
     named = list(s.hosts.for_records({record: catalog})) if catalog else []
     refused = (s.ledger.kv("refused_hosts") or {}).get(record, [])
     return sorted(host for host in {*named, *refused} if host in old or any(covered(host, line) for line in old))
 
 
-@pytest.mark.parametrize("case", ["pattern-over-a-name", "name-under-a-pattern", "older-catalog", "registry-row"])
+@pytest.mark.parametrize(
+    "case", ["pattern-over-a-name", "name-under-a-pattern", "domain-of-a-pattern", "older-catalog", "registry-row"]
+)
 def test_every_dataset_run_before_keeps_the_hosts_the_old_approvals_gave_it(tmp_path, _home, case):
     """Spec host-ledger §8: every job that got a host before the upgrade gets it after. The upgrade runs once, and
     a host it drops could only be given back by a person's clicks, dataset by dataset."""
@@ -4008,6 +4011,8 @@ def test_every_dataset_run_before_keeps_the_hosts_the_old_approvals_gave_it(tmp_
     elif case == "name-under-a-pattern":  # approved as a name; rec-c's needs fold it into a pattern
         lines, record = [{**line, "host": "y.dl.example.org"}], "rec-c"
         refused = ["y.dl.example.org", "*.dl.example.org"]
+    elif case == "domain-of-a-pattern":  # approved as a pattern; rec-c was refused its bare domain alone
+        lines, record, refused = [{**line, "host": "*.dl.example.org"}], "rec-c", ["dl.example.org"]
     elif case == "older-catalog":  # rec-old's record is in an older catalog alone
         lines, record, refused = [{**line, "host": "old.example.org"}], "rec-old", []
     else:  # rec-reg has a registry row and no subject
@@ -4028,6 +4033,8 @@ def test_every_dataset_run_before_keeps_the_hosts_the_old_approvals_gave_it(tmp_
         assert _pairs(s) == [("x.dl.example.org", "rec-c")]  # the name its jobs got, not the whole family
     if case == "name-under-a-pattern":
         assert _pairs(s) == [("y.dl.example.org", "rec-c")]  # the name, not the pattern nobody approved
+    if case == "domain-of-a-pattern":
+        assert _pairs(s) == [("dl.example.org", "rec-c")]  # the domain, not the family
 
 
 def test_the_upgrade_writes_no_row_for_a_package_host_and_a_row_always_has_a_date(tmp_path, _home):

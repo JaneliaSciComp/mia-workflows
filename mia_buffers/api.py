@@ -3414,10 +3414,11 @@ def prepare_hosts(ledger: Ledger, check: HostCheck, service: BufferService) -> N
             # run before: a dataset subject, or a registry row that a round or the datasets sync wrote
             started = {row["key"] for row in ledger.find_subjects(kind="dataset")} | ledger.dataset_ids()
             older = service._catalog_records(sorted(started - set(catalog)))  # a run record the newest lacks
-            needed = check.for_records({**dict.fromkeys(refused, {}), **older, **catalog}, refused)
+            named = check.named_by({**dict.fromkeys(refused, {}), **older, **catalog}, refused)
             packages = {host.lower() for host in check.network.package_hosts}  # open to every dataset: no row
-            needed = {host: records for host, records in needed.items() if host not in packages}
-            rows = upgrade_rows(lines, ledger.kv("dataset_hosts") or {}, needed, service._members, started)
+            needed = {host: records for host, records in check.group(named).items() if host not in packages}
+            raw_github = ledger.kv("dataset_hosts") or {}
+            rows = upgrade_rows(lines, raw_github, needed, service._members, started, named=named)
             ledger.put_host_approvals(rows)
             ledger.put_kv(IMPORTED_KEY, {"at": datetime.now(UTC).isoformat(), "rows": len(rows)})
         service._generate_policy()

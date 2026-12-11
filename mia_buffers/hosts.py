@@ -103,6 +103,11 @@ class HostCheck:
         """Hosts each catalog record's URLs need (record id -> catalog record) and those its jobs were refused
         (`refused`: record id -> hosts), without the hosts that are never approved; a record whose hosts cannot
         be computed (a malformed URL) contributes nothing."""
+        return self.group(self.named_by(records, refused))
+
+    def named_by(self, records: dict[str, dict], refused: dict[str, list[str]] | None = None) -> dict[str, list[str]]:
+        """Record id -> the hosts its catalog record's URLs name and those its jobs were refused, as they are, before
+        `group` leaves any out; a record whose hosts cannot be computed (a malformed URL) has no entry."""
         hosts_by_record = {}
         for record_id, record in records.items():
             try:
@@ -110,7 +115,7 @@ class HostCheck:
                 hosts_by_record[record_id] = [*named, *(refused or {}).get(record_id, [])]
             except (ValueError, AttributeError, TypeError):
                 continue
-        return self.group(hosts_by_record)
+        return hosts_by_record
 
     def for_bindings(self, folders: dict[str, str]) -> Needed:
         """Hosts each published binding's URLs need (record id -> its folder under storage_root), without the hosts
@@ -299,12 +304,16 @@ def upgrade_rows(
     needed: Needed,
     members: Callable[[str, int], list[str]],
     started: set[str],
+    *,
+    named: dict[str, list[str]] | None = None,
 ) -> list[dict]:
     """The approval rows the approvals file and the `dataset_hosts` entry (`raw_github`) become, each for one
-    dataset and never for all. A line goes to each dataset that needs its host, a name under its pattern, or a
-    pattern its name is under (`needed`), and that the line was approved on (`members(kind, number)`: the records
-    of that dataset, request or buffer) or that was run before (`started`). The row is for the narrower of the two,
-    the name the dataset's jobs were given under the old file; the first line for a host and dataset wins.
+    dataset and never for all. A line goes to each dataset that needs its host, a name under its pattern, its
+    pattern's bare domain, or a pattern its name is under (`needed`), and that the line was approved on
+    (`members(kind, number)`: the records of that dataset, request or buffer) or that was run before (`started`).
+    The row is for the narrower of the two, the name the dataset's jobs were given under the old file; a line's name
+    under a pattern the dataset needs goes to it only when its own hosts (`named`: record id -> its record's hosts
+    and refused hosts, before `group` folds them) hold that name. The first line for a host and dataset wins.
     `raw.githubusercontent.com` goes only to the datasets `raw_github` names, with the date and person of a line
     approved on that dataset, else the page and the newest line's date. A row's `at` and `by` are strings."""
     rows: dict[tuple[str, str], dict] = {}
@@ -326,13 +335,16 @@ def upgrade_rows(
         for host, records in needed.items():
             if host == RAW_GITHUB:
                 continue
-            if host == line_host or covered(host, line_host):
-                granted = host  # the line's host, or a name under the line's pattern
+            folded = False
+            if host == line_host or covered(host, line_host) or host == pattern_domain(line_host):
+                granted = host  # the line's host, a name under the line's pattern, or that pattern's domain
             elif covered(line_host, host):
-                granted = line_host  # the line's name, which the dataset's needs fold into a pattern
+                granted, folded = line_host, True  # the line's name, which the dataset's needs fold into a pattern
             else:
                 continue
             for record in records:
+                if folded and line_host not in (named or {}).get(record, []):
+                    continue  # the dataset's jobs were never given this name
                 if record and (record in own or record in started):
                     add(granted, record, line)
     newest = max((str(line.get("at") or "") for line in lines), default="")

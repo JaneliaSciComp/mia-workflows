@@ -380,3 +380,13 @@ def test_the_upgrade_keeps_the_first_line_and_a_raw_github_entry_with_no_line_is
     ]
     rows = upgrade_rows(lines, {"rec-a": [RAW_GITHUB]}, {"a.org": ["rec-a"]}, lambda kind, number: ["rec-a"], set())
     assert [(r["host"], r["by"], r["at"]) for r in rows] == [("a.org", "first", "t1"), (RAW_GITHUB, "page", "t5")]
+
+
+def test_the_upgrade_gives_a_dataset_no_name_its_jobs_were_not_given():
+    """A dataset whose needs fold into a pattern gets an old line's name under that pattern only when its own record
+    or refusals hold the name: its jobs were given that name, and no other."""
+    lines = [{"host": "y.dl.example.org", "at": "t1", "by": "kr", "kind": "dataset", "number": 1}]
+    needed = {"*.dl.example.org": ["rec-c", "rec-d"]}
+    named = {"rec-c": ["z.dl.example.org", "*.dl.example.org"], "rec-d": ["y.dl.example.org", "*.dl.example.org"]}
+    rows = upgrade_rows(lines, {}, needed, lambda kind, number: ["rec-a"], {"rec-c", "rec-d"}, named=named)
+    assert [(row["host"], row["record"]) for row in rows] == [("y.dl.example.org", "rec-d")]

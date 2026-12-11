@@ -162,12 +162,13 @@ reads the setting when it starts; the page's Hosts tab says whether it is on and
 `<csub.policy_dir>/approved-hosts.jsonl`, good for every dataset, and listed in the ledger's `kv` entry
 `dataset_hosts` the datasets `raw.githubusercontent.com` was approved for. The first time buffer-api starts on a
 release with the table, it takes both in and marks that it did in the `kv` entry `hosts_imported`. Each approved host
-becomes a row for each dataset that needs it, a name under its pattern or a pattern it is under (its catalog record,
-in any synced catalog, names the host, or a job of it was refused the host), and that either the approval was made on,
-directly or through a request or buffer that holds it, or has been run before (it has a subject or a registry row); the
-row is for the narrower name, the one the dataset's jobs were given. `raw.githubusercontent.com` becomes a row only for
-the datasets `dataset_hosts` lists, and a package host becomes none. No row is for all
-datasets. The file and the entry stay where they are and are not read again, so an earlier release still finds them
+becomes a row for each dataset that needs it, a name under its pattern, its pattern's bare domain, or a pattern it is
+under (its catalog record, in any synced catalog, names the host, or a job of it was refused the host), and that either
+the approval was made on, directly or through a request or buffer that holds it, or has been run before (it has a
+subject or a registry row). The row is for the narrower name, the one the dataset's jobs were given, and a name under a
+pattern the dataset needs becomes its row only when its record or its refused hosts name it.
+`raw.githubusercontent.com` becomes a row only for the datasets `dataset_hosts` lists, and a package host becomes none.
+No row is for all datasets. The file and the entry stay where they are and are not read again, so an earlier release still finds them
 after a rollback. Until buffer-api has taken them in, `mia up` generates the policy from the file.
 
 The release that brings the table restarts the whole installation once with buffer-api first, as `mia release` does: the
