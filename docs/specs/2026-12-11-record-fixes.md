@@ -1,6 +1,7 @@
 # MIA: a broken record is fixed in the catalog — Spec
 
-**Status:** draft v0.1 · 2026-12-11 · awaiting approval. The direction is the user's (2026-12-11): what the
+**Status:** v0.2 · 2026-12-11 · v0.1 approved 2026-12-11; v0.2 says how the App reaches the catalog (§6) and
+names two limits found while planning (§9). Plan: [record fixes](../plans/2026-12-11-record-fixes.md). The direction is the user's (2026-12-11): what the
 debugger finds wrong in a dataset's catalog record goes to the catalog as a pull request; the catalog's
 maintainer reviews and merges it by hand; the dataset is run again once the fix is merged; no limit on how many
 are open; any field of the record can be fixed. Rests on the [advice step](2026-12-04-advice-step.md) and
@@ -235,7 +236,12 @@ The line is the case's own text, shown where a case's text is shown today.
 ## 6. What the catalog has to allow
 
 - This installation's App installed on the catalog repository with write access to contents and pull
-  requests, so that it can push `mia/fix/…` branches. Until then `catalog_fixes` stays off.
+  requests, so that it can push `mia/fix/…` branches. Until then `catalog_fixes` stays off. The catalog is
+  another organisation's: its owner installs the App on that one repository (`docs/github-app.md`,
+  Installing it on a repository of another organisation), and the App has to be one other accounts may
+  install.
+- An App has one installation per organisation, each with its own tokens. The worker finds the catalog's
+  installation by asking GitHub for the repository's; nothing about it is configured.
 - Nothing else. A branch named `mia/fix/…` triggers only the catalog's `validate` check, which validates the
   whole catalog against the schema. The labelling, auto-merge and branch clean-up workflows act on
   `claude/dataset/…` and `claude/maintainer…` branches only.
@@ -298,3 +304,8 @@ The builder's calls, open to correction:
 - A downloaded record is run again by itself once its download catches up with the fix.
 - After 14 days with no answer from the catalog the dataset reads `needs human`.
 - No pull request from a fork against the catalog.
+- A fix that would move the record's file is not filed. The catalog keeps a record at
+  `datasets/<dimensionality>/<first modality>/<id>.yaml`, so a change to either of those two fields is a
+  move. The entry says so and the dataset reads `needs human`. Moving the file is a later step.
+- A case that waits for the catalog takes none of the repair agent's places for cases in work
+  (`repair.max_parallel`): with no limit on open pull requests it would otherwise stop every other repair.

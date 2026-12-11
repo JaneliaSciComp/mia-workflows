@@ -124,6 +124,42 @@ now click **Approve**. `/approve <sha>` comments still work, but they don't sati
 Add `.github/CODEOWNERS` covering `autodev/`, `mia_ops/` and `.github/` so changes to the gates need a named human
 (see the runbook).
 
+## Installing it on a repository of another organisation
+
+The App can write only where it is installed. To open pull requests against a repository that belongs to
+another organisation (the catalog, `github.catalog_repo`), an owner of that organisation installs the App on
+that one repository. Nothing else of theirs is shared, and they can remove it at any time.
+
+**First, on our side.** An App created as in step 1 can be installed on its own account only. On the App's
+page, under **Advanced**, click **Make public**. Public here means that other accounts may install it. It
+gives nobody access to this installation, the App's key or our repositories.
+
+**Then send the other organisation's owner this:**
+
+> We would like our bot to open pull requests against `<org>/<repo>`. Please install our GitHub App on that
+> repository:
+>
+> 1. Open `https://github.com/apps/<app-slug>/installations/new`.
+> 2. Choose the organisation `<org>`.
+> 3. Choose **Only select repositories** and pick `<repo>`.
+> 4. Click **Install**.
+>
+> You have to be an owner of the organisation; otherwise GitHub sends the owners a request to approve.
+>
+> What the App may do on that repository: read and write contents and pull requests and issues, and read
+> checks and commit statuses. It pushes branches named `mia/fix/<record id>` and opens pull requests from
+> them. It never merges. It cannot change workflows or settings.
+>
+> One thing to check on your side: write access to contents would let any App push to `main`. If `main` is
+> not protected yet, a branch rule that requires a pull request closes that.
+>
+> To remove it later: the organisation's **Settings**, **GitHub Apps**, **Configure**, **Uninstall**.
+
+`<app-slug>` is the App's name in its URL, as on its public page `https://github.com/apps/<app-slug>`.
+
+The owner has nothing to send back. The App's permissions are the same wherever it is installed: an
+organisation that wants to grant less needs an App of its own kind, created with fewer permissions.
+
 ## Maintenance and troubleshooting
 
 - **Rotate the key**: generate a new one on the App's page, replace `app.pem`, `pixi run mia restart autodev`, then delete
