@@ -360,13 +360,15 @@ fork counts its own issues, and a snippet taken from it into the repository it w
 there. The snippets issue asks for the name, `adopt_pr_binding` fails an open pull request's head whose snippet
 is named otherwise, and a merged snippet keeps the name it has. Nothing reads a name for more than identity.
 
-**The debugger starts every round on a dataset run before** (spec `docs/specs/2026-12-04-advice-step.md`;
-`_advise` in `mia_data/workflows.py`, `prompts/advise.md`). It reads the dataset's timeline and its last rounds'
-job files, looks at the data and writes the match agent's one briefing, whoever started the round; a note on a go
-is history it reads. A round that failed, or whose match stopped `blocked` on a question, is run again once by
-itself (`limits.debug_cycles`), and the new round's debugger reads the stop: no agent runs where a round stopped,
-and nothing asks a person for advice. Anything new that should tell the next round something writes it to the
-timeline; a new stop an agent could lift passes `question` to `_finish`. The walk-through is
+**The debugger starts every round on a dataset run before** (spec `docs/specs/2026-12-04-advice-step.md`; `_advise` in
+`mia_data/workflows.py`, `prompts/advise.md`). It reads the dataset's timeline and its last rounds' job files, looks at
+the data and writes the match agent's one briefing, whoever started the round; a note on a go is history it reads. A
+round that failed, or whose match stopped `blocked` on a question, is run again once by itself (`limits.debug_cycles`),
+and the new round's debugger reads the stop: no agent runs where a round stopped, and nothing asks a person for advice.
+The match agent says with its `blocked` whether one more look could lift it (`answerable` in its outcome,
+`MatchResult.answerable`): a stop it calls unanswerable (a record that names no URL to read, files that are not there)
+rests at once and is not run again. Anything new that should tell the next round something writes it to the timeline; a
+new stop an agent could lift passes `question` to `_finish`. The walk-through is
 [`mia-data-workflow.md`](mia-data-workflow.md), The debugger.
 
 ## Style

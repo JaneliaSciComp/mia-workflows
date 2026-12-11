@@ -1324,7 +1324,10 @@ class Activities:
         await self._note_refused(round_id, hosts)
         if kind in ("blocked", "failed"):
             reason = _text(outcome.get("reason")) or f"the match agent reported {kind}, with no reason"
-            return MatchResult(kind, reason, hosts=named, granted=granted)
+            # only the agent's plain `false` rules the debugger's look out: one that does not say is given it
+            return MatchResult(
+                kind, reason, hosts=named, granted=granted, answerable=outcome.get("answerable") is not False
+            )
         if kind == "needs_snippet":
             draft = _small_dict({key: outcome.get(key) for key in ("draft_binding", "what_fails", "tried")}, 32768)
             return MatchResult("needs_snippet", draft=draft or {"what_fails": "(the agent's draft was too large)"})
