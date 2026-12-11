@@ -137,7 +137,9 @@ export async function viewSubject(kind, key, refresh) {
   const again = !!detail && detail.row.state !== "unprepared"; // Start, or Start again: the same word before and after the click
   const gaps = (subject || detail?.row)?.gaps || [];
   if (!subject) {
-    // nothing was ever asked of it on this page: the first Start creates it
+    // nothing was ever asked of it on this page: the first Start creates it. One whose crops are saved all the same
+    // stands at done: a round the timeline does not hold prepared it.
+    const saved = detail?.row.state === "prepared";
     const fresh = {
       kind,
       key,
@@ -161,9 +163,20 @@ export async function viewSubject(kind, key, refresh) {
           ? null
           : flowRow(
               kind,
-              lifecycle(S.meta.lines?.[kind], gaps.length ? "blocked" : detail?.row.stage || "new", ["new"]),
+              lifecycle(S.meta.lines?.[kind], gaps.length ? "blocked" : detail?.row.stage || (saved ? "done" : "new"), [
+                "new",
+              ]),
             ),
         missing ? null : actionBar(fresh, redraw),
+        saved
+          ? el(
+              "div",
+              { class: "empty" },
+              "Its crops were saved ",
+              when(detail.dataset?.published_at),
+              " by a round whose timeline is not kept here; a new round's will be.",
+            )
+          : null,
         gaps.length ? gapsNotice(gaps) : null,
         missing ? el("div", { class: "empty" }, missing) : null,
         ...cards,

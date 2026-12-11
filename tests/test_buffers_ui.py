@@ -969,6 +969,49 @@ def test_a_subjects_page_whose_requests_failed_never_says_that_the_subject_is_mi
     assert back == ["d", "No dataset with this id in the newest catalog or the registry."]
 
 
+def test_a_prepared_dataset_nothing_was_asked_of_stands_at_done_and_says_where_its_history_is() -> None:
+    """Incident 2026-12-11: zenodo-4034976 was prepared before the page kept timelines, and read `new` with no
+    word about its history. A dataset with no subject whose crops are saved stands at `done` and says that its
+    round's timeline is not kept; one never prepared stands at `new` and says nothing."""
+    saved, never = run_js(
+        """
+        const root = document.getElementById("subjectBody");
+        S.meta = { lines: { dataset: ["new", "matching", "done"] } };
+        globalThis.location = { hash: "#datasets/d" };
+        const shown = [];
+        for (const detail of input) {
+            globalThis.fetch = async path => String(path).includes("/subjects/")
+                ? { ok: false, status: 404, statusText: "Not Found", text: async () => "" }
+                : { ok: true, status: 200, json: async () => detail, text: async () => JSON.stringify(detail) };
+            await viewSubject("dataset", "d");
+            const now = walk(root).filter(n => n.attrs?.["aria-current"] === "step").map(textOf);
+            const notes = root.kids.filter(kid => kid.attrs.class === "empty").map(textOf);
+            shown.push([now, notes, walk(root).filter(n => n.tag === "button").map(textOf)]);
+        }
+        print(shown);
+        """,
+        {"dom.js": "el", "api.js": "S", "subjects.js": "viewSubject"},
+        [
+            {
+                "row": {"id": "d", "state": "prepared", "stage": None, "gaps": []},
+                "record": {"title": "d"},
+                "dataset": {"state": "prepared", "published_at": "2026-10-25T21:06:11+00:00"},
+                "path": None,
+                "requests": [],
+            },
+            {
+                "row": {"id": "d", "state": "unprepared", "stage": None, "gaps": []},
+                "record": {"title": "d"},
+                "path": None,
+                "requests": [],
+            },
+        ],
+    )
+    assert saved[0] == ["done"] and len(saved[1]) == 1 and "whose timeline is not kept here" in saved[1][0]
+    assert saved[2] == ["Start again"]
+    assert never == [["new"], [], ["Start"]]
+
+
 def test_the_page_asks_which_hosts_a_run_lacks_before_it_starts() -> None:
     """A start action first asks the service which hosts the run needs that the policy lacks."""
     assert ("POST", "/hosts/missing") in requested_paths() and resolve("POST", "/hosts/missing") == "read"
@@ -1263,7 +1306,7 @@ def test_a_dataset_whose_record_has_a_gap_offers_no_start_and_says_why() -> None
     Start, a notice says what the record lacks, and the Datasets list marks it."""
     assert has("const gaps = (subject || detail?.row)?.gaps || [];")
     assert has('actions: kind === "dataset" && !gaps.length ? ["go"] : []')
-    assert has('gaps.length ? "blocked" : detail?.row.stage || "new", ["new"]')
+    assert has('gaps.length ? "blocked" : detail?.row.stage || (saved ? "done" : "new"),')
     assert count("gapsNotice(gaps)") == 2 and has('"cannot start":')
     assert has('pill("cannot start", "warn", x.gaps.map(t => ({ t })))')
 
