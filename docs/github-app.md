@@ -160,6 +160,12 @@ gives nobody access to this installation, the App's key or our repositories.
 The owner has nothing to send back. The App's permissions are the same wherever it is installed: an
 organisation that wants to grant less needs an App of its own kind, created with fewer permissions.
 
+**Once it is installed on the catalog**, set `github.catalog_fixes: true` in `mia.yaml` and run
+`pixi run mia restart`. Nothing else is configured: the workers find the App's installation on
+`github.catalog_repo` by themselves. From then on a fix the debugger leaves for a dataset's record is filed
+there as a pull request. With the setting off (the default) a round checks the fix and says in the dataset's
+timeline what it would have proposed.
+
 ## Maintenance and troubleshooting
 
 - **Rotate the key**: generate a new one on the App's page, replace `app.pem`, `pixi run mia restart autodev`, then delete

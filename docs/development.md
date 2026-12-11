@@ -477,10 +477,12 @@ from one table per kind (`STAGE_ACTIONS` in `mia_data/config.py`, `STAGE_ACTIONS
 `mia_buffers/config.py`); every worker decision reads the phase and the hold (`mia_buffers.repair.standing`),
 but for a preparation request, which stops following a dataset whose status says a human is needed. Its
 **status** is who moves it next, the one word a person reads and the only thing that says a human is needed:
-`shelved`, `in repair`, `needs human`, `done`, `not started` or `working`. buffer-api computes it for each view
-(`status_of`) from the phase, the hold and `repair`, the repair agent's case about the subject as it stands: a case
-in work while the agent acts (its last sweep reported in `act` mode, and that report is not overdue by three of
-its periods) makes it `in repair`, one the agent gave up on makes it `needs human` until the
+`shelved`, `needs catalog`, `in repair`, `needs human`, `done`, `not started` or `working`. buffer-api computes
+it for each view (`status_of`) from the phase, the hold and `repair`, the repair agent's case about the subject
+as it stands: a case in work while the agent acts (its last sweep reported in `act` mode, and that report is
+not overdue by three of its periods) makes it `in repair`, or `needs catalog` while the case waits for the
+catalog to take a fix of the subject's record (the case's `awaits`): the person who has to act is outside this
+system. One the agent gave up on makes it `needs human` until the
 subject's revision moves, and a phase of `waiting` or `stopped` with neither is `needs human`. One subject that
 waits is not waiting for a person: a dataset at `review` whose set an active crop judge is still looking at reads
 `working` (`judge_looks`). Its round names that set in the subject's data, `sets.judging`, with the stage write
@@ -1145,8 +1147,8 @@ followed. The workflow then polls `GET /datasets` on a backoff (`poll_minutes` d
 one word for each record (`_followed_state`): what its row says of the data (`prepared`, `shelved`, `revoked`,
 `unprepared`), else its status. A record settles when it is `prepared` or `shelved`, when its status is `needs
 human` (its crops wait for a person's verdict, or its round stopped and nobody is repairing it), or when its
-round was ended by a person (its row says `stopped` and its status asks for nobody). A dataset that is `working`
-or `in repair` is followed, and so is one whose set the crop judge is looking at. A row that says `in-progress`
+round was ended by a person (its row says `stopped` and its status asks for nobody). A dataset that is `working`,
+`in repair` or `needs catalog` is followed, and so is one whose set the crop judge is looking at. A row that says `in-progress`
 before its round wrote a stage is followed too: the go has not been answered yet. The request ends `done` when
 each record is prepared or shelved. Otherwise it ends `stopped`, but only once every record has settled or
 `timeout_days` have passed: a record that needs a human is reported then, not when it turns so. Before it ends
@@ -1200,6 +1202,21 @@ over the whole installation; the rules it applies are pure functions in `mia_buf
    `mia_data/models.py`), when the round knows: `record` for a match that stopped `blocked` and named no host,
    and for a debugger that ended the round and said so in its `outcome.json`. A stop with `record` is the
    rule `record gap`: no diagnosis, and the dataset is run again once its record changes (`_record_changed`).
+   **A record's fix.** The debugger may leave a fix of the record beside its outcome: `record.fixed.yaml`, an
+   edit of `record.catalog.yaml` (the record's text as the catalog holds it, line for line), and a
+   `record_fix` list in `outcome.json` with a reason and the evidence for each changed field. The round then
+   runs `propose_fix`, which checks the fix (`mia_data/fix.py`, `check_fix`: one mapping, a reason for every
+   changed field, the record's identity and its file's place untouched, no comment, the record unchanged in
+   the catalog since the round read it) against the copy the round kept in its own directory, and files it:
+   one branch `mia/fix/<record>` and so one open pull request per record, the commit the debugger's bytes.
+   An installation with `github.catalog_fixes` off checks and says what it would have proposed. The stop
+   that waits for the record then names the pull request in the subject's data (`fix_pr`), and its `record
+   gap` case waits for the catalog instead of a person: `await_fix` until the pull request is merged, then
+   `await_download` until the copy a round reads holds the fix (a downloaded dataset is read at the commit it
+   was downloaded at), then a `go`. Each of the two looks at the catalog once a pass and ends the case for a
+   person when the catalog declined, a check failed, or `repair.fix_days` (14) passed in silence. A case
+   whose next step is one of them holds no place among the cases in work, and its dataset reads `needs
+   catalog`.
    A dataset whose case gave up for a person's click on a host (`host not approved`) is resumed once, in the
    pass that finds every host its jobs were refused approved, for this dataset or another (the rule `host
    approved since`, `_hosts_approved`). What a later stop says never opens that case: a stop that names an
@@ -1382,7 +1399,7 @@ above it in this table, never in a circle:
 | `job.js` | a job's record, every value of it inserted as text |
 | `designer.js`, `buffers.js`, `datasets.js`, `operations.js`, `subjects.js` | the views; `designer.js` is step 1 of a buffer (its definition and that definition's plan) |
 | `peek.js` | the serve step's peek: one crop as the tensorizer returns it, its levels side by side; imports `dom.js` and `api.js` only |
-| `overview.js` | Overview, the landing page: the system, the counts by status, what needs a human, what is in repair, what is working, the week's repairs and what is shelved, each a section that folds |
+| `overview.js` | Overview, the landing page: the system, the counts by status, what needs a human, what waits for the catalog, what is in repair, what is working, the week's repairs and what is shelved, each a section that folds |
 | `flow.js` | a buffer's page: its heading with the menu of its versions, the strip of steps, the step shown with its way back and forward, the steps after the first, the timeline |
 | `app.js` | the Docs view, health, the stream, hash routing and boot |
 
@@ -1410,7 +1427,7 @@ Each tab is one kind of thing, and each thing has one page:
   a case list alone while a fold in it is open, and loads the cases again at most once a minute.
 - **Datasets** reads `/catalog/datasets`: every record of the newest catalog joined with its preparation row, raw
   download, staged artifacts and buffers. A row's `state` is `prepared`, `revoked`, `shelved` or `unprepared`, and
-  for any other dataset its status (`working`, `in repair`, `needs human`, `done`). It filters by state, modality, dims, licence and what the record lacks
+  for any other dataset its status (`working`, `in repair`, `needs catalog`, `needs human`, `done`). It filters by state, modality, dims, licence and what the record lacks
   (`lacks`: `data URL`, `array shape`, `voxel size`, `readable record`, `anything` or `nothing`; `record_row` names them,
   whatever buffer asks, and the row shows each as a pill). Every row has a check (the
   header's checks the page that is showing). While something is checked, a box says how many datasets are
