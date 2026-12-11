@@ -299,6 +299,33 @@ def test_usable_gives_the_pattern_unless_the_datasets_own_exact_row_approves_the
     assert c.usable("rec-a", ["x.fam.example"], [row("*.fam.example")], base) == ["*.fam.example"]
 
 
+@pytest.mark.parametrize("record", ["rec-a", ""], ids=["for-the-dataset", "for-all"])
+def test_a_pattern_row_approves_its_own_domain(tmp_path, record):
+    """The policy holds an approved pattern's bare domain beside it, and a job given the pattern is given the domain
+    for csub: a dataset that needs the domain has it once the pattern is approved for it, as the row's scope says."""
+    c = check(tmp_path)
+    base = c.base_patterns()
+    rows = [row("*.d.example", record)]
+    scope = "dataset" if record else "system"
+    assert c.approved_as("d.example", "rec-a", rows, base) == scope
+    assert c.usable("rec-a", ["d.example", "x.d.example"], rows, base) == ["*.d.example", "d.example"]
+    got = {entry["host"]: entry for entry in c.needs("rec-a", ["d.example"], ["*.d.example"], rows, base)}
+    assert (got["d.example"]["state"], got["d.example"]["approval"]["host"]) == (scope, "*.d.example")
+    # another dataset has the domain only through a row for all
+    assert c.approved_as("d.example", "rec-b", rows, base) == (None if record else "system")
+    assert c.usable("rec-b", ["d.example"], rows, base) == ([] if record else ["d.example"])
+    assert c.approved_as("e.d.example", "rec-a", [row("*.x.d.example", record)], base) is None  # no parent of it
+
+
+def test_automatic_approval_leaves_the_domain_of_a_withdrawn_pattern_to_a_person(tmp_path):
+    c = check(tmp_path)
+    rows = [row("*.d.example", "rec-a", "withdrawn")]
+    assert c.auto_hosts("rec-a", ["d.example"], [], rows, c.base_patterns()) == []
+    assert c.auto_hosts("rec-a", ["d.example"], [], [], c.base_patterns()) == ["d.example"]
+    got = c.needs("rec-a", ["d.example"], [], rows, c.base_patterns())
+    assert (got[0]["state"], got[0]["approval"]["host"]) == ("waiting", "*.d.example")
+
+
 def test_needs_gives_the_system_row_when_the_dataset_has_none_and_an_approved_row_before_a_withdrawn_one(tmp_path):
     c = check(tmp_path)
     base = c.base_patterns()

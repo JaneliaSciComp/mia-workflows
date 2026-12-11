@@ -167,7 +167,7 @@ class HostCheck:
     @classmethod
     def approved_as(cls, host: str, record: str, rows: list[dict], base: list[str]) -> str | None:
         """How the host is approved for the dataset: `base`, `system` (a row for all datasets), `dataset` (a row of
-        its own), or None. A row approves the host it names and every name under a pattern it names.
+        its own), or None. A row approves the host it names, and for a pattern every name under it and its domain.
         `raw.githubusercontent.com` is approved by a dataset's own row alone."""
         if host != RAW_GITHUB and not missing_hosts([host], base):
             return "base"
@@ -196,23 +196,28 @@ class HostCheck:
 
     @staticmethod
     def _names(row: dict, host: str) -> bool:
-        """Whether the row names the host, or a pattern it is under; a pattern asked about is named by itself alone."""
-        return row["host"] == host or (pattern_domain(host) is None and covered(host, row["host"]))
+        """Whether the row names the host, a pattern it is under, or a pattern whose bare domain it is: the policy
+        holds that domain beside the pattern, and a job given the pattern names it to csub. A pattern asked about is
+        named by itself alone."""
+        if row["host"] == host:
+            return True
+        return pattern_domain(host) is None and (covered(host, row["host"]) or pattern_domain(row["host"]) == host)
 
     @classmethod
     def _row_approves(cls, row: dict, host: str, owner: str) -> bool:
         return row["state"] == "approved" and row["record"] == owner and cls._names(row, host)
 
     def usable(self, record: str, hosts: Iterable[str], rows: list[dict], base: list[str]) -> list[str]:
-        """Of the hosts, those approved for the dataset, sorted and each once; a name that a row's pattern
-        approves is given as that pattern."""
+        """Of the hosts, those approved for the dataset, sorted and each once; a name under a row's pattern is
+        given as that pattern, and the pattern's bare domain as itself."""
         found = set()
         for host in hosts:
             if (scope := self.approved_as(host, record, rows, base)) is None:
                 continue
             owner = record if scope == "dataset" else ""
             approving = [row["host"] for row in rows if self._row_approves(row, host, owner)]
-            found.add(host if scope == "base" or host in approving else approving[0])
+            # a name under a pattern is given as the pattern; the pattern's own domain is given as itself
+            found.add(host if scope == "base" or host in approving or f"*.{host}" in approving else approving[0])
         return sorted(found)
 
     def needs(

@@ -673,9 +673,10 @@ exact name or a pattern `*.<domain>`), the record it is for (empty for all datas
 `withdrawn`), when it last changed and who changed it (`page`, `auto`, or the actor of a start), the dataset, request or
 buffer it was made on (`kind`, `number`) and the round that was refused the host, where there is one. Only buffer-api
 writes the table. A host is approved for a dataset (`HostCheck.approved_as`) when the base policy or the package hosts
-(`network.package_hosts`) allow it, which needs no row (`base`); when a row for all datasets names it or a pattern it is
-under (`system`); or when a row of the dataset does (`dataset`). `raw.githubusercontent.com` is approved by a row of the
-dataset alone. Nothing approves a GitHub host other than `raw.githubusercontent.com`, an IP address, or the deployment's
+(`network.package_hosts`) allow it, which needs no row (`base`); when a row for all datasets names it, a pattern it is
+under, or a pattern whose bare domain it is (`system`); or when a row of the dataset does (`dataset`). The policy holds
+an approved pattern's domain beside it, and a job given the pattern names the domain to csub, so a pattern's row
+approves its domain for the same datasets. `raw.githubusercontent.com` is approved by a row of the dataset alone. Nothing approves a GitHub host other than `raw.githubusercontent.com`, an IP address, or the deployment's
 own host, a domain above it or a pattern over it (`HostCheck.never_approved`: the hosts of `service.url`,
 `service.public_url`, Temporal's addresses and the machine's full name). csub lets a job that is given a name reach
 every name under it, so approving a domain above buffer-api's host would open its action routes, which take no token.
