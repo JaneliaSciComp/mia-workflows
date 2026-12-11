@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from mia_core.config import CsubCfg
+from mia_core.hosts import allowed_patterns
 from mia_ops import services
 from mia_ops.manifest import Manifest
 from mia_ops.services import Stack, Temporal
@@ -632,7 +633,62 @@ def test_up_generates_the_policy_and_starts_the_broker_on_it(tmp_path, fake):
     services.service_up(stack.service("mia-data"), stack, Temporal(stack))
     policy = tmp_path / "state/csub/broker.toml"
     assert f"--policy {policy} --serve" in broker_command(fake)
-    assert tomllib.loads(policy.read_text()) == tomllib.loads((tmp_path / ".config/csub/broker.toml").read_text())
+    package_hosts = stack.service("mia-buffers").cfg.network.package_hosts
+    assert allowed_patterns(policy.parent) == package_hosts  # the base allows none under `broker`
+    base = tomllib.loads((tmp_path / ".config/csub/broker.toml").read_text())
+    assert {**tomllib.loads(policy.read_text()), "broker": {}} == {**base, "broker": {}}
+
+
+def ledger_with(stack, rows, imported=True):
+    from mia_buffers.ledger import Ledger
+    from mia_core.hosts import IMPORTED_KEY
+
+    path = stack.service("mia-buffers").cfg.paths.local_root / "service" / "buffers.sqlite"
+    path.parent.mkdir(parents=True)
+    ledger = Ledger(path)
+    ledger.put_host_approvals(rows)
+    if imported:
+        ledger.put_kv(IMPORTED_KEY, {"at": "2026-12-11T00:00:00Z"})
+
+
+def approval_row(host):
+    return {
+        "host": host,
+        "record": "",
+        "state": "approved",
+        "at": "2026-12-11T00:00:00Z",
+        "by": "page",
+        "kind": "dataset",
+        "number": 1,
+        "round": "",
+    }
+
+
+def test_up_reads_the_approved_hosts_from_the_ledger(tmp_path, fake):
+    stack = make_stack_v2(tmp_path)
+    ledger_with(stack, [approval_row("ledger.example.org")])
+    (tmp_path / "state/csub").mkdir(parents=True)
+    (tmp_path / "state/csub/approved-hosts.jsonl").write_text('{"host": "file.example.org"}\n')
+    services.service_up(stack.service("mia-data"), stack, Temporal(stack))
+    allowed = allowed_patterns(tmp_path / "state/csub")
+    assert "ledger.example.org" in allowed and "file.example.org" not in allowed
+
+
+def test_up_reads_the_approvals_file_until_the_upgrade_ran(tmp_path, fake):
+    stack = make_stack_v2(tmp_path)
+    ledger_with(stack, [approval_row("ledger.example.org")], imported=False)
+    (tmp_path / "state/csub").mkdir(parents=True)
+    (tmp_path / "state/csub/approved-hosts.jsonl").write_text('{"host": "file.example.org"}\n')
+    services.service_up(stack.service("mia-data"), stack, Temporal(stack))
+    allowed = allowed_patterns(tmp_path / "state/csub")
+    assert "file.example.org" in allowed and "ledger.example.org" not in allowed
+
+
+def test_up_refuses_a_ledger_a_worker_can_write(tmp_path, fake):
+    stack = make_stack_v2(tmp_path, local_root=f"{tmp_path}/w/local")
+    with pytest.raises(SystemExit, match=r"paths\.local_root"):
+        services.service_up(stack.service("mia-data"), stack, Temporal(stack))
+    assert not tmux_calls(fake, "new-session")
 
 
 def test_up_refuses_a_policy_dir_outside_home(tmp_path, fake, monkeypatch):

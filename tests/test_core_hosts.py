@@ -10,9 +10,11 @@ from pathlib import Path
 
 import pytest
 
+from mia_buffers.ledger import Ledger
 from mia_core import hosts as hosts_module
 from mia_core.hosts import (
     APPROVALS_NAME,
+    IMPORTED_KEY,
     POLICY_NAME,
     PolicyError,
     allowed_patterns,
@@ -22,6 +24,7 @@ from mia_core.hosts import (
     csub_hosts,
     generate_policy,
     is_host_or_pattern,
+    ledger_hosts,
     missing_hosts,
     pattern_domain,
 )
@@ -404,3 +407,41 @@ def test_an_unapprovable_pattern_is_refused_before_anything_is_written(base, pol
     with pytest.raises(PolicyError):
         approve(base, policy_dir, [bad])
     assert not (policy_dir / APPROVALS_NAME).exists()
+
+
+APPROVED_ROW = {
+    "host": "a.org",
+    "record": "",
+    "state": "approved",
+    "at": "2026-12-11T00:00:00Z",
+    "by": "page",
+    "kind": "dataset",
+    "number": 3,
+    "round": "",
+}
+
+
+def test_the_policy_is_generated_from_the_hosts_it_is_given(base, policy_dir):
+    generate_policy(base, policy_dir, approved=lambda: ["b.org", "*.dl.example"])
+    assert set(allowed_patterns(policy_dir)) == {
+        "zenodo.org",
+        "*.huggingface.co",
+        "b.org",
+        "*.dl.example",
+        "dl.example",
+    }
+
+
+def test_a_generation_that_read_an_older_list_writes_again(base, policy_dir):
+    answers = iter([["old.org"], ["old.org", "new.org"], ["old.org", "new.org"], ["old.org", "new.org"]])
+    generate_policy(base, policy_dir, approved=lambda: next(answers))
+    assert "new.org" in allowed_patterns(policy_dir)
+
+
+def test_ledger_hosts_is_none_until_the_upgrade_ran(tmp_path):
+    assert ledger_hosts(tmp_path / "none.sqlite") is None
+    ledger = Ledger(tmp_path / "l.sqlite")
+    ledger.put_host_approvals([APPROVED_ROW])
+    assert ledger_hosts(tmp_path / "l.sqlite") is None
+    ledger.put_kv(IMPORTED_KEY, {"at": "2026-12-11T00:00:00Z"})
+    assert ledger_hosts(tmp_path / "l.sqlite") == ["a.org"]
