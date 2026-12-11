@@ -876,8 +876,9 @@ class Activities:
         says how the pass ended and where the dataset rests; with no pass open it has an entry of its own.
         Entries are never edited: each start and each result is a new one. The subject's data gets, with
         the stage, the sets a verdict may name, the class of the activity error that ended the round there
-        (`state.error`, empty when none did) and what outside a round the stop waits for (`state.waits_for`,
-        empty when the round does not know)."""
+        (`state.error`, empty when none did), what outside a round the stop waits for (`state.waits_for`,
+        empty when the round does not know) and the catalog pull request that proposes the record's fix
+        (`state.fix_pr`, 0 when the stop waits for none)."""
         if stage not in STAGES:
             raise ValueError(f"unknown stage {stage!r}")
         round_id = state.round_id if state else None
@@ -914,7 +915,8 @@ class Activities:
         view = sets_view(state, stage)  # which sets a verdict may name now: the page reads it with the stage
         for body, marker_text, sets in entries:
             marker = self.cfg.marker(marker_text)
-            data = {"sets": view, "error": state.error, "waits_for": state.waits_for} if sets else None
+            said = {"error": state.error, "waits_for": state.waits_for, "fix_pr": state.fix_pr}
+            data = {"sets": view, **said} if sets else None
             await self._post(issue, f"{body}\n{marker}", marker, round_id=round_id, stage=sets, data=data)
 
     def _shown(self, state: DatasetState) -> str:

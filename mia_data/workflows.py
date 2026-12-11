@@ -32,6 +32,7 @@ with workflow.unsafe.imports_passed_through():
 
     from .config import round_open, stage_word
     from .crop_test import describe_failure, job_succeeded, judge, review_request, rework_request
+    from .fix import fix_line
     from .models import (
         ADVISERS,
         DEBUGGER,
@@ -42,6 +43,7 @@ with workflow.unsafe.imports_passed_through():
         CropSet,
         DatasetState,
         DebugResult,
+        FixResult,
         GalleryResult,
         JobArgs,
         JobDone,
@@ -536,11 +538,13 @@ class MiaDataDataset:
         wait: bool = False,
         error: str = "",
         waits_for: str = "",
+        fix_pr: int = 0,
     ) -> None:
         """Move the dataset to `stage`: `set_stage` writes the registry row, the subject's stage and its entry.
         `error`: the class of the activity error that ends the round there (`error_class`); `waits_for`: what
-        outside a round the stop waits for (`WAITS_FOR`). The write says both in the subject's data, and every
-        other stage write unsays them.
+        outside a round the stop waits for (`WAITS_FOR`); `fix_pr`: the pull request that proposes the record's
+        fix to the catalog, when the stop waits for one. The write says the three in the subject's data, and
+        every other stage write unsays them.
 
         Every stage write is awaited (`stage-write-awaited`; spec webapp-actions §6): the registry's stage is what
         buffer-api checks an action against and what the page shows as waiting on a person, so it may not lag
@@ -548,7 +552,7 @@ class MiaDataDataset:
         `stage-write-async`: a stage inside a round runs beside it and only a final stage (`wait`) is
         awaited."""
         # they ride on the state: a stage write's arguments are wire format
-        self.state.error, self.state.waits_for = error, waits_for
+        self.state.error, self.state.waits_for, self.state.fix_pr = error, waits_for, fix_pr
         await self._write_stage(stage, detail, budget, extra, wait)
         self.told_judging = self._owed()  # the write carried the subject's sets, the judge's look among them
         if self._results():
@@ -665,17 +669,20 @@ class MiaDataDataset:
         question: bool = False,
         error: str = "",
         waits_for: str = "",
+        fix_pr: int = 0,
     ) -> None:
         """End the round in a dataset stage, then refuse whatever queued up while it ran. Never raises.
         `error`: the class of the activity error that ended it; `waits_for`: what outside a round the stop
-        waits for (`WAITS_FOR`). The repair agent reads the stop by the two, never by `detail`.
+        waits for (`WAITS_FOR`); `fix_pr`: the pull request that proposes the record's fix to the catalog, for
+        a stop that takes no debugging cycle. The repair agent reads the stop by these, never by `detail`.
 
         A round that failed, or that stopped on a `question` a debugger may answer (spec advice-step §3.2), goes
         to `debugging` instead while a debugging cycle is left (`debug`: unless the caller rules that out):
         `_guard` then runs `_debug`, which ends in a new round or in a stop stage."""
         if (stage == "failed" or question) and debug and await self._debuggable():
             self.failure, self.stopped_as, self.stopped_for = detail, stage, waits_for
-            waits_for = ""  # the dataset is at `debugging` first: the stop says it if the cycle starts no round
+            # the dataset is at `debugging` first: the stop says what it waits for if the cycle starts no round
+            waits_for, fix_pr = "", 0
             minutes = (await self._limits()).debug_wait_min
             said = (RERUN_NEXT if self._advises() else DEBUG_NEXT).format(minutes=minutes)
             if self._results() and self.state.pass_stage:  # the pass that failed says so in its own result
@@ -690,7 +697,14 @@ class MiaDataDataset:
             detail = f"{detail}\n\n{DEBUGGED}"
         try:
             await self._stage(
-                stage, detail, budget=timedelta(hours=24), extra=extra, wait=True, error=error, waits_for=waits_for
+                stage,
+                detail,
+                budget=timedelta(hours=24),
+                extra=extra,
+                wait=True,
+                error=error,
+                waits_for=waits_for,
+                fix_pr=fix_pr,
             )
         except ActivityError as failure:
             workflow.logger.error("issue #%d: could not set %s: %s", self.state.issue, stage, error_message(failure))
@@ -737,17 +751,42 @@ class MiaDataDataset:
         result = await self._act(
             "read_debug", state.issue, state.round_id, workspace, seconds=300, result_type=DebugResult
         )
+        proposed, fix_pr = await self._proposed(result, workspace)
         if result.outcome == "blocked":
             needs = f"\n\n**What it needs:** {result.advice}" if result.advice else ""
-            found = f"**Debugger:** {result.diagnosis}{needs}"
-            await self._finish("blocked", found, debug=False, waits_for=result.waits_for)
+            found = "\n\n".join(part for part in (f"**Debugger:** {result.diagnosis}{needs}", proposed) if part)
+            await self._finish("blocked", found, debug=False, waits_for=result.waits_for, fix_pr=fix_pr)
             return True
         if result.outcome == "failed":
             why = result.diagnosis if job_succeeded(job) else describe_failure("debug", job)
             self._found(f"The debugging agent did not finish, so the match has no advice from it: {why}")
         else:
-            self._found(f"**Debugger:** {result.diagnosis}")
+            self._found("\n\n".join(part for part in (f"**Debugger:** {result.diagnosis}", proposed) if part))
         return False
+
+    async def _proposed(self, result: DebugResult, workspace: str) -> tuple[str, int]:
+        """Have the fix the debugger left for the dataset's catalog record checked and filed (`propose_fix`; spec
+        record-fixes §5.4). Returns the line the round says about it ("" for none) and, for a stop that waits
+        for the record, the pull request it waits for (0: none). A stop that waits for the record and left no
+        fix is looked at too: the fix an earlier round proposed may still be open. Never raises: a fix that
+        could not be looked at leaves the round as it is."""
+        waits = result.outcome == "blocked" and result.waits_for == RECORD
+        if not (result.fix or waits) or not workflow.patched("propose-fix"):
+            return "", 0
+        state = self.state
+        try:
+            fix = await self._act(
+                "propose_fix",
+                state.issue,
+                state.round_id,
+                workspace,
+                seconds=300,
+                budget=timedelta(minutes=30),
+                result_type=FixResult,
+            )
+        except ActivityError as error:
+            return f"**The fix for the catalog was not looked at:** {error_message(error)}", 0
+        return fix_line(fix), fix.pr if waits and fix.filed else 0
 
     def _found_too(self, text: str, binding: bool = False) -> None:
         """What the open pass found besides what it has found already (the debugger's diagnosis before a match)."""

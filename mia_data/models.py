@@ -169,6 +169,7 @@ class DatasetState:
     result_binding: bool = False  # whether its result entry shows the round's binding
     error: str = ""  # the class of the activity error the stage being written ends the round on, if one does
     waits_for: str = ""  # what outside a round the stop being written waits for (`WAITS_FOR`), if the round knows
+    fix_pr: int = 0  # the catalog pull request that proposes the record's fix, when that stop waits for one
     waiting_since: str | None = None  # when the round last heard from autodev while it waits for it (ISO time)
     # when a reviewer's comments went to the snippet PR as a revision request (ISO time); None once a head or
     # autodev's answer came back for it

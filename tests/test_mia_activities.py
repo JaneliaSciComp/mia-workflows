@@ -751,6 +751,17 @@ async def test_set_stage_says_what_outside_a_round_the_stop_waits_for(tmp_path):
     assert t.ledger.subject("dataset", "rec-1")["data"]["waits_for"] == ""
 
 
+async def test_set_stage_names_the_pull_request_a_stop_waits_for(tmp_path):
+    t = _setup(tmp_path)
+    state = DatasetState(1, round_id=ROUND, pins=await t.a.admit(1, "99"), waits_for="record", fix_pr=12)
+    t.a.registry.adopt_subject("dataset", 1, "rec-1")
+    await t.a.set_stage(1, "blocked", state, "the link serves a stub")
+    assert t.ledger.subject("dataset", "rec-1")["data"]["fix_pr"] == 12
+    state.waits_for, state.fix_pr = "", 0
+    await t.a.set_stage(1, "matching", state)  # the next stage write unsays it
+    assert t.ledger.subject("dataset", "rec-1")["data"]["fix_pr"] == 0
+
+
 async def test_set_stage_reports_the_dataset_state(tmp_path):
     t = _setup(tmp_path)
     state = DatasetState(1, round_id=ROUND, pins=await t.a.admit(1, "99"))
