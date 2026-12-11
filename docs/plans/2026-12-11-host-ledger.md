@@ -30,8 +30,8 @@ plain ES modules (no build step), pytest, node for the page's module tests.
 - The page holds no token and has no build step. A button calls an action route; every other route the page
   uses is a read route. What a job or a record wrote is inserted as text, never as HTML.
 - Worker routes of buffer-api take the bearer token; workers call them through `mia_core.registry.Registry`.
-- No real paths or host names in tracked files: `git diff dev | grep -n 'rokickik\|/nrs/'` prints nothing. Use
-  `example.org`-style names in tests.
+- No real paths or host names in tracked files: the check under that title in `AGENTS.md` prints nothing for
+  `git diff dev`. Use `example.org`-style names in tests.
 - Style: descriptive names, a plain-language docstring line on each new function, type hints, line length 120.
   Comments and docs say what the code does, never what it replaced.
 - Per task, run only the tests named in the task. The full `pixi run test`, `lint` and `typecheck` run once, in
@@ -739,7 +739,7 @@ def test_the_upgrade_gives_each_approval_to_the_datasets_it_was_made_for():
 - [ ] **Step 4:** Update the other documents to match; `guide.html` gets a short section on the Hosts page
   and the card.
 - [ ] **Step 5:** `pixi run fmt && pixi run lint && pixi run typecheck && PYTHONPATH=$PWD pixi run test`.
-  Expected: all PASS. `git diff dev | grep -n 'rokickik\|/nrs/'` prints nothing.
+  Expected: all PASS, and the `AGENTS.md` check for real paths prints nothing for `git diff dev`.
 - [ ] **Step 6:** Commit: `docs: a host is approved for one dataset or for all`. Then report that the branch
   is ready; do not merge it.
 
