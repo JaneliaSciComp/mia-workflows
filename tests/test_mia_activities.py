@@ -204,6 +204,11 @@ async def test_read_debug_takes_one_of_two_outcomes(tmp_path):
     assert result.outcome == "rerun" and "<!--" not in result.diagnosis and len(result.advice) == 6000
     (ws / "outcome.json").write_text(json.dumps({"outcome": "blocked"}))
     assert await t.a.read_debug(1, ROUND, str(ws)) == DebugResult("blocked", "(the debugging agent gave no diagnosis)")
+    # what the stop waits for is kept when it is a word the round knows, and dropped when it is anything else
+    (ws / "outcome.json").write_text(json.dumps({"outcome": "blocked", "waits_for": "record"}))
+    assert (await t.a.read_debug(1, ROUND, str(ws))).waits_for == "record"
+    (ws / "outcome.json").write_text(json.dumps({"outcome": "blocked", "waits_for": "a miracle"}))
+    assert (await t.a.read_debug(1, ROUND, str(ws))).waits_for == ""
 
 
 async def test_the_debuggers_go_is_charged_to_the_debugged_rounds_root_and_its_advice_reaches_the_match(tmp_path):
@@ -539,6 +544,18 @@ async def test_set_stage_says_the_class_of_the_error_that_ended_the_round(tmp_pa
     state.error = ""
     await t.a.set_stage(1, "matching", state)  # the next stage write unsays it
     assert t.ledger.subject("dataset", "rec-1")["data"]["error"] == ""
+
+
+async def test_set_stage_says_what_outside_a_round_the_stop_waits_for(tmp_path):
+    """The repair agent reads a stop that waits for its record by this field, never by the stop's words."""
+    t = _setup(tmp_path)
+    state = DatasetState(1, round_id=ROUND, pins=await t.a.admit(1, "99"), waits_for="record")
+    t.a.registry.adopt_subject("dataset", 1, "rec-1")
+    await t.a.set_stage(1, "blocked", state, "match blocked: the link serves a stub")
+    assert t.ledger.subject("dataset", "rec-1")["data"]["waits_for"] == "record"
+    state.waits_for = ""
+    await t.a.set_stage(1, "matching", state)  # the next stage write unsays it
+    assert t.ledger.subject("dataset", "rec-1")["data"]["waits_for"] == ""
 
 
 async def test_set_stage_reports_the_dataset_state(tmp_path):

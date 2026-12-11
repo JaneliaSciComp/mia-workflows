@@ -86,6 +86,7 @@ from .jobspec import (
 from .models import (
     ADVISERS,
     DEBUGGER,
+    WAITS_FOR,
     AssessmentWritten,
     AutodevLook,
     DatasetState,
@@ -866,8 +867,9 @@ class Activities:
         records of its jobs. A stage the dataset rests at is written by the open pass's result itself, which
         says how the pass ended and where the dataset rests; with no pass open it has an entry of its own.
         Entries are never edited: each start and each result is a new one. The subject's data gets, with
-        the stage, the sets a verdict may name and the class of the activity error that ended the round there
-        (`state.error`, empty when none did)."""
+        the stage, the sets a verdict may name, the class of the activity error that ended the round there
+        (`state.error`, empty when none did) and what outside a round the stop waits for (`state.waits_for`,
+        empty when the round does not know)."""
         if stage not in STAGES:
             raise ValueError(f"unknown stage {stage!r}")
         round_id = state.round_id if state else None
@@ -904,7 +906,7 @@ class Activities:
         view = sets_view(state, stage)  # which sets a verdict may name now: the page reads it with the stage
         for body, marker_text, sets in entries:
             marker = self.cfg.marker(marker_text)
-            data = {"sets": view, "error": state.error} if sets else None
+            data = {"sets": view, "error": state.error, "waits_for": state.waits_for} if sets else None
             await self._post(issue, f"{body}\n{marker}", marker, round_id=round_id, stage=sets, data=data)
 
     def _shown(self, state: DatasetState) -> str:
@@ -1167,10 +1169,12 @@ class Activities:
         if not isinstance(outcome, dict) or outcome.get("outcome") not in ("rerun", "blocked"):
             return DebugResult("failed", "the debugging agent left no readable outcome.json")
         await self._note_refused(round_id, outcome.get("hosts"))
+        waits_for = outcome.get("waits_for")
         return DebugResult(
             outcome["outcome"],
             self._clean(_text(outcome.get("diagnosis"), 6000)) or "(the debugging agent gave no diagnosis)",
             self._clean(_text(outcome.get("advice"), 6000)),
+            waits_for if outcome["outcome"] == "blocked" and waits_for in WAITS_FOR else "",
         )
 
     @activity.defn(name="debug_go")

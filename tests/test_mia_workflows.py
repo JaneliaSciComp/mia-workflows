@@ -199,6 +199,8 @@ class Mocks:
             rec("set_stage", stage, detail, extra)
             # the write carries the class of the activity error that ended the round, if one did
             rec("stage_error", stage, state.error if state else "")
+            # ... and what outside a round the stop waits for, if the round knows
+            rec("stage_for", stage, state.waits_for if state else "")
 
         @activity.defn(name="write_sets")
         async def write_sets(issue: int, state: DatasetState) -> None:
@@ -759,6 +761,37 @@ async def test_a_round_that_an_activitys_error_ended_says_the_errors_class_with_
     async with started(env, m) as h:
         await idle(h, m, "failed")
     assert m.of("stage_error") == [("matching", ""), ("failed", "")]
+
+
+async def test_a_stop_only_a_changed_record_lifts_says_so_with_its_stage(env):
+    """Incident 2026-12-08, marburg-macrophage-cells: the repair agent looked for a record's stop in the first
+    words of what the round wrote, and a debugger's paragraph stood before them. The round says it as data."""
+    m = Mocks(outcome="blocked")  # the match names no host: what is missing is the record's to say
+    async with started(env, m) as h:
+        await idle(h, m, "blocked")
+    assert m.of("stage_for") == [("matching", ""), ("blocked", "record")]
+    m = Mocks(outcome="blocked", match_hosts=["data.example.org"])  # a host to approve is a person's click
+    async with started(env, m) as h:
+        await idle(h, m, "blocked")
+    assert m.of("stage_for") == [("matching", ""), ("blocked", "")]
+
+
+async def test_a_stop_keeps_what_it_waits_for_through_a_debugging_cycle_that_starts_no_round(env):
+    m = Mocks(debug_cycles=1, outcome="blocked")
+    async with started(env, m) as h:
+        await debugging(h, m)
+        await env.sleep(timedelta(hours=2))  # the go is asked for, and buffer-api sends none
+        await idle(h, m, "blocked")
+    assert m.of("stage_for") == [("matching", ""), ("debugging", ""), ("blocked", "record")]
+
+
+async def test_a_debugger_that_ends_the_round_says_whether_it_waits_for_the_record(env):
+    result = DebugResult("blocked", "the record's link serves a stub", "change data.download_url", waits_for="record")
+    m = Mocks(debug_cycles=1, states=CROP_FAILS, debug_result=result)
+    async with started(env, m, signal="restart") as h:
+        await run_again(env, h, m)
+        await idle(h, m, "blocked")
+    assert m.of("stage_for")[-1] == ("blocked", "record")
 
 
 async def test_blocked_goes_needs_human(env):
