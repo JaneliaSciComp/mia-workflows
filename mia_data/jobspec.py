@@ -83,7 +83,7 @@ class NoReachableFiles(RuntimeError):
     def __init__(self, approvable: list[str]):
         self.approvable = self.hosts = approvable
         fix = (
-            f"(host not allowed: {', '.join(approvable)}); approve it on the dataset's page (Hosts)"
+            f"(host not allowed: {', '.join(approvable)}); approve them on the dataset's page, under Hosts"
             if approvable
             else "(its URLs are on GitHub hosts no job reaches). Its catalog record needs file URLs on "
             "`raw.githubusercontent.com`, which a person can approve for one dataset, or on another host"
@@ -101,8 +101,8 @@ class HostsNotAllowed(RuntimeError):
     def __init__(self, missing: list[str]):
         self.missing = self.hosts = missing
         super().__init__(
-            f"hosts not allowed by the csub policy: {', '.join(missing)} "
-            "(approve it on the dataset's page (Hosts), or add them to the base policy)"
+            f"hosts not approved for this dataset or not allowed by the csub policy: {', '.join(missing)} "
+            "(approve them on the dataset's page, under Hosts, or add them to the base policy)"
         )
 
 

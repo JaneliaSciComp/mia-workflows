@@ -440,7 +440,7 @@ def test_a_stop_on_a_host_nobody_recorded_is_not_resumed():
 
 def test_a_stop_from_before_is_read_by_its_text():
     rule, (step,) = stopped("smoke failed (host not allowed: a.example.org)")
-    assert rule == "host not approved" and "(a.example.org)" in step["text"] and "press Resume" in step["text"]
+    assert rule == "host not approved" and "(a.example.org)" in step["text"] and "under Hosts" in step["text"]
 
 
 def test_a_round_its_budget_refused_is_left_to_a_person_and_not_diagnosed():

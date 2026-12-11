@@ -439,7 +439,7 @@ async def test_the_reader_is_not_asked_for_when_nothing_is_usable(tmp_path):
     with pytest.raises(ApplicationError) as refused:
         await t.a.open_snippet_issue(1, ROUND, draft)
     assert refused.value.type == "NoReachableFiles" and not t.snip.created
-    assert "approve it on the dataset's page (Hosts)" in str(refused.value)
+    assert "approve them on the dataset's page, under Hosts" in str(refused.value)
     assert t.a.registry.dataset_hosts("rec-1")["hosts"] == ["data.example.org"]  # on the dataset's page
 
 

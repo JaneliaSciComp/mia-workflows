@@ -1277,7 +1277,7 @@ async def test_submit_checks_hosts_and_marks_the_staged_row(acts, server, monkey
     monkeypatch.setattr(acts_module, "stage_job", spec)
     pins = await admitted(acts)
     stage_workspace = await acts.prepare_stage(7, ROUND, U937)
-    with pytest.raises(ApplicationError, match="hosts not allowed by the csub policy: evil.example"):
+    with pytest.raises(ApplicationError, match="not allowed by the csub policy: evil.example"):
         await acts.submit("k1", StageJobArgs(stage_workspace, ROUND, pins, U937, ["evil.example"], [1, 2, 4], 256))
     acts._building_dir(ROUND, U937).rmdir()  # the keeper's sweep took it between prepare and submit
     args = StageJobArgs(stage_workspace, ROUND, pins, U937, ["zenodo.org"], [1, 2, 4], 256)

@@ -496,9 +496,9 @@ def plan_for(found: dict, item: dict) -> list[dict]:
         return [{"do": "needs", "text": f"approve the hosts its jobs need ({waiting}) on its page, under Hosts"}]
     if rule == "host not approved":
         hosts = HOSTS_RE.search(found["seen"])
-        waiting = ", ".join(item["subject"].get("hosts") or ())  # what Resume lists to check
+        waiting = ", ".join(item["subject"].get("hosts") or ())  # the refused hosts not approved for the dataset
         named = hosts.group(1).strip() if hosts else waiting or "see its page"
-        text = f"approve the hosts its jobs need ({named}): press Resume on its page and check them"
+        text = f"approve the hosts its jobs need ({named}) on its page, under Hosts"
         return [{"do": "needs", "text": text}]
     if rule == "record gap":
         text = "its catalog record needs a decision or a correction; the dataset is restarted once the record changes"

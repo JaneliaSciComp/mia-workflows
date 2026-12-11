@@ -775,10 +775,10 @@ class Activities:
             return DatasetIssue(number, stage, False, folder=folder), False
         resumes = not again and subject is not None and "resume" in subject["actions"]
         if subject and standing(subject) == "stopped" and (waiting := subject.get("hosts")):
-            # only a person's click approves a host: a new round would be refused the same ones
+            # a new round would be refused the same hosts until they are approved for the dataset
             raise ValueError(
                 f"{record}: its jobs were refused hosts no one approved yet: {', '.join(waiting)}; "
-                "press Resume on its page and check them"
+                "approve them on its page, under Hosts"
             )
         pins = self._pins(round_id)
         kind = "prep" if round_id.startswith("p") else "buffer"
