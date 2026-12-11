@@ -6,10 +6,11 @@ import { actionBar, BUTTON_HELP, onScreen, sendAction, undelivered } from "./act
 import { caseDetail, caseList, caseRows } from "./operations.js";
 import { keepTyping } from "./subjects.js";
 
-export const SECTIONS = ["system", "needs", "repair", "working", "repairs", "shelved"];
+export const SECTIONS = ["system", "needs", "catalog", "repair", "working", "repairs", "shelved"];
 const TITLES = {
   system: "System",
   needs: "Needs human",
+  catalog: "Waits for the catalog",
   repair: "In repair",
   working: "Working",
   repairs: "Repairs in the last week",
@@ -19,6 +20,8 @@ const SUBS = {
   counts: "Every dataset, buffer and request by who moves it next. A count opens its list.",
   needs:
     "Nothing automatic will move these: each waits for a person, with what it will take. Open one for its timeline.",
+  catalog:
+    "A fix for each one's catalog record was proposed to the catalog as a pull request. Each is run again once the catalog has taken it. Nothing here waits for a person.",
   working: "Rounds in progress.",
   repairs: "What the repair agent ended: repaired, dropped because somebody acted, or given up on.",
   shelved: "What a person set aside, with the reason. Nothing starts it until it is unshelved.",
@@ -80,10 +83,11 @@ const NEEDS_KINDS = [
 ]; // the "what" a person can narrow Needs human to
 const KIND_ROWS = { dataset: "Datasets", buffer: "Buffers", prep: "Requests" };
 const KIND_LIST = { dataset: "#datasets", buffer: "#buffers", prep: "#preparation" };
-const STATUS_ORDER = ["needs human", "in repair", "working", "shelved", "done", "not started"];
+export const STATUS_ORDER = ["needs human", "needs catalog", "in repair", "working", "shelved", "done", "not started"];
 // what a status means, said on the hover of its column in the counts
 const STATUS_HELP = {
   "needs human": PILL_HELP["needs human"],
+  "needs catalog": PILL_HELP["needs catalog"],
   "in repair": PILL_HELP["in repair"],
   "working": "A round is in progress. Nothing here waits for a person.",
   "shelved": PILL_HELP.shelved,
@@ -91,7 +95,13 @@ const STATUS_HELP = {
     "It rests where its last round left it and nothing is wanted: a prepared dataset, a buffer being served, a settled request, or one that was cancelled or retired.",
   "not started": "No round has run for it yet.",
 };
-const SECTION_OF = { "needs human": "needs", "in repair": "repair", "working": "working", "shelved": "shelved" };
+const SECTION_OF = {
+  "needs human": "needs",
+  "needs catalog": "catalog",
+  "in repair": "repair",
+  "working": "working",
+  "shelved": "shelved",
+};
 const plain = text => String(text || "").replaceAll("`", "");
 let needsKind = ""; // the kind Needs human is narrowed to; kept while the page redraws, set by the address
 let parts = null; // what is on screen: the folds, the bodies the cases fill, and the cases by id
@@ -235,6 +245,21 @@ function build(root) {
         },
       ],
     }),
+    catalog: pagedTable("catalog", {
+      source: pageOf("/subjects", "subjects", () => ({ status: "needs catalog" })),
+      sort: "updated",
+      dir: "desc",
+      empty: "Nothing waits for the catalog.",
+      cols: [
+        ...subjectCols(),
+        {
+          label: "waits for",
+          title: "What the catalog has to do before it is run again, as the repair agent's case says it.",
+          wrap: true,
+          cell: x => x.repair?.needs || "",
+        },
+      ],
+    }),
     working: pagedTable("working", {
       source: pageOf("/subjects", "subjects", () => ({ status: "working" })),
       sort: "updated",
@@ -279,6 +304,7 @@ function build(root) {
       ),
     ),
     needs: fold("needs", TITLES.needs, null, SUBS.needs, kinds, failed, tables.needs),
+    catalog: fold("catalog", TITLES.catalog, null, SUBS.catalog, tables.catalog),
     repair: fold("repair", TITLES.repair, null, "", bodies.repair),
     working: fold("working", TITLES.working, null, SUBS.working, tables.working),
     repairs: fold("repairs", TITLES.repairs, null, SUBS.repairs, bodies.repairs),
@@ -425,6 +451,7 @@ async function fill(shown, stream) {
   const problems = lines.length + found.system.length;
   shown.folds.system.count(problems || null);
   shown.folds.needs.count(total("needs human"));
+  shown.folds.catalog.count(total("needs catalog"));
   shown.folds.repair.count(found.repair.length);
   shown.folds.working.count(total("working"));
   shown.folds.repairs.count(found.ended.length);

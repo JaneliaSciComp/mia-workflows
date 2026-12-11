@@ -26,6 +26,7 @@ from mia_data.models import (
     CropSet,
     DatasetState,
     DebugResult,
+    FixResult,
     GalleryResult,
     JobArgs,
     JobDone,
@@ -116,6 +117,7 @@ class Mocks:
         admit_error=None,
         debug_cycles=0,
         debug_result=None,
+        fix_result=None,
         look=None,
         max_reworks=1,
         publish_error=None,
@@ -133,6 +135,7 @@ class Mocks:
         self.look = look or AutodevLook(None, True, False, "")  # what autodev_look finds (a list: one per look)
         self.debug_cycles = debug_cycles  # limits.debug_cycles the limits activity reports
         self.debug_result = debug_result or DebugResult("rerun", "the host sent 30 KB/s", "bind the first volume only")
+        self.fix_result = fix_result or FixResult()  # what propose_fix says became of the debugger's fix
         self.admit_error = admit_error  # a message: admit refuses the record with it, non-retryable
         self.submit_gate = submit_gate  # an asyncio.Event: every submit waits for it, as a slow bsub would
         self.kill_error = kill_error  # a message: kill_job fails with it
@@ -203,6 +206,8 @@ class Mocks:
             rec("stage_error", stage, state.error if state else "")
             # ... and what outside a round the stop waits for, if the round knows
             rec("stage_for", stage, state.waits_for if state else "")
+            # ... and the pull request that proposes the record's fix to the catalog, if the stop waits for one
+            rec("stage_fix", stage, state.fix_pr if state else 0)
 
         @activity.defn(name="write_sets")
         async def write_sets(issue: int, state: DatasetState) -> None:
@@ -249,6 +254,13 @@ class Mocks:
         async def read_debug(issue: int, round_id: str, ws: str) -> DebugResult:
             rec("read_debug", ws)
             return self.debug_result
+
+        @activity.defn(name="propose_fix")
+        async def propose_fix(issue: int, round_id: str, ws: str) -> FixResult:
+            rec("propose_fix", ws)
+            if isinstance(self.fix_result, str):  # a message: the activity fails with it, non-retryable
+                raise ApplicationError(self.fix_result, non_retryable=True)
+            return self.fix_result
 
         @activity.defn(name="debug_go")
         async def debug_go(issue: int, round_id: str, advice: str) -> None:
@@ -458,6 +470,7 @@ class Mocks:
             prepare_debug,
             prepare_advise,
             read_debug,
+            propose_fix,
             debug_go,
             submit,
             read_match,
@@ -795,6 +808,91 @@ async def test_a_debugger_that_ends_the_round_says_whether_it_waits_for_the_reco
         await run_again(env, h, m)
         await idle(h, m, "blocked")
     assert m.of("stage_for")[-1] == ("blocked", "record")
+
+
+FILED = FixResult(["data.download_url"], pr=12, url="https://github.test/pull/12", filed=True)
+RECORD_STOP = DebugResult("blocked", "the link serves a stub", "change it", waits_for="record", fix=True)
+
+
+async def debugged_again(env, m) -> None:
+    """A round fails, and the debugger of the round that follows it leaves `m.debug_result`: up to where the
+    dataset rests or waits next."""
+    async with started(env, m, signal="restart") as h:
+        await run_again(env, h, m)
+        await idle(h, m, "blocked" if m.debug_result.outcome == "blocked" else "review")
+
+
+async def test_a_debuggers_fix_is_filed_and_the_stop_names_its_pull_request(env):
+    """Incident 2026-12-08, marburg-macrophage-cells: the debugger found the right link, and a person had to
+    carry it to the catalog."""
+    m = Mocks(debug_cycles=1, states=CROP_FAILS, debug_result=RECORD_STOP, fix_result=FILED)
+    await debugged_again(env, m)
+    assert m.of("propose_fix") == [("/w/i7-e21/advise-1",)]
+    assert m.of("stage_fix")[-1] == ("blocked", 12) and m.of("stage_for")[-1] == ("blocked", "record")
+    said = m.of("set_stage")[-1][1]
+    assert said.startswith("**Debugger:** the link serves a stub\n\n**What it needs:** change it\n\n")
+    assert said.endswith("**Proposed to the catalog:** [#12](https://github.test/pull/12): `data.download_url`")
+    assert {fix for _, fix in m.of("stage_fix")[:-1]} == {0}  # no other stage write names one
+
+
+async def test_a_fix_found_in_passing_is_filed_and_the_round_goes_on(env):
+    result = DebugResult("rerun", "the host sent 30 KB/s", "bind the first volume only", fix=True)
+    m = Mocks(debug_cycles=1, states={f"crop-{SHA}": [("EXIT", 1), ("DONE", 0)]}, debug_result=result, fix_result=FILED)
+    await debugged_again(env, m)
+    assert len(m.of("propose_fix")) == 1 and {fix for _, fix in m.of("stage_fix")} == {0}  # nothing waits
+    found = [r for r in m.of("result") if r[0] == "matching"][1][1]
+    assert "**Debugger:** the host sent 30 KB/s\n\n**Proposed to the catalog:** [#12]" in found
+
+
+async def test_a_refused_fix_leaves_the_stop_as_it_is_and_says_why(env):
+    refused = FixResult(refused="no reason is given for `data.download_method`")
+    m = Mocks(debug_cycles=1, states=CROP_FAILS, debug_result=RECORD_STOP, fix_result=refused)
+    await debugged_again(env, m)
+    assert m.of("stage_fix")[-1] == ("blocked", 0) and m.of("stage_for")[-1] == ("blocked", "record")
+    assert m.of("set_stage")[-1][1].endswith(
+        "**The fix for the catalog was refused:** no reason is given for `data.download_method`"
+    )
+
+
+async def test_a_fix_that_is_written_and_not_filed_names_no_pull_request(env):
+    m = Mocks(debug_cycles=1, states=CROP_FAILS, debug_result=RECORD_STOP, fix_result=FixResult(["notes"]))
+    await debugged_again(env, m)
+    assert m.of("stage_fix")[-1] == ("blocked", 0)
+    assert "**A fix for the catalog was written and not filed**" in m.of("set_stage")[-1][1]
+
+
+async def test_a_stop_that_waits_for_the_record_with_a_fix_already_open_names_it(env):
+    """A person restarts while the catalog still has the fix: the new debugger has nothing new to propose."""
+    waits = DebugResult("blocked", "the fix is not merged yet", "", waits_for="record")
+    waiting = FixResult(pr=12, url="https://github.test/pull/12", filed=True)
+    m = Mocks(debug_cycles=1, states=CROP_FAILS, debug_result=waits, fix_result=waiting)
+    await debugged_again(env, m)
+    assert m.of("stage_fix")[-1] == ("blocked", 12)
+    assert m.of("set_stage")[-1][1].endswith("**Proposed to the catalog:** [#12](https://github.test/pull/12)")
+
+
+async def test_a_debugger_with_no_fix_runs_no_propose_fix(env):
+    for result in (
+        DebugResult("blocked", "a 65 MB plane is read per volume", "raise job_walltime_min"),
+        DebugResult("rerun", "the host sent 30 KB/s", "bind the first volume only"),
+    ):
+        states = CROP_FAILS if result.outcome == "blocked" else {f"crop-{SHA}": [("EXIT", 1), ("DONE", 0)]}
+        m = Mocks(debug_cycles=1, states=states, debug_result=result)
+        await debugged_again(env, m)
+        assert m.of("propose_fix") == [] and {fix for _, fix in m.of("stage_fix")} == {0}
+    # a stop that waits for the record and found no fix open says nothing about one
+    waits = DebugResult("blocked", "the record names no file", "", waits_for="record")
+    m = Mocks(debug_cycles=1, states=CROP_FAILS, debug_result=waits)
+    await debugged_again(env, m)
+    assert len(m.of("propose_fix")) == 1 and m.of("stage_fix")[-1] == ("blocked", 0)
+    assert m.of("set_stage")[-1][1] == "**Debugger:** the record names no file"
+
+
+async def test_a_fix_that_cannot_be_looked_at_leaves_the_stop_as_it_is(env):
+    m = Mocks(debug_cycles=1, states=CROP_FAILS, debug_result=RECORD_STOP, fix_result="the catalog is away")
+    await debugged_again(env, m)
+    assert m.of("stage_fix")[-1] == ("blocked", 0) and m.of("stage_for")[-1] == ("blocked", "record")
+    assert "**The fix for the catalog was not looked at:**" in m.of("set_stage")[-1][1]
 
 
 async def test_blocked_goes_needs_human(env):
@@ -2285,6 +2383,7 @@ LOOK_HISTORY = HISTORY.with_name("dataset_history_l.json")
 DEBUG_HISTORY = HISTORY.with_name("dataset_history_d.json")
 WAITS_HISTORY = HISTORY.with_name("dataset_history_w.json")
 RETEST_HISTORY = HISTORY.with_name("dataset_history_t.json")
+FIX_HISTORY = HISTORY.with_name("dataset_history_f.json")
 ADVISE_HISTORIES = [HISTORY.with_name(name) for name in ("dataset_history_a.json", "dataset_history_a2.json")]
 
 
@@ -2402,6 +2501,21 @@ async def test_replay_dataset_history_a(recorder):
     for path in ADVISE_HISTORIES:
         history = WorkflowHistory.from_json("mia-advise", path.read_text())
         await Replayer(workflows=[MiaDataDataset]).replay_workflow(history)
+
+
+async def test_replay_dataset_history_f(recorder):
+    """A run under the `propose-fix` patch: the round's debugger leaves a fix for the dataset's catalog record,
+    the round has it filed and stops waiting for the record. Re-record this one alone:
+    MIA_DATA_RECORD_HISTORY=1 pixi run pytest tests/test_mia_workflows.py -k replay_dataset_history_f"""
+    if os.environ.get("MIA_DATA_RECORD_HISTORY"):
+        m = Mocks(debug_cycles=1, states=CROP_FAILS, debug_result=RECORD_STOP, fix_result=FILED)
+        async with started(recorder, m, signal="restart") as h:
+            await run_again(recorder, h, m)
+            await idle(h, m, "blocked")
+            assert m.of("stage_fix")[-1] == ("blocked", 12)
+            FIX_HISTORY.write_text(json.dumps(_scrub((await h.fetch_history()).to_json_dict()), indent=1) + "\n")
+    history = WorkflowHistory.from_json("mia-propose-fix", FIX_HISTORY.read_text())
+    await Replayer(workflows=[MiaDataDataset]).replay_workflow(history)
 
 
 async def test_replay_dataset_history_l(recorder):

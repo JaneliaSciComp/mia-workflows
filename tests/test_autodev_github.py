@@ -220,6 +220,50 @@ async def test_ensure_branch_noop_second_time(gh):
 
 
 @respx.mock
+async def test_a_branch_is_made_from_another_branchs_head_once(gh):
+    respx.get(f"{API}{R}/git/ref/heads/mia/fix/rec-1").mock(
+        side_effect=[httpx.Response(404, json={}), httpx.Response(200, json={"object": {"sha": "m"}})]
+    )
+    respx.get(f"{API}{R}/git/ref/heads/main").mock(return_value=httpx.Response(200, json={"object": {"sha": "m"}}))
+    refs = respx.post(f"{API}{R}/git/refs").mock(return_value=httpx.Response(201, json={}))
+    assert await gh.branch_from("mia/fix/rec-1", "main") is True
+    assert await gh.branch_from("mia/fix/rec-1", "main") is False
+    assert [json.loads(call.request.content) for call in refs.calls] == [
+        {"ref": "refs/heads/mia/fix/rec-1", "sha": "m"}
+    ]
+
+
+@respx.mock
+async def test_put_file_replaces_a_file_and_commits_nothing_for_the_same_bytes(gh):
+    path = f"{API}{R}/contents/datasets/2D/x/rec-1.yaml"
+    old = {"sha": "old-blob", "content": "b2xk", "encoding": "base64"}  # "old"
+    new = {"sha": "new-blob", "content": "bmV3", "encoding": "base64"}  # "new"
+    respx.get(path).mock(side_effect=[httpx.Response(200, json=old), httpx.Response(200, json=new)])
+    put = respx.put(path).mock(return_value=httpx.Response(200, json={}))
+    assert await gh.put_file("datasets/2D/x/rec-1.yaml", b"new", "mia/fix/rec-1", "fix") is True
+    assert await gh.put_file("datasets/2D/x/rec-1.yaml", b"new", "mia/fix/rec-1", "fix") is False
+    assert [json.loads(call.request.content) for call in put.calls] == [
+        {"message": "fix", "branch": "mia/fix/rec-1", "content": "bmV3", "sha": "old-blob"}
+    ]
+
+
+@respx.mock
+async def test_put_file_makes_a_file_the_branch_does_not_have(gh):
+    path = f"{API}{R}/contents/new.yaml"
+    respx.get(path).mock(return_value=httpx.Response(404, json={}))
+    put = respx.put(path).mock(return_value=httpx.Response(201, json={}))
+    assert await gh.put_file("new.yaml", b"new", "b", "m") is True
+    assert json.loads(put.calls[0].request.content) == {"message": "m", "branch": "b", "content": "bmV3"}
+
+
+@respx.mock
+async def test_check_runs_of_a_commit(gh):
+    runs = [{"name": "validate", "conclusion": "failure"}]
+    respx.get(f"{API}{R}/commits/abc/check-runs").mock(return_value=httpx.Response(200, json={"check_runs": runs}))
+    assert await gh.check_runs("abc") == runs
+
+
+@respx.mock
 async def test_upsert_file_skips_existing(gh):
     respx.get(f"{API}{R}/contents/a/f.json").mock(
         side_effect=[httpx.Response(404, json={}), httpx.Response(200, json={"sha": "x"})]

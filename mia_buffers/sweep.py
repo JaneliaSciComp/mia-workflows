@@ -22,6 +22,7 @@ from urllib.parse import quote
 
 from temporalio import activity
 
+from autodev.github import GitHubError
 from mia_core import autonomy
 from mia_core.checkout import code_digest
 from mia_core.config import manifest_path
@@ -29,6 +30,7 @@ from mia_core.jobrecord import address, job_link, open_records, round_records
 from mia_core.judge.evidence import read_claude_json
 from mia_core.registry import RegistryError
 from mia_core.untrusted import neutralize, write_atomic
+from mia_data import catalog
 from mia_data.models import REPAIR, REPAIR_ADVISED
 
 from .diagnose import (
@@ -47,6 +49,8 @@ from .repair import (
     ACTIVE,
     ALL_KINDS,
     CASE_DAYS,
+    CATALOG,
+    OUTSIDE_STEPS,
     REVISE_TEXT,
     RUNS,
     SNIPPETS,
@@ -80,6 +84,7 @@ BRANCH_RE = re.compile(r"snippets/issue-(\d+)")
 OURS_RE = re.compile(r"<!-- mia-data: issue=(\d+) round=")  # the first line of a snippets issue a round opened
 VERSION_RE = re.compile(r"i(\d+)-e\d+")  # a buffer version's id: its round, i<its spec's number>-e<event>
 LAST_WORD_CHARS = 400
+LAST_COMMENT_CHARS = 300  # of what the catalog's maintainer said when a fix was closed
 DEVELOP_STAGES = ("developing", "testing", "merging")  # where a dataset round may wait on autodev
 ACTION_PATHS = {
     "dataset": "/datasets/{key}/actions",
@@ -118,7 +123,7 @@ class Sweep:
         if any(finding["id"] == "temporal" for finding in findings):
             return await self._done()
         self.cases = await self._ask(registry.cases, days=CASE_DAYS)
-        self.working = sum(case["state"] == "working" for case in self.cases)
+        self.working = sum(case["state"] == "working" and not _outside(case["data"]) for case in self.cases)
         views = [view for kind in ALL_KINDS for view in await self._ask(registry.subjects, kind)]
         evidence: list[dict] = []
         again = {(view["kind"], view["number"]): case for view in views if (case := self._given_up(view))}
@@ -651,8 +656,10 @@ class Sweep:
     async def _work(self, case: dict, timeline: dict | None) -> None:
         """Do the case's remaining steps in order until one has to wait, one fails, or none is left."""
         data = case["data"]
-        held = case["state"] == "working"  # a place for cases in work: taken here if not held, given back at the end
-        if case["state"] == "open":
+        # a place for cases in work: taken here if not held, given back at the end. A case whose next step waits
+        # for the catalog holds none, and takes one when what follows that step is the agent's own to do.
+        held = case["state"] == "working" and not _outside(data)
+        if case["state"] == "open" and not _outside(data):
             if self.working >= self.rules.max_parallel:
                 return
             self.working += 1
@@ -674,6 +681,9 @@ class Sweep:
                 if stage_case:
                     state, note = "dropped", str(refused)
                     await self._say(case, f"Nothing was run: {note}.", "nothing run")
+                elif step["do"] in OUTSIDE_STEPS:  # the catalog's answer, or its silence, is what a person reads
+                    data["needs"], state = str(refused), "gave-up"
+                    data.pop("awaits", None)
                 else:
                     data["needs"] = f"{plan_words([step])} was refused: {refused}"
                     state = "gave-up"
@@ -697,6 +707,14 @@ class Sweep:
                     await self._save(case, state)  # what the case did so far is kept
                     raise failure
                 break
+            if step["do"] in OUTSIDE_STEPS:  # the catalog has answered: nothing is asked of it any more
+                data.pop("awaits", None)
+                data.pop("needs", None)
+                if not held and not _outside({"plan": data["plan"][1:]}):
+                    if self.working >= self.rules.max_parallel:
+                        break  # the step stays the case's next: it waits here for a place, to the next pass
+                    self.working += 1
+                    held = True
             data["steps"].append({**step, "at": self.now, "result": result})
             data["plan"].pop(0)
             data.pop("waiting", None)
@@ -791,6 +809,8 @@ class Sweep:
             return "waited" if self.now >= step["until"] else None
         if do in ("snippets_go", "revise", "close", "await_autodev"):
             return await self._github(case, step)
+        if do in OUTSIDE_STEPS:
+            return await self._catalog(case, step)
         if do == "needs":
             return "left to a person"
         if do == "diagnose":
@@ -1043,6 +1063,72 @@ class Sweep:
                 await gh.update_issue(number, state="closed")
         return "closed"
 
+    async def _catalog(self, case: dict, step: dict) -> str | None:
+        """A step that waits for the catalog to take the fix of the dataset's record (spec record-fixes §5.5):
+        `await_fix` for its pull request to be merged, `await_download` for the copy a round of a downloaded
+        dataset reads to hold the fix. While it waits the case says so (`awaits`) and what the catalog has to
+        do (`needs`). Refused when the catalog declined, a check failed, or `repair.fix_days` passed in silence.
+        A catalog that does not answer a pass is asked again at the next; one that stays away ends the wait."""
+        gh, number, data = self.activities.gh_catalog, step["pr"], case["data"]
+        try:
+            done, needs = await (self._fix_merged if step["do"] == "await_fix" else self._fix_downloaded)(case, step)
+        except GitHubError as error:
+            if self.now - step.setdefault("failing", self.now) > STEP_WAIT_S:
+                hours = STEP_WAIT_S // 3600
+                unanswered = f"the catalog could not be asked about pull request #{number} for {hours} h: {error}"
+                raise Refused(unanswered) from None
+            self.report["errors"].append(f"{case['key']}: {gh.repo}: {error}"[:500])
+            return None
+        step.pop("failing", None)
+        if done is None:
+            data["awaits"], data["needs"] = CATALOG, needs
+        return done
+
+    async def _fix_merged(self, case: dict, step: dict) -> tuple[str | None, str]:
+        """`await_fix`: ("merged", "") once the pull request is merged, else (None, what the catalog has to do)."""
+        gh, number, limit = self.activities.gh_catalog, step["pr"], self.rules.fix_days
+        pull = await gh.get_pr(number)
+        if pull.get("merged"):
+            return "merged", ""
+        if pull.get("state") != "open":
+            people = [
+                comment
+                for comment in await gh.issue_comments(number)
+                if (comment.get("user") or {}).get("type") != "Bot"
+                and (comment.get("user") or {}).get("login") != self.activities.bot
+            ]
+            said = " ".join(str(people[-1].get("body") or "").split())[:LAST_COMMENT_CHARS] if people else ""
+            raise Refused(f"the catalog closed pull request #{number} without merging it: {said or 'no comment'}")
+        for check in await gh.check_runs(pull["head"]["sha"]):
+            if check.get("conclusion") == "failure":
+                raise Refused(f"the check `{check.get('name')}` failed on pull request #{number}")
+        if self.now - _epoch(pull.get("updated_at")) > limit * 86400:
+            raise Refused(f"nobody at the catalog has answered pull request #{number} in {limit:g} days")
+        if not step.get("said"):
+            await self._say(
+                case, f"waits for the catalog to merge [pull request #{number}]({pull['html_url']}).", "await"
+            )
+            step["said"] = True
+        return None, f"the catalog has to merge pull request #{number}: {pull['html_url']}"
+
+    async def _fix_downloaded(self, case: dict, step: dict) -> tuple[str | None, str]:
+        """`await_download`: a round of a downloaded dataset reads its record at the commit it was downloaded at,
+        so the dataset is run again only once that copy holds the fix: the record's file there is the one the
+        merge made, or the one on main now. A record that was never downloaded is read at main."""
+        gh, number, record, limit = self.activities.gh_catalog, step["pr"], case["key"], self.rules.fix_days
+        entry = (await catalog.downloaded(gh)).get(record)
+        if entry is None:
+            return "it was never downloaded: a round reads the catalog's main", ""
+        path = (await catalog.record_paths(gh)).get(record)
+        merge = (await gh.get_pr(number)).get("merge_commit_sha")
+        if path and merge:
+            held = await gh.get_file(path, str(entry.get("record_commit")))
+            if held is not None and held in (await gh.get_file(path, merge), await gh.get_file(path, "main")):
+                return "the download holds the fix", ""
+        if self.now - step.setdefault("since", self.now) > limit * 86400:
+            raise Refused(f"the dataset's download has not caught up with the fix in {limit:g} days")
+        return None, f"the catalog's download of the dataset has to catch up with the fix (pull request #{number})"
+
     def _remedies(self, case: dict) -> int:
         """How many steps that start work the repair agent did on the case's subject in the last seven days."""
         week = self.now - 7 * 86400
@@ -1057,7 +1143,15 @@ class Refused(Exception):
     """A step that will never be possible as the case stands; the text says why."""
 
 
-QUIET_STEPS = ("wait", "needs", "diagnose", "await_autodev", "report_defect", "leave")  # steps that change no subject
+# steps that change no subject
+QUIET_STEPS = ("wait", "needs", "diagnose", "await_autodev", "report_defect", "leave", *OUTSIDE_STEPS)
+
+
+def _outside(data: dict) -> bool:
+    """Whether the next step of a case's plan waits for the catalog: such a case is in nobody's hands here,
+    and takes no place among the cases in work."""
+    plan: list[dict] = data.get("plan") or []
+    return bool(plan) and plan[0]["do"] in OUTSIDE_STEPS
 
 
 def _acted(data: dict) -> bool:
@@ -1067,9 +1161,10 @@ def _acted(data: dict) -> bool:
 
 def _patient(case: dict, step: dict) -> bool:
     """Whether the step has a wait of its own, so the common limit on a step that is not possible yet is not
-    its limit: a wait, autodev's answer, a diagnosis (its job, the day's budget) and a request's go, which
-    waits on its datasets' cases."""
-    return step["do"] in ("wait", "await_autodev", "diagnose") or (case["kind"] == "prep" and step["do"] in RUNS)
+    its limit: a wait, autodev's answer, the catalog's, a diagnosis (its job, the day's budget) and a
+    request's go, which waits on its datasets' cases."""
+    patient = ("wait", "await_autodev", "diagnose", *OUTSIDE_STEPS)
+    return step["do"] in patient or (case["kind"] == "prep" and step["do"] in RUNS)
 
 
 def _epoch(stamp: str | None) -> float:

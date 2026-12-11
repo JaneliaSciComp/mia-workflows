@@ -231,10 +231,13 @@ def test_entry_text_and_the_last_person():
 # --- stopped rounds: which remedy a stop calls for (spec §4.5, the incidents of §2 B) ---
 
 
-def stopped(said, party=None, worker=None, earlier=(), minutes=120.0, hosts=(), approved=(), error="", waits_for=""):
+def stopped(
+    said, party=None, worker=None, earlier=(), minutes=120.0, hosts=(), approved=(), error="", waits_for="", fix_pr=0
+):
     evidence = item(phase="stopped", stage="failed" if error else "blocked", minutes=minutes, party=party)
-    # the class of the activity error that ended the round, and what outside a round its stop waits for
-    evidence["subject"]["data"] = {"error": error, "waits_for": waits_for}
+    # the class of the activity error that ended the round, what outside a round its stop waits for, and the
+    # catalog pull request that proposes the record's fix
+    evidence["subject"]["data"] = {"error": error, "waits_for": waits_for, "fix_pr": fix_pr}
     evidence["subject"]["hosts"] = list(hosts)  # the hosts its jobs were refused that no one approved yet
     evidence["subject"]["hosts_approved"] = list(approved)  # ... and those the policy allows by now
     evidence["entries"][0]["body"] = f"**Result:** `data:developing`\n\n**blocked**: {said}"
@@ -700,3 +703,15 @@ def test_the_stage_question_tells_the_agent_what_it_cannot_know():
 
     assert "stage/stage.json" in STAGE_QUESTION and "`definition`" in STAGE_QUESTION
     assert "remedy it suggests is a claim" in STAGE_QUESTION
+
+
+def test_a_record_stop_with_a_pull_request_waits_for_the_catalog_then_runs_again():
+    rule, plan = stopped("the link serves a stub", waits_for="record", fix_pr=12)
+    assert rule == "record gap"
+    assert plan == [{"do": "await_fix", "pr": 12}, {"do": "await_download", "pr": 12}, {"do": "go"}]
+    assert plan_words(plan) == (
+        "wait until the catalog has merged the fix, then wait until the dataset's download holds the fix, "
+        "then run it again from the beginning"
+    )
+    assert stopped("no class is named", waits_for="record")[1][0]["do"] == "needs"
+    assert stopped("no class is named", waits_for="record", fix_pr="12")[1][0]["do"] == "needs"  # no number

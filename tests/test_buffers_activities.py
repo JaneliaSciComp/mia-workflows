@@ -2213,6 +2213,9 @@ async def test_a_request_follows_a_dataset_by_who_moves_it_next(acts):
     assert (await acts.prep_status([U937]))[U937] == "in-progress"
     assert _followed_state({"state": "stopped"}) == "stopped"  # a dataset with no subject has its row alone
     assert _followed_state({"state": "revoked", "status": "needs human"}) == "revoked"
+    # a dataset whose record's fix waits at the catalog is followed: it runs again by itself once that is taken
+    waits = {"state": "stopped", "data_stage": "blocked", "status": "needs catalog"}
+    assert _followed_state(waits) == "needs catalog"
 
 
 async def test_set_prep_stage_writes_the_requests_stage_and_one_entry(acts):

@@ -116,6 +116,8 @@ export const PILL_HELP = {
   "needs human":
     "Nothing automatic will move it: a person has to look. The stage says why: a verdict or an approval is wanted, a step failed, or a decision is needed.",
   "in repair": "It stopped and the repair agent is working on it. Nothing here waits for a person.",
+  "needs catalog":
+    "A fix for its catalog record was proposed to the catalog, and it waits for that to be taken. Nothing here waits for a person.",
   "cannot start":
     "The dataset's catalog record lacks what a preparation round needs; the lines below say what. No round can be started for it. It can be started once a catalog sync brings a record that has it.",
   "revoked":

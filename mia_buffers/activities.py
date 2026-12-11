@@ -1876,14 +1876,16 @@ class Activities:
         return True
 
 
-FOLLOWED_STATUSES = ("working", "in repair", "needs human")  # the statuses that say who moves a dataset next
+# the statuses that say who moves a dataset next
+FOLLOWED_STATUSES = ("working", "in repair", "needs catalog", "needs human")
 
 
 def _followed_state(row: dict | None) -> str:
     """One word for a dataset as a preparation request follows it (spec overview §3.4). What its row says of the
     data when that settles the question: `prepared`, `shelved` (a person set it aside, whatever its stage),
     `revoked`, `unprepared` without a row. Else who moves it next, the subject's status buffer-api gives with
-    the row: `working` and `in repair` are followed, `needs human` settles. A dataset whose status says neither
+    the row: `working`, `in repair` and `needs catalog` (its record's fix waits at the catalog, and it is run
+    again once that is taken) are followed, `needs human` settles. A dataset whose status says none of them
     reads its row: `stopped` for a round a person ended. A row that says `in-progress` while its stage holds no
     open round was sent a go that its round has not answered yet (`prep_nudge`), so it reads `in-progress`."""
     row = row or {}

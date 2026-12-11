@@ -17,12 +17,13 @@ import logging
 import math
 import re
 import shutil
+import socket
 import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import yaml
 from temporalio import activity
@@ -30,6 +31,7 @@ from temporalio.exceptions import ApplicationError
 
 from autodev.activities import NO_COMMITS, PERMANENT_CSUB, permanent_errors
 from autodev.agent import hosts_marker
+from autodev.github import GitHubError
 from autodev.jobs import JobSpec
 from mia_core import autonomy
 from mia_core.assets import raw_asset
@@ -60,6 +62,11 @@ from . import catalog
 from . import publish as crop_publish
 from .binding import check_binding, granted_hosts, hosts, network_hosts, record_gaps, record_urls
 from .config import HUMAN_LABELS, STAGE_SENTENCES, STAGES, dataset_state, round_open
+from .fix import BASE_FILE as FIX_BASE
+from .fix import BRANCH as FIX_BRANCH
+from .fix import FIX_BYTES, FixRefused, NothingChanged, check_fix, pr_body, pr_title
+from .fix import FIXED_FILE as FIX_FILE
+from .fix import SOURCE_FILE as FIX_SOURCE
 from .gallery import crop_facts, crop_json, gallery_files, publish_gallery
 from .jobspec import (
     ADVICE_FILE,
@@ -91,6 +98,7 @@ from .models import (
     AutodevLook,
     DatasetState,
     DebugResult,
+    FixResult,
     GalleryResult,
     JobArgs,
     JobDone,
@@ -324,8 +332,12 @@ class Activities:
         bot: str,
         client: Client | None = None,
         probe: Callable[[], list[str]] | None = None,
+        catalog_writer: GitHub | None = None,
     ):
         self.cfg, self.gh_data, self.gh_snippets, self.gh_catalog = cfg, gh_data, gh_snippets, gh_catalog
+        # the catalog's client that files a record's fix, with tokens of the installation on the catalog; every
+        # read goes through `gh_catalog`, which needs none
+        self.catalog_writer = catalog_writer
         self.jobs, self.bot, self.client = jobs, bot, client
         if cfg.service is None:
             raise ValueError("mia-data needs a `service` section: buffer-api holds its stages and timelines")
@@ -359,6 +371,7 @@ class Activities:
             self.prepare_match,
             self.prepare_debug,
             self.read_debug,
+            self.propose_fix,
             self.prepare_advise,
             self.debug_go,
             self.prepare_job,
@@ -868,8 +881,9 @@ class Activities:
         says how the pass ended and where the dataset rests; with no pass open it has an entry of its own.
         Entries are never edited: each start and each result is a new one. The subject's data gets, with
         the stage, the sets a verdict may name, the class of the activity error that ended the round there
-        (`state.error`, empty when none did) and what outside a round the stop waits for (`state.waits_for`,
-        empty when the round does not know)."""
+        (`state.error`, empty when none did), what outside a round the stop waits for (`state.waits_for`,
+        empty when the round does not know) and the catalog pull request that proposes the record's fix
+        (`state.fix_pr`, 0 when the stop waits for none)."""
         if stage not in STAGES:
             raise ValueError(f"unknown stage {stage!r}")
         round_id = state.round_id if state else None
@@ -906,7 +920,8 @@ class Activities:
         view = sets_view(state, stage)  # which sets a verdict may name now: the page reads it with the stage
         for body, marker_text, sets in entries:
             marker = self.cfg.marker(marker_text)
-            data = {"sets": view, "error": state.error, "waits_for": state.waits_for} if sets else None
+            said = {"error": state.error, "waits_for": state.waits_for, "fix_pr": state.fix_pr}
+            data = {"sets": view, **said} if sets else None
             await self._post(issue, f"{body}\n{marker}", marker, round_id=round_id, stage=sets, data=data)
 
     def _shown(self, state: DatasetState) -> str:
@@ -1105,7 +1120,35 @@ class Activities:
             self._copy_left(self._round_workspace(issue, name), workspace / "history" / name)
         (workspace / "limits.md").write_text(self._limits_text())
         (workspace / "prompt.md").write_text(advise_prompt(pins))
+        await self._catalog_text(workspace, round_id, pins)
         return str(workspace)
+
+    async def _catalog_text(self, workspace: Path, round_id: str, pins: Pins) -> None:
+        """Give the debugger the record's text as the catalog holds it (`record.catalog.yaml`: the branch of the
+        record's open fix when there is one, else the round's pinned commit) and the schema it keeps to
+        (`record.schema.json`). The same text and where it was read (`fix_base.json`: path, ref, the open pull
+        request) are kept in the round's state directory, which no job can write: a fix the debugger leaves is
+        checked against these. A record that is no longer on the catalog's main gets none of them."""
+        round_dir, branch = self._round_dir(round_id), FIX_BRANCH.format(record=pins.record)
+        for left in (workspace / FIX_SOURCE, workspace / "record.schema.json", round_dir / FIX_SOURCE):
+            left.unlink(missing_ok=True)
+        (round_dir / FIX_BASE).unlink(missing_ok=True)
+        path = (await catalog.record_paths(self.gh_catalog)).get(pins.record)
+        if path is None:
+            return
+        opened = await self.gh_catalog.find_pr(branch)
+        held = await self.gh_catalog.get_file(path, branch) if opened else None
+        ref, number = (branch, opened["number"]) if opened and held is not None else (pins.record_commit, None)
+        if held is None:
+            held = await self.gh_catalog.get_file(path, pins.record_commit)
+        if held is None:
+            return
+        schema = await self.gh_catalog.get_file("schema/dataset.schema.json", pins.record_commit)
+        (workspace / FIX_SOURCE).write_bytes(held)
+        if schema is not None:
+            (workspace / "record.schema.json").write_bytes(schema)
+        write_atomic(round_dir / FIX_SOURCE, held)
+        write_atomic(round_dir / FIX_BASE, json.dumps({"path": path, "ref": ref, "pr": number}))  # last
 
     def _copy_left(self, round_workspace: Path, into: Path, skip: Path | None = None) -> None:
         """Copy what each job of a round left (ROUND_FILES and the end of its stdout and stderr) from
@@ -1170,12 +1213,91 @@ class Activities:
             return DebugResult("failed", "the debugging agent left no readable outcome.json")
         await self._note_refused(round_id, outcome.get("hosts"))
         waits_for = outcome.get("waits_for")
+        listed = isinstance(outcome.get("record_fix"), list) and bool(outcome["record_fix"])
+        job_workspace = self._job_workspace(issue, round_id, workspace)
         return DebugResult(
             outcome["outcome"],
             self._clean(_text(outcome.get("diagnosis"), 6000)) or "(the debugging agent gave no diagnosis)",
             self._clean(_text(outcome.get("advice"), 6000)),
             waits_for if outcome["outcome"] == "blocked" and waits_for in WAITS_FOR else "",
+            fix=listed and read_untrusted(job_workspace, FIX_FILE, 1) is not None,
         )
+
+    def _private(self, round_id: str) -> list[str]:
+        """What a public pull request may not name: this installation's directories, its hosts and the round."""
+        paths, service = self.cfg.paths, self.cfg.service
+        places = [paths.state_dir, paths.work_root, paths.storage_root, paths.local_root, self.cfg.harness.dir]
+        urls = [paths.work_root_url, paths.storage_root_url, *((service.url, service.public_url) if service else ())]
+        hosts = [urlsplit(url).hostname for url in urls if url]
+        return [str(name) for name in (*places, Path.home(), *hosts, socket.gethostname(), round_id) if name]
+
+    @activity.defn(name="propose_fix")
+    @mia_permanent_errors
+    async def propose_fix(self, issue: int, round_id: str, workspace: str) -> FixResult:
+        """Check the fix the debugger of `workspace` left for the dataset's catalog record and file it as a pull
+        request against the catalog (spec record-fixes §5.2, §5.3). The fix is the job's `record.fixed.yaml`
+        and the `record_fix` list of its outcome.json, read as untrusted, and it is checked against the text
+        and the place this round kept in its own directory. A fix that may not be filed, and a write GitHub
+        refuses, end in the result's `refused`; an installation that files no fixes says which fields it would
+        have proposed. A debugger that proposes nothing new while a fix of the record is open gets that pull
+        request, and so does one whose fix the catalog has merged while the dataset's download is behind it.
+        Run again it files nothing twice: the branch and the pull request are found by name."""
+        job_workspace, round_dir = self._job_workspace(issue, round_id, workspace), self._round_dir(round_id)
+        record, gh = self._pins(round_id).record, self.gh_catalog
+        branch = FIX_BRANCH.format(record=record)
+        try:
+            base, source = json.loads((round_dir / FIX_BASE).read_text()), (round_dir / FIX_SOURCE).read_bytes()
+        except (OSError, ValueError):
+            return FixResult(refused="this round kept no copy of the record to check a fix against")
+        path = base["path"]
+        fixed = read_untrusted(job_workspace, FIX_FILE, FIX_BYTES + 1, binary=True)
+        outcome = _job_json(job_workspace, "outcome.json")
+        entries = outcome.get("record_fix") if isinstance(outcome, dict) else None
+        opened = await gh.find_pr(branch)
+        waiting = FixResult(pr=opened["number"], url=opened["html_url"], filed=True) if opened else FixResult()
+        if fixed is None:
+            return FixResult(refused="the debugger left no fixed record") if entries else waiting
+        try:
+            text = fixed.decode(errors="replace")
+            changes = check_fix(source.decode(errors="replace"), text, entries, self._private(round_id))
+            if text.encode() != fixed:
+                raise FixRefused("the fixed record is not one YAML mapping")
+        except NothingChanged as nothing:
+            return waiting if opened else FixResult(refused=str(nothing))
+        except FixRefused as refused:
+            return FixResult(refused=self._clean(str(refused)))
+        fields = [change.field for change in changes]
+        on_branch = await gh.get_file(path, branch)
+        read_at_branch = base["ref"] == branch
+        current = on_branch if read_at_branch else await gh.get_file(path, "main")
+        if current == fixed and not read_at_branch:  # main holds this fix already: the round read an older record
+            merged = await gh.find_pr(branch, state="closed")
+            if merged and merged.get("merged_at"):
+                return FixResult(pr=merged["number"], url=merged["html_url"], filed=True)
+            return FixResult()
+        if current != source and not (read_at_branch and on_branch == fixed):  # equal: this activity's own commit
+            return FixResult(refused="the record changed in the catalog since this round read it")
+        if on_branch == fixed and not opened:
+            # ponytail: a commit whose pull request failed to open, on a branch that has an older declined pull
+            # request, reads as declined; the upgrade compares the closed pull request's head with the branch's.
+            closed = await gh.find_pr(branch, state="closed")
+            if closed and not closed.get("merged_at"):
+                declined = f"the catalog closed this fix without merging it: pull request #{closed['number']}"
+                return FixResult(refused=declined)
+        if not self.cfg.github.catalog_fixes:
+            return FixResult(fields)
+        held, writer = yaml.safe_load(source), self.catalog_writer or gh
+        title, body = pr_title({"id": record, **(held if isinstance(held, dict) else {})}, changes), pr_body(changes)
+        try:
+            await writer.branch_from(branch, "main")
+            committed = await writer.put_file(path, fixed, branch, f"fix({record}): {', '.join(fields)}"[:200])
+            if opened is None:
+                opened = await writer.create_pr(title, body, branch, "main")
+            elif committed:
+                await writer.comment(opened["number"], body)
+        except (GitHubError, RuntimeError) as error:
+            return FixResult(refused=self._clean(f"the pull request could not be filed: {error}"))
+        return FixResult(fields, opened["number"], opened["html_url"], True)
 
     @activity.defn(name="debug_go")
     @mia_permanent_errors

@@ -101,8 +101,10 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   resumes; it sends a `go` only where the remedy needs more than the round's pins hold, and never to a request.
 - **Only a subject's status says that a human is needed.** A stage table gives each stage a phase (`not started`,
   `working`, `waiting`, `stopped`, `done`: what a round does there). buffer-api alone computes the status a person
-  reads (`status_of` in `mia_buffers/api.py`: `shelved`, `in repair`, `needs human`, `done`, `not started`,
-  `working`) from the phase, the hold and the repair agent's case about the subject as it stands. A dataset at
+  reads (`status_of` in `mia_buffers/api.py`: `shelved`, `needs catalog`, `in repair`, `needs human`, `done`,
+  `not started`, `working`) from the phase, the hold and the repair agent's case about the subject as it stands;
+  `needs catalog` is read from a case that waits for the catalog (`awaits`), where the person who has to act is
+  outside this system. A dataset at
   `review` reads `working` while an active crop judge owes its verdict on the set under review: the round says
   so in the subject's `sets.judging`, with the stage write that puts the set there, and unsays it before it
   waits for a person (`_judge_owes`, `_tell_look` in `mia_data/workflows.py`). A worker decides
@@ -149,6 +151,19 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   stopped, and a stop only a person can lift (a host to approve, the debugger's own `blocked`) rests. Anything
   new that should tell the next round something writes it to the timeline; a new stop an agent could lift
   passes `question` to `_finish`, and nothing asks a person for advice.
+- **A broken record is fixed in the catalog, never here.** Only the debugger writes a fix of a dataset's record:
+  an edit of the record's text as the catalog holds it, with a reason and the evidence for each field it changes
+  (`prompts/advise.md`). The worker commits the debugger's bytes once `check_fix` passed (`mia_data/fix.py`,
+  `Activities.propose_fix`) and never rewrites a record's file: the check is against the copy the round kept in
+  its own directory, never one in a job's workspace. One branch `mia/fix/<record>` and one open pull request per
+  record; a later fix adds a commit to it. The pull request is public: `check_fix` refuses a record that names a
+  directory, a host or the round of this installation (`Activities._private`) and leaves such words out of the
+  reasons, and a job's words there notify nobody and refer to no issue. Only a fix's writes use the tokens of
+  the App's installation on the catalog (`catalog_writer`): every read of the catalog works without it. A round never reads a correction the catalog has not merged: the stop names the pull
+  request (`fix_pr` in the subject's data), and the repair agent's case waits for the merge and, for a downloaded
+  dataset, for the download to hold it (`OUTSIDE_STEPS` in `mia_buffers/repair.py`), each a step with a look a
+  pass and a limit (`repair.fix_days`), before its `go`. Such a case holds no place among the cases in work. An
+  installation files fixes only with `github.catalog_fixes` on; off, it says what it would have proposed.
 - **A round's wait on autodev is timed.** While a dataset round waits for a snippet PR, a new head or a merge it
   looks at the snippets issue itself every 15 minutes (`autodev_look`, `_look` in `mia_data/workflows.py`) and
   ends `blocked` when autodev stopped or `limits.autodev_quiet_hours` passed with no agent round running; the
