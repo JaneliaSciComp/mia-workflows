@@ -158,6 +158,11 @@ def _read_base(base_policy: Path) -> dict:
         raise PolicyError(f"base policy {base_policy}: {error}") from error
 
 
+def base_hosts(base_policy: Path) -> list[str]:
+    """The base policy's `broker.allowed_hosts`; PolicyError when the file cannot be read."""
+    return list(_read_base(base_policy).get("broker", {}).get("allowed_hosts", []))
+
+
 def approve_hosts(
     base_policy: Path,
     policy_dir: Path,

@@ -15,6 +15,7 @@ from autodev.config import RAW_GITHUB, is_github_host
 from mia_core.hosts import (
     allowed_patterns,
     approve_hosts,
+    base_hosts,
     covered,
     is_host_or_pattern,
     is_ip_literal,
@@ -155,6 +156,63 @@ class HostCheck:
             record for record in needed.get(RAW_GITHUB, []) if RAW_GITHUB not in (approved or {}).get(record, [])
         ]
         return dict(sorted({**lacking, **({RAW_GITHUB: unapproved} if unapproved else {})}.items()))
+
+    def base_patterns(self) -> list[str]:
+        """The hosts every dataset may reach: the base policy's allowed hosts and the package hosts."""
+        return [*base_hosts(self.base_policy), *self.network.package_hosts]
+
+    def approved_as(self, host: str, record: str, rows: list[dict], base: list[str]) -> str | None:
+        """How the host is approved for the dataset: `base`, `system` (a row for all datasets), `dataset` (a row of
+        its own), or None. A row approves the host it names and every name under a pattern it names.
+        `raw.githubusercontent.com` is approved by a dataset's own row alone."""
+        if host != RAW_GITHUB and not missing_hosts([host], base):
+            return "base"
+        for scope, owner in (("system", ""), ("dataset", record)):
+            if scope == "system" and host == RAW_GITHUB:
+                continue
+            if any(self._row_approves(row, host, owner) for row in rows):
+                return scope
+        return None
+
+    @staticmethod
+    def _row_approves(row: dict, host: str, owner: str) -> bool:
+        return (
+            row["state"] == "approved"
+            and row["record"] == owner
+            and (row["host"] == host or covered(host, row["host"]))
+        )
+
+    def usable(self, record: str, hosts: Iterable[str], rows: list[dict], base: list[str]) -> list[str]:
+        """Of the hosts, those approved for the dataset, sorted and each once; a name that a row's pattern
+        approves is given as that pattern."""
+        found = set()
+        for host in hosts:
+            if (scope := self.approved_as(host, record, rows, base)) is None:
+                continue
+            owner = record if scope == "dataset" else ""
+            patterns = [r["host"] for r in rows if self._row_approves(r, host, owner) and r["host"] != host]
+            found.add(host if scope == "base" or any(r["host"] == host for r in rows) else patterns[0])
+        return sorted(found)
+
+    def needs(
+        self, record: str, record_hosts: list[str], refused: list[str], rows: list[dict], base: list[str]
+    ) -> list[dict]:
+        """One entry per host the dataset needs or was refused: why, how it is approved (`base`, `system`,
+        `dataset` or `waiting`), and the row behind it (the dataset's own, even withdrawn, else the system's)."""
+        entries = []
+        for host in self.group({record: [*record_hosts, *refused]}):
+            own = [r for r in rows if r["record"] == record and (r["host"] == host or covered(host, r["host"]))]
+            system = [r for r in rows if r["record"] == "" and r["state"] == "approved"]
+            system = [r for r in system if r["host"] == host or covered(host, r["host"])]
+            entries.append(
+                {
+                    "host": host,
+                    "why": [why for why, names in (("record", record_hosts), ("refused", refused)) if host in names],
+                    "state": self.approved_as(host, record, rows, base) or "waiting",
+                    "approval": next(iter(own or system), None),
+                }
+            )
+        return entries
 
     def check(self, hosts: list[str], needed: Needed) -> None:
         """Raise ValueError naming the first host that is neither an exact hostname nor a pattern `*.<domain>`, is

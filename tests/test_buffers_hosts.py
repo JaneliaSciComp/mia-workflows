@@ -6,6 +6,7 @@ import sys
 import pytest
 import yaml
 
+from autodev.config import RAW_GITHUB
 from mia_buffers.hosts import HostCheck
 from mia_core.hosts import generate_policy
 from mia_data.config import NetworkCfg
@@ -18,10 +19,11 @@ def _home(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
 
 
-def check(tmp_path) -> HostCheck:
+def check(tmp_path, base_hosts: list[str] | None = None) -> HostCheck:
     base = tmp_path / "base" / "broker.toml"
     base.parent.mkdir()
-    base.write_text('[broker]\nallowed_hosts = ["zenodo.org", "*.s3.amazonaws.com"]\n')
+    allowed = ["zenodo.org", "*.s3.amazonaws.com", *(base_hosts or [])]
+    base.write_text(f"[broker]\nallowed_hosts = {json.dumps(allowed)}\n")
     policy_dir = tmp_path / ".mia" / "policy"
     generate_policy(base, policy_dir)
     return HostCheck(
@@ -210,3 +212,54 @@ def test_approve_adds_the_host_to_the_generated_policy(tmp_path):
     assert hosts.missing(needed) == needed
     assert hosts.approve(["h.example.org"], by="op", kind="data", number=3) == ["h.example.org"]
     assert hosts.missing(needed) == {}
+
+
+def row(host, record="", state="approved"):
+    return {"host": host, "record": record, "state": state, "at": "t", "by": "page", "kind": "dataset",
+            "number": 1, "round": ""}  # fmt: skip
+
+
+def test_a_host_is_approved_for_a_dataset_by_the_base_a_system_row_or_its_own_row(tmp_path):
+    c = check(tmp_path)
+    base = c.base_patterns()
+    rows = [row("sys.org"), row("*.fam.example"), row("own.org", "rec-a"), row("*.dl.example", "rec-a"),
+            row("gone.org", "rec-a", "withdrawn")]  # fmt: skip
+
+    def as_(host, record="rec-a"):
+        return c.approved_as(host, record, rows, base)
+
+    assert [as_("zenodo.org"), as_("pypi.org"), as_("sys.org"), as_("x.fam.example")] == [
+        "base", "base", "system", "system"]  # fmt: skip
+    assert [as_("own.org"), as_("x.dl.example"), as_("*.dl.example")] == ["dataset", "dataset", "dataset"]
+    assert [as_("own.org", "rec-b"), as_("x.dl.example", "rec-b"), as_("gone.org"), as_("other.org")] == [None] * 4
+
+
+def test_a_pattern_asked_about_is_approved_by_its_own_row_or_the_base_alone(tmp_path):
+    c = check(tmp_path)
+    rows = [row("a.dl.example", "rec-a"), row("*.sys.example")]
+    assert c.approved_as("*.dl.example", "rec-a", rows, c.base_patterns()) is None
+    assert c.approved_as("*.sys.example", "rec-a", rows, c.base_patterns()) == "system"
+
+
+def test_raw_github_is_approved_by_the_datasets_own_row_alone(tmp_path):
+    c = check(tmp_path, base_hosts=[RAW_GITHUB])
+    rows = [row(RAW_GITHUB), row(RAW_GITHUB, "rec-a")]
+    assert c.approved_as(RAW_GITHUB, "rec-a", rows, c.base_patterns()) == "dataset"
+    assert c.approved_as(RAW_GITHUB, "rec-b", rows, c.base_patterns()) is None
+
+
+def test_a_name_under_an_approved_pattern_is_usable_as_the_pattern(tmp_path):
+    c = check(tmp_path)
+    rows = [row("*.dl.example", "rec-a"), row("own.org", "rec-a")]
+    assert c.usable("rec-a", ["abc.dl.example", "own.org", "no.org"], rows, c.base_patterns()) == [
+        "*.dl.example", "own.org"]  # fmt: skip
+
+
+def test_needs_says_why_and_how_each_host_stands(tmp_path):
+    c = check(tmp_path)
+    got = c.needs("rec-a", ["zenodo.org", "own.org"], ["own.org", "wait.org"], [row("own.org", "rec-a")],
+                  c.base_patterns())  # fmt: skip
+    assert [(n["host"], n["why"], n["state"]) for n in got] == [
+        ("own.org", ["record", "refused"], "dataset"), ("wait.org", ["refused"], "waiting"),
+        ("zenodo.org", ["record"], "base")]  # fmt: skip
+    assert got[0]["approval"]["by"] == "page" and got[1]["approval"] is None
