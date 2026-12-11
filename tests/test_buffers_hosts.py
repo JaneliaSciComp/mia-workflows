@@ -7,7 +7,7 @@ import pytest
 import yaml
 
 from autodev.config import RAW_GITHUB
-from mia_buffers.hosts import HostCheck
+from mia_buffers.hosts import HostCheck, upgrade_rows
 from mia_core.hosts import generate_policy
 from mia_data.config import NetworkCfg
 from tests.test_buffers_config import make_cfg
@@ -50,13 +50,15 @@ def test_an_s3_url_needs_its_bucket_host(tmp_path):
     hosts = check(tmp_path)
     needed = hosts.for_records({"rec-a": record("s3://bucket/key")})
     assert "bucket.s3.amazonaws.com" in needed
-    assert "bucket.s3.amazonaws.com" not in hosts.missing(needed)
+    assert "bucket.s3.amazonaws.com" not in hosts.missing(needed, [])
 
 
 def test_missing_groups_the_records_by_host(tmp_path):
     hosts = check(tmp_path)
     records = {"rec-b": record("https://h.example.org/b"), "rec-a": record("https://h.example.org/a")}
-    assert hosts.missing(hosts.for_records(records))["h.example.org"] == ["rec-a", "rec-b"]
+    assert hosts.missing(hosts.for_records(records), [])["h.example.org"] == ["rec-a", "rec-b"]
+    assert hosts.missing(hosts.for_records(records), [row("h.example.org", "rec-a")])["h.example.org"] == ["rec-b"]
+    assert "h.example.org" not in hosts.missing(hosts.for_records(records), [row("h.example.org")])
 
 
 def test_a_records_github_urls_need_raw_github_alone_and_each_dataset_its_own_approval(tmp_path):
@@ -71,10 +73,9 @@ def test_a_records_github_urls_need_raw_github_alone_and_each_dataset_its_own_ap
     needed = hosts.for_records(records)
     assert needed["raw.githubusercontent.com"] == ["rec-b", "rec-c"] and "github.com" not in needed
     hosts.check(["raw.githubusercontent.com"], needed)
-    hosts.approve(["raw.githubusercontent.com"], by="page", kind="dataset", number=1)  # the policy allows it now
-    assert hosts.missing(needed, {"rec-b": ["raw.githubusercontent.com"]})["raw.githubusercontent.com"] == ["rec-c"]
-    both = {"rec-b": ["raw.githubusercontent.com"], "rec-c": ["raw.githubusercontent.com"]}
-    assert "raw.githubusercontent.com" not in hosts.missing(needed, both)
+    system = [row(RAW_GITHUB)]  # never approves it
+    assert hosts.missing(needed, [*system, row(RAW_GITHUB, "rec-b")])[RAW_GITHUB] == ["rec-c"]
+    assert RAW_GITHUB not in hosts.missing(needed, [row(RAW_GITHUB, "rec-b"), row(RAW_GITHUB, "rec-c")])
 
 
 def test_a_bindings_needs_skip_manual_bindings_unreadable_bindings_and_folders_outside_the_root(tmp_path):
@@ -206,14 +207,6 @@ def test_check_accepts_a_needed_host(tmp_path):
     check(tmp_path).check(["data.4tu.nl"], {"data.4tu.nl": ["rec-a"]})
 
 
-def test_approve_adds_the_host_to_the_generated_policy(tmp_path):
-    hosts = check(tmp_path)
-    needed = {"h.example.org": ["rec-a"]}
-    assert hosts.missing(needed) == needed
-    assert hosts.approve(["h.example.org"], by="op", kind="data", number=3) == ["h.example.org"]
-    assert hosts.missing(needed) == {}
-
-
 def row(host, record="", state="approved"):
     return {"host": host, "record": record, "state": state, "at": "t", "by": "page", "kind": "dataset",
             "number": 1, "round": ""}  # fmt: skip
@@ -291,3 +284,34 @@ def test_needs_gives_the_system_row_when_the_dataset_has_none_and_an_approved_ro
     rows = [row("x.dl.example", "rec-a", "withdrawn"), row("*.dl.example", "rec-a")]
     got = c.needs("rec-a", ["x.dl.example"], [], rows, base)
     assert (got[0]["state"], got[0]["approval"]["host"]) == ("dataset", "*.dl.example")
+
+
+def test_the_upgrade_gives_each_approval_to_the_datasets_it_was_made_for():
+    lines = [
+        {"host": "a.org", "at": "t1", "by": "kr", "kind": "dataset", "number": 1},
+        {"host": "b.org", "at": "t2", "by": "kr", "kind": "prep", "number": 7},
+        {"host": "c.org", "at": "t3", "by": "kr", "kind": "dataset", "number": 1},
+        {"host": RAW_GITHUB, "at": "t4", "by": "kr", "kind": "dataset", "number": 1},
+    ]
+    needed = {"a.org": ["rec-a", "rec-new"], "b.org": ["rec-a", "rec-b", "rec-c"], "c.org": ["rec-new"],
+              RAW_GITHUB: ["rec-a", "rec-b"]}  # fmt: skip
+
+    def members(kind, number):
+        return {("dataset", 1): ["rec-a"], ("prep", 7): ["rec-b", "rec-x"]}[kind, number]
+
+    rows = upgrade_rows(lines, {"rec-a": [RAW_GITHUB]}, needed, members, started={"rec-a", "rec-b"})
+    assert sorted((r["host"], r["record"]) for r in rows) == [
+        ("a.org", "rec-a"), ("b.org", "rec-a"), ("b.org", "rec-b"), (RAW_GITHUB, "rec-a")]  # fmt: skip
+    assert all(r["record"] and r["state"] == "approved" for r in rows)
+    assert next(r for r in rows if r["host"] == "b.org" and r["record"] == "rec-b")["number"] == 7
+    raw = next(r for r in rows if r["host"] == RAW_GITHUB)
+    assert (raw["by"], raw["at"], raw["kind"]) == ("kr", "t4", "dataset")
+
+
+def test_the_upgrade_keeps_the_first_line_and_a_raw_github_entry_with_no_line_is_the_pages():
+    lines = [
+        {"host": "a.org", "at": "t1", "by": "first", "kind": "dataset", "number": 1},
+        {"host": "a.org", "at": "t5", "by": "second", "kind": "dataset", "number": 1},
+    ]
+    rows = upgrade_rows(lines, {"rec-a": [RAW_GITHUB]}, {"a.org": ["rec-a"]}, lambda kind, number: ["rec-a"], set())
+    assert [(r["host"], r["by"], r["at"]) for r in rows] == [("a.org", "first", "t1"), (RAW_GITHUB, "page", "t5")]

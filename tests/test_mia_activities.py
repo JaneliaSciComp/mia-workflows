@@ -419,15 +419,21 @@ async def test_a_refused_host_is_noted_and_the_datasets_jobs_reach_it_once_the_p
     assert "cdn.example.org" in job["env"]["MIA_HARNESS_ALLOWED_HOSTS"].split(",")
 
 
+def approval(host: str, record: str, state: str = "approved") -> dict:
+    """A row of buffer-api's host approvals: the host approved for the dataset alone (or withdrawn)."""
+    return {"host": host, "record": record, "state": state, "at": "t", "by": "page", "kind": "dataset",
+            "number": 1, "round": ""}  # fmt: skip
+
+
 async def test_a_job_reaches_raw_github_only_once_a_person_approved_it_for_its_dataset(tmp_path):
     raw = "raw.githubusercontent.com"
     t = _setup(
         tmp_path, probe=lambda: ["*.example.org", raw, "pypi.org", "*.pythonhosted.org", "*.anaconda.org", "*.dev"]
     )
     pins, ws = await _match_ws(t, None)
-    t.ledger.put_kv("dataset_hosts", {"rec-other": [raw]})  # the policy allows it: another dataset was approved
+    t.ledger.put_host_approvals([approval(raw, "rec-other")])  # the policy allows it: another dataset was approved
     await t.a.submit(job_key(1, ROUND, "match", 1), "match", JobArgs(str(ws), ROUND, pins))
-    t.ledger.put_kv("dataset_hosts", {"rec-other": [raw], "rec-1": [raw]})
+    t.ledger.put_host_approvals([approval(raw, "rec-1")])
     await t.a.submit(job_key(1, ROUND, "match", 2), "match", JobArgs(str(ws), ROUND, pins))
     first, second = t.csub.submitted
     assert raw not in first["allow_hosts"] and raw in second["allow_hosts"]
@@ -665,7 +671,7 @@ async def test_the_readers_job_may_reach_the_hosts_a_person_approved_for_its_dat
     assert issue_hosts(t.snip.issues[first]["body"]) == ["data.example.org"]
     # its jobs are refused a redirect target and another host; a person approves the first (the policy has it)
     t.a.registry.add_refused_hosts("rec-1", ["s3.example.org", "cdn.elsewhere.net"])
-    t.ledger.put_kv("dataset_hosts", {"rec-1": ["raw.githubusercontent.com"]})
+    t.ledger.put_host_approvals([approval("raw.githubusercontent.com", "rec-1")])
     assert await t.a.open_snippet_issue(1, ROUND, draft, first) == first and len(t.snip.created) == 1
     body = t.snip.issues[first]["body"]
     # not the unapproved one, nor GitHub's file host while the policy lacks it
@@ -697,7 +703,7 @@ async def test_no_reader_is_asked_for_while_its_job_could_reach_none_of_the_reco
         await t.a.open_snippet_issue(1, ROUND, draft)
     assert refused.value.type == "NoReachableFiles" and refused.value.non_retryable and not t.snip.created
     assert f"(host not allowed: {raw})" in str(refused.value)  # what the repair agent's "host not approved" reads
-    t.ledger.put_kv("dataset_hosts", {"rec-1": [raw]})
+    t.ledger.put_host_approvals([approval(raw, "rec-1")])
     number = await t.a.open_snippet_issue(1, ROUND, draft)
     assert issue_hosts(t.snip.issues[number]["body"]) == [raw]  # never github.com
     assert f"The reader's job may reach `{raw}`." in t.snip.issues[number]["body"]
@@ -708,7 +714,7 @@ async def test_no_reader_is_asked_for_while_its_job_could_reach_none_of_the_reco
     assert issue_hosts(t.snip.issues[number]["body"]) == []
     await t.a.ask_autodev(number, "resume i1-e99 12", ROUND)
     assert issue_hosts(t.snip.issues[number]["body"]) == [raw] and len(t.snip.comments[number]) == 1
-    t.ledger.put_kv("dataset_hosts", {})  # the approval is withdrawn: nobody is asked
+    t.ledger.put_host_approvals([approval(raw, "rec-1", "withdrawn")])  # the approval is withdrawn: nobody is asked
     with pytest.raises(ApplicationError, match="could reach none of this record's files"):
         await t.a.ask_autodev(number, "resume i1-e99 13", ROUND)
     assert len(t.snip.comments[number]) == 1

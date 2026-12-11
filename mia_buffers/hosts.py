@@ -1,10 +1,10 @@
-"""Which hosts a dataset round, a preparation request or a buffer's pool needs that the csub policy lacks, and
-approving them: what buffer-api uses to answer an approval."""
+"""Which hosts a dataset round, a preparation request or a buffer's pool needs, and how each is approved for each
+dataset: what buffer-api uses to answer an approval."""
 
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -13,8 +13,6 @@ import yaml
 
 from autodev.config import RAW_GITHUB, is_github_host
 from mia_core.hosts import (
-    allowed_patterns,
-    approve_hosts,
     base_hosts,
     covered,
     is_host_or_pattern,
@@ -146,16 +144,16 @@ class HostCheck:
         """Ids of the in_pool rows of the round's plan.json; ValueError when it cannot be read as a plan."""
         return list(self.plan_rows(round_id))
 
-    def missing(self, needed: Needed, approved: dict[str, list[str]] | None = None) -> Needed:
-        """The needed hosts the csub policy does not allow. `raw.githubusercontent.com` is approved for one dataset
-        at a time (`approved`: record id -> the hosts approved for it alone): it is missing for every record that
-        needs it and has no approval of its own, whatever the policy allows."""
-        absent = set(missing_hosts(list(needed), allowed_patterns(self.policy_dir)))
-        lacking = {host: records for host, records in needed.items() if host in absent and host != RAW_GITHUB}
-        unapproved = [
-            record for record in needed.get(RAW_GITHUB, []) if RAW_GITHUB not in (approved or {}).get(record, [])
-        ]
-        return dict(sorted({**lacking, **({RAW_GITHUB: unapproved} if unapproved else {})}.items()))
+    def missing(self, needed: Needed, rows: list[dict]) -> Needed:
+        """Of the needed hosts, each with the records it is not approved for (`approved_as`, over the approval
+        `rows`); a host approved for all of its records is left out. PolicyError when the base policy cannot be
+        read."""
+        base = self.base_patterns()
+        lacking = {
+            host: [record for record in records if self.approved_as(host, record, rows, base) is None]
+            for host, records in needed.items()
+        }
+        return {host: records for host, records in lacking.items() if records}
 
     def base_patterns(self) -> list[str]:
         """The hosts every dataset may reach: the base policy's allowed hosts and the package hosts."""
@@ -227,8 +225,47 @@ class HostCheck:
             if host not in needed:
                 raise ValueError(f"{host!r} is not a host this run needs")
 
-    def approve(self, hosts: list[str], *, by: str, kind: str, number: int) -> list[str]:
-        """Add the hosts to the approvals and regenerate the policy; return the hosts it added."""
-        return approve_hosts(
-            self.base_policy, self.policy_dir, hosts, by=by, kind=kind, number=number, writable=self.writable
-        )
+
+def upgrade_rows(
+    lines: list[dict],
+    raw_github: dict[str, list[str]],
+    needed: Needed,
+    members: Callable[[str, int], list[str]],
+    started: set[str],
+) -> list[dict]:
+    """The approval rows the approvals file and the `dataset_hosts` entry (`raw_github`) become, each for one
+    dataset and never for all. A line's host goes to each dataset that needs it (`needed`) and that the line was
+    approved on (`members(kind, number)`: the records of that dataset, request or buffer) or that was run before
+    (`started`); the first line for a host and dataset wins. `raw.githubusercontent.com` goes only to the datasets
+    `raw_github` names, with the date and person of a line approved on that dataset, else the page and the newest
+    line's date."""
+    rows: dict[tuple[str, str], dict] = {}
+
+    def add(host: str, record: str, line: dict) -> None:
+        fields = {"at": line.get("at", ""), "by": line.get("by", ""), "kind": line.get("kind"), "number": None}
+        if isinstance(line.get("number"), int):
+            fields["number"] = line["number"]
+        rows.setdefault((host, record), {"host": host, "record": record, "state": "approved", **fields, "round": ""})
+
+    def approved_on(line: dict) -> list[str]:
+        kind, number = line.get("kind"), line.get("number")
+        return members(kind, number) if isinstance(kind, str) and isinstance(number, int) else []
+
+    for line in lines:
+        if line["host"] == RAW_GITHUB:
+            continue
+        own = set(approved_on(line))
+        for record in needed.get(line["host"], []):
+            if record and (record in own or record in started):
+                add(line["host"], record, line)
+    newest = max((str(line.get("at", "")) for line in lines), default="")
+    raw_lines = [line for line in lines if line["host"] == RAW_GITHUB]
+    for record, hosts in raw_github.items():
+        if not record:
+            continue
+        source = next((line for line in raw_lines if record in approved_on(line)), {"at": newest, "by": "page"})
+        number = source.get("number") if source.get("kind") == "dataset" else None
+        fields = {"at": source.get("at", ""), "by": source.get("by", ""), "kind": "dataset", "number": number}
+        for host in hosts:
+            add(host, record, fields)
+    return sorted(rows.values(), key=lambda row: (row["host"], row["record"]))

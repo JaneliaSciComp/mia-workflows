@@ -1,8 +1,9 @@
-"""mia's own csub policy: the operator's base policy plus the hosts approved from the page.
+"""mia's own csub policy: the operator's base policy plus the approved hosts.
 
-`approved-hosts.jsonl` (append only, written by buffer-api) lists the approvals; `broker.toml` is generated from
-the base policy and that list, and published by a rename that is safe against other generations in this process
-or another. Every generation checks where the policy directory is before it writes anything.
+The approvals are rows of buffer-api's ledger (`host_approvals`); `approved-hosts.jsonl` is read only where the
+ledger has not taken it in yet. `broker.toml` is generated from the base policy and the approved hosts, and
+published by a rename that is safe against other generations in this process or another. Every generation checks
+where the policy directory is before it writes anything.
 """
 
 from __future__ import annotations
@@ -14,10 +15,8 @@ import os
 import re
 import sqlite3
 import tempfile
-import threading
 import tomllib
 from collections.abc import Callable, Sequence
-from datetime import UTC, datetime
 from pathlib import Path
 
 POLICY_NAME = "broker.toml"
@@ -25,8 +24,6 @@ APPROVALS_NAME = "approved-hosts.jsonl"
 IMPORTED_KEY = "hosts_imported"  # the ledger `kv` row that says the approvals file was taken into the ledger
 # an exact lowercase name with a dot, bounded as csub bounds a job's hosts (csub/protocol.py HOSTNAME_RE)
 HOST_RE = re.compile(r"(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+")
-
-_approval_lock = threading.Lock()
 
 
 class PolicyError(RuntimeError):
@@ -161,67 +158,6 @@ def _read_base(base_policy: Path) -> dict:
 def base_hosts(base_policy: Path) -> list[str]:
     """The base policy's `broker.allowed_hosts`; PolicyError when the file cannot be read."""
     return list(_read_base(base_policy).get("broker", {}).get("allowed_hosts", []))
-
-
-def approve_hosts(
-    base_policy: Path,
-    policy_dir: Path,
-    hosts: list[str],
-    *,
-    by: str,
-    kind: str,
-    number: int,
-    writable: Sequence[Path] = (),
-) -> list[str]:
-    """Append an approval line for each host or pattern not yet approved, regenerate the policy, return those
-    added. The
-    policy for the known and the new hosts is rendered first, and an append whose generation then fails is cut
-    back off, so a failed approval records nothing."""
-    if bad := [host for host in hosts if not is_host_or_pattern(host) or is_ip_literal(pattern_domain(host) or host)]:
-        raise PolicyError(
-            f"not an approvable hostname or pattern (lowercase, no port, not an IP, `*.` only in front): "
-            f"{', '.join(bad)}"
-        )
-    with _approval_lock:
-        _check_placement(base_policy, policy_dir, writable)
-        path = policy_dir / APPROVALS_NAME
-        try:
-            policy_dir.mkdir(parents=True, exist_ok=True)
-            known = approved_hosts(policy_dir)
-            added = list(dict.fromkeys(host for host in hosts if host not in known))
-            _render(base_policy, known + added)
-            before = path.read_bytes() if path.exists() else None
-        except OSError as error:
-            raise PolicyError(f"cannot read the approvals in {policy_dir}: {error.strerror or error}") from error
-        now = datetime.now(UTC).isoformat()
-        lines = [json.dumps({"host": host, "at": now, "by": by, "kind": kind, "number": number}) for host in added]
-        try:
-            if lines:
-                with path.open("a") as approvals:  # a hand edit may have left the last line without its newline
-                    approvals.write(
-                        ("\n" if before and not before.endswith(b"\n") else "") + "".join(f"{line}\n" for line in lines)
-                    )
-            generate_policy(base_policy, policy_dir, writable)
-        except BaseException as error:
-            # ponytail: a generation that published and then failed on its re-read leaves the host in broker.toml
-            # until the next generation; regenerate after the take-back if that ever matters
-            if lines:
-                _take_back(path, None if before is None else len(before))
-            if isinstance(error, OSError):
-                raise PolicyError(f"cannot record the approvals in {policy_dir}: {error.strerror or error}") from error
-            raise
-        return added
-
-
-def _take_back(path: Path, size: int | None) -> None:
-    """Cut the approvals file back to `size` bytes, or remove it when it did not exist (None); best effort."""
-    try:
-        if size is None:
-            path.unlink(missing_ok=True)
-        else:
-            os.truncate(path, size)
-    except OSError:
-        pass
 
 
 def _scalar(value: object, key: str) -> str:

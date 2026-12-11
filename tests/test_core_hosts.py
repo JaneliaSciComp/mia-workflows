@@ -18,12 +18,12 @@ from mia_core.hosts import (
     POLICY_NAME,
     PolicyError,
     allowed_patterns,
-    approve_hosts,
     approved_hosts,
     covered,
     csub_hosts,
     generate_policy,
     is_host_or_pattern,
+    is_ip_literal,
     ledger_hosts,
     missing_hosts,
     pattern_domain,
@@ -68,8 +68,13 @@ def policy_dir(tmp_path) -> Path:
     return tmp_path / "state" / "csub"
 
 
-def approve(base: Path, policy_dir: Path, hosts: list[str], **kwargs) -> list[str]:
-    return approve_hosts(base, policy_dir, hosts, by="tester", kind="data", number=1, **kwargs)
+def generate(base: Path, policy_dir: Path, hosts: list[str]) -> Path:
+    return generate_policy(base, policy_dir, approved=lambda: hosts)
+
+
+def approvable(host: str) -> bool:
+    """Whether a name may stand in an approval: a host or a pattern, and no IP address."""
+    return is_host_or_pattern(host) and not is_ip_literal(pattern_domain(host) or host)
 
 
 def test_with_no_approvals_the_generated_policy_equals_the_base(base, policy_dir):
@@ -79,8 +84,7 @@ def test_with_no_approvals_the_generated_policy_equals_the_base(base, policy_dir
 
 
 def test_approved_hosts_are_added_in_order_and_every_base_key_is_kept(base, policy_dir):
-    approve(base, policy_dir, ["b.example.org"])
-    approve(base, policy_dir, ["a.example.org"])
+    generate(base, policy_dir, ["b.example.org", "a.example.org"])
     expected = tomllib.loads(BASE)
     expected["broker"]["allowed_hosts"] += ["b.example.org", "a.example.org"]
     assert tomllib.loads((policy_dir / POLICY_NAME).read_text()) == expected
@@ -88,12 +92,11 @@ def test_approved_hosts_are_added_in_order_and_every_base_key_is_kept(base, poli
 
 
 def test_a_host_the_base_matches_by_pattern_is_not_added(base, policy_dir):
-    approve(base, policy_dir, ["cdn.huggingface.co"])
+    generate(base, policy_dir, ["cdn.huggingface.co"])
     assert allowed_patterns(policy_dir) == ["zenodo.org", "*.huggingface.co"]
 
 
-@pytest.mark.parametrize("operation", ["generate", "approve"])
-def test_a_base_that_is_a_symlink_inside_the_policy_dir_is_refused(tmp_path, operation):
+def test_a_base_that_is_a_symlink_inside_the_policy_dir_is_refused(tmp_path):
     real = tmp_path / "shared" / "real.toml"
     real.parent.mkdir()
     real.write_text(BASE)
@@ -102,10 +105,7 @@ def test_a_base_that_is_a_symlink_inside_the_policy_dir_is_refused(tmp_path, ope
     link = directory / POLICY_NAME
     link.symlink_to(real)
     with pytest.raises(PolicyError):
-        if operation == "generate":
-            generate_policy(link, directory)
-        else:
-            approve(link, directory, ["a.example.org"])
+        generate_policy(link, directory)
     assert link.is_symlink()
     assert real.read_text() == BASE
     assert [path.name for path in directory.iterdir()] == [POLICY_NAME]
@@ -126,8 +126,8 @@ SHORTHAND_IPS = [
 
 
 @pytest.mark.parametrize("host", ["data.example.org", "123.example.org", "host-1.example.org", "a.0xz"])
-def test_a_name_whose_last_label_is_not_a_number_is_approved(base, policy_dir, host):
-    assert approve(base, policy_dir, [host]) == [host]
+def test_a_name_whose_last_label_is_not_a_number_is_approvable(host):
+    assert approvable(host)
 
 
 @pytest.mark.parametrize(
@@ -144,34 +144,24 @@ def test_a_name_whose_last_label_is_not_a_number_is_approved(base, policy_dir, h
         *SHORTHAND_IPS,
     ],
 )
-def test_an_unapprovable_host_is_refused_before_anything_is_written(base, policy_dir, host):
-    with pytest.raises(PolicyError, match=re.escape(host)):
-        approve(base, policy_dir, [host])
-    assert not (policy_dir / APPROVALS_NAME).exists()
-    assert generate_policy(base, policy_dir).exists()
+def test_a_name_with_capitals_a_port_or_a_trailing_dot_or_an_ip_is_not_approvable(host):
+    assert not approvable(host)
 
 
 @pytest.mark.parametrize("through_symlink", [False, True])
-@pytest.mark.parametrize("operation", ["generate", "approve"])
-def test_a_policy_dir_that_holds_the_base_is_refused_and_the_base_keeps_its_bytes(
-    base, tmp_path, through_symlink, operation
-):
+def test_a_policy_dir_that_holds_the_base_is_refused_and_the_base_keeps_its_bytes(base, tmp_path, through_symlink):
     target = base.parent
     if through_symlink:
         target = tmp_path / "link"
         target.symlink_to(base.parent)
     before = sorted(path.name for path in base.parent.iterdir())
     with pytest.raises(PolicyError):
-        if operation == "generate":
-            generate_policy(base, target)
-        else:
-            approve(base, target, ["a.example.org"])
+        generate_policy(base, target)
     assert base.read_text() == BASE
     assert sorted(path.name for path in base.parent.iterdir()) == before
 
 
-@pytest.mark.parametrize("operation", ["generate", "approve"])
-def test_a_policy_dir_outside_home_or_inside_a_writable_mount_is_refused(base, tmp_path, monkeypatch, operation):
+def test_a_policy_dir_outside_home_or_inside_a_writable_mount_is_refused(base, tmp_path, monkeypatch):
     home_dir = tmp_path / "home"
     home_dir.mkdir()
     monkeypatch.setenv("HOME", str(home_dir))
@@ -183,10 +173,7 @@ def test_a_policy_dir_outside_home_or_inside_a_writable_mount_is_refused(base, t
     cases = [(outside, []), (inside, [mount]), (holder, [inner_mount])]
     for directory, writable in cases:
         with pytest.raises(PolicyError, match=str(directory)):
-            if operation == "generate":
-                generate_policy(base, directory, writable)
-            else:
-                approve(base, directory, ["a.example.org"], writable=writable)
+            generate_policy(base, directory, writable)
         assert not directory.exists()
 
 
@@ -212,16 +199,6 @@ def test_a_value_the_writer_cannot_write_names_its_key(tmp_path, policy_dir):
     assert not (policy_dir / POLICY_NAME).exists()
 
 
-def test_an_approval_is_recorded_once(base, policy_dir):
-    assert approve(base, policy_dir, ["a.example.org", "a.example.org"]) == ["a.example.org"]
-    assert approve(base, policy_dir, ["a.example.org"]) == []
-    lines = (policy_dir / APPROVALS_NAME).read_text().splitlines()
-    assert len(lines) == 1
-    record = json.loads(lines[0])
-    assert (record["host"], record["by"], record["kind"], record["number"]) == ("a.example.org", "tester", "data", 1)
-    assert record["at"]
-
-
 def test_a_broken_approvals_line_names_the_file_and_line(base, policy_dir):
     policy_dir.mkdir(parents=True)
     (policy_dir / APPROVALS_NAME).write_text('{"host": "a.example.org"}\nnot json\n')
@@ -229,31 +206,10 @@ def test_a_broken_approvals_line_names_the_file_and_line(base, policy_dir):
         approved_hosts(policy_dir)
 
 
-def test_an_approval_after_a_hand_edit_that_left_no_trailing_newline_is_a_line_of_its_own(base, policy_dir):
-    approve(base, policy_dir, ["a.example.org", "b.example.org"])
-    approvals = policy_dir / APPROVALS_NAME
-    approvals.write_text(approvals.read_text().splitlines()[0])  # b withdrawn by hand, no newline left
-    assert approve(base, policy_dir, ["c.example.org"]) == ["c.example.org"]
-    assert [json.loads(line)["host"] for line in approvals.read_text().splitlines()] == [
-        "a.example.org",
-        "c.example.org",
-    ]
-    assert {"a.example.org", "c.example.org"} <= set(allowed_patterns(policy_dir))
-
-
 def test_a_blank_line_in_the_approvals_is_skipped(base, policy_dir):
     policy_dir.mkdir(parents=True)
     (policy_dir / APPROVALS_NAME).write_text('{"host": "a.example.org"}\n\n  \n{"host": "b.example.org"}\n')
     assert approved_hosts(policy_dir) == ["a.example.org", "b.example.org"]
-
-
-def test_a_base_that_cannot_be_written_records_no_approval(tmp_path, policy_dir):
-    odd = tmp_path / "operator" / "odd.toml"
-    odd.parent.mkdir()
-    odd.write_text("[limits]\nwhen = 2026-01-01\n")
-    with pytest.raises(PolicyError, match=r"limits\.when"):
-        approve(odd, policy_dir, ["a.example.org"])
-    assert not (policy_dir / APPROVALS_NAME).exists()
 
 
 @pytest.mark.parametrize(
@@ -271,47 +227,17 @@ def test_a_base_the_policy_cannot_be_built_from_is_a_policy_error(tmp_path, poli
     odd.write_text(text)
     with pytest.raises(PolicyError, match=re.escape(str(odd))):
         generate_policy(odd, policy_dir)
-    with pytest.raises(PolicyError):
-        approve(odd, policy_dir, ["a.example.org"])
-    assert not (policy_dir / POLICY_NAME).exists() and not (policy_dir / APPROVALS_NAME).exists()
+    assert not (policy_dir / POLICY_NAME).exists()
 
 
 def refuse_to_publish(text: str, directory: Path) -> None:
     raise PermissionError(13, "Permission denied")
 
 
-def test_an_approval_whose_publish_fails_is_taken_back(base, policy_dir, monkeypatch):
-    approve(base, policy_dir, ["a.example.org"])
-    approvals = policy_dir / APPROVALS_NAME
-    before = approvals.read_bytes()
-    real_publish = hosts_module._publish
+def test_a_policy_that_cannot_be_published_is_a_policy_error(base, policy_dir, monkeypatch):
     monkeypatch.setattr(hosts_module, "_publish", refuse_to_publish)
     with pytest.raises(PolicyError, match="Permission denied"):
-        approve(base, policy_dir, ["b.example.org"])
-    assert approvals.read_bytes() == before
-    with pytest.raises(PolicyError, match="Permission denied"):
-        generate_policy(base, policy_dir)
-    monkeypatch.setattr(hosts_module, "_publish", real_publish)
-    assert approve(base, policy_dir, ["b.example.org"]) == ["b.example.org"]
-    assert [json.loads(line)["host"] for line in approvals.read_text().splitlines()] == [
-        "a.example.org",
-        "b.example.org",
-    ]
-    assert "b.example.org" in allowed_patterns(policy_dir)
-
-
-def test_a_first_approval_whose_publish_fails_leaves_no_approvals_file(base, policy_dir, monkeypatch):
-    generate_policy(base, policy_dir)
-    monkeypatch.setattr(hosts_module, "_publish", refuse_to_publish)
-    with pytest.raises(PolicyError, match="Permission denied"):
-        approve(base, policy_dir, ["a.example.org"])
-    assert not (policy_dir / APPROVALS_NAME).exists()
-
-
-def test_a_base_that_cannot_be_read_records_no_approval(tmp_path, policy_dir):
-    with pytest.raises(PolicyError):
-        approve(tmp_path / "operator" / "absent.toml", policy_dir, ["a.example.org"])
-    assert not (policy_dir / APPROVALS_NAME).exists()
+        generate(base, policy_dir, ["a.example.org"])
 
 
 def run_threads(target, count: int = 20) -> list[BaseException]:
@@ -329,13 +255,6 @@ def run_threads(target, count: int = 20) -> list[BaseException]:
     for thread in threads:
         thread.join()
     return errors
-
-
-def test_approvals_from_many_threads_all_land_in_the_policy(base, policy_dir):
-    names = [f"h{index}.example.org" for index in range(20)]
-    assert run_threads(lambda index: approve(base, policy_dir, [names[index]])) == []
-    assert len((policy_dir / APPROVALS_NAME).read_text().splitlines()) == 20
-    assert set(names) <= set(allowed_patterns(policy_dir))
 
 
 def test_generations_at_once_never_fail_and_never_publish_a_partial_file(base, policy_dir):
@@ -390,23 +309,14 @@ def test_a_pattern_is_missing_until_its_domain_is_allowed_too():
     assert missing_hosts([PATTERN, f"uc1.{DOMAIN}"], [PATTERN, DOMAIN]) == []
 
 
-def test_an_approved_pattern_renders_both_entries_and_is_read_back(base, policy_dir):
-    assert approve(base, policy_dir, [PATTERN]) == [PATTERN]
-    assert approved_hosts(policy_dir) == [PATTERN]
-    assert allowed_patterns(policy_dir)[-2:] == [PATTERN, DOMAIN]
-    assert approve(base, policy_dir, [PATTERN]) == []
-
-
 def test_a_pattern_the_base_already_covers_adds_only_what_lacks(base, policy_dir):
-    approve(base, policy_dir, ["*.cdn.huggingface.co"])
+    generate(base, policy_dir, ["*.cdn.huggingface.co"])
     assert allowed_patterns(policy_dir) == ["zenodo.org", "*.huggingface.co"]  # the base's pattern matches both forms
 
 
 @pytest.mark.parametrize("bad", ["*.com", "*.10.0.0.1", "a.*.example.org"])
-def test_an_unapprovable_pattern_is_refused_before_anything_is_written(base, policy_dir, bad):
-    with pytest.raises(PolicyError):
-        approve(base, policy_dir, [bad])
-    assert not (policy_dir / APPROVALS_NAME).exists()
+def test_a_pattern_over_one_label_or_an_ip_is_not_approvable(bad):
+    assert not approvable(bad) and approvable(PATTERN)
 
 
 APPROVED_ROW = {
