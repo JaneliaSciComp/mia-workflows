@@ -285,17 +285,17 @@ def upgrade_rows(
     started: set[str],
 ) -> list[dict]:
     """The approval rows the approvals file and the `dataset_hosts` entry (`raw_github`) become, each for one
-    dataset and never for all. A line's host goes to each dataset that needs it (`needed`) and that the line was
-    approved on (`members(kind, number)`: the records of that dataset, request or buffer) or that was run before
-    (`started`); the first line for a host and dataset wins. `raw.githubusercontent.com` goes only to the datasets
-    `raw_github` names, with the date and person of a line approved on that dataset, else the page and the newest
-    line's date."""
+    dataset and never for all. A line goes to each dataset that needs its host, a name under its pattern, or a
+    pattern its name is under (`needed`), and that the line was approved on (`members(kind, number)`: the records
+    of that dataset, request or buffer) or that was run before (`started`). The row is for the narrower of the two,
+    the name the dataset's jobs were given under the old file; the first line for a host and dataset wins.
+    `raw.githubusercontent.com` goes only to the datasets `raw_github` names, with the date and person of a line
+    approved on that dataset, else the page and the newest line's date. A row's `at` and `by` are strings."""
     rows: dict[tuple[str, str], dict] = {}
 
     def add(host: str, record: str, line: dict) -> None:
-        fields = {"at": line.get("at", ""), "by": line.get("by", ""), "kind": line.get("kind"), "number": None}
-        if isinstance(line.get("number"), int):
-            fields["number"] = line["number"]
+        fields = {"at": str(line.get("at") or ""), "by": str(line.get("by") or ""), "kind": line.get("kind")}
+        fields["number"] = line["number"] if isinstance(line.get("number"), int) else None
         rows.setdefault((host, record), {"host": host, "record": record, "state": "approved", **fields, "round": ""})
 
     def approved_on(line: dict) -> list[str]:
@@ -303,20 +303,30 @@ def upgrade_rows(
         return members(kind, number) if isinstance(kind, str) and isinstance(number, int) else []
 
     for line in lines:
-        if line["host"] == RAW_GITHUB:
+        line_host = line["host"]
+        if line_host == RAW_GITHUB:
             continue
         own = set(approved_on(line))
-        for record in needed.get(line["host"], []):
-            if record and (record in own or record in started):
-                add(line["host"], record, line)
-    newest = max((str(line.get("at", "")) for line in lines), default="")
+        for host, records in needed.items():
+            if host == RAW_GITHUB:
+                continue
+            if host == line_host or covered(host, line_host):
+                granted = host  # the line's host, or a name under the line's pattern
+            elif covered(line_host, host):
+                granted = line_host  # the line's name, which the dataset's needs fold into a pattern
+            else:
+                continue
+            for record in records:
+                if record and (record in own or record in started):
+                    add(granted, record, line)
+    newest = max((str(line.get("at") or "") for line in lines), default="")
     raw_lines = [line for line in lines if line["host"] == RAW_GITHUB]
     for record, hosts in raw_github.items():
         if not record:
             continue
         source = next((line for line in raw_lines if record in approved_on(line)), {"at": newest, "by": "page"})
         number = source.get("number") if source.get("kind") == "dataset" else None
-        fields = {"at": source.get("at", ""), "by": source.get("by", ""), "kind": "dataset", "number": number}
+        fields = {"at": source.get("at"), "by": source.get("by"), "kind": "dataset", "number": number}
         for host in hosts:
             add(host, record, fields)
     return sorted(rows.values(), key=lambda row: (row["host"], row["record"]))

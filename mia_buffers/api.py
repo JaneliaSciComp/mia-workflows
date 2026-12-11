@@ -3392,8 +3392,12 @@ def prepare_hosts(ledger: Ledger, check: HostCheck, service: BufferService) -> N
             latest = ledger.latest_catalog()
             catalog = {str(record.get("id")): record for _, record in ledger.records(latest)} if latest else {}
             refused = ledger.kv("refused_hosts") or {}
-            needed = check.for_records({**dict.fromkeys(refused, {}), **catalog}, refused)
-            started = {row["key"] for row in ledger.find_subjects(kind="dataset")}
+            # run before: a dataset subject, or a registry row that a round or the datasets sync wrote
+            started = {row["key"] for row in ledger.find_subjects(kind="dataset")} | ledger.dataset_ids()
+            older = service._catalog_records(sorted(started - set(catalog)))  # a run record the newest lacks
+            needed = check.for_records({**dict.fromkeys(refused, {}), **older, **catalog}, refused)
+            packages = {host.lower() for host in check.network.package_hosts}  # open to every dataset: no row
+            needed = {host: records for host, records in needed.items() if host not in packages}
             rows = upgrade_rows(lines, ledger.kv("dataset_hosts") or {}, needed, service._members, started)
             ledger.put_host_approvals(rows)
             ledger.put_kv(IMPORTED_KEY, {"at": datetime.now(UTC).isoformat(), "rows": len(rows)})

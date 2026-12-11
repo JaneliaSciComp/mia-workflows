@@ -660,6 +660,11 @@ class Ledger:
             hold = self._shelved_datasets(self._db).get(record)
         return self._dataset_read(record, stored, hold)
 
+    def dataset_ids(self) -> set[str]:
+        """The records with a stored dataset row: those a round or the datasets sync wrote."""
+        with self._lock:
+            return {record for (record,) in self._db.execute("SELECT id FROM datasets")}
+
     def datasets(self, state: str | None = None) -> list[dict]:
         """Every dataset's row as it reads (`_dataset_read`), or those that read `state`."""
         with self._lock:

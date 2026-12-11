@@ -20,7 +20,7 @@ from mia_buffers.dispatch import DispatchError
 from mia_buffers.hosts import HostCheck
 from mia_buffers.ledger import Ledger
 from mia_buffers.plan import NO_LABELS, load_records
-from mia_core.hosts import IMPORTED_KEY, allowed_patterns, generate_policy
+from mia_core.hosts import IMPORTED_KEY, allowed_patterns, covered, generate_policy, missing_hosts
 from mia_core.jobrecord import record_path
 from mia_core.locks import LockDir
 from mia_data.config import NetworkCfg
@@ -3970,6 +3970,72 @@ def test_the_upgrade_runs_once_and_keeps_the_old_file(tmp_path, _home):
     api_module.prepare_hosts(s.ledger, s.hosts, s)
     assert _pairs(s) == [("data.example.org", "rec-a")]
     assert RAW_GITHUB not in allowed_patterns(s.hosts.policy_dir)
+
+
+def _catalog(s, ref, urls):
+    """Sync a catalog `ref` whose records name these URLs (record id -> URL)."""
+    records = [{"path": f"{n}.yaml", "record": {"id": n, "data": {"download_url": u}, **SHAPE}} for n, u in urls.items()]
+    assert worker(s, "PUT", f"/records/{ref}", {"records": records})[0] == 200
+
+
+def _given_before(s, record, lines):
+    """The hosts the approvals file gave the dataset's jobs before the upgrade: those of its record's URLs and those
+    its jobs were refused that a line's host or pattern matched (raw GitHub went by `dataset_hosts` alone)."""
+    old = [line["host"] for line in lines if line["host"] != RAW_GITHUB]
+    catalog = s._catalog_record(record)
+    named = list(s.hosts.for_records({record: catalog})) if catalog else []
+    refused = (s.ledger.kv("refused_hosts") or {}).get(record, [])
+    return sorted(host for host in {*named, *refused} if host in old or any(covered(host, line) for line in old))
+
+
+@pytest.mark.parametrize("case", ["pattern-over-a-name", "name-under-a-pattern", "older-catalog", "registry-row"])
+def test_every_dataset_run_before_keeps_the_hosts_the_old_approvals_gave_it(tmp_path, _home, case):
+    """Spec host-ledger §8: every job that got a host before the upgrade gets it after. The upgrade runs once, and
+    a host it drops could only be given back by a person's clicks, dataset by dataset."""
+    s, _ = _starting(tmp_path)
+    s.ledger.create_subject("dataset", "rec-a")  # where every line was approved
+    _catalog(s, "c" * 40, {"rec-old": "https://old.example.org/f.zip"})
+    _catalog(s, "d" * 40, {"rec-a": "https://data.example.org/a.zip", "rec-c": "https://c.example.org/c.zip",
+                           "rec-reg": "https://reg.example.org/r.zip"})  # fmt: skip
+    line = {"at": "t1", "by": "kr", "kind": "dataset", "number": 1}
+    if case == "pattern-over-a-name":  # approved as a pattern; rec-c was refused a name under it
+        lines, record, refused = [{**line, "host": "*.dl.example.org"}], "rec-c", ["x.dl.example.org"]
+    elif case == "name-under-a-pattern":  # approved as a name; rec-c's needs fold it into a pattern
+        lines, record = [{**line, "host": "y.dl.example.org"}], "rec-c"
+        refused = ["y.dl.example.org", "*.dl.example.org"]
+    elif case == "older-catalog":  # rec-old's record is in an older catalog alone
+        lines, record, refused = [{**line, "host": "old.example.org"}], "rec-old", []
+    else:  # rec-reg has a registry row and no subject
+        lines, record, refused = [{**line, "host": "reg.example.org"}], "rec-reg", []
+    if case == "registry-row":
+        s.ledger.put_dataset("rec-reg", {"state": "prepared", "folder": "rec-reg"})
+    else:
+        s.ledger.create_subject("dataset", record)
+    s.ledger.put_kv("refused_hosts", {record: refused} if refused else {})
+    _old_approvals(s, *(json.dumps(one) for one in lines))
+    given = _given_before(s, record, lines)
+    assert given, "the case gives the dataset a host"
+    api_module.prepare_hosts(s.ledger, s.hosts, s)
+    usable = call(s, "GET", f"/datasets/{record}/hosts", {"ask": ",".join(given)})[1]["usable"]
+    assert not missing_hosts(given, usable), (given, usable)
+    assert all(row["record"] for row in _approvals(s))  # never a row for all datasets
+    if case == "pattern-over-a-name":
+        assert _pairs(s) == [("x.dl.example.org", "rec-c")]  # the name its jobs got, not the whole family
+    if case == "name-under-a-pattern":
+        assert _pairs(s) == [("y.dl.example.org", "rec-c")]  # the name, not the pattern nobody approved
+
+
+def test_the_upgrade_writes_no_row_for_a_package_host_and_a_row_always_has_a_date(tmp_path, _home):
+    """A package host is open to every dataset through the base scope; a row for it would only add noise."""
+    s, _ = _starting(tmp_path)
+    s.hosts = dataclasses.replace(s.hosts, network=NetworkCfg(package_hosts=["pypi.org"]))
+    number = s.ledger.create_subject("dataset", "rec-a")["number"]
+    lines = [{"host": host, "at": None, "by": None, "kind": "dataset", "number": number}
+             for host in ("pypi.org", "data.example.org")]  # fmt: skip
+    _old_approvals(s, *(json.dumps(line) for line in lines))
+    api_module.prepare_hosts(s.ledger, s.hosts, s)
+    assert [(row["host"], row["at"], row["by"]) for row in _approvals(s)] == [("data.example.org", "", "")]
+    assert "pypi.org" in call(s, "GET", "/datasets/rec-a/hosts", {"ask": "pypi.org"})[1]["usable"]
 
 
 def test_a_broken_approvals_line_stops_the_upgrade(tmp_path, _home):
