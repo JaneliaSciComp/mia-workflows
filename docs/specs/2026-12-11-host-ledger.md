@@ -557,7 +557,8 @@ The only change to a workflow is what the end of a run writes.
 ## 8. Tests
 
 - **The upgrade.** Of two datasets that were run and name `raw.githubusercontent.com`, only the one in
-  `dataset_hosts` gets its row. An approval made on a dataset becomes that dataset's row. One made on a request becomes a
+  `dataset_hosts` gets its row. An approval made on a dataset becomes that dataset's row. One made on a
+  request becomes a
   row for each dataset of the request that needs the host. A dataset that has been run and needs the host
   gets a row too. No system row is written. A `dataset_hosts` entry becomes a row. Starting a second time
   changes nothing. Every job that got a host before gets it after. The old file and entry are still there.
