@@ -231,9 +231,10 @@ def test_entry_text_and_the_last_person():
 # --- stopped rounds: which remedy a stop calls for (spec §4.5, the incidents of §2 B) ---
 
 
-def stopped(said, party=None, worker=None, earlier=(), minutes=120.0, hosts=(), approved=(), error=""):
+def stopped(said, party=None, worker=None, earlier=(), minutes=120.0, hosts=(), approved=(), error="", waits_for=""):
     evidence = item(phase="stopped", stage="failed" if error else "blocked", minutes=minutes, party=party)
-    evidence["subject"]["data"] = {"error": error}  # the class of the activity error that ended the round
+    # the class of the activity error that ended the round, and what outside a round its stop waits for
+    evidence["subject"]["data"] = {"error": error, "waits_for": waits_for}
     evidence["subject"]["hosts"] = list(hosts)  # the hosts its jobs were refused that no one approved yet
     evidence["subject"]["hosts_approved"] = list(approved)  # ... and those the policy allows by now
     evidence["entries"][0]["body"] = f"**Result:** `data:developing`\n\n**blocked**: {said}"
@@ -331,7 +332,7 @@ def test_a_stop_that_quotes_an_error_name_is_not_the_workers_own():
 def test_what_only_a_person_can_settle_says_so():
     rule, (step,) = stopped("smoke failed (host not allowed: ftp.example.org, s3.example.org)")
     assert rule == "host not approved" and "ftp.example.org, s3.example.org" in step["text"] and step["do"] == "needs"
-    rule, (step,) = stopped("match blocked: Someone has to decide what class the two label arrays mark")
+    rule, (step,) = stopped("Someone has to decide what class the two label arrays mark", waits_for="record")
     assert rule == "record gap" and step["do"] == "needs"
     assert stopped("crops job 9 ended EXIT (exit 140)") == ("time limit", [{"do": "diagnose"}])
     assert stopped("the crops do not match the annotation") == (None, [{"do": "diagnose"}])
@@ -346,8 +347,19 @@ def test_a_match_that_was_refused_a_host_waits_for_the_host_not_for_its_record()
     )
     rule, (step,) = stopped(said, hosts=["cdn.example.org", "s3.example.org"])
     assert rule == "host not approved" and step["do"] == "needs" and "cdn.example.org, s3.example.org" in step["text"]
-    assert stopped(said)[0] == "record gap"  # no host of its jobs waits: what is left is the record's
-    assert stopped("match blocked: no class is named", hosts=["s3.example.org"])[0] == "record gap"
+    assert stopped(said) == (None, [{"do": "diagnose"}])  # no host waits, and the round named no record
+    assert stopped("no class is named", hosts=["s3.example.org"], waits_for="record")[0] == "record gap"
+
+
+def test_a_stop_waits_for_its_record_when_the_round_says_so_whatever_its_text_says():
+    """Incident 2026-12-08, marburg-macrophage-cells: the match stopped for a download link only the record
+    could correct, behind a debugger's paragraph longer than the part of a stop the rules read. No rule named
+    it, so an agent was paid to say what the round had said, and the dataset would not have run again when its
+    record changed. The round says what its stop waits for; its words say nothing."""
+    said = "**Debugger:** " + "Two earlier match jobs, both blocked. " * 40 + "**blocked**: match blocked: change it"
+    rule, (step,) = stopped(said, waits_for="record")
+    assert rule == "record gap" and step["do"] == "needs"
+    assert stopped("match blocked: Someone has to decide the label classes") == (None, [{"do": "diagnose"}])
 
 
 def test_a_stop_that_names_an_approved_host_is_not_resumed_for_that():
@@ -357,7 +369,7 @@ def test_a_stop_that_names_an_approved_host_is_not_resumed_for_that():
     lifted it: the pass that finds a waiting dataset's hosts approved resumes it (`MiaRepair._hosts_approved`)."""
     said = "**Debugger:** No byte of this dataset can be fetched: `data.example.org` answers 401 without a token."
     assert stopped(said, approved=["data.example.org"]) == (None, [{"do": "diagnose"}])
-    assert stopped("match blocked: no class is named", approved=["data.example.org"])[0] == "record gap"
+    assert stopped("no class is named", approved=["data.example.org"], waits_for="record")[0] == "record gap"
     assert stopped(said, hosts=["data.example.org"])[0] == "host not approved"  # it still waits for a click
 
 

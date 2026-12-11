@@ -1196,6 +1196,10 @@ over the whole installation; the rules it applies are pure functions in `mia_buf
    dataset rests at `failed` and its round says so: a round that an activity's error ended writes the error's
    class into the subject's data (`error`, `error_class` in `mia_data/workflows.py`) with the stage it rests
    at, and every other stage write empties it. An error name that a stop's text quotes says nothing.
+   The same write says what outside a round the stop waits for (`waits_for`, `WAITS_FOR` in
+   `mia_data/models.py`), when the round knows: `record` for a match that stopped `blocked` and named no host,
+   and for a debugger that ended the round and said so in its `outcome.json`. A stop with `record` is the
+   rule `record gap`: no diagnosis, and the dataset is run again once its record changes (`_record_changed`).
    A dataset whose case gave up for a person's click on a host (`host not approved`) is resumed once, in the
    pass that finds every host its jobs were refused approved, for this dataset or another (the rule `host
    approved since`, `_hosts_approved`). What a later stop says never opens that case: a stop that names an
