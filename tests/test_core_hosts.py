@@ -445,3 +445,10 @@ def test_ledger_hosts_is_none_until_the_upgrade_ran(tmp_path):
     assert ledger_hosts(tmp_path / "l.sqlite") is None
     ledger.put_kv(IMPORTED_KEY, {"at": "2026-12-11T00:00:00Z"})
     assert ledger_hosts(tmp_path / "l.sqlite") == ["a.org"]
+
+
+def test_ledger_hosts_refuses_a_file_it_cannot_read(tmp_path):
+    broken = tmp_path / "l.sqlite"
+    broken.write_text("this is not a database" * 100)
+    with pytest.raises(PolicyError, match="l.sqlite"):
+        ledger_hosts(broken)

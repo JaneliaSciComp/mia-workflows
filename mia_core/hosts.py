@@ -115,16 +115,19 @@ def ledger_hosts(ledger_file: Path) -> list[str] | None:
     if not ledger_file.exists():
         return None
     try:
-        database = sqlite3.connect(f"file:{ledger_file}?mode=ro", uri=True)
+        database = sqlite3.connect(ledger_file.resolve().as_uri() + "?mode=ro", uri=True)
         try:
+            tables = {name for (name,) in database.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+            if not {"kv", "host_approvals"} <= tables:
+                return None
             if database.execute("SELECT 1 FROM kv WHERE key = ?", (IMPORTED_KEY,)).fetchone() is None:
                 return None
             rows = database.execute("SELECT DISTINCT host FROM host_approvals WHERE state = 'approved' ORDER BY host")
             return [host for (host,) in rows]
         finally:
             database.close()
-    except sqlite3.OperationalError:  # no kv or host_approvals table yet
-        return None
+    except sqlite3.Error as error:
+        raise PolicyError(f"cannot read the approvals in the ledger {ledger_file}: {error}") from error
 
 
 def placement_problem(base_policy: Path, policy_dir: Path, writable: Sequence[Path] = ()) -> str | None:
