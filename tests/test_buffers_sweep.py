@@ -210,8 +210,9 @@ class World:
             self.temporal.runs[number] = dict(RUN)
         return number
 
-    def stage(self, kind, number, stage, said="", error="", host_stop=None):
-        data = {"error": error}  # the class of the activity error that ended the round, if one did
+    def stage(self, kind, number, stage, said="", error="", host_stop=None, waits_for=""):
+        # the class of the activity error that ended the round, and what outside a round its stop waits for
+        data = {"error": error, "waits_for": waits_for}
         if host_stop is not None:  # the hosts the round stopped on; a stop written before rounds said so has none
             data["host_stop"] = host_stop
         body = {
@@ -484,7 +485,7 @@ def test_a_request_that_rests_while_a_dataset_needs_a_person_gets_no_case(world)
     world.temporal.runs[number] = dict(RUN)
     world.stage("prep", number, "stopped")
     dataset = world.dataset("rec-a", stage="blocked", run=False)
-    world.stage("dataset", dataset, "blocked", "match blocked: Someone has to decide the label classes")
+    world.stage("dataset", dataset, "blocked", "Someone has to decide the label classes", waits_for="record")
     world.sweep()
     assert [case["kind"] for case in world.cases()] == ["dataset"]  # the dataset's own case says what it takes
 
@@ -584,7 +585,9 @@ def test_a_dataset_given_up_over_a_worker_fault_is_resumed_once_its_worker_runs_
     worker(world.service, "PUT", "/workers/mia-data", {"commit": "a" * 40, "code": "b" * 16})
     number, other = world.dataset(run=False), world.dataset("rec-b", run=False)
     world.stage("dataset", number, "failed", "git archive bbdffbc: fatal: not a tree object: bbdffbc", error="GitError")
-    world.stage("dataset", other, "blocked", "match blocked: Someone has to decide what class the label arrays mark")
+    world.stage(
+        "dataset", other, "blocked", "Someone has to decide what class the label arrays mark", waits_for="record"
+    )
     world.sweep()
     assert len(world.submitted) == 1  # no rule names the worker's stop: a diagnosis; the other waits for its record
     world.answer("no JSON here")
@@ -606,7 +609,9 @@ def test_a_dataset_given_up_over_a_worker_fault_is_resumed_once_its_worker_runs_
 
 def test_a_record_gap_waits_for_a_person_and_runs_again_once_the_record_changed(world):
     number = world.dataset(run=False)
-    world.stage("dataset", number, "blocked", "match blocked: Someone has to decide what class the label arrays mark")
+    world.stage(
+        "dataset", number, "blocked", "Someone has to decide what class the label arrays mark", waits_for="record"
+    )
     world.sweep()
     (case,) = world.cases()
     assert case["rule"] == "record gap" and case["state"] == "gave-up" and repair_actions(world, number) == []
@@ -634,7 +639,7 @@ def test_a_case_that_ends_at_once_keeps_no_other_waiting(tmp_path, monkeypatch):
     a case that ended in the pass still counted against the cases in work at once."""
     world = World(tmp_path, monkeypatch, max_parallel=1)
     for record in ("rec-a", "rec-b"):
-        world.stage("dataset", world.dataset(record, run=False), "blocked", "match blocked: no class is named")
+        world.stage("dataset", world.dataset(record, run=False), "blocked", "no class is named", waits_for="record")
     world.sweep()
     assert [case["state"] for case in world.cases()] == ["gave-up", "gave-up"]
 
@@ -795,7 +800,7 @@ def test_a_request_whose_dataset_needs_a_person_needs_one_too(world):
     request = act(world.service, "/prep", {"spec": PREP_TEXT})[1]["number"]
     world.stage("prep", request, "requested")
     dataset = world.dataset("rec-a", stage="blocked", run=False)
-    world.stage("dataset", dataset, "blocked", "match blocked: Someone has to decide the label classes")
+    world.stage("dataset", dataset, "blocked", "Someone has to decide the label classes", waits_for="record")
     world.sweep()
     case = next(case for case in world.cases() if case["kind"] == "prep")
     assert case["state"] == "gave-up" and "its dataset `rec-a` could not be repaired" in case["data"]["needs"]

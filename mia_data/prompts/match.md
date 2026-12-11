@@ -87,8 +87,17 @@ All in the current directory:
      reach). Running the match again unchanged would stop at the same place:
 
          {"outcome": "blocked", "reason": "<what is missing, and what a human must decide or change>",
+          "answerable": <true or false>,
           "hosts": ["<each host the harness refused with host_not_allowed, or the pattern described in the rules;
                      leave out when there is none>"]}
+
+     `answerable` says whether one more look could lift the stop. A second agent can read the deposit's own
+     documents and files and this dataset's earlier rounds, and nothing else. `true`: the stop is a question
+     they may answer (which class a label value means, how a table's rows split into objects, which file pairs
+     with which). `false`: something outside the deposit has to change first, and no reading will change it
+     (the record names no URL the data can be read from, the files are not on the server or are cut off, access
+     needs a login or another transport, a dependency is not on the allowlist). With `false` the dataset rests
+     for a person at once; with `true` a new round is run first.
 
    - Something did not work, and running the match again later may pass (a host that did not answer or answered
      with a server error, a read that timed out, a harness or tool error that is not about this dataset, time

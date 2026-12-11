@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from datetime import datetime
 
 from mia_core.hosts import covered
-from mia_data.models import RERUNNERS
+from mia_data.models import RECORD, RERUNNERS
 
 from .config import RepairCfg
 
@@ -51,7 +51,6 @@ SEEN_CHARS = 600  # how much of a stop's own words a case quotes
 BUDGET_RE = re.compile(r"root budget: (.*?max_\w+ \S+)")  # the refusal of `Ledger.reserve`, to its cap
 HOSTS_RE = re.compile(r"host not allowed: ([^)\n]+)")  # read only in a stop with no `host_stop` (`stop_rule`)
 APPROVED_SINCE = "host approved since"  # the rule that resumes a dataset once the hosts it stopped on are approved
-RECORD_GAP_RE = re.compile(r"match blocked:")
 REVISION_LIMIT_RE = re.compile(r"revision limit", re.IGNORECASE)
 CONFLICT_RE = re.compile(r"conflict|not mergeable", re.IGNORECASE)
 RUN_FAILED_RE = re.compile(r"agent job \S+ ended|snippets: (stopped|failed)|made no commits", re.IGNORECASE)
@@ -379,9 +378,10 @@ def _quiet(item: dict, where: str) -> dict | None:
 
 def stop_rule(item: dict, said: str, since: float) -> str | None:
     """Which remedy a stop calls for, from what it said, the hosts its round says it stopped on (`stop_hosts`; for
-    a stop with no such field, the hosts its jobs were refused that its words name), the class of the
-    activity error that ended its round (the subject's data, `error`), the snippets issue it waited on (`party`)
-    and when the worker of its rounds started on its present commit (`worker`); None when no rule covers it."""
+    a stop with no such field, the hosts its jobs were refused that its words name), what else its round said of
+    it in the subject's data (`waits_for`: what outside a round it waits for; `error`: the class of the activity
+    error that ended the round), the snippets issue it waited on (`party`) and when the worker of its rounds
+    started on its present commit (`worker`); None when no rule covers it."""
     party, worker, subject = item.get("party") or {}, item.get("worker") or {}, item["subject"]
     if subject["kind"] != "dataset":
         return None
@@ -397,14 +397,17 @@ def stop_rule(item: dict, said: str, since: float) -> str | None:
             return "autodev's run failed"
         return None
     if (hosts := stop_hosts(subject)) is not None:  # the round named the hosts it stopped on: its words do not count
-        if hosts:  # all approved: `sighting` resumed it once already (APPROVED_SINCE), so the diagnosis looks
-            return "host not approved" if waiting_hosts(hosts, subject) else None
+        if waiting_hosts(hosts, subject):  # a click comes first: no round passes without the host
+            return "host not approved"
     elif any(host in said for host in subject.get("hosts") or ()):  # a host its jobs were refused, unapproved
         return "host not approved"
+    if (subject.get("data") or {}).get("waits_for") == RECORD:  # the round said so: its words say nothing of it
+        return "record gap"
+    if hosts:  # all approved: `sighting` resumed it once already (APPROVED_SINCE), so the diagnosis looks
+        return None
     for rule, pattern in (
         ("budget used up", BUDGET_RE),  # first: its numbers read like a passing cause's
         ("host not approved", HOSTS_RE),
-        ("record gap", RECORD_GAP_RE),
         ("revision limit", REVISION_LIMIT_RE),
         ("time limit", TIME_LIMIT_RE),
         ("passing cause", PASSING_RE),

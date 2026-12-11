@@ -360,13 +360,15 @@ fork counts its own issues, and a snippet taken from it into the repository it w
 there. The snippets issue asks for the name, `adopt_pr_binding` fails an open pull request's head whose snippet
 is named otherwise, and a merged snippet keeps the name it has. Nothing reads a name for more than identity.
 
-**The debugger starts every round on a dataset run before** (spec `docs/specs/2026-12-04-advice-step.md`;
-`_advise` in `mia_data/workflows.py`, `prompts/advise.md`). It reads the dataset's timeline and its last rounds'
-job files, looks at the data and writes the match agent's one briefing, whoever started the round; a note on a go
-is history it reads. A round that failed, or whose match stopped `blocked` on a question, is run again once by
-itself (`limits.debug_cycles`), and the new round's debugger reads the stop: no agent runs where a round stopped,
-and nothing asks a person for advice. Anything new that should tell the next round something writes it to the
-timeline; a new stop an agent could lift passes `question` to `_finish`. The walk-through is
+**The debugger starts every round on a dataset run before** (spec `docs/specs/2026-12-04-advice-step.md`; `_advise` in
+`mia_data/workflows.py`, `prompts/advise.md`). It reads the dataset's timeline and its last rounds' job files, looks at
+the data and writes the match agent's one briefing, whoever started the round; a note on a go is history it reads. A
+round that failed, or whose match stopped `blocked` on a question, is run again once by itself (`limits.debug_cycles`),
+and the new round's debugger reads the stop: no agent runs where a round stopped, and nothing asks a person for advice.
+The match agent says with its `blocked` whether one more look could lift it (`answerable` in its outcome,
+`MatchResult.answerable`): a stop it calls unanswerable (a record that names no URL to read, files that are not there)
+rests at once and is not run again. Anything new that should tell the next round something writes it to the timeline; a
+new stop an agent could lift passes `question` to `_finish`. The walk-through is
 [`mia-data-workflow.md`](mia-data-workflow.md), The debugger.
 
 ## Style
@@ -1274,7 +1276,7 @@ over the whole installation; the rules it applies are pure functions in `mia_buf
    on it. Findings that only show across subjects (`evidence_findings`: workflow tasks failing on more than one
    run of a kind, a service refusing several rounds, jobs pending in the cluster queue) are added after step 2.
    They are the report's `findings`: the page's banner and Overview's System section show them.
-2.  2. **Evidence.** For every subject that has been `working` for `quiet_minutes` or `stopped` for `stopped_minutes`
+2. **Evidence.** For every subject that has been `working` for `quiet_minutes` or `stopped` for `stopped_minutes`
    and has no case of its present revision: its timeline and actions, its run (`GET /run/<kind>/<number>?detail=1`: run
    id, a workflow task that keeps failing, pending activities), the jobs of its round whose record has no end
    (`mia_core.jobrecord.open_records`, each asked of the cluster by id), and the party it waits for (the snippets issue
@@ -1285,11 +1287,16 @@ over the whole installation; the rules it applies are pure functions in `mia_buf
    once its fix is deployed. A stop is the worker's own when the dataset rests at `failed` and its round says so: a
    round that an activity's error ended writes the error's class into the subject's data (`error`, `error_class` in
    `mia_data/workflows.py`) with the stage it rests at, and every other stage write empties it. An error name that a
-   stop's text quotes says nothing. A dataset whose case gave up waiting for hosts (`host not approved`) is resumed
-   once, in the pass that finds each host its round stopped on (the case's `hosts`, from the round's `host_stop`)
-   approved for the dataset (the rule `host approved since`, `_hosts_approved`); a case from a stop with no `host_stop`,
-   read by its text, is resumed once none of the hosts its jobs were refused waits. What a later stop says never opens
-   that case: a stop that names an approved host is read by the other rules.
+   stop's text quotes says nothing. The same write says what outside a round the stop waits for (`waits_for`,
+   `WAITS_FOR` in `mia_data/models.py`), when the round knows: `record` for a match that stopped `blocked` and named no
+   host, and for a debugger that ended the round and said so in its `outcome.json`. A stop with `record` is the rule
+   `record gap`: no diagnosis, and the dataset is run again once its record changes (`_record_changed`). A stop whose
+   round names a host that still waits for an approval is `host not approved` first: no round passes without the host,
+   whatever else it waits for. A dataset whose case gave up waiting for hosts (`host not approved`) is resumed once, in
+   the pass that finds each host its round stopped on (the case's `hosts`, from the round's `host_stop`) approved for
+   the dataset (the rule `host approved since`, `_hosts_approved`); a case from a stop with no `host_stop`, read by its
+   text, is resumed once none of the hosts its jobs were refused waits. What a later stop says never opens that case: a
+   stop that names an approved host is read by the other rules.
 3. **Sightings and cases.** `sighting` says whether the subject is quiet or stopped and which rule covers it;
    `plan_for` turns the rule into steps. A request is sighted only for what is wrong with its own run (none, a
    frozen one, an activity that keeps failing) and, at `stopped`, for datasets that are all prepared or shelved

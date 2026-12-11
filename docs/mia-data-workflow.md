@@ -292,15 +292,16 @@ The match agent runs the same probe on its own binding, and a snippets issue it 
 the reader's test must read after an ordinary one.
 
 A round that fails does not stop at once, and neither does one whose match agent stops `blocked` on a question (a block
-that names hosts to approve rests until each is approved for the dataset, when the repair agent resumes it). While it
-has a cycle left (`limits.debug_cycles`, default 1, counted since the last go that was not the debugger's), its stage is
-`debugging`, which is a round in progress: nothing is asked of a person. After `limits.debug_wait_min` (default 5) the
-worker sends the dataset a `go` as `debugger` through buffer-api (the stopped round's root, no note). That go starts a
-round like any other, and its debugger reads the stop. A re-run that fails stops as `failed`, saying it was the re-run,
-and one whose match blocks again or whose debugger finds no way on rests `blocked`: the cycles are used up. A go that
-cannot be asked for, or that starts no round, leaves the dataset at the stage its round stopped as. *Restart now* at
-`debugging` ends the wait and starts a person's round at once, which has its own cycles. A round a person cancelled is
-never run again by itself. A request that is cancelled cancels the debugger's round like its own.
+that names hosts to approve rests until each is approved for the dataset, when the repair agent resumes it; so does one
+the match agent calls unanswerable, `"answerable": false` in its outcome: no reading of the deposit would lift it).
+While it has a cycle left (`limits.debug_cycles`, default 1, counted since the last go that was not the debugger's),
+its stage is `debugging`, which is a round in progress: nothing is asked of a person. After `limits.debug_wait_min`
+(default 5) the worker sends the dataset a `go` as `debugger` through buffer-api (the stopped round's root, no note).
+That go starts a round like any other, and its debugger reads the stop. A re-run that fails stops as `failed`, saying
+it was the re-run, and one whose match blocks again or whose debugger finds no way on rests `blocked`: the cycles are
+used up. A go that cannot be asked for, or that starts no round, leaves the dataset at the stage its round stopped as.
+*Restart now* at `debugging` ends the wait and starts a person's round at once, which has its own cycles. A round a
+person cancelled is never run again by itself. A request that is cancelled cancels the debugger's round like its own.
 
 A run that began before the debugger started rounds keeps its path: a debugging agent runs where its round failed,
 over that round alone, and its go carries the advice as its note.
