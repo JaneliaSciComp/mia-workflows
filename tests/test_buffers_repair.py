@@ -231,8 +231,9 @@ def test_entry_text_and_the_last_person():
 # --- stopped rounds: which remedy a stop calls for (spec §4.5, the incidents of §2 B) ---
 
 
-def stopped(said, party=None, worker=None, earlier=(), minutes=120.0, hosts=(), approved=()):
-    evidence = item(phase="stopped", stage="blocked", minutes=minutes, party=party)
+def stopped(said, party=None, worker=None, earlier=(), minutes=120.0, hosts=(), approved=(), error=""):
+    evidence = item(phase="stopped", stage="failed" if error else "blocked", minutes=minutes, party=party)
+    evidence["subject"]["data"] = {"error": error}  # the class of the activity error that ended the round
     evidence["subject"]["hosts"] = list(hosts)  # the hosts its jobs were refused that no one approved yet
     evidence["subject"]["hosts_approved"] = list(approved)  # ... and those the policy allows by now
     evidence["entries"][0]["body"] = f"**Result:** `data:developing`\n\n**blocked**: {said}"
@@ -312,11 +313,19 @@ def test_a_passing_cause_is_run_again_later_and_at_most_twice():
 
 def test_a_stop_of_the_workers_own_is_run_again_once_the_worker_runs_a_new_commit():
     # a 310 KB binding in a comment: GitHubError 422, fixed and restarted the same day
-    said = "GitHubError: 422 body is too long (maximum is 65536 characters)"
-    assert stopped(said, worker={"commit": "new", "since": NOW - 3600}) == ("fixed since", [{"do": "resume"}])
-    assert stopped(said, worker={"commit": "old", "since": NOW - 3 * 3600})[0] is None  # no new commit since the stop
+    said, new, old = "422 body is too long (maximum is 65536 characters)", NOW - 3600, NOW - 3 * 3600
+    error = "ApplicationError"
+    assert stopped(said, worker={"commit": "new", "since": new}, error=error) == ("fixed since", [{"do": "resume"}])
+    assert stopped(said, worker={"commit": "old", "since": old}, error=error)[0] is None  # no new commit since
     tried = [{"rule": "fixed since", "data": {"commit": "new"}}]
-    assert stopped(said, worker={"commit": "new", "since": NOW - 3600}, earlier=tried)[1] == [{"do": "diagnose"}]
+    assert stopped(said, worker={"commit": "new", "since": new}, earlier=tried, error=error)[1] == [{"do": "diagnose"}]
+
+
+def test_a_stop_that_quotes_an_error_name_is_not_the_workers_own():
+    """Incident 2026-12-11, marburg-macrophage-cells: the debugger's stop quoted the harness's `ReadError`, and
+    the restart on a new commit resumed a dataset that waited for a person to fix its record."""
+    said = "**Debugger:** the URL answers with a 1110-byte stub (smoke: 'ReadError: unexpected end of data')."
+    assert stopped(said, worker={"commit": "new", "since": NOW - 3600}) == (None, [{"do": "diagnose"}])
 
 
 def test_what_only_a_person_can_settle_says_so():
