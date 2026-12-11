@@ -160,7 +160,8 @@ class HostCheck:
         """The hosts every dataset may reach: the base policy's allowed hosts and the package hosts."""
         return [*base_hosts(self.base_policy), *self.network.package_hosts]
 
-    def approved_as(self, host: str, record: str, rows: list[dict], base: list[str]) -> str | None:
+    @classmethod
+    def approved_as(cls, host: str, record: str, rows: list[dict], base: list[str]) -> str | None:
         """How the host is approved for the dataset: `base`, `system` (a row for all datasets), `dataset` (a row of
         its own), or None. A row approves the host it names and every name under a pattern it names.
         `raw.githubusercontent.com` is approved by a dataset's own row alone."""
@@ -169,9 +170,23 @@ class HostCheck:
         for scope, owner in (("system", ""), ("dataset", record)):
             if scope == "system" and host == RAW_GITHUB:
                 continue
-            if any(self._row_approves(row, host, owner) for row in rows):
+            if any(cls._row_approves(row, host, owner) for row in rows):
                 return scope
         return None
+
+    @classmethod
+    def approving_row(cls, host: str, record: str, rows: list[dict], base: list[str]) -> dict | None:
+        """The row that makes the host's standing for the dataset (`approved_as`) what it is: the system's row for
+        `system`, the dataset's own for `dataset` (its row for the exact name before a pattern's), none for `base`;
+        for a host it waits for, the dataset's newest withdrawn row, if it has one."""
+        scope = cls.approved_as(host, record, rows, base)
+        if scope == "base":
+            return None
+        if scope is None:
+            withdrawn = [r for r in rows if r["record"] == record and r["state"] == "withdrawn" and cls._names(r, host)]
+            return max(withdrawn, key=lambda r: r["at"], default=None)
+        approving = [r for r in rows if cls._row_approves(r, host, record if scope == "dataset" else "")]
+        return next((r for r in approving if r["host"] == host), approving[0])
 
     @staticmethod
     def _names(row: dict, host: str) -> bool:
@@ -198,22 +213,16 @@ class HostCheck:
         self, record: str, record_hosts: list[str], refused: list[str], rows: list[dict], base: list[str]
     ) -> list[dict]:
         """One entry per host the dataset needs or was refused: why, how it is approved (`base`, `system`,
-        `dataset` or `waiting`), and the row behind it (the dataset's own, an approved one first even when a
-        withdrawn one exists, else the system's)."""
-        entries = []
-        for host in self.group({record: [*record_hosts, *refused]}):
-            own = [r for r in rows if r["record"] == record and self._names(r, host)]
-            own.sort(key=lambda r: r["state"] != "approved")
-            system = [r for r in rows if self._row_approves(r, host, "")]
-            entries.append(
-                {
-                    "host": host,
-                    "why": [why for why, names in (("record", record_hosts), ("refused", refused)) if host in names],
-                    "state": self.approved_as(host, record, rows, base) or "waiting",
-                    "approval": next(iter(own or system), None),
-                }
-            )
-        return entries
+        `dataset` or `waiting`), and the row that makes it so (`approving_row`)."""
+        return [
+            {
+                "host": host,
+                "why": [why for why, names in (("record", record_hosts), ("refused", refused)) if host in names],
+                "state": self.approved_as(host, record, rows, base) or "waiting",
+                "approval": self.approving_row(host, record, rows, base),
+            }
+            for host in self.group({record: [*record_hosts, *refused]})
+        ]
 
     def auto_hosts(
         self, record: str, record_hosts: list[str], refused: list[str], rows: list[dict], base: list[str]

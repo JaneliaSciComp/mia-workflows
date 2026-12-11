@@ -16,18 +16,10 @@ const HOST_HELP = {
     "Take back this dataset's approval of the host. A job that is running keeps it; the dataset's later jobs do not get it.",
 };
 
-// The approval row an entry stands by: the system's for a host approved for all datasets, the dataset's own for one
-// approved for it, its withdrawn one for a host that waits; none for a host the base policy allows.
-function standingRow(entry) {
-  const row = entry.approval;
-  if (!row || entry.state === "base") return null;
-  if (entry.state === "system") return row.record === "" ? row : null; // the dataset's own row can stand beside it
-  if (entry.state === "dataset") return row.record ? row : null;
-  return row.state === "withdrawn" ? row : null;
-}
-// How an entry of `needs` stands, in words: who approved it and when, or that nobody did.
+// How an entry of `needs` stands, in words: who approved it and when, or that nobody did. Its `approval` is the row
+// that makes it stand so: the system's, the dataset's own, or for a host that waits the dataset's withdrawn one.
 export function standingWords(entry) {
-  const row = standingRow(entry),
+  const row = entry.approval,
     by = row ? ` ${row.at.slice(0, 10)} ${row.by === "auto" ? "automatically" : `by ${row.by}`}` : "";
   if (entry.state === "base") return "allowed by the base policy";
   if (entry.state === "system") return "approved for all datasets" + by;
@@ -88,7 +80,7 @@ export function hostsCard(record, answer, reload) {
         word,
       ),
     );
-    const made = standingRow(entry);
+    const made = entry.approval;
     return el(
       "tr",
       {},

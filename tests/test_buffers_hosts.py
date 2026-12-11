@@ -286,6 +286,21 @@ def test_needs_gives_the_system_row_when_the_dataset_has_none_and_an_approved_ro
     assert (got[0]["state"], got[0]["approval"]["host"]) == ("dataset", "*.dl.example")
 
 
+def test_needs_gives_the_row_that_makes_each_state(tmp_path):
+    """The system's row for a host approved for all even when the dataset has its own, the dataset's row for one
+    approved for it, no row for the base policy, and the dataset's newest withdrawn row for one that waits."""
+    c = check(tmp_path)
+    rows = [row("sys.org"), row("sys.org", "rec-a"), row("own.org", "", "withdrawn"), row("own.org", "rec-a"),
+            row("zenodo.org", "rec-a"), {**row("x.dl.example", "rec-a", "withdrawn"), "at": "2026-12-02"},
+            {**row("*.dl.example", "rec-a", "withdrawn"), "at": "2026-12-01"}]  # fmt: skip
+    got = c.needs("rec-a", ["sys.org", "own.org", "zenodo.org", "x.dl.example"], [], rows, c.base_patterns())
+    approvals = {entry["host"]: (entry["state"], entry["approval"]) for entry in got}
+    assert approvals["sys.org"] == ("system", rows[0])
+    assert approvals["own.org"] == ("dataset", rows[3])
+    assert approvals["zenodo.org"] == ("base", None)
+    assert approvals["x.dl.example"] == ("waiting", rows[5])
+
+
 def test_the_upgrade_gives_each_approval_to_the_datasets_it_was_made_for():
     lines = [
         {"host": "a.org", "at": "t1", "by": "kr", "kind": "dataset", "number": 1},
