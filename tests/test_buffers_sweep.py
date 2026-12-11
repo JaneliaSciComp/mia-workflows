@@ -210,8 +210,9 @@ class World:
             self.temporal.runs[number] = dict(RUN)
         return number
 
-    def stage(self, kind, number, stage, said=""):
+    def stage(self, kind, number, stage, said="", error=""):
         body = {
+            "data": {"error": error},  # the class of the activity error that ended the round, if one did
             "stage": stage,
             "round": f"i{number}-e1",
             "body": f"**Stage:** `{stage}`\n\n{said}",
@@ -579,7 +580,7 @@ def test_a_dataset_given_up_over_a_worker_fault_is_resumed_once_its_worker_runs_
     repair and gave up, the fix was deployed, and nothing looked at the dataset again."""
     worker(world.service, "PUT", "/workers/mia-data", {"commit": "a" * 40, "code": "b" * 16})
     number, other = world.dataset(run=False), world.dataset("rec-b", run=False)
-    world.stage("dataset", number, "blocked", "GitError: git archive bbdffbc: fatal: not a tree object: bbdffbc")
+    world.stage("dataset", number, "failed", "git archive bbdffbc: fatal: not a tree object: bbdffbc", error="GitError")
     world.stage("dataset", other, "blocked", "match blocked: Someone has to decide what class the label arrays mark")
     world.sweep()
     assert len(world.submitted) == 1  # no rule names the worker's stop: a diagnosis; the other waits for its record

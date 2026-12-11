@@ -59,7 +59,6 @@ PASSING_RE = re.compile(
     r"temporarily unavailable|rate limit|job (was )?lost|\b(403|429|500|502|503|504)\b",
     re.IGNORECASE,
 )
-WORKER_ERROR_RE = re.compile(r"\b[A-Z][A-Za-z]*(Error|Exception)\b")
 NEEDS_HUMAN = "snippets:needs-human"  # how a round that stopped on autodev's label says so
 SECOND_RETRY = 6  # the second run after a passing cause waits this many times as long as the first
 REVISE_TEXT = "/revise Merge `main` into this branch and resolve the conflicts. Change nothing else."
@@ -331,10 +330,11 @@ def _quiet(item: dict, where: str) -> dict | None:
 
 def stop_rule(item: dict, said: str, since: float) -> str | None:
     """Which remedy a stop calls for, from what it said, the hosts its jobs were refused (the subject's `hosts`),
-    the snippets issue it waited on (`party`) and when the worker of its rounds started on its present commit
-    (`worker`); None when no rule covers it."""
-    party, worker = item.get("party") or {}, item.get("worker") or {}
-    if item["subject"]["kind"] != "dataset":
+    the class of the activity error that ended its round (the subject's data, `error`), the snippets issue it
+    waited on (`party`) and when the worker of its rounds started on its present commit (`worker`); None when
+    no rule covers it."""
+    party, worker, subject = item.get("party") or {}, item.get("worker") or {}, item["subject"]
+    if subject["kind"] != "dataset":
         return None
     if party.get("merged") and NEEDS_HUMAN in said:  # the round gave up on a pull request that merged afterwards
         return "merged since"
@@ -359,7 +359,9 @@ def stop_rule(item: dict, said: str, since: float) -> str | None:
     ):
         if pattern.search(said):
             return rule
-    if WORKER_ERROR_RE.search(said) and (worker.get("since") or 0) > since:
+    # the round failed on an error of an activity (the stop's `error`), not on what a job or an agent found
+    failed = subject["stage"] == "failed" and (subject.get("data") or {}).get("error")
+    if failed and (worker.get("since") or 0) > since:
         return "fixed since"
     return None
 
