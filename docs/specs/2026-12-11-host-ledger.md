@@ -1,6 +1,6 @@
 # MIA: the host ledger — Spec
 
-**Status:** v0.5 · 2026-12-11 · draft, awaiting approval. Written from the code on `dev` (457c6b7). Builds on
+**Status:** v0.6 · 2026-12-11 · draft, awaiting approval. Written from the code on `dev` (457c6b7). Builds on
 the [host approval](2026-11-12-host-approval.md), [host throughput](2026-11-21-host-throughput.md) and
 [wildcard hosts](2026-12-08-wildcard-hosts.md) specs.
 
@@ -73,7 +73,9 @@ such trick is bounded:
 - The host is approved for that one dataset only. No other dataset's jobs can reach it.
 - A job of that dataset can write only to its own workspace and to that dataset's own directories, and can
   read only the harness and its own inputs. So the most it can send out is that dataset's files and, for an
-  agent job, the API key the agent runs on.
+  agent job, the API key the agent runs on. One exception is the operator's to watch: an agent job that
+  writes a reader also reads every directory listed in `agent.extra_mounts`. Those directories must hold
+  nothing that should not leave the installation before automatic approval is turned on.
 - At most five hosts that jobs reported are approved automatically per dataset. After that a person decides.
 - A wildcard pattern, a GitHub host, an IP address and the installation's own host are never approved
   automatically.
@@ -160,9 +162,15 @@ such trick is bounded:
 - **What a job can touch is limited to its dataset.** A dataset run's job can write only to its own
   workspace and the dataset's download cache (`<work_root>/_cache/<record>`). A buffer's stage job can write
   only to its workspace, the dataset's raw cache and its own output directory. An autodev agent job can
-  write only to its workspace. Automatic approval rests on this, and a test keeps it true (§8).
+  write only to its workspace; it reads, beside its inputs, the directories the operator lists in
+  `agent.extra_mounts`, which are not tied to a dataset. Automatic approval rests on the writable
+  directories, and a test keeps them so (§8). What `agent.extra_mounts` holds is the operator's decision,
+  and the setting's comment in `mia.yaml.example` says so.
 - **Two processes may generate the policy at the same moment** (`mia up` and buffer-api), and nothing
-  coordinates them (user ruling, 2026-11-22). Both generate from the same rows, so the result is the same.
+  coordinates them (user ruling, 2026-11-22). Each of them keeps
+  the rule the generator has today: after writing the file it reads the approvals again, and writes again if
+  they changed in the meantime. So a `mia up` that read the rows just before buffer-api added or withdrew
+  one cannot leave its older list in the file.
 
 ## 5. The choices that were made
 
@@ -222,6 +230,12 @@ A host is **approved for a dataset** when any one of these is true:
 
 `raw.githubusercontent.com` is the exception: only a row of that dataset approves it, never a system row or
 the base policy.
+
+**An approved name also opens the names under it.** csub's sandbox lets a job that is given a domain reach
+every host under that domain (`csub_hosts` in `mia_core/hosts.py`). A dataset with `example.org` approved
+therefore also reaches `data.example.org`, even if that name is approved only for another dataset. This is
+how csub works today and this spec does not change it. The per-dataset limit is exact for names that do not
+lie under one another.
 
 What may be approved at all does not change (`HostCheck.never_approved`): no GitHub host other than
 `raw.githubusercontent.com`, no IP address, and not the installation's own host.
@@ -302,8 +316,11 @@ of these is true:
   one shared list, so a dataset that was already prepared may rely on a host that was approved through a
   different dataset. Without this rule such a dataset would be refused the host the next time it is staged.
 
-Each row keeps the date, the person and the dataset, request or buffer from the original line. Each dataset
-in the `dataset_hosts` entry gets a row for `raw.githubusercontent.com`.
+Each row keeps the date, the person and the dataset, request or buffer from the original line.
+
+`raw.githubusercontent.com` is left out of that rule. It gets a row only for the datasets listed in the
+`dataset_hosts` entry, which are the datasets a person approved it for. A dataset that names it and was run
+without that approval gets no row.
 
 The old file and the old entry are left where they are and are not read again. If the installation is ever
 put back on an earlier release, that release still finds them.
@@ -345,7 +362,11 @@ when. The policy is regenerated.
   back a system approval adds no timeline entries (one host can be needed by dozens of datasets, and each
   entry is copied to GitHub); the Hosts page shows it.
 - A host that is allowed by the base policy or is a package host has no row and cannot be taken back here.
-- A job that is already running keeps the hosts it was given.
+- A withdrawal applies to jobs whose hosts are chosen after it. A job that is already running keeps the
+  hosts it was given. So does a job whose hosts were chosen earlier: a buffer's stage job takes them when
+  the round reads the dataset's binding, and a reader's job takes them from its issue, which the dataset's
+  run wrote. Such a job still gets a withdrawn host if another dataset's approval keeps the host in the
+  policy; if no other approval does, the broker refuses it (§11).
 - A person can approve a withdrawn host again with the same buttons.
 
 Neither action starts, cancels or signals a run. A dataset that stopped over the host is resumed by the
@@ -535,12 +556,15 @@ The only change to a workflow is what the end of a run writes.
 
 ## 8. Tests
 
-- **The upgrade.** An approval made on a dataset becomes that dataset's row. One made on a request becomes a
+- **The upgrade.** Of two datasets that were run and name `raw.githubusercontent.com`, only the one in
+  `dataset_hosts` gets its row. An approval made on a dataset becomes that dataset's row. One made on a request becomes a
   row for each dataset of the request that needs the host. A dataset that has been run and needs the host
   gets a row too. No system row is written. A `dataset_hosts` entry becomes a row. Starting a second time
   changes nothing. Every job that got a host before gets it after. The old file and entry are still there.
 - **`mia up`.** With a table that has rows, with no database, and with a database where the upgrade has not
-  run. A database directory that jobs can write to is refused.
+  run. A database directory that jobs can write to is refused. A
+  `mia up` that read the rows before buffer-api approved a host, and one that read them before a
+  withdrawal, both leave the file as the rows are now.
 - **Approved for a dataset.** Through the base policy, a package host, a system row, a system pattern, the
   dataset's own row, the dataset's own pattern. Not through another dataset's row.
   `raw.githubusercontent.com` only through the dataset's own row.
@@ -619,5 +643,13 @@ automatic approval.
 - **A host from a freshly changed catalog record can be approved one stop late.** At a start, automatic
   approval uses buffer-api's copy of the catalog. If the run was started with a newer copy that names a new
   host, the run stops once, the host is approved at that stop, and the repair agent resumes the run.
+- **An approved name opens the names under it** (§6.1). This also holds for a name approved automatically:
+  a job that reports `example.org` gets everything under it for its dataset.
+- **A withdrawal can miss a job whose hosts were already chosen** (§6.4): a stage job of a buffer round
+  under way, and a reader's job whose issue was written before, as long as another dataset still has the
+  host approved.
+- **A host first met while a buffer stages a dataset is not handled.** The stage job's refusal is not
+  recorded for the dataset, so nothing approves the host, and that dataset's part of the buffer fails as it
+  does today. Automatic approval and the automatic restart cover a dataset's preparation runs.
 - **Automatic approval does not approve patterns.** A host that names a different server for each download
   still needs a person to approve its pattern once.
