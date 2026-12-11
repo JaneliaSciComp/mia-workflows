@@ -684,6 +684,16 @@ def test_up_reads_the_approvals_file_until_the_upgrade_ran(tmp_path, fake):
     assert "file.example.org" in allowed and "ledger.example.org" not in allowed
 
 
+def test_up_names_the_ledger_when_it_cannot_read_its_approvals(tmp_path, fake):
+    stack = make_stack_v2(tmp_path)
+    path = stack.service("mia-buffers").cfg.paths.local_root / "service" / "buffers.sqlite"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"not a database, though it has a name like one" * 100)
+    with pytest.raises(SystemExit, match=r"^mia: paths\.local_root: cannot read the approvals in the ledger"):
+        services.service_up(stack.service("mia-data"), stack, Temporal(stack))
+    assert not tmux_calls(fake, "new-session")
+
+
 def test_up_refuses_a_ledger_a_worker_can_write(tmp_path, fake):
     stack = make_stack_v2(tmp_path, local_root=f"{tmp_path}/w/local")
     with pytest.raises(SystemExit, match=r"paths\.local_root"):

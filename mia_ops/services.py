@@ -428,7 +428,10 @@ def ensure_policy(stack: Stack) -> Path:
     ledger_file = ledger_dir / "buffers.sqlite"
 
     def approved() -> list[str]:
-        hosts = ledger_hosts(ledger_file)
+        try:
+            hosts = ledger_hosts(ledger_file)
+        except PolicyError as error:  # the ledger is at fault, not the base policy `_generate` would name
+            sys.exit(f"mia: paths.local_root: {error}")
         return [*(approved_hosts(csub.policy_dir) if hosts is None else hosts), *package_hosts]
 
     return _generate(csub, writable, approved)

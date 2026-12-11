@@ -4202,6 +4202,7 @@ def test_a_host_written_differently_is_refused(tmp_path, _home, host):
         {"action": "approve", "hosts": ["a.example.org"], "records": []},
         {"action": "approve", "hosts": [f"h{n}.example.org" for n in range(21)], "all": True},
         {"action": "withdraw", "hosts": ["a.example.org"]},
+        {"action": "withdraw", "hosts": ["a.example.org"], "records": [""]},  # an empty id is no second `all`
         {"action": "approve", "hosts": ["a.example.org"], "all": True, "actor": "x"},
     ],
 )

@@ -187,10 +187,14 @@ class HostCheck:
         if scope == "base":
             return None
         if scope is None:
-            withdrawn = [r for r in rows if r["record"] == record and r["state"] == "withdrawn" and cls._names(r, host)]
-            return max(withdrawn, key=lambda r: r["at"], default=None)
-        approving = [r for r in rows if cls._row_approves(r, host, record if scope == "dataset" else "")]
-        return next((r for r in approving if r["host"] == host), approving[0])
+            withdrawn = [
+                row
+                for row in rows
+                if row["record"] == record and row["state"] == "withdrawn" and cls._names(row, host)
+            ]
+            return max(withdrawn, key=lambda row: row["at"], default=None)
+        approving = [row for row in rows if cls._row_approves(row, host, record if scope == "dataset" else "")]
+        return next((row for row in approving if row["host"] == host), approving[0])
 
     @staticmethod
     def _names(row: dict, host: str) -> bool:
@@ -209,7 +213,7 @@ class HostCheck:
             if (scope := self.approved_as(host, record, rows, base)) is None:
                 continue
             owner = record if scope == "dataset" else ""
-            approving = [r["host"] for r in rows if self._row_approves(r, host, owner)]
+            approving = [row["host"] for row in rows if self._row_approves(row, host, owner)]
             found.add(host if scope == "base" or host in approving else approving[0])
         return sorted(found)
 

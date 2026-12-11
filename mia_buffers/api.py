@@ -250,6 +250,8 @@ class HostsActionBody(_Strict):
     def _one_scope(self) -> HostsActionBody:
         if bool(self.records) == self.all:
             raise ValueError("give exactly one of records (not empty) and all")
+        if not all(self.records):  # an empty id would name the rows for all datasets
+            raise ValueError("a record id is not empty")
         return self
 
 
@@ -1020,7 +1022,11 @@ class BufferService:
         catalog = facts.records.get(record)
         named = self.hosts.for_records({record: catalog}) if self.hosts is not None and catalog else {}
         refused = facts.refused.get(record, [])
-        return [why for why, names in (("record", named), ("refused", refused)) if any(_under(n, host) for n in names)]
+        return [
+            why
+            for why, names in (("record", named), ("refused", refused))
+            if any(_under(name, host) for name in names)
+        ]
 
     def _host_entry(self, host: str, facts: HostFacts, minutes: dict[str, list[dict]]) -> dict:
         """How one host stands for all datasets (`scope`: `base`, `system`, `datasets`, `waiting` or null), the
@@ -1797,8 +1803,8 @@ class BufferService:
         except (PolicyError, OSError, ValueError) as error:
             log.warning("the csub base policy cannot be read: %s", error)
             raise HttpError(503, "the csub base policy cannot be read") from None
-        auto = {record: self._auto_hosts(record) for record in {r for ids in absent.values() for r in ids}}
-        absent = {host: [r for r in ids if host not in auto[r]] for host, ids in absent.items()}
+        auto = {record: self._auto_hosts(record) for record in {record for ids in absent.values() for record in ids}}
+        absent = {host: [record for record in ids if host not in auto[record]] for host, ids in absent.items()}
         absent = {host: ids for host, ids in absent.items() if ids}
         # `per_dataset`: approving it lets these datasets' jobs reach it and no other dataset's, whatever the choice
         scope = {RAW_GITHUB: {"per_dataset": True}}
@@ -1822,7 +1828,10 @@ class BufferService:
                 changed = self._withdraw(parsed.hosts, records, by="page")
                 numbers = self._dataset_numbers(records or [])
                 self._tell_hosts(
-                    {n: [row["host"] for row in changed if numbers.get(row["record"]) == n] for n in numbers.values()},
+                    {
+                        number: [row["host"] for row in changed if numbers.get(row["record"]) == number]
+                        for number in numbers.values()
+                    },
                     "withdrawn",
                     "",
                 )
@@ -1855,7 +1864,7 @@ class BufferService:
         else:
             self._tell_hosts(
                 {
-                    number: [h for h in hosts if any(row["host"] == h for row in written)]
+                    number: [host for host in hosts if any(row["host"] == host for row in written)]
                     for number, hosts in waiting.items()
                 },
                 "approved",
@@ -1865,7 +1874,8 @@ class BufferService:
 
     def _dataset_numbers(self, records: list[str]) -> dict[str, int]:
         """Record id -> the number of its dataset subject, for those of the records that have one."""
-        return {s["key"]: s["number"] for s in self.ledger.find_subjects(kind="dataset") if s["key"] in records}
+        subjects = self.ledger.find_subjects(kind="dataset")
+        return {subject["key"]: subject["number"] for subject in subjects if subject["key"] in records}
 
     def _withdraw(self, hosts: list[str], records: list[str] | None, *, by: str) -> list[dict]:
         """Set the approved rows of the hosts for each of the records (`records=None`: the rows for all datasets) to
@@ -1904,9 +1914,9 @@ class BufferService:
             catalog = self._catalog_record(record)
             record_hosts = list(check.for_records({record: catalog})) if catalog is not None else []
             waits = [
-                e["host"]
-                for e in check.needs(record, record_hosts, refused.get(record, []), rows, base)
-                if e["state"] == "waiting"
+                entry["host"]
+                for entry in check.needs(record, record_hosts, refused.get(record, []), rows, base)
+                if entry["state"] == "waiting"
             ]
             if names := [host for host in hosts if any(host == name or covered(name, host) for name in waits)]:
                 found[subject["number"]] = names
