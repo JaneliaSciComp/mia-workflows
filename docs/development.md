@@ -449,8 +449,14 @@ and `GET /buffers/<b>/status` names the `quarantined` volumes (those whose artif
 
 **Hosts.** `PUT /transfers/<job address>` (worker; `{service, rows}`) stores the rows of that job row by row (table
 `transfers`, key host, minute and job): a row put again replaces itself, and rows absent from a later put stay.
-`GET /hosts?days=7` lists each host over the window (minutes with load, bytes, bytes per second, requests, the answers,
-the last minute seen), `GET /hosts/<host>?days=7` the same host by load level, and `GET /hosts/<host>/minutes?from=&to=`
+`GET /hosts?days=7` lists every host the installation knows: one with an approval row, named exactly by the base policy,
+waited for by a dataset that was run, or with transfer rows in the window. Each says how it is approved for all datasets
+(`scope`: `base`, `system`, `datasets`, `waiting` or null), the system row that approves it, its approved and withdrawn
+rows, how many datasets of the newest catalog need it, which datasets that were run wait for it and why, and its
+`summary` over the window (minutes with load, bytes, bytes per second, requests, the answers, the last minute seen; a
+pattern's adds up the hosts under its domain); `base_read` is false when the base policy cannot be read.
+`GET /hosts/<host>?days=7` gives the same host by load level, that entry as `approval`, and each dataset that needs it
+or holds a row for it with why, how it is approved for that dataset and the dataset's status; `GET /hosts/<host>/minutes?from=&to=`
 its minutes added over jobs (`from` and `to` in unix seconds, `to` by default now and `from` a day before `to`, a span
 of at most 7 days; all read; the arithmetic is in `mia_buffers/throughput.py`). The routes compute and label nothing. A
 minute's level is its mean connections open (`connection_seconds / 60`, rounded), so three connections open for twenty
@@ -1376,7 +1382,7 @@ above it in this table, never in a circle:
 | `markdown.js` | a timeline entry's markdown as DOM nodes, and its gist as one line |
 | `actions.js` | what each button says and does, the dialogs before a send, a subject's action bar, the Prepare button |
 | `job.js` | a job's record, every value of it inserted as text |
-| `hosts.js` | the hosts a dataset needs, how each stands, and the buttons that approve or withdraw them; imports `dom.js`, `api.js`, `table.js` and `job.js` only |
+| `hosts.js` | the hosts a dataset needs, how each stands, and the buttons that approve or withdraw them; the Hosts view and a host's page; imports `dom.js`, `api.js`, `table.js` and `job.js` only |
 | `designer.js`, `buffers.js`, `datasets.js`, `operations.js`, `subjects.js` | the views; `designer.js` is step 1 of a buffer (its definition and that definition's plan) |
 | `peek.js` | the serve step's peek: one crop as the tensorizer returns it, its levels side by side; imports `dom.js` and `api.js` only |
 | `overview.js` | Overview, the landing page: the system, the counts by status, what needs a human, what is in repair, what is working, the week's repairs and what is shelved, each a section that folds |
@@ -1492,6 +1498,11 @@ Each tab is one kind of thing, and each thing has one page:
   what a job printed, so all of it is text: none is read as HTML or as markdown. A job without a record is a
   404, and the view says so; no tab lists jobs.
 - **Cache** reads `/assets/raw|staged`, `/locks`, `/keeper` and the quotas from `/meta`.
+- **Hosts** reads `/hosts`: a field that approves any host or pattern for all datasets, and four tables (waiting for
+  approval, approved for all datasets, approved for single datasets, withdrawn), each with its buttons on
+  `/hosts/actions`; its first line says whether hosts are approved automatically (`auto_approve` of `/meta`). A host's
+  page (`#hosts/<host>`) reads `/hosts/<host>`: its approval and buttons, the window in total and by load level, and
+  its datasets.
 - **Decisions** reads `/decisions` (newest first, by gate, with the judge/human agreement); a human approve that a
   later reject overrules is marked by the server.
 - **Docs** is static: the user guide (`#docs`) and the Developer guide (`#docs/architecture`). Chapter links

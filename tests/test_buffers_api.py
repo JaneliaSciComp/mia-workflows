@@ -4029,13 +4029,14 @@ def test_host_routes_read_the_transfers(tmp_path, monkeypatch):
         s.ledger.put_transfers(job, "buffers", [r for r in ROWS if r["job"] == job])
     s.ledger.put_transfers("j3", "buffers", [row(102, "j3", 60, 100, {"200": 1}, host="b.org")])
     hosts = s.handle("GET", "/hosts", {}, b"", {})[1]
-    assert [h["host"] for h in hosts["hosts"]] == ["a.org", "b.org"] and hosts["hosts"][0]["bytes"] == 10800
+    assert [h["host"] for h in hosts["hosts"]] == ["a.org", "b.org"] and hosts["hosts"][0]["summary"]["bytes"] == 10800
     assert hosts["days"] == 7.0
     out = s.handle("GET", "/hosts/A.org", {}, b"", {})[1]
     assert out["host"] == "a.org" and [lv["level"] for lv in out["levels"]] == [0, 3, 4]
     minutes = s.handle("GET", "/hosts/a.org/minutes", {}, b"", {})[1]["minutes"]
     assert len(minutes) == 3 and minutes[0]["jobs"] == 2
-    assert s.handle("GET", "/hosts/none.org", {}, b"", {}) == (200, {"host": "none.org", "days": 7.0, "levels": []}, {})
+    none = s.handle("GET", "/hosts/none.org", {}, b"", {})[1]
+    assert (none["host"], none["days"], none["levels"], none["approval"]["scope"]) == ("none.org", 7.0, [], None)
     for bad in ({"days": "x"}, {"days": "0"}, {"days": "367"}):
         assert s.handle("GET", "/hosts", bad, b"", {})[0] == 422
     assert s.handle("GET", "/hosts/a.org/minutes", {"from": "0", "to": str(8 * 86400)}, b"", {})[0] == 422
@@ -4299,6 +4300,85 @@ def test_an_automatic_approval_that_cannot_write_the_policy_fails_nothing(tmp_pa
     assert status == 200 and out["hosts"] == ["store7.example.net"] and out["usable"] == []
     assert act(s, "/datasets/rec-a/actions", {"action": "go"})[0] == 202 and len(gateway.sent) == 1
     assert _approvals(s) == []
+
+
+# --- GET /hosts and GET /hosts/<host>: every host the installation knows, how it is approved and what it carried ---
+
+
+def _carried(s, host, bytes_moved, answers):
+    """One job's transfer row for the host in the minute before this one."""
+    minute = int(time.time() // 60) - 1
+    s.ledger.put_transfers(f"j-{host}", "buffers", [{**ROW, "host": host, "minute": minute, "bytes": bytes_moved,
+                                                      "answers": answers}])  # fmt: skip
+
+
+def test_the_hosts_list_says_how_each_host_is_approved_and_what_it_carried(tmp_path, _home):
+    s, _ = _sharing(tmp_path)
+    s.ledger.create_subject("dataset", "rec-g")  # run: it waits for g.example.org and raw GitHub
+    _carried(s, "zenodo.org", 6000, {"200": 3})
+    _carried(s, "a.fam.example.org", 100, {"200": 1})
+    _carried(s, "b.fam.example.org", 50, {"503": 1})
+    for payload in (
+        {"action": "approve", "hosts": ["sys.example.org", "*.fam.example.org", "gone.example.org"], "all": True},
+        {"action": "approve", "hosts": ["data.example.org"], "records": ["rec-a", "rec-b"]},
+        {"action": "withdraw", "hosts": ["gone.example.org"], "all": True},
+    ):
+        assert _hosts_action(s, payload)[0] == 200
+    status, out, _ = call(s, "GET", "/hosts", {"days": "7"})
+    assert status == 200 and (out["days"], out["base_read"]) == (7.0, True) and "auto_approve" not in out
+    hosts = {entry["host"]: entry for entry in out["hosts"]}
+
+    def shape(host):
+        entry = hosts[host]
+        return entry["scope"], entry["rows"], entry["datasets"], entry["summary"] is None
+
+    assert shape("zenodo.org") == ("base", 0, 0, False) and hosts["zenodo.org"]["summary"]["bytes"] == 6000
+    assert shape("sys.example.org") == ("system", 0, 0, True)
+    assert hosts["sys.example.org"]["approval"]["record"] == ""
+    assert shape("data.example.org") == ("datasets", 2, 2, True) and hosts["data.example.org"]["by"] == ["page"]
+    assert hosts["data.example.org"]["approval"] is None
+    assert shape("g.example.org") == ("waiting", 0, 1, True)
+    assert (hosts["g.example.org"]["waiting"], hosts["g.example.org"]["why"]) == (["rec-g"], ["record"])
+    assert shape(RAW_GITHUB) == ("waiting", 0, 1, True)
+    assert shape("gone.example.org") == (None, 0, 0, True)
+    assert [(row["record"], row["state"]) for row in hosts["gone.example.org"]["withdrawn"]] == [("", "withdrawn")]
+    # a pattern adds up the hosts under its domain, and each of those is listed with what it carried itself
+    pattern = hosts["*.fam.example.org"]
+    assert (pattern["scope"], pattern["summary"]["bytes"], pattern["summary"]["answers"]) == (
+        "system", 150, {"200": 1, "503": 1})  # fmt: skip
+    assert hosts["a.fam.example.org"]["scope"] == "system" and hosts["a.fam.example.org"]["summary"]["bytes"] == 100
+
+
+def test_the_hosts_list_answers_when_the_base_policy_cannot_be_read(tmp_path, _home):
+    s, _ = _sharing(tmp_path)
+    assert _hosts_action(s, {"action": "approve", "hosts": ["sys.example.org"], "all": True})[0] == 200
+    s.hosts.base_policy.unlink()
+    status, out, _ = call(s, "GET", "/hosts")
+    assert status == 200 and out["base_read"] is False
+    assert {entry["host"]: entry["scope"] for entry in out["hosts"]}["sys.example.org"] == "system"
+    status, page, _ = call(s, "GET", "/hosts/sys.example.org")
+    assert status == 200 and page["base_read"] is False
+
+
+def test_a_hosts_page_lists_the_datasets_that_need_it(tmp_path, _home):
+    s, _ = _sharing(tmp_path)
+    s.ledger.create_subject("dataset", "rec-b")
+    host = "data.example.org"
+    assert _hosts_action(s, {"action": "approve", "hosts": [host], "records": ["rec-a"]})[0] == 200
+    assert _refuse(s, "rec-a", [host])[0] == 200
+    gone = {"host": host, "record": "rec-z", "state": "withdrawn", "at": "t", "by": "page", "kind": None,
+            "number": None, "round": ""}  # fmt: skip
+    s.ledger.put_host_approvals([gone])  # a dataset that holds a row and needs the host no more
+    _carried(s, host, 500, {"206": 2})
+    status, out, _ = call(s, "GET", f"/hosts/{host}")
+    assert status == 200 and out["host"] == host and [level["level"] for level in out["levels"]] == [0]
+    assert (out["approval"]["scope"], out["approval"]["rows"], out["approval"]["waiting"]) == ("datasets", 1, ["rec-b"])
+    assert "summary" not in out["approval"] and out["base_read"] is True
+    assert out["datasets"] == [
+        {"record": "rec-a", "why": ["record", "refused"], "state": "dataset", "status": None},
+        {"record": "rec-b", "why": ["record"], "state": "waiting", "status": "not started"},
+        {"record": "rec-z", "why": [], "state": "waiting", "status": None},
+    ]
 
 
 def test_meta_says_whether_hosts_are_approved_automatically(tmp_path):

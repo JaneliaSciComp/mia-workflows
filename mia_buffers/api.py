@@ -42,6 +42,7 @@ from mia_core.hosts import (
     generate_policy,
     is_host_or_pattern,
     is_ip_literal,
+    pattern_domain,
     placement_problem,
 )
 from mia_core.jobrecord import RECORDS_DIR
@@ -434,6 +435,22 @@ def status_of(phase: str, shelved: bool, repair: dict | None, acting: bool, judg
 REPAIR_REPORT = "repair"  # the ledger's key of the repair agent's last sweep (`PUT /repair`)
 REPORT_STALE = 3  # a sweep's report is overdue once this many of its periods passed with none after it
 REPORT_EVERY_S = 600.0  # the period of a report that names none
+
+
+def _under(name: str, host: str) -> bool:
+    """Whether the name is the host, or under it when the host is a pattern `*.<domain>`."""
+    return name == host or covered(name, host)
+
+
+class HostFacts(NamedTuple):
+    """What the Hosts routes read every host's entry from, read once per request (`BufferService._host_facts`)."""
+
+    rows: list[dict]  # every approval row
+    base: list[str] | None  # the hosts the base policy allows, None when it cannot be read
+    refused: dict[str, list[str]]  # record -> the hosts its jobs were refused
+    records: dict[str, dict]  # record -> its entry in the newest catalog
+    needed: Needed  # host -> the records of the newest catalog that need it
+    run: set[str]  # the records that have a dataset subject
 
 
 class Repairs(NamedTuple):
@@ -971,24 +988,110 @@ class BufferService:
         until = int(time.time() // 60)
         return days, until - int(days * 1440), until
 
+    def _host_facts(self) -> HostFacts:
+        """What every host's entry is read from: the approval rows, the base policy, which datasets of the newest
+        catalog need each host, and the datasets that have been run."""
+        rows = self.ledger.host_approvals()
+        base = self._base_patterns() if self.hosts is not None else None
+        refused = self.ledger.kv("refused_hosts") or {}
+        records: dict[str, dict] = {}
+        needed: Needed = {}
+        if self.hosts is not None and (ref := self.ledger.latest_catalog()) is not None:
+            # ponytail: one pass over the newest catalog per request; cache by catalog ref if it shows
+            records = {record["id"]: record for _, record in self.ledger.records(ref) if record.get("id")}
+            needed = self.hosts.for_records(records, refused)
+        run = {subject["key"] for subject in self.ledger.find_subjects(kind="dataset")}
+        return HostFacts(rows, base, refused, records, needed, run)
+
+    @staticmethod
+    def _waiting(host: str, facts: HostFacts) -> list[str]:
+        """The datasets that were run, need the host and have it approved neither by the base policy nor by a row."""
+        base = facts.base or []
+        return [
+            record
+            for record in facts.needed.get(host, [])
+            if record in facts.run and HostCheck.approved_as(host, record, facts.rows, base) is None
+        ]
+
+    def _why(self, host: str, record: str, facts: HostFacts) -> list[str]:
+        """Why the dataset needs the host or a name under it, by the words of `needs`: `record`, `refused` or both."""
+        catalog = facts.records.get(record)
+        named = self.hosts.for_records({record: catalog}) if self.hosts is not None and catalog else {}
+        refused = facts.refused.get(record, [])
+        return [why for why, names in (("record", named), ("refused", refused)) if any(_under(n, host) for n in names)]
+
+    def _host_entry(self, host: str, facts: HostFacts, minutes: dict[str, list[dict]]) -> dict:
+        """How one host stands for all datasets (`scope`: `base`, `system`, `datasets`, `waiting` or null), the
+        system row that approves it, its approved rows for single datasets, its withdrawn rows, how many datasets
+        need it, which datasets that were run wait for it and why, and what it carried in the window (`minutes`:
+        host -> its minutes; a pattern adds up the hosts under its domain)."""
+        base = facts.base or []
+        scope = HostCheck.approved_as(host, "", facts.rows, base)
+        own = [row for row in facts.rows if row["host"] == host and row["record"] and row["state"] == "approved"]
+        waiting = self._waiting(host, facts)
+        carried = [minute for name, found in minutes.items() if _under(name, host) for minute in found]
+        system = scope == "system"
+        if scope not in ("base", "system"):
+            scope = "datasets" if own else "waiting" if waiting else None
+        return {
+            "host": host,
+            "scope": scope,
+            "approval": HostCheck.approving_row(host, "", facts.rows, base) if system else None,
+            "rows": len(own),
+            "by": sorted({row["by"] for row in own}),
+            "withdrawn": [row for row in facts.rows if row["host"] == host and row["state"] == "withdrawn"],
+            "datasets": len({record for name, ids in facts.needed.items() if _under(name, host) for record in ids}),
+            "waiting": waiting,
+            "why": sorted({why for record in waiting for why in self._why(host, record, facts)}),
+            "summary": summary(carried) if carried else None,
+        }
+
     def _host_summaries(self, *, query: dict[str, str], body: bytes) -> Response:
-        """Every host with rows in the window: its minutes added over jobs and read as one row, most bytes first."""
+        """Every host the installation knows: one with an approval row, named exactly by the base policy, waited for
+        by a dataset that was run, or with transfer rows in the window, each as `_host_entry` reads it, most bytes
+        first. `base_read` is false when the base policy cannot be read, and the scopes are then read without it."""
         days, since, until = self._window(query)
         minutes: dict[str, list[dict]] = {}
         for minute in by_minute(self.ledger.transfers(since, until)):
             minutes.setdefault(minute["host"], []).append(minute)
-        hosts = [{"host": host, **summary(rows)} for host, rows in minutes.items()]
-        return 200, {"days": days, "hosts": sorted(hosts, key=lambda row: (-row["bytes"], row["host"]))}, {}
+        facts = self._host_facts()
+        names = (
+            {row["host"] for row in facts.rows} | set(minutes) | {name for name in facts.base or [] if "*" not in name}
+        )
+        names |= {host for host in facts.needed if self._waiting(host, facts)}
+        hosts = [self._host_entry(host, facts, minutes) for host in names]
+        hosts.sort(key=lambda entry: (-(entry["summary"] or {}).get("bytes", 0), entry["host"]))
+        return 200, {"days": days, "base_read": facts.base is not None, "hosts": hosts}, {}
 
     def _host_levels(self, host: str, *, query: dict[str, str], body: bytes) -> Response:
-        """One host's window by load level; a host with no rows has no levels."""
+        """One host's window by load level (a pattern's: the hosts under its domain; a host with no rows has no
+        levels), how it stands (`approval`: `_host_entry` without what it carried), and every dataset that needs it
+        or holds a row for it, with why, how the host is approved for it and the dataset's status (null for a
+        dataset that was never run)."""
         days, since, until = self._window(query)
         host = host.lower()
-        return (
-            200,
-            {"host": host, "days": days, "levels": by_level(by_minute(self.ledger.transfers(since, until, host)))},
-            {},
-        )
+        if pattern_domain(host) is None:
+            transfers = self.ledger.transfers(since, until, host)
+        else:
+            transfers = [row for row in self.ledger.transfers(since, until) if covered(row["host"], host)]
+        facts = self._host_facts()
+        approval = self._host_entry(host, facts, {})
+        del approval["summary"]
+        records = {record for name, ids in facts.needed.items() if _under(name, host) for record in ids}
+        records |= {row["record"] for row in facts.rows if row["host"] == host and row["record"]}
+        statuses = self._dataset_statuses()
+        datasets = [
+            {
+                "record": record,
+                "why": self._why(host, record, facts),
+                "state": HostCheck.approved_as(host, record, facts.rows, facts.base or []) or "waiting",
+                "status": statuses.get(record),
+            }
+            for record in sorted(records)
+        ]
+        levels = by_level(by_minute(transfers))
+        answer = {"host": host, "days": days, "levels": levels, "approval": approval, "datasets": datasets}
+        return 200, {**answer, "base_read": facts.base is not None}, {}
 
     def _host_minutes(self, host: str, *, query: dict[str, str], body: bytes) -> Response:
         """One host's minutes between `from` and `to` (unix seconds; `to` defaults to now, `from` to a day before)."""

@@ -12,6 +12,7 @@ import { viewJob } from "./job.js";
 import { viewFind, viewSubject } from "./subjects.js";
 import { viewOverview } from "./overview.js";
 import { viewFlow } from "./flow.js";
+import { viewHosts } from "./hosts.js";
 
 // ---- the Docs view
 // Static: show one of the two documents and mark its sub-tab. A document is a file of the page (guide.html,
@@ -95,6 +96,7 @@ const VIEWS = {
   datasets: viewDatasetList,
   buffers: viewBuffers,
   cache: viewCache,
+  hosts: viewHosts, // #hosts/<host>: a host's page
   preparation: viewPreparation,
   decisions: viewDecisions,
   docs: viewDocs,
