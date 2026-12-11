@@ -60,6 +60,10 @@ from . import catalog
 from . import publish as crop_publish
 from .binding import check_binding, granted_hosts, hosts, network_hosts, record_gaps, record_urls
 from .config import HUMAN_LABELS, STAGE_SENTENCES, STAGES, dataset_state, round_open
+from .fix import BASE_FILE as FIX_BASE
+from .fix import BRANCH as FIX_BRANCH
+from .fix import FIXED_FILE as FIX_FILE
+from .fix import SOURCE_FILE as FIX_SOURCE
 from .gallery import crop_facts, crop_json, gallery_files, publish_gallery
 from .jobspec import (
     ADVICE_FILE,
@@ -1105,7 +1109,35 @@ class Activities:
             self._copy_left(self._round_workspace(issue, name), workspace / "history" / name)
         (workspace / "limits.md").write_text(self._limits_text())
         (workspace / "prompt.md").write_text(advise_prompt(pins))
+        await self._catalog_text(workspace, round_id, pins)
         return str(workspace)
+
+    async def _catalog_text(self, workspace: Path, round_id: str, pins: Pins) -> None:
+        """Give the debugger the record's text as the catalog holds it (`record.catalog.yaml`: the branch of the
+        record's open fix when there is one, else the round's pinned commit) and the schema it keeps to
+        (`record.schema.json`). The same text and where it was read (`fix_base.json`: path, ref, the open pull
+        request) are kept in the round's state directory, which no job can write: a fix the debugger leaves is
+        checked against these. A record that is no longer on the catalog's main gets none of them."""
+        round_dir, branch = self._round_dir(round_id), FIX_BRANCH.format(record=pins.record)
+        for left in (workspace / FIX_SOURCE, workspace / "record.schema.json", round_dir / FIX_SOURCE):
+            left.unlink(missing_ok=True)
+        (round_dir / FIX_BASE).unlink(missing_ok=True)
+        path = (await catalog.record_paths(self.gh_catalog)).get(pins.record)
+        if path is None:
+            return
+        opened = await self.gh_catalog.find_pr(branch)
+        held = await self.gh_catalog.get_file(path, branch) if opened else None
+        ref, number = (branch, opened["number"]) if opened and held is not None else (pins.record_commit, None)
+        if held is None:
+            held = await self.gh_catalog.get_file(path, pins.record_commit)
+        if held is None:
+            return
+        schema = await self.gh_catalog.get_file("schema/dataset.schema.json", pins.record_commit)
+        (workspace / FIX_SOURCE).write_bytes(held)
+        if schema is not None:
+            (workspace / "record.schema.json").write_bytes(schema)
+        write_atomic(round_dir / FIX_SOURCE, held)
+        write_atomic(round_dir / FIX_BASE, json.dumps({"path": path, "ref": ref, "pr": number}))  # last
 
     def _copy_left(self, round_workspace: Path, into: Path, skip: Path | None = None) -> None:
         """Copy what each job of a round left (ROUND_FILES and the end of its stdout and stderr) from
@@ -1170,11 +1202,14 @@ class Activities:
             return DebugResult("failed", "the debugging agent left no readable outcome.json")
         await self._note_refused(round_id, outcome.get("hosts"))
         waits_for = outcome.get("waits_for")
+        listed = isinstance(outcome.get("record_fix"), list) and bool(outcome["record_fix"])
+        job_workspace = self._job_workspace(issue, round_id, workspace)
         return DebugResult(
             outcome["outcome"],
             self._clean(_text(outcome.get("diagnosis"), 6000)) or "(the debugging agent gave no diagnosis)",
             self._clean(_text(outcome.get("advice"), 6000)),
             waits_for if outcome["outcome"] == "blocked" and waits_for in WAITS_FOR else "",
+            fix=listed and read_untrusted(job_workspace, FIX_FILE, 1) is not None,
         )
 
     @activity.defn(name="debug_go")

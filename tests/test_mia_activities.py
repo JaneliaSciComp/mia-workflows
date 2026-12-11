@@ -285,6 +285,63 @@ async def test_the_debugger_of_a_round_reads_the_datasets_history_and_briefs_the
     assert again.name == "advise-2" and not (again / "history" / "i1-e98").exists()
 
 
+CATALOG_BYTES = (
+    yaml.safe_dump(RECORD, width=1000) + f"notes: {'a long line the catalog never wrapped ' * 8}\n"
+).encode()
+SCHEMA_BYTES = json.dumps({"title": "Dataset record"}).encode()
+
+
+async def _run_before(t) -> tuple:
+    """Round i1-e98 of a dataset whose catalog holds CATALOG_BYTES and that round i1-e99 ran before: its pins."""
+    t.cat.files[("datasets/rec-1.yaml", REC_SHA)] = CATALOG_BYTES
+    t.cat.files[("schema/dataset.schema.json", REC_SHA)] = SCHEMA_BYTES
+    t.ledger.append_entry("dataset", 1, body="match blocked", marker="m1", round_id=ROUND, stage="blocked")
+    return await t.a.admit(1, "98")
+
+
+async def test_the_debugger_gets_the_catalogs_own_text_and_schema(tmp_path):
+    t = _setup(tmp_path)
+    pins = await _run_before(t)
+    advise = Path(await t.a.prepare_advise(1, "i1-e98", pins, 1))
+    assert (advise / "record.catalog.yaml").read_bytes() == CATALOG_BYTES  # not the round's parsed copy
+    assert (advise / "record.yaml").read_bytes() != CATALOG_BYTES
+    assert json.loads((advise / "record.schema.json").read_text())["title"]
+    round_dir = t.a._round_dir("i1-e98")
+    assert (round_dir / "record.catalog.yaml").read_bytes() == CATALOG_BYTES
+    base = json.loads((round_dir / "fix_base.json").read_text())
+    assert base == {"path": "datasets/rec-1.yaml", "ref": pins.record_commit, "pr": None}
+
+
+async def test_a_record_with_an_open_fix_is_read_from_its_branch(tmp_path):
+    t = _setup(tmp_path)
+    pins = await _run_before(t)
+    branch_bytes = CATALOG_BYTES.replace(b"a.zip", b"whole/a.zip")
+    t.cat.files[("datasets/rec-1.yaml", "mia/fix/rec-1")] = branch_bytes
+    t.cat.open_prs = {"mia/fix/rec-1": {"number": 12}}
+    advise = Path(await t.a.prepare_advise(1, "i1-e98", pins, 1))
+    assert (advise / "record.catalog.yaml").read_bytes() == branch_bytes
+    base = json.loads((t.a._round_dir("i1-e98") / "fix_base.json").read_text())
+    assert base["ref"] == "mia/fix/rec-1" and base["pr"] == 12
+
+
+async def test_read_debug_says_whether_a_fix_was_left(tmp_path):
+    t = _setup(tmp_path)
+    advise = Path(await t.a.prepare_advise(1, "i1-e98", await _run_before(t), 1))
+    entries = [{"field": "data.download_url", "why": "a stub", "evidence": []}]
+    said = {"outcome": "blocked", "diagnosis": "d", "waits_for": "record", "record_fix": entries}
+    (advise / "outcome.json").write_text(json.dumps(said))
+    assert not (await t.a.read_debug(1, "i1-e98", str(advise))).fix  # no fixed record
+    (advise / "record.fixed.yaml").write_bytes(CATALOG_BYTES)
+    assert (await t.a.read_debug(1, "i1-e98", str(advise))).fix
+    (advise / "outcome.json").write_text(json.dumps({**said, "record_fix": []}))
+    assert not (await t.a.read_debug(1, "i1-e98", str(advise))).fix  # no list of changes
+    (advise / "outcome.json").write_text(json.dumps({"outcome": "rerun", "diagnosis": "d", "record_fix": entries}))
+    assert (await t.a.read_debug(1, "i1-e98", str(advise))).fix  # under either outcome
+    (advise / "record.fixed.yaml").unlink()
+    (advise / "record.fixed.yaml").symlink_to(t.a._round_dir("i1-e98") / "pins.json")
+    assert not (await t.a.read_debug(1, "i1-e98", str(advise))).fix  # a link out of the workspace is no file
+
+
 def test_a_long_timeline_is_given_from_its_end():
     entries = [{"at": f"2026-11-{day:02d}T00:00:00+00:00", "body": f"entry {day} " + "x" * 400} for day in range(1, 29)]
     text = history_text({"entries": entries, "actions": []}, 1000)

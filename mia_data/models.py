@@ -287,6 +287,7 @@ class DebugResult:
     diagnosis: str = ""
     advice: str = ""
     waits_for: str = ""  # blocked: what outside a round has to change first, when it is one of `WAITS_FOR`
+    fix: bool = False  # it left a fix for the dataset's catalog record: record.fixed.yaml and a `record_fix` list
 
 
 @dataclass

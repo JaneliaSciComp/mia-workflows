@@ -17,6 +17,9 @@ from .models import FixResult
 
 FIX_BYTES = 256 * 1024  # a fixed record larger than this is no record
 BRANCH = "mia/fix/{record}"  # one branch per record, and so one open pull request per record
+SOURCE_FILE = "record.catalog.yaml"  # the record's text as the catalog holds it, as the debugger is given it
+FIXED_FILE = "record.fixed.yaml"  # the debugger's edit of it
+BASE_FILE = "fix_base.json"  # in the round's state directory: where the text was read ({path, ref, pr})
 FROZEN = ("id", "schema_version")  # what no fix may change: the record's identity and the schema it keeps to
 WHY_CHARS, EVIDENCE_CHARS, EVIDENCE_LINES, VALUE_CHARS, TITLE_CHARS = 500, 300, 10, 300, 240
 # ponytail: a line that holds ` #` inside a quoted value reads as a comment and refuses the fix; the upgrade
