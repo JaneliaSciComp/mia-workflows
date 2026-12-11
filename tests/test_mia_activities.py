@@ -421,6 +421,16 @@ async def test_a_match_runs_again_when_its_refused_host_is_usable_and_new(tmp_pa
     assert not (await t.a.read_match(str(ws))).granted  # nobody approved the second: a person's click
 
 
+async def test_a_match_runs_again_when_the_pattern_it_reports_is_approved(tmp_path):
+    """A match that reports a name and the pattern over it, the pattern approved for its dataset, is worth running
+    again: its next job is given the pattern."""
+    t = _setup(tmp_path, base=())
+    t.ledger.put_host_approvals([approval("*.dl.elsewhere.net", "rec-1")])
+    family = ["uc1.dl.elsewhere.net", "*.dl.elsewhere.net"]
+    _, ws = await _match_ws(t, {"outcome": "blocked", "reason": "a name per download", "hosts": family})
+    assert (await t.a.read_match(str(ws))).granted
+
+
 async def test_a_match_runs_again_not_when_its_host_was_refused_before(tmp_path):
     t = _setup(tmp_path)
     t.a.registry.add_refused_hosts("rec-1", ["cdn.example.org"])
@@ -839,6 +849,18 @@ async def test_the_readers_job_may_reach_the_hosts_a_person_approved_for_its_dat
     t.snip.issues[first]["state"] = "closed"
     second = await t.a.open_snippet_issue(1, ROUND, draft)
     assert second != first and issue_hosts(t.snip.issues[second]["body"]) == ["data.example.org", "s3.example.org"]
+
+
+async def test_the_readers_issue_leaves_out_a_host_approved_for_another_dataset_alone(tmp_path):
+    """The csub policy holds every dataset's approvals: the reader's job of one dataset is given those of its own
+    dataset alone, also while one of its hosts is usable and the issue is written."""
+    t = _setup(tmp_path, base=())
+    await t.a.admit(1, "99")
+    t.a.registry.add_refused_hosts("rec-1", ["s3.elsewhere.net"])
+    t.ledger.put_host_approvals([approval("data.example.org", "rec-1"), approval("s3.elsewhere.net", "rec-other")])
+    draft = {"draft_binding": BINDING, "what_fails": "no reader", "tried": []}
+    number = await t.a.open_snippet_issue(1, ROUND, draft)
+    assert issue_hosts(t.snip.issues[number]["body"]) == ["data.example.org"]
 
 
 async def test_no_reader_is_asked_for_while_its_job_could_reach_none_of_the_records_files(tmp_path):

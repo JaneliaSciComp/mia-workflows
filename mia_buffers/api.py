@@ -1502,10 +1502,14 @@ class BufferService:
         if row["kind"] == "dataset":
             view["hosts"] = self._unapproved(row["key"])
             refused = (self.ledger.kv("refused_hosts") or {}).get(row["key"], [])
-            # refused once, allowed by now; a name under a pattern that still waits is neither
+            # refused once, allowed by now; a name under a pattern that still waits is neither, and a name that is
+            # never approved (a GitHub host, an own host) waits for nobody and is not approved either
             waiting = view["hosts"]
             view["hosts_approved"] = sorted(
-                host for host in set(refused) - set(waiting) if not any(covered(host, pattern) for pattern in waiting)
+                host
+                for host in set(refused) - set(waiting)
+                if not any(covered(host, pattern) for pattern in waiting)
+                and (self.hosts is None or self.hosts.never_approved(host) is None)
             )
         view["name"] = (row.get("data") or {}).get("name") or row["key"]  # a buffer's name is not its key
         return view

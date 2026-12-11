@@ -20,6 +20,8 @@ from mia_buffers.dispatch import DispatchError
 from mia_buffers.hosts import HostCheck
 from mia_buffers.ledger import Ledger
 from mia_buffers.plan import NO_LABELS, load_records
+from mia_buffers.repair import APPROVED_SINCE, sighting
+from mia_buffers.config import RepairCfg
 from mia_core.hosts import IMPORTED_KEY, allowed_patterns, covered, generate_policy, missing_hosts
 from mia_core.jobrecord import record_path
 from mia_core.locks import LockDir
@@ -4273,6 +4275,22 @@ def test_a_redirect_target_is_approved_for_its_dataset_at_the_refusal(tmp_path, 
         "**Hosts approved:** `data.example.org`, `store7.example.net` for this dataset, automatically"
     )
     assert entry["round"] == "i1-e1"
+
+
+def test_a_stop_on_a_host_that_is_never_approved_is_not_read_as_approved(tmp_path, _home):
+    """A refusal report keeps a GitHub name; it waits for nobody, since nobody may approve it, and it is not
+    approved either: the repair agent must not resume the stop as if it were."""
+    s, _ = _starting(tmp_path)
+    number = s.ledger.create_subject("dataset", "rec-b")["number"]
+    host = "objects.githubusercontent.com"
+    _refuse(s, "rec-b", [host])
+    stop = {"stage": "blocked", "body": "blocked on a host", "marker": "<!-- m -->", "round": "i1-e1"}
+    assert worker(s, "POST", f"/timeline/dataset/{number}", {**stop, "data": {"host_stop": [host]}})[0] == 200
+    view = call(s, "GET", "/subjects/dataset/rec-b")[1]
+    assert host not in view["hosts_approved"]
+    evidence = {"subject": view, "entries": s.ledger.timeline("dataset", number), "actions": [], "earlier": []}
+    found = sighting(evidence, RepairCfg(), time.time() + 3600)
+    assert found is not None and found["rule"] != APPROVED_SINCE
 
 
 def test_a_parent_of_the_deployments_own_host_is_never_approved_automatically(tmp_path, _home):

@@ -461,6 +461,18 @@ def test_a_stop_on_a_host_nobody_recorded_is_not_resumed():
     assert stopped(said, approved=["a.example.org"], host_stop=["a.example.org", "b.example.net"])[0] is None
 
 
+def test_a_case_over_hosts_names_the_round_when_its_stop_entry_names_none():
+    """With no round on the stop entry the case's round falls back to the newest round of the timeline, so that
+    a later look at its jobs is about that round and not about none."""
+    evidence = item(phase="stopped", stage="blocked", minutes=1.0)
+    evidence["subject"]["data"] = {"host_stop": ["s3.example.org"]}
+    evidence["subject"]["hosts_approved"] = ["s3.example.org"]
+    evidence["entries"][0]["round"] = None
+    evidence |= {"round": "i224-e9", "earlier": []}
+    found = sighting(evidence, CFG, NOW)
+    assert (found["rule"], found["round"]) == ("host approved since", "i224-e9")
+
+
 def test_a_stop_from_before_is_read_by_its_text():
     rule, (step,) = stopped("smoke failed (host not allowed: a.example.org)")
     assert rule == "host not approved" and "(a.example.org)" in step["text"] and "under Hosts" in step["text"]

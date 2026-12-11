@@ -35,7 +35,7 @@ from autodev.jobs import JobSpec
 from mia_core import autonomy
 from mia_core.assets import raw_asset
 from mia_core.config import manifest_path
-from mia_core.hosts import is_host_or_pattern, missing_hosts
+from mia_core.hosts import csub_hosts, is_host_or_pattern, missing_hosts
 from mia_core.jobrecord import address, job_link, record_path, transferred_bytes
 from mia_core.judge.evidence import build as build_evidence
 from mia_core.judge.evidence import evidence_digest, read_claude_json
@@ -1333,8 +1333,9 @@ class Activities:
         kind = outcome.get("outcome")
         hosts = outcome.get("hosts")
         named = _host_names(hosts) if isinstance(hosts, list) else []
-        # worth running again: every host it names is approved for the dataset, and one is new to it, so the job
-        # that was refused had not been given it; buffer-api not asked or not able to say: not granted
+        # worth running again: every host it names is approved for the dataset (a pattern with its domain, which is
+        # what its job names to csub), and one is new to it, so the job that was refused had not been given it;
+        # buffer-api not asked or not able to say: not granted
         answer = await self._note_refused(round_id, hosts)
         granted = (
             kind == "blocked"
@@ -1342,7 +1343,7 @@ class Activities:
             and answer is not None
             and answer.get("usable") is not None
             and bool(answer["new"])
-            and not missing_hosts(named, answer["usable"])
+            and not missing_hosts(named, [*answer["usable"], *csub_hosts(answer["usable"])])
         )
         if kind in ("blocked", "failed"):
             reason = _text(outcome.get("reason")) or f"the match agent reported {kind}, with no reason"

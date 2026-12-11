@@ -307,7 +307,7 @@ class SmokeResult:
     warnings: list[str] = field(default_factory=list)
     bytes_fetched: int = 0
     host_not_allowed: str | None = None
-    refused_host: str = ""  # the host of `host_not_allowed` alone, when it is an exact host name
+    refused_host: str = ""  # the host of `host_not_allowed` alone, when it is a host name or a pattern `*.<domain>`
 
 
 @dataclass
@@ -322,7 +322,7 @@ class VerifyResult:
     bytes_fetched: int = 0  # the crop job's, from its report.json, else from its record's transfers
     crop_errors: list[str] = field(default_factory=list)  # the crop job's own errors (report.json): why it failed
     host_not_allowed: str | None = None  # the host the crop job was refused (report.json), with its redirect chain
-    refused_host: str = ""  # that host alone, when it is an exact host name
+    refused_host: str = ""  # that host alone, when it is a host name or a pattern `*.<domain>`
 
 
 @dataclass

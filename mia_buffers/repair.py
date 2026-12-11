@@ -288,7 +288,8 @@ def sighting(item: dict, cfg: RepairCfg, now: float) -> dict | None:
         since = _at(stop) if stop else subject.get("updated") or now
         said = entry_text(stop) if stop else ""
         seen = f"stopped at `{stage}` {_age(now - since)} ago" + (f": {said}" if said else "")
-        hosts, round_id = approved_stop(subject), (stop or {}).get("round")
+        # a stop entry that names no round: the case is about the newest round of the timeline
+        hosts, round_id = approved_stop(subject), (stop or {}).get("round") or item.get("round")
         if hosts and not _resumed(item, round_id, hosts):  # the approval is the reason to go on: no wait
             seen = f"{seen}. Every host it stopped on is approved for it by now ({', '.join(hosts)})"
             return {"what": "stopped", "rule": APPROVED_SINCE, "seen": seen, "round": round_id, "hosts": hosts}
