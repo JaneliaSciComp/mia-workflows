@@ -4,6 +4,7 @@ dataset: what buffer-api uses to answer an approval."""
 from __future__ import annotations
 
 import json
+import socket
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -50,14 +51,14 @@ class HostCheck:
     storage_root: Path
     rounds_dir: Path  # <state_dir>/rounds, where a buffer round writes plan.json
     writable: tuple[Path, ...] = ()  # this service's worker-writable roots, for placement_problem
-    own_hosts: tuple[str, ...] = ()  # the hosts of the service's and Temporal's URLs: never approved
+    own_hosts: tuple[str, ...] = ()  # the hosts of the service's and Temporal's URLs and the machine's full name
 
     @classmethod
     def from_config(cls, cfg: Config) -> HostCheck:
         paths = cfg.paths
         roots = (paths.state_dir, paths.work_root, paths.storage_root, paths.raw_root, paths.staged_root)
         service, temporal = cfg.service, cfg.temporal
-        urls = [service.url, service.public_url, f"//{temporal.address}", temporal.ui_url]
+        urls = [service.url, service.public_url, f"//{temporal.address}", temporal.ui_url, f"//{socket.getfqdn()}"]
         return cls(
             base_policy=cfg.csub.base_policy,
             policy_dir=cfg.csub.policy_dir,
@@ -70,17 +71,20 @@ class HostCheck:
 
     def never_approved(self, host: str) -> str | None:
         """Why a host is never approved (a GitHub host other than `raw.githubusercontent.com`, an IP address, this
-        deployment's own host), or None. A pattern `*.<domain>` is judged by its domain, which is what its jobs
-        name to csub: never a GitHub one, an IP address, an own host or a domain an own host is under."""
+        deployment's own host or a domain it is under), or None. A pattern `*.<domain>` is judged by its domain,
+        which is what its jobs name to csub: never a GitHub one, an IP address, an own host or a domain an own host
+        is under."""
         domain = pattern_domain(host)
         name = domain or host
         if is_github_host(name) and (domain is not None or host != RAW_GITHUB):
             return "is a GitHub host"
         if is_ip_literal(name):
             return "is an IP address"
-        if name.lower().rstrip(".") in self.own_hosts:
+        bare = name.lower().rstrip(".")
+        if bare in self.own_hosts:
             return "is this deployment's own host"
-        if any(covered(own, host) for own in self.own_hosts):
+        # csub lets a job given a name reach every name under it, so a parent domain opens the own host too
+        if any(own.endswith(f".{bare}") for own in self.own_hosts):
             return "covers this deployment's own host"
         return None
 

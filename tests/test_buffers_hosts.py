@@ -1,5 +1,6 @@
 import json
 import re
+import socket
 import subprocess
 import sys
 
@@ -128,6 +129,16 @@ def test_a_pattern_that_covers_an_own_host_a_github_host_or_an_ip_is_never_appro
     assert hosts.never_approved("*.dl.example.org") is None
 
 
+def test_a_parent_domain_of_an_own_host_is_never_approved(tmp_path):
+    """csub lets a job that is given a name reach every name under it: a parent of buffer-api's host would open
+    its action routes, which take no token, to that job."""
+    hosts = check(tmp_path)
+    for name in ("internal.example", "example"):
+        assert hosts.never_approved(name) == "covers this deployment's own host", name
+    assert hosts.never_approved("data.internal.example") is None  # beside the own host, not above it
+    assert hosts.never_approved("nal.example") is None  # a suffix that is no label of it
+
+
 def test_a_records_pattern_is_needed_and_the_names_it_covers_are_not(tmp_path):
     hosts = check(tmp_path)
     refused = {"rec-a": ["uc1.dl.example.org", "*.dl.example.org", "cdn.example.org"], "rec-b": ["uc2.dl.example.org"]}
@@ -141,7 +152,8 @@ def test_a_records_pattern_is_needed_and_the_names_it_covers_are_not(tmp_path):
         hosts.check(["*.example.org"], hosts.group(refused))
 
 
-def test_from_config_names_the_deployments_own_hosts(tmp_path):
+def test_from_config_names_the_deployments_own_hosts(tmp_path, monkeypatch):
+    monkeypatch.setattr(socket, "getfqdn", lambda: "Node7.Cluster.Example.")
     cfg = make_cfg(
         tmp_path,
         service={"url": "https://Buffer-API.internal.example:8443", "public_url": "https://buffers.example/"},
@@ -150,10 +162,11 @@ def test_from_config_names_the_deployments_own_hosts(tmp_path):
     assert HostCheck.from_config(cfg).own_hosts == (
         "buffer-api.internal.example",
         "buffers.example",
+        "node7.cluster.example",  # the machine's full name
         "temporal-ui.internal.example",
         "temporal.internal.example",
     )
-    assert HostCheck.from_config(make_cfg(tmp_path)).own_hosts == ("127.0.0.1", "localhost")
+    assert HostCheck.from_config(make_cfg(tmp_path)).own_hosts == ("127.0.0.1", "localhost", "node7.cluster.example")
 
 
 def test_the_deployments_own_host_written_with_a_trailing_dot_is_still_never_approved(tmp_path):

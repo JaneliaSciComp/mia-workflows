@@ -4106,6 +4106,7 @@ def test_a_datasets_approval_is_widened_and_survives_the_system_withdrawal(tmp_p
         (["github.com"], {"all": True}),
         (["10.0.0.1"], {"all": True}),
         (["buffer-api.internal.example"], {"all": True}),
+        (["internal.example"], {"all": True}),  # a parent of the own host: a job given it reaches buffer-api
         ([RAW_GITHUB], {"all": True}),
         (["github.com"], {"records": ["rec-a"]}),
         (["other.example.org"], {"records": ["rec-a"]}),
@@ -4206,6 +4207,17 @@ def test_a_redirect_target_is_approved_for_its_dataset_at_the_refusal(tmp_path, 
         "**Hosts approved:** `data.example.org`, `store7.example.net` for this dataset, automatically"
     )
     assert entry["round"] == "i1-e1"
+
+
+def test_a_parent_of_the_deployments_own_host_is_never_approved_automatically(tmp_path, _home):
+    """A job that reports a parent domain of buffer-api's host would reach buffer-api's token-less action routes
+    once it is approved: csub opens every name under an approved one."""
+    s, _ = _starting(tmp_path, auto=True)
+    s.ledger.create_subject("dataset", "rec-a")
+    status, out, _ = _refuse(s, "rec-a", ["internal.example"], "i1-e1")
+    assert status == 200 and out["usable"] == []
+    assert "internal.example" not in {row["host"] for row in _approvals(s)}
+    assert "internal.example" not in allowed_patterns(s.hosts.policy_dir)
 
 
 def _left_to_a_person(s, case):
