@@ -695,10 +695,25 @@ def test_a_stop_on_an_unapproved_host_is_resumed_once_the_host_is_approved(world
     assert new["rule"] == "host approved since" and repair_actions(world, number) == ["resume"]
 
 
+def refused_and_approved(world, host):
+    """rec-a's jobs were refused `host`, which the policy allows: the subject lists it in `hosts_approved`."""
+    world.service.hosts = Policy()
+    world.service.hosts.allowed.add(host)
+    assert worker(world.service, "PUT", "/datasets/rec-a/hosts", {"hosts": [host]})[0] == 200
+
+
+def test_a_stop_on_a_host_nobody_recorded_waits_like_any_other(world):
+    number = world.dataset(run=False)  # a person's go, minutes ago
+    world.stage("dataset", number, "blocked", "**Debugger:** under cdn.example.org", host_stop=["*.cdn.example.org"])
+    world.sweep(0.1)
+    assert world.cases() == [] and repair_actions(world, number) == []
+
+
 def test_a_person_who_just_acted_does_not_delay_a_resume_over_approved_hosts(world):
     """The approval is the reason to go on: neither the wait after a stop nor the one after a person's action
     holds the resume back. A host approved automatically is approved when the stop is written."""
     number = world.dataset(run=False)  # a person's go, minutes ago
+    refused_and_approved(world, "s3.example.org")
     world.stage("dataset", number, "blocked", "match blocked: refused s3.example.org", host_stop=["s3.example.org"])
     world.sweep(0.1)
     (case,) = world.cases()
@@ -708,6 +723,7 @@ def test_a_person_who_just_acted_does_not_delay_a_resume_over_approved_hosts(wor
 
 def test_a_second_stop_of_the_round_on_the_same_hosts_goes_to_the_diagnosis(world):
     number = world.dataset(run=False)
+    refused_and_approved(world, "s3.example.org")
     world.stage("dataset", number, "blocked", "match blocked: refused s3.example.org", host_stop=["s3.example.org"])
     world.sweep()
     world.stage("dataset", number, "matching")  # the resumed round

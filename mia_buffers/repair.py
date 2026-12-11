@@ -316,16 +316,26 @@ def stop_hosts(subject: dict) -> list[str] | None:
     return list(data.get("host_stop") or []) if subject["kind"] == "dataset" and "host_stop" in data else None
 
 
+def _listed(hosts: Sequence[str], names: Sequence[str]) -> list[str]:
+    """Those of `hosts` that are in `names` or under a pattern there."""
+    return [host for host in hosts if host in names or any(covered(host, pattern) for pattern in names)]
+
+
 def waiting_hosts(hosts: Sequence[str], subject: dict) -> list[str]:
     """Those of `hosts` that wait for an approval for the dataset: named in its `hosts`, or under a pattern there."""
-    unapproved = subject.get("hosts") or []
-    return [host for host in hosts if host in unapproved or any(covered(host, pattern) for pattern in unapproved)]
+    return _listed(hosts, subject.get("hosts") or [])
+
+
+def all_approved(hosts: Sequence[str], subject: dict) -> bool:
+    """Whether each of `hosts` is approved for the dataset on the evidence of its `hosts_approved` (named there, or
+    under a pattern there). A host it lists in neither its `hosts` nor there was never recorded: not approved."""
+    return bool(hosts) and len(_listed(hosts, subject.get("hosts_approved") or [])) == len(hosts)
 
 
 def approved_stop(subject: dict) -> list[str]:
-    """The hosts the dataset stopped on when it names some and none of them waits for an approval; else none."""
+    """The hosts the dataset stopped on when it names some and each of them is approved for it; else none."""
     hosts = stop_hosts(subject) or []
-    return [] if waiting_hosts(hosts, subject) else hosts
+    return hosts if all_approved(hosts, subject) else []
 
 
 def _resumed(item: dict, round_id: str | None, hosts: list[str]) -> bool:

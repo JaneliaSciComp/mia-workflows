@@ -55,6 +55,7 @@ from .repair import (
     STAGE_READ,
     STARTS_WORK,
     WORKFLOW_TYPES,
+    all_approved,
     approved_stop,
     evidence_findings,
     last_person,
@@ -65,7 +66,6 @@ from .repair import (
     sighting,
     stage_sighting,
     standing,
-    waiting_hosts,
 )
 
 if TYPE_CHECKING:
@@ -426,13 +426,13 @@ class Sweep:
         await self._open(case["kind"], case["number"], case["key"], "input changed", data)
 
     async def _hosts_approved(self, case: dict, views: dict) -> None:
-        """A dataset that waits for a person to approve hosts (`host not approved`), none of which waits any
-        more: those its round stopped on (the case's `hosts`), else every host its jobs were refused. Its case is
-        closed and a new one resumes it, unless a case of this pass does already."""
+        """A dataset that waited for a person to approve hosts (`host not approved`) whose hosts are approved by
+        now: each its round stopped on (the case's `hosts`) approved for it, else none of those its jobs were
+        refused waiting. Its case is closed and a new one resumes it, unless a case of this pass does already."""
         view, hosts = views.get((case["kind"], case["number"])), case["data"].get("hosts")
         if view is None or view["revision"] != case["data"].get("revision"):
             return
-        if hosts is not None and waiting_hosts(hosts, view):
+        if hosts is not None and not all_approved(hosts, view):
             return
         if hosts is None and (view.get("hosts") or not view.get("hosts_approved")):
             return

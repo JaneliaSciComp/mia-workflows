@@ -241,7 +241,7 @@ def stopped(said, party=None, worker=None, earlier=(), minutes=120.0, hosts=(), 
     evidence["entries"][0]["body"] = f"**Result:** `data:developing`\n\n**blocked**: {said}"
     evidence |= {"worker": worker, "earlier": list(earlier), "retry_hours": CFG.retry_hours}
     found = sighting(evidence, CFG, NOW)
-    return found["rule"], plan_for(found, evidence)
+    return found and (found["rule"], plan_for(found, evidence))
 
 
 AUTODEV_STOPPED = {"issue": 72, "state": "open", "stopped": True, "pr": None, "mergeable": None, "last_word": ""}
@@ -385,12 +385,15 @@ def test_a_match_refused_a_third_time_is_resumed_once_its_hosts_are_approved():
     """2026-12-07: a match refused a redirect target three times in its round stopped `blocked`; a person
     approved the host and nothing resumed it."""
     said = "match blocked: Add the host `s3.example.org` to the hosts this job may reach: all three zips redirect"
-    assert stopped(said, host_stop=["s3.example.org"]) == RESUMED
+    assert stopped(said, approved=["s3.example.org"], host_stop=["s3.example.org"]) == RESUMED
     # once per round and hosts: a round that stops on them again after its resume goes to the diagnosis
     before = [{"rule": "host approved since", "data": {"round": "i224-e9", "hosts": ["s3.example.org"]}}]
-    assert stopped(said, host_stop=["s3.example.org"], earlier=before) == (None, [{"do": "diagnose"}])
+    assert stopped(said, approved=["s3.example.org"], host_stop=["s3.example.org"], earlier=before) == (
+        None,
+        [{"do": "diagnose"}],
+    )
     other = [{"rule": "host approved since", "data": {"round": "i224-e8", "hosts": ["s3.example.org"]}}]
-    assert stopped(said, host_stop=["s3.example.org"], earlier=other) == RESUMED
+    assert stopped(said, approved=["s3.example.org"], host_stop=["s3.example.org"], earlier=other) == RESUMED
 
 
 def test_hosts_not_allowed_is_resumed_after_an_approval_on_the_card():
@@ -400,14 +403,15 @@ def test_hosts_not_allowed_is_resumed_after_an_approval_on_the_card():
 
 def test_no_reachable_files_is_resumed_after_an_approval_on_the_card():
     said = str(NoReachableFiles(["raw.githubusercontent.com"]))
-    assert stopped(said, host_stop=["raw.githubusercontent.com"]) == RESUMED
+    assert stopped(said, approved=["raw.githubusercontent.com"], host_stop=["raw.githubusercontent.com"]) == RESUMED
 
 
 def test_a_run_started_a_minute_ago_is_resumed_without_the_wait():
     """With `network.auto_approve` a refused host may be approved for the dataset as the job reports it: what
     the round stopped on is approved when the stop is written, and nothing is gained by waiting."""
     assert 1.0 < CFG.stopped_minutes
-    assert stopped("match blocked: refused s3.example.org", minutes=1.0, host_stop=["s3.example.org"]) == RESUMED
+    said = "match blocked: refused s3.example.org"
+    assert stopped(said, minutes=1.0, approved=["s3.example.org"], host_stop=["s3.example.org"]) == RESUMED
 
 
 def test_a_stop_with_a_waiting_host_names_it_and_the_card():
@@ -421,6 +425,17 @@ def test_a_stop_whose_text_names_an_approved_host_and_lists_none_is_not_resumed(
     said = "smoke failed (host not allowed: a.org)"
     for waits in ({"approved": ["a.org"]}, {"hosts": ["a.org"]}):  # the field decides, the words never do
         assert stopped(said, host_stop=[], **waits)[0] not in ("host not approved", "host approved since")
+
+
+def test_a_stop_on_a_host_nobody_recorded_is_not_resumed():
+    """buffer-api keeps no pattern its jobs were not refused a name under, and a note of the hosts may fail: a
+    stop host in neither list was never approved, so only positive evidence resumes the round."""
+    said = "**Debugger:** every file is on a server of its own under cdn.example.org"
+    assert stopped(said, host_stop=["*.cdn.example.org"]) == (None, [{"do": "diagnose"}])
+    assert stopped(said, minutes=1.0, host_stop=["*.cdn.example.org"]) is None  # and no early look either
+    # a name under an approved pattern is approved; a host of the stop that is not keeps the round where it is
+    assert stopped(said, approved=["*.example.org"], host_stop=["a.example.org"]) == RESUMED
+    assert stopped(said, approved=["a.example.org"], host_stop=["a.example.org", "b.example.net"])[0] is None
 
 
 def test_a_stop_from_before_is_read_by_its_text():
