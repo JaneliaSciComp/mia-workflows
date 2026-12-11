@@ -1,0 +1,165 @@
+"""A fix of a dataset's catalog record, as the debugger leaves it (spec record-fixes §5.2, §5.3): which fields
+of the record it changes, whether it may go to the catalog, and the words of its pull request. Pure: the
+activity that files the fix (`Activities.propose_fix`) reads the files and talks to GitHub."""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+
+import yaml
+
+from mia_core.untrusted import neutralize
+
+from .models import FixResult
+
+FIX_BYTES = 256 * 1024  # a fixed record larger than this is no record
+BRANCH = "mia/fix/{record}"  # one branch per record, and so one open pull request per record
+FROZEN = ("id", "schema_version")  # what no fix may change: the record's identity and the schema it keeps to
+WHY_CHARS, EVIDENCE_CHARS, EVIDENCE_LINES, VALUE_CHARS, TITLE_CHARS = 500, 300, 10, 300, 240
+# ponytail: a line that holds ` #` inside a quoted value reads as a comment and refuses the fix; the upgrade
+# is a scanner that knows YAML's quotes.
+COMMENT_RE = re.compile(r"(^|\s)#")
+MISSING = object()  # a field one of the two records does not have
+
+
+class FixRefused(Exception):
+    """A fix that is not filed; the text says why, as a person reads it."""
+
+
+@dataclass
+class Change:
+    """One field a fix changes, with the debugger's reason and evidence for it."""
+
+    field: str  # a dotted path into the record, list positions as numbers
+    was: object
+    now: object
+    why: str = ""
+    evidence: list[str] = field(default_factory=list)
+
+
+def changed_fields(before: object, after: object, path: str = "") -> list[str]:
+    """The dotted paths of the values that differ between two records, sorted. A list whose length differs is
+    one change, the list's own."""
+    if isinstance(before, dict) and isinstance(after, dict):
+        keys = sorted({*before, *after}, key=str)
+        inner = [
+            changed_fields(before.get(key, MISSING), after.get(key, MISSING), f"{path}.{key}" if path else str(key))
+            for key in keys
+        ]
+        return sorted(name for names in inner for name in names)
+    if isinstance(before, list) and isinstance(after, list) and len(before) == len(after):
+        inner = [
+            changed_fields(old, new, f"{path}.{at}") for at, (old, new) in enumerate(zip(before, after, strict=True))
+        ]
+        return sorted(name for names in inner for name in names)
+    return [] if before == after else [path]
+
+
+def _at(record: object, path: str) -> object:
+    """The value at a dotted path of a record; None where the record has none."""
+    for part in path.split("."):
+        if isinstance(record, dict) and part in record:
+            record = record[part]
+        elif isinstance(record, list) and part.isdigit() and int(part) < len(record):
+            record = record[int(part)]
+        else:
+            return None
+    return record
+
+
+def record_path(record: dict) -> str:
+    """Where the catalog keeps a record's file: datasets/<dimensionality>/<first modality>/<id>.yaml."""
+    imaging = record.get("imaging") if isinstance(record.get("imaging"), dict) else {}
+    modality = imaging.get("modality")
+    first = modality[0] if isinstance(modality, list) and modality else None
+    return f"datasets/{imaging.get('dimensionality')}/{first}/{record.get('id')}.yaml"
+
+
+def _one_mapping(text: str) -> dict:
+    """The one mapping a record's text holds; refused when it is anything else."""
+    try:
+        documents = list(yaml.safe_load_all(text))
+    except yaml.YAMLError:
+        documents = []
+    if len(documents) != 1 or not isinstance(documents[0], dict):
+        raise FixRefused("the fixed record is not one YAML mapping")
+    return documents[0]
+
+
+def check_fix(source: str, fixed: str, entries: object) -> list[Change]:
+    """The changes a fix makes, each with its reason: `source` is the record's text as the catalog holds it,
+    `fixed` the debugger's edit of it, `entries` its `record_fix` list ({field, why, evidence}). Raises
+    FixRefused unless the fix may be filed: one mapping of a record's size that changes something, leaves the
+    record's identity and its file's place alone, gives a reason for every field it changes (an entry at the
+    field or above it) and adds nothing a parsed record does not show (a comment)."""
+    if len(fixed.encode()) > FIX_BYTES:
+        raise FixRefused("the fixed record is larger than a record may be")
+    after, before = _one_mapping(fixed), yaml.safe_load(source)
+    reasons = entries if isinstance(entries, list) else None
+    if reasons is None or not all(isinstance(entry, dict) and isinstance(entry.get("field"), str) for entry in reasons):
+        raise FixRefused("record_fix is not a list of changes")
+    fields = changed_fields(before, after)
+    if not fields:
+        raise FixRefused("the fixed record changes nothing")
+    if any(name == frozen or name.startswith(f"{frozen}.") for name in fields for frozen in FROZEN):
+        raise FixRefused("a fix may not change the record's id or schema_version")
+    if record_path(before) != record_path(after):
+        raise FixRefused("a fix that moves the record's file is not filed yet")
+    changes = []
+    for name in fields:
+        covering = [entry for entry in reasons if name == entry["field"] or name.startswith(entry["field"] + ".")]
+        if not covering:
+            raise FixRefused(f"no reason is given for `{name}`")
+        entry = max(covering, key=lambda entry: len(entry["field"]))  # the nearest one above the field
+        evidence = entry.get("evidence") if isinstance(entry.get("evidence"), list) else []
+        why = entry.get("why") if isinstance(entry.get("why"), str) else ""
+        said = [line for line in evidence if isinstance(line, str)]
+        changes.append(Change(name, _at(before, name), _at(after, name), why, said))
+    held = set(source.splitlines())
+    if any(COMMENT_RE.search(line) for line in fixed.splitlines() if line not in held):
+        raise FixRefused("the fixed record adds a comment")
+    return changes
+
+
+def _said(text: str, limit: int) -> str:
+    """Words a job wrote, as they go to GitHub: on one line, cut, with no marker of ours and nobody notified."""
+    return neutralize(" ".join(text.split())[:limit]).replace("@", "@​")
+
+
+def _shown(value: object) -> str:
+    """A record's value as a pull request shows it, in a code span."""
+    text = "nothing" if value is None else value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+    return f"`{_said(text, VALUE_CHARS).replace('`', chr(39))}`"
+
+
+def pr_title(record: dict, changes: list[Change]) -> str:
+    """The pull request's title: the fields changed and the dataset's short name."""
+    fields = ", ".join(change.field for change in changes)
+    return _said(f"Fix {fields}: {record.get('short_name') or record.get('id')}", TITLE_CHARS)
+
+
+def pr_body(changes: list[Change]) -> str:
+    """The pull request's body, also the comment for a later fix: each changed field with what it was, what
+    it is now, why, and the evidence. It names nothing of this installation."""
+    blocks = []
+    for change in changes:
+        lines = [f"**`{change.field}`**", f"- was: {_shown(change.was)}", f"- now: {_shown(change.now)}"]
+        if change.why:
+            lines.append(f"- why: {_said(change.why, WHY_CHARS)}")
+        if change.evidence:
+            lines.append("- evidence:")
+            lines.extend(f"  - {_said(line, EVIDENCE_CHARS)}" for line in change.evidence[:EVIDENCE_LINES])
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks)
+
+
+def fix_line(result: FixResult) -> str:
+    """What a round says became of its debugger's fix, as one line of its entry."""
+    fields = ", ".join(f"`{name}`" for name in result.fields)
+    if result.refused:
+        return f"**The fix for the catalog was refused:** {result.refused}"
+    if result.filed:
+        return f"**Proposed to the catalog:** [#{result.pr}]({result.url}): {fields}"
+    return f"**A fix for the catalog was written and not filed** (this installation files none): {fields}"

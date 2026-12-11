@@ -290,6 +290,19 @@ class DebugResult:
 
 
 @dataclass
+class FixResult:
+    """What became of a fix the debugger left for the dataset's catalog record: filed as a pull request
+    (`filed`, with `pr` and `url`), written and not filed where the installation files none, or `refused`
+    with the reason. `fields` are the dotted paths of the record it changes."""
+
+    fields: list[str] = field(default_factory=list)
+    pr: int = 0
+    url: str = ""
+    filed: bool = False
+    refused: str = ""
+
+
+@dataclass
 class SmokeResult:
     """The worker's own quick check of a binding: can the data be opened and read as the record says?"""
 
