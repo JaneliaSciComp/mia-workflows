@@ -1,6 +1,7 @@
 # MIA: the host ledger — Spec
 
-**Status:** v0.2 · 2026-12-11 · draft, not approved. v0.2 takes a reviewer's pass against the code: a round
+**Status:** v0.3 · 2026-12-11 · draft, not approved. v0.3: what was approved before is imported as
+approvals of datasets, none for all (the user's correction). v0.2 took a reviewer's pass against the code: a round
 says which hosts it stopped on and the repair agent reads that (§6.8), a worker asks about the hosts its own
 job names (§6.2), a withdrawal is kept (§6.4). Decided by the user: approved hosts are stored in the
 database (2026-11-22); an approval is for one dataset or for all datasets, and the page has a place for each;
@@ -210,12 +211,18 @@ scope, and the package hosts. A pattern adds itself and its domain, as today.
   stack's mia-buffers service. Where the ledger does not exist, has no such table or has not imported yet, it
   reads `approved-hosts.jsonl` as today. It writes nothing to the ledger. It also refuses a stack whose
   ledger directory lies in, or holds, a path a worker sandbox binds read-write.
-- **The import**, by buffer-api at its start, once (a `kv` flag says it ran): each host of
-  `approved-hosts.jsonl` becomes a system row with its line's `at`, `by`, `kind` and `number`; each entry of
-  the `kv` row `dataset_hosts` a dataset row. Both sources are left where they are and never read again
-  (*call*, §10.7). The noted hosts stay the `kv` row `refused_hosts`.
+- **The import**, by buffer-api at its start, once (a `kv` flag says it ran). Every approval made so far was
+  made for a dataset or for a request's datasets, so each becomes dataset rows and none a system row (user,
+  2026-12-11). A host of `approved-hosts.jsonl` gets a row, with its line's `at`, `by`, `kind` and `number`,
+  for each dataset that needs it (its record names the host or the host is noted for it) and that either
+  belongs to the subject the line names (that dataset, or the datasets of that request or buffer) or has
+  been started (*call*, §10.14: a dataset that reaches the host today keeps it). Each entry of the `kv` row
+  `dataset_hosts` becomes a dataset row. Both sources are left where they are and never read again (*call*,
+  §10.7). The noted hosts stay the `kv` row `refused_hosts`.
 
-So every approval made before the upgrade is a system approval after it, which is what it was.
+So after the upgrade nothing is approved for all datasets but what the operator's base policy and
+`network.package_hosts` name, until a person approves a host for all. A dataset started for the first time
+after it needs its hosts approved, by a person or automatically.
 
 ### 6.4 Approving and withdrawing
 
@@ -382,7 +389,8 @@ subject's `hosts`, which now means not approved for this dataset (§6.2).
 ### 6.9 Rollout
 
 One restart of the whole installation, buffer-api first: a worker on this code reads `usable`, which an
-earlier buffer-api does not give. Before and after, the generated policy holds the same hosts. A round in
+earlier buffer-api does not give. After it, the generated policy holds every host a dataset in work or at
+rest needs and had before; a host no such dataset needs is no longer in it. A round in
 flight across the restart ends as its code says; what the replay tests need for the stage write's new data
 is the builder's to guard.
 
@@ -408,8 +416,10 @@ The one change to a workflow is what `_finish` hands to its stage write.
 
 ## 8. Tests
 
-- The import: a file and a `dataset_hosts` row become rows; a second start changes nothing; the policy
-  before and after holds the same hosts; both sources are still there.
+- The import: a line approved on a dataset becomes that dataset's row; one approved on a request a row for
+  each of its datasets that needs the host; a started dataset of neither that needs the host gets a row too;
+  no system row is written; a `dataset_hosts` entry becomes a row; a second start changes nothing; every job
+  that got a host before gets it after; both sources are still there.
 - `mia up`: over a ledger with rows, over none, over one that has not imported; a ledger directory inside a
   worker-writable mount is refused.
 - Approved for a dataset: by the base policy, a package host, a system row, a system pattern, its own row,
@@ -468,6 +478,9 @@ dataset and `usable`; `/hosts/actions` and the card; the Hosts page; automatic a
 12. `host approved since` waits for neither of the repair agent's two waits (§6.8).
 13. A system withdrawal writes no timeline entry: an imported host can be needed by dozens of datasets, and
     each entry is mirrored to GitHub (§6.4).
+14. At the import a dataset that was started and needs an approved host keeps it, though the approval was
+    made on another dataset or request: otherwise prepared datasets would be refused at their next staging
+    (§6.3).
 
 ## 11. Open
 
@@ -477,6 +490,3 @@ dataset and `usable`; `/hosts/actions` and the card; the Hosts page; automatic a
   person where the agent does not act. Approach B of the third choice in §5 removes the wait.
 - **A record's hosts at a start are those of buffer-api's copy.** A host that only the round's newer record
   names is approved at the refusal, one stop later.
-- **Narrowing what was imported.** Every approval from before becomes a system approval, redirect targets of
-  single datasets among them. They can be withdrawn one by one on the Hosts page; nothing narrows them in
-  bulk.
