@@ -188,9 +188,7 @@ class HostCheck:
             return None
         if scope is None:
             withdrawn = [
-                row
-                for row in rows
-                if row["record"] == record and row["state"] == "withdrawn" and cls._names(row, host)
+                row for row in rows if row["record"] == record and row["state"] == "withdrawn" and cls._names(row, host)
             ]
             return max(withdrawn, key=lambda row: row["at"], default=None)
         approving = [row for row in rows if cls._row_approves(row, host, record if scope == "dataset" else "")]

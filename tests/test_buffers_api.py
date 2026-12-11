@@ -16,12 +16,12 @@ import yaml
 from autodev.config import RAW_GITHUB
 from mia_buffers import api as api_module
 from mia_buffers.api import BufferService, ledger_path, make_server, open_ledger, prune_backups
+from mia_buffers.config import RepairCfg
 from mia_buffers.dispatch import DispatchError
 from mia_buffers.hosts import HostCheck
 from mia_buffers.ledger import Ledger
 from mia_buffers.plan import NO_LABELS, load_records
 from mia_buffers.repair import APPROVED_SINCE, sighting
-from mia_buffers.config import RepairCfg
 from mia_core.hosts import IMPORTED_KEY, allowed_patterns, covered, generate_policy, missing_hosts
 from mia_core.jobrecord import record_path
 from mia_core.locks import LockDir
@@ -3976,7 +3976,10 @@ def test_the_upgrade_runs_once_and_keeps_the_old_file(tmp_path, _home):
 
 def _catalog(s, ref, urls):
     """Sync a catalog `ref` whose records name these URLs (record id -> URL)."""
-    records = [{"path": f"{n}.yaml", "record": {"id": n, "data": {"download_url": u}, **SHAPE}} for n, u in urls.items()]
+    records = [
+        {"path": f"{record}.yaml", "record": {"id": record, "data": {"download_url": url}, **SHAPE}}
+        for record, url in urls.items()
+    ]
     assert worker(s, "PUT", f"/records/{ref}", {"records": records})[0] == 200
 
 
@@ -4373,7 +4376,7 @@ def test_an_automatic_approval_leaves_a_row_withdrawn_after_it_was_chosen(tmp_pa
 
 def test_a_start_over_three_datasets_approves_their_hosts_with_one_policy(tmp_path, _home, monkeypatch):
     s, gateway = _starting(tmp_path, auto=True)
-    records = {f"rec-{n}": f"https://h{n}.example.net/f.zip" for n in (1, 2, 3)}
+    records = {f"rec-{index}": f"https://h{index}.example.net/f.zip" for index in (1, 2, 3)}
     _catalog(s, "e" * 40, records)
     catalog = {"repo": "o/catalog", "ref": "e" * 40}
     spec = yaml.safe_dump({"schema_version": 1, "kind": "preparation", "catalog": catalog, "records": list(records)})
@@ -4381,14 +4384,18 @@ def test_a_start_over_three_datasets_approves_their_hosts_with_one_policy(tmp_pa
     prep = s.ledger.create_subject("prep", None, data={"spec": spec})["number"]
     generated = []
     real = api_module.generate_policy
-    monkeypatch.setattr(api_module, "generate_policy", lambda *args, **kwargs: (generated.append(1), real(*args, **kwargs)))
+    monkeypatch.setattr(
+        api_module, "generate_policy", lambda *args, **kwargs: (generated.append(1), real(*args, **kwargs))
+    )
     assert act(s, f"/prep/{prep}/actions", {"action": "go"})[0] == 202 and len(gateway.sent) == 1
     assert len(generated) == 1
-    assert _pairs(s) == [(f"h{n}.example.net", f"rec-{n}") for n in (1, 2, 3)]
-    for n, (record, number) in enumerate(numbers.items(), 1):
-        row = _auto_rows(s, record)[f"h{n}.example.net"]
+    assert _pairs(s) == [(f"h{index}.example.net", f"rec-{index}") for index in (1, 2, 3)]
+    for index, (record, number) in enumerate(numbers.items(), 1):
+        row = _auto_rows(s, record)[f"h{index}.example.net"]
         assert (row["kind"], row["number"]) == ("dataset", number)
-        assert f"**Hosts approved:** `h{n}.example.net` for this dataset, automatically" in _bodies(s, "dataset", number)
+        assert f"**Hosts approved:** `h{index}.example.net` for this dataset, automatically" in _bodies(
+            s, "dataset", number
+        )
 
 
 def test_a_records_own_hosts_do_not_count_towards_the_five(tmp_path, _home):

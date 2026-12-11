@@ -1023,9 +1023,7 @@ class BufferService:
         named = self.hosts.for_records({record: catalog}) if self.hosts is not None and catalog else {}
         refused = facts.refused.get(record, [])
         return [
-            why
-            for why, names in (("record", named), ("refused", refused))
-            if any(_under(name, host) for name in names)
+            why for why, names in (("record", named), ("refused", refused)) if any(_under(name, host) for name in names)
         ]
 
     def _host_entry(self, host: str, facts: HostFacts, minutes: dict[str, list[dict]]) -> dict:
