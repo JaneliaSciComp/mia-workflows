@@ -1015,6 +1015,7 @@ def test_a_prepared_dataset_nothing_was_asked_of_stands_at_done_and_says_where_i
 def test_the_page_asks_which_hosts_a_run_lacks_before_it_starts() -> None:
     """A start action first asks the service which hosts the run needs that the policy lacks."""
     assert ("POST", "/hosts/missing") in requested_paths() and resolve("POST", "/hosts/missing") == "read"
+    assert resolve("POST", "/hosts/actions") == "action"
     assert count("askHosts(") >= 3
     for body in (
         "{ records: [subject.key] }",
