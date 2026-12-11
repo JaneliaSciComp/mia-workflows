@@ -8,7 +8,7 @@ import re
 from collections.abc import Sequence
 from datetime import datetime
 
-from mia_data.models import RERUNNERS
+from mia_data.models import RECORD, RERUNNERS
 
 from .config import RepairCfg
 
@@ -49,7 +49,6 @@ SEEN_CHARS = 600  # how much of a stop's own words a case quotes
 # what a stop says, by the remedy it calls for (spec §4.5); the first that matches decides
 BUDGET_RE = re.compile(r"root budget: (.*?max_\w+ \S+)")  # the refusal of `Ledger.reserve`, to its cap
 HOSTS_RE = re.compile(r"host not allowed: ([^)\n]+)")
-RECORD_GAP_RE = re.compile(r"match blocked:")
 REVISION_LIMIT_RE = re.compile(r"revision limit", re.IGNORECASE)
 CONFLICT_RE = re.compile(r"conflict|not mergeable", re.IGNORECASE)
 RUN_FAILED_RE = re.compile(r"agent job \S+ ended|snippets: (stopped|failed)|made no commits", re.IGNORECASE)
@@ -330,9 +329,9 @@ def _quiet(item: dict, where: str) -> dict | None:
 
 def stop_rule(item: dict, said: str, since: float) -> str | None:
     """Which remedy a stop calls for, from what it said, the hosts its jobs were refused (the subject's `hosts`),
-    the class of the activity error that ended its round (the subject's data, `error`), the snippets issue it
-    waited on (`party`) and when the worker of its rounds started on its present commit (`worker`); None when
-    no rule covers it."""
+    what its round said of it in the subject's data (`waits_for`: what outside a round it waits for; `error`:
+    the class of the activity error that ended the round), the snippets issue it waited on (`party`) and when
+    the worker of its rounds started on its present commit (`worker`); None when no rule covers it."""
     party, worker, subject = item.get("party") or {}, item.get("worker") or {}, item["subject"]
     if subject["kind"] != "dataset":
         return None
@@ -349,10 +348,11 @@ def stop_rule(item: dict, said: str, since: float) -> str | None:
         return None
     if any(host in said for host in item["subject"].get("hosts") or ()):  # a host its jobs were refused, unapproved
         return "host not approved"
+    if (subject.get("data") or {}).get("waits_for") == RECORD:  # the round said so: its words say nothing of it
+        return "record gap"
     for rule, pattern in (
         ("budget used up", BUDGET_RE),  # first: its numbers read like a passing cause's
         ("host not approved", HOSTS_RE),
-        ("record gap", RECORD_GAP_RE),
         ("revision limit", REVISION_LIMIT_RE),
         ("time limit", TIME_LIMIT_RE),
         ("passing cause", PASSING_RE),

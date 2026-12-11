@@ -78,7 +78,13 @@ weigh it, check it, and carry forward what holds.
          {"outcome": "blocked", "diagnosis": "<the cause, with the evidence for it>",
           "advice": "<what a person has to decide or change, as exactly as you can name it, and what you tried>",
           "hosts": ["<each host the harness refused with host_not_allowed, or the pattern described below;
-                     leave out when there is none>"]}
+                     leave out when there is none>"],
+          "waits_for": "record"}
+
+     `waits_for` says what has to change, as a word the system acts on. Write `"record"` when a round can pass
+     once the dataset's catalog record is changed, and for no other reason: a URL in it that serves the wrong
+     thing or nothing, a field that is wrong or missing, a question only the record can settle. The dataset
+     is then run again by itself when its record changes. Leave `waits_for` out for everything else.
 
      A host that makes a new server name for each download cannot be approved by name: the next round is
      refused the next name. You see it when the hosts this dataset was refused, in the timeline, in the job

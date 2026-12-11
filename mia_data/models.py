@@ -168,6 +168,7 @@ class DatasetState:
     result: str = ""  # what the open pass found
     result_binding: bool = False  # whether its result entry shows the round's binding
     error: str = ""  # the class of the activity error the stage being written ends the round on, if one does
+    waits_for: str = ""  # what outside a round the stop being written waits for (`WAITS_FOR`), if the round knows
     waiting_since: str | None = None  # when the round last heard from autodev while it waits for it (ISO time)
     # when a reviewer's comments went to the snippet PR as a revision request (ISO time); None once a head or
     # autodev's answer came back for it
@@ -269,6 +270,13 @@ class MatchResult:
     granted: bool = False  # blocked: the dataset's next job would reach every one of `hosts`, and this one could not
 
 
+# What a stop may say it waits for, outside any round: the round writes the word into the subject's data with
+# the stage it rests at, and the repair agent reads the stop by it. `record`: the dataset's catalog record has
+# to change before a round can pass.
+RECORD = "record"
+WAITS_FOR = (RECORD,)
+
+
 @dataclass
 class DebugResult:
     """What the debugging agent concluded about a failed round: `rerun` (a new round may pass, with `advice` for
@@ -278,6 +286,7 @@ class DebugResult:
     outcome: str
     diagnosis: str = ""
     advice: str = ""
+    waits_for: str = ""  # blocked: what outside a round has to change first, when it is one of `WAITS_FOR`
 
 
 @dataclass
