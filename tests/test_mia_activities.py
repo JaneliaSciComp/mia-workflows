@@ -447,6 +447,15 @@ async def test_a_job_is_refused_a_host_approved_for_another_dataset_alone(tmp_pa
     assert t.a.registry.dataset_hosts("rec-1")["hosts"] == ["data.example.org"]  # on the dataset's page
 
 
+async def test_a_job_gets_its_package_hosts_though_no_row_names_them(tmp_path):
+    """A package host has no approval row and is on no dataset's Hosts card: the base scope gives it to every job."""
+    t = _setup(tmp_path)
+    assert t.ledger.host_approvals() == []
+    await _submit_match(t)
+    (job,) = t.csub.submitted
+    assert set(t.cfg.network.package_hosts) <= set(job["allow_hosts"])
+
+
 async def test_a_job_gets_the_pattern_its_host_lies_under(tmp_path):
     t = _setup(tmp_path, probe=lambda: ["*.example.org", "*.dl.example", "dl.example", *t.cfg.network.package_hosts])
     record = {**RECORD, "data": {"download_url": "https://abc.dl.example/a.zip", "formats": ["tiff"]}}

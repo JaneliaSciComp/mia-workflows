@@ -1237,31 +1237,36 @@ class BufferService:
         record_hosts = list(check.for_records({record: catalog}))
         return check.auto_hosts(record, record_hosts, refused, self.ledger.host_approvals(record), base)
 
-    def _auto_approve(self, record: str, round_id: str = "") -> list[str]:
-        """Approve for the dataset, as `auto`, the hosts `_auto_hosts` picks, and say so on its subject's timeline
-        in the round; returns the hosts approved. When the policy cannot be written nothing is approved and the
-        failure is logged: the hosts wait for a person as they do with the setting off."""
+    def _auto_approve(self, records: list[str], round_id: str = "") -> list[dict]:
+        """Approve for each dataset, as `auto`, the hosts `_auto_hosts` picks for it, with one write and one policy
+        generation, and say so on each dataset's subject timeline in the round; returns the rows written. When the
+        policy cannot be written nothing is approved and the failure is logged: the hosts wait for a person as they
+        do with the setting off."""
         with self._auto_lock:  # one selection and write at a time, so two reports cannot pass AUTO_LIMIT together
-            if not (hosts := self._auto_hosts(record)):
+            chosen = {record: hosts for record in dict.fromkeys(records) if (hosts := self._auto_hosts(record))}
+            if not chosen:
                 return []
-            number = self._dataset_numbers([record]).get(record)
+            numbers = self._dataset_numbers(list(chosen))
+            pairs = [(host, record) for record, hosts in chosen.items() for host in hosts]
             try:
-                written = self._approve(hosts, [record], by="auto", kind="dataset", number=number, round_id=round_id)
+                written = self._approve_pairs(
+                    pairs, by="auto", kind="dataset", number=None, round_id=round_id, numbers=numbers
+                )
             except (PolicyError, ValueError) as error:
-                log.warning("hosts %s not approved automatically for %s: %s", hosts, record, error)
+                log.warning("hosts %s not approved automatically: %s", pairs, error)
                 return []
-        approved = [row["host"] for row in written]
-        if approved and number is not None:
-            names = ", ".join(f"`{neutralize(host)}`" for host in approved)
-            self.ledger.append_entry(
-                "dataset",
-                number,
-                body=f"**Hosts approved:** {names} for this dataset, automatically",
-                marker=f"<!-- mia: hosts {time.time_ns()} -->",
-                round_id=round_id or None,
-            )
-            self._changed("dataset", number)
-        return approved
+        for record, number in numbers.items():
+            if approved := [row["host"] for row in written if row["record"] == record]:
+                names = ", ".join(f"`{neutralize(host)}`" for host in approved)
+                self.ledger.append_entry(
+                    "dataset",
+                    number,
+                    body=f"**Hosts approved:** {names} for this dataset, automatically",
+                    marker=f"<!-- mia: hosts {time.time_ns()} -->",
+                    round_id=round_id or None,
+                )
+                self._changed("dataset", number)
+        return written
 
     def _base_patterns(self) -> list[str] | None:
         """The hosts every dataset may reach (`HostCheck.base_patterns`), or None when the base policy cannot be
@@ -1294,7 +1299,7 @@ class BufferService:
             )
             refused[record] = sorted({*names, *patterns})
             self.ledger.put_kv("refused_hosts", refused)
-        self._auto_approve(record, parsed.round)
+        self._auto_approve([record], parsed.round)
         reported = [host for host in dict.fromkeys(parsed.hosts) if host in refused[record]]
         usable = None
         if self.hosts is not None and (base := self._base_patterns()) is not None:
@@ -2266,8 +2271,11 @@ class BufferService:
         now = datetime.now(UTC).isoformat()
         numbers = numbers or {}
         with self._lock:
-            before = {(row["host"], row["record"]): row for row in self.ledger.host_approvals()}
+            rows = self.ledger.host_approvals()
+            before = {(row["host"], row["record"]): row for row in rows}
             new = [pair for pair in dict.fromkeys(pairs) if (before.get(pair) or {}).get("state") != "approved"]
+            if by == "auto":  # a withdrawal that landed after automatic approval chose its hosts stands
+                new = [(host, record) for host, record in new if not check.withdrawn_over(host, record, rows)]
             fields = {"state": "approved", "at": now, "by": by, "round": round_id}
             written = [
                 {
@@ -2352,8 +2360,7 @@ class BufferService:
             except HttpError as error:  # the run's hosts cannot be told: `_check_hosts` refuses a person's approval
                 log.warning("no hosts approved automatically for %s %s: %s", kind, number, error)
                 starting = []
-            for record in starting:
-                self._auto_approve(record)
+            self._auto_approve(starting)
         if (wanted := self._check_hosts(parsed, needed, kind, number)) is not None:
             everyone = parsed.approve_for == "all"
             system = [host for host in parsed.approve_hosts if everyone and host != RAW_GITHUB]

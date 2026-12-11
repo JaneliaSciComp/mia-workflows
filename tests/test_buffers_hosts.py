@@ -271,6 +271,16 @@ def test_needs_says_why_and_how_each_host_stands(tmp_path):
     assert got[0]["approval"]["by"] == "page" and got[1]["approval"] is None
 
 
+def test_needs_leaves_out_the_package_hosts_which_every_dataset_reaches(tmp_path):
+    """A package host is on no dataset's Hosts card: the base scope approves it for every dataset."""
+    c = check(tmp_path)
+    named = list(c.for_records({"rec-a": record("https://data.example.org/f.zip")}))
+    assert "pypi.org" in named
+    assert [entry["host"] for entry in c.needs("rec-a", named, ["pypi.org"], [], c.base_patterns())] == [
+        "data.example.org"]  # fmt: skip
+    assert c.usable("rec-a", ["pypi.org"], [], c.base_patterns()) == ["pypi.org"]
+
+
 def test_a_narrower_pattern_is_not_approved_by_a_broader_row(tmp_path):
     c = check(tmp_path)
     rows = [row("*.dl.example", "rec-a"), row("*.sys.example")]

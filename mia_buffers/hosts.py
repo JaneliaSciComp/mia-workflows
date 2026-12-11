@@ -217,7 +217,10 @@ class HostCheck:
         self, record: str, record_hosts: list[str], refused: list[str], rows: list[dict], base: list[str]
     ) -> list[dict]:
         """One entry per host the dataset needs or was refused: why, how it is approved (`base`, `system`,
-        `dataset` or `waiting`), and the row that makes it so (`approving_row`)."""
+        `dataset` or `waiting`), and the row that makes it so (`approving_row`). The package hosts are left out:
+        every dataset reaches them through the base scope."""
+        packages = {host.lower() for host in self.network.package_hosts}
+        named = [host for host in [*record_hosts, *refused] if host not in packages]
         return [
             {
                 "host": host,
@@ -225,38 +228,33 @@ class HostCheck:
                 "state": self.approved_as(host, record, rows, base) or "waiting",
                 "approval": self.approving_row(host, record, rows, base),
             }
-            for host in self.group({record: [*record_hosts, *refused]})
+            for host in self.group({record: named})
         ]
 
     def auto_hosts(
         self, record: str, record_hosts: list[str], refused: list[str], rows: list[dict], base: list[str]
     ) -> list[str]:
         """Of the hosts the dataset waits for (`needs`), those automatic approval approves for it: exact names, never
-        `raw.githubusercontent.com`, none that a withdrawn row of the dataset or of all names, and of the hosts its
-        record does not name only as many as keep the dataset's approved `auto` rows for such hosts within
-        AUTO_LIMIT. `needs` holds no host that is never approved, and no name under a pattern the dataset needs:
-        the pattern stands for it and waits for a person."""
+        `raw.githubusercontent.com`, none a person withdrew for the dataset or for all (`withdrawn_over`), and of the
+        hosts its record does not name only as many as keep within AUTO_LIMIT the dataset's rows for such hosts that
+        are approved by `auto` or withdrawn (a withdrawn row keeps its place, whoever approved it). `needs` holds no
+        host that is never approved, and no name under a pattern the dataset needs: the pattern stands for it and
+        waits for a person."""
         waiting = [
             entry for entry in self.needs(record, record_hosts, refused, rows, base) if entry["state"] == "waiting"
         ]
-        withdrawn = [row for row in rows if row["state"] == "withdrawn" and row["record"] in (record, "")]
         counted = {
             row["host"]
             for row in rows
             if row["record"] == record
-            and row["by"] == "auto"
-            and row["state"] == "approved"
             and row["host"] not in record_hosts
+            and (row["state"] == "withdrawn" or (row["state"] == "approved" and row["by"] == "auto"))
         }
         room = AUTO_LIMIT - len(counted)
         chosen = []
         for entry in waiting:
             host = entry["host"]
-            if (
-                pattern_domain(host) is not None
-                or host == RAW_GITHUB
-                or any(self._names(row, host) for row in withdrawn)
-            ):
+            if pattern_domain(host) is not None or host == RAW_GITHUB or self.withdrawn_over(host, record, rows):
                 continue
             if entry["why"] == ["refused"]:
                 if room <= 0:
@@ -264,6 +262,17 @@ class HostCheck:
                 room -= 1
             chosen.append(host)
         return chosen
+
+    @classmethod
+    def withdrawn_over(cls, host: str, record: str, rows: list[dict]) -> bool:
+        """Whether a withdrawn row of the dataset or of all stands in the way of approving the host automatically: it
+        names the host or a pattern the host is under, or a name under the host, which csub would open with it."""
+        return any(
+            row["state"] == "withdrawn"
+            and row["record"] in (record, "")
+            and (cls._names(row, host) or row["host"].endswith(f".{host}"))
+            for row in rows
+        )
 
     def check(self, hosts: list[str], needed: Needed) -> None:
         """Raise ValueError naming the first host that is neither an exact hostname nor a pattern `*.<domain>`, is

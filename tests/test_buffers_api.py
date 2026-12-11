@@ -4319,6 +4319,59 @@ def test_what_is_left_to_a_person_waits(tmp_path, _home, case):
         assert UC1 not in call(s, "GET", "/datasets/rec-b/hosts")[1]["usable"]
 
 
+@pytest.mark.parametrize("record", ["rec-b", ""], ids=["withdrawn-here", "withdrawn-for-all"])
+def test_a_parent_of_a_withdrawn_host_waits_for_a_person(tmp_path, _home, record):
+    """csub lets a job given a name reach every name under it: approving `example.net` automatically would open
+    `evil.example.net` again after a person withdrew it."""
+    s, _ = _starting(tmp_path, auto=True)
+    s.ledger.create_subject("dataset", "rec-b")
+    row = {"host": "evil.example.net", "record": record, "state": "withdrawn", "at": "t", "by": "page"}
+    s.ledger.put_host_approvals([{**row, "kind": None, "number": None, "round": ""}])
+    assert _refuse(s, "rec-b", ["example.net"])[1]["usable"] == []
+    assert "example.net" not in _auto_rows(s, "rec-b")
+    assert "example.net" in call(s, "GET", "/subjects/dataset/rec-b")[1]["hosts"]
+
+
+def test_a_withdrawal_frees_no_place_among_the_five(tmp_path, _home):
+    """A withdrawn row of the dataset for a host its record does not name keeps its place: a person's withdrawal
+    never makes room for another automatic approval."""
+    s, _ = _starting(tmp_path, auto=True)
+    first = [f"h{index}.example.net" for index in range(1, 6)]
+    assert _refuse(s, "rec-b", first)[1]["usable"] == first
+    assert _hosts_action(s, {"action": "withdraw", "hosts": ["h1.example.net"], "records": ["rec-b"]})[0] == 200
+    assert _refuse(s, "rec-b", ["h6.example.net"])[1]["usable"] == []
+    assert "h6.example.net" not in _auto_rows(s, "rec-b")
+
+
+def test_an_automatic_approval_leaves_a_row_withdrawn_after_it_was_chosen(tmp_path, _home):
+    """A person's withdrawal that lands between automatic approval's choice and its write stands."""
+    s, _ = _starting(tmp_path, auto=True)
+    row = {"host": "w.example.net", "record": "rec-b", "state": "withdrawn", "at": "t", "by": "page"}
+    s.ledger.put_host_approvals([{**row, "kind": None, "number": None, "round": ""}])
+    assert s._approve_pairs([("w.example.net", "rec-b")], by="auto", kind="dataset", number=None) == []
+    assert [r["state"] for r in _approvals(s)] == ["withdrawn"]
+
+
+def test_a_start_over_three_datasets_approves_their_hosts_with_one_policy(tmp_path, _home, monkeypatch):
+    s, gateway = _starting(tmp_path, auto=True)
+    records = {f"rec-{n}": f"https://h{n}.example.net/f.zip" for n in (1, 2, 3)}
+    _catalog(s, "e" * 40, records)
+    catalog = {"repo": "o/catalog", "ref": "e" * 40}
+    spec = yaml.safe_dump({"schema_version": 1, "kind": "preparation", "catalog": catalog, "records": list(records)})
+    numbers = {record: s.ledger.create_subject("dataset", record)["number"] for record in records}
+    prep = s.ledger.create_subject("prep", None, data={"spec": spec})["number"]
+    generated = []
+    real = api_module.generate_policy
+    monkeypatch.setattr(api_module, "generate_policy", lambda *args, **kwargs: (generated.append(1), real(*args, **kwargs)))
+    assert act(s, f"/prep/{prep}/actions", {"action": "go"})[0] == 202 and len(gateway.sent) == 1
+    assert len(generated) == 1
+    assert _pairs(s) == [(f"h{n}.example.net", f"rec-{n}") for n in (1, 2, 3)]
+    for n, (record, number) in enumerate(numbers.items(), 1):
+        row = _auto_rows(s, record)[f"h{n}.example.net"]
+        assert (row["kind"], row["number"]) == ("dataset", number)
+        assert f"**Hosts approved:** `h{n}.example.net` for this dataset, automatically" in _bodies(s, "dataset", number)
+
+
 def test_a_records_own_hosts_do_not_count_towards_the_five(tmp_path, _home):
     s, _ = _starting(tmp_path, auto=True)
     assert _refuse(s, "rec-a", ["h1.example.net"])[1]["usable"] == ["h1.example.net"]
