@@ -17,12 +17,13 @@ import logging
 import math
 import re
 import shutil
+import socket
 import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import yaml
 from temporalio import activity
@@ -331,8 +332,12 @@ class Activities:
         bot: str,
         client: Client | None = None,
         probe: Callable[[], list[str]] | None = None,
+        catalog_writer: GitHub | None = None,
     ):
         self.cfg, self.gh_data, self.gh_snippets, self.gh_catalog = cfg, gh_data, gh_snippets, gh_catalog
+        # the catalog's client that files a record's fix, with tokens of the installation on the catalog; every
+        # read goes through `gh_catalog`, which needs none
+        self.catalog_writer = catalog_writer
         self.jobs, self.bot, self.client = jobs, bot, client
         if cfg.service is None:
             raise ValueError("mia-data needs a `service` section: buffer-api holds its stages and timelines")
@@ -1218,6 +1223,14 @@ class Activities:
             fix=listed and read_untrusted(job_workspace, FIX_FILE, 1) is not None,
         )
 
+    def _private(self, round_id: str) -> list[str]:
+        """What a public pull request may not name: this installation's directories, its hosts and the round."""
+        paths, service = self.cfg.paths, self.cfg.service
+        places = [paths.state_dir, paths.work_root, paths.storage_root, paths.local_root, self.cfg.harness.dir]
+        urls = [paths.work_root_url, paths.storage_root_url, *((service.url, service.public_url) if service else ())]
+        hosts = [urlsplit(url).hostname for url in urls if url]
+        return [str(name) for name in (*places, Path.home(), *hosts, socket.gethostname(), round_id) if name]
+
     @activity.defn(name="propose_fix")
     @mia_permanent_errors
     async def propose_fix(self, issue: int, round_id: str, workspace: str) -> FixResult:
@@ -1227,7 +1240,8 @@ class Activities:
         and the place this round kept in its own directory. A fix that may not be filed, and a write GitHub
         refuses, end in the result's `refused`; an installation that files no fixes says which fields it would
         have proposed. A debugger that proposes nothing new while a fix of the record is open gets that pull
-        request. Run again it files nothing twice: the branch and the pull request are found by name."""
+        request, and so does one whose fix the catalog has merged while the dataset's download is behind it.
+        Run again it files nothing twice: the branch and the pull request are found by name."""
         job_workspace, round_dir = self._job_workspace(issue, round_id, workspace), self._round_dir(round_id)
         record, gh = self._pins(round_id).record, self.gh_catalog
         branch = FIX_BRANCH.format(record=record)
@@ -1245,7 +1259,7 @@ class Activities:
             return FixResult(refused="the debugger left no fixed record") if entries else waiting
         try:
             text = fixed.decode(errors="replace")
-            changes = check_fix(source.decode(errors="replace"), text, entries)
+            changes = check_fix(source.decode(errors="replace"), text, entries, self._private(round_id))
             if text.encode() != fixed:
                 raise FixRefused("the fixed record is not one YAML mapping")
         except NothingChanged as nothing:
@@ -1256,6 +1270,11 @@ class Activities:
         on_branch = await gh.get_file(path, branch)
         read_at_branch = base["ref"] == branch
         current = on_branch if read_at_branch else await gh.get_file(path, "main")
+        if current == fixed and not read_at_branch:  # main holds this fix already: the round read an older record
+            merged = await gh.find_pr(branch, state="closed")
+            if merged and merged.get("merged_at"):
+                return FixResult(pr=merged["number"], url=merged["html_url"], filed=True)
+            return FixResult()
         if current != source and not (read_at_branch and on_branch == fixed):  # equal: this activity's own commit
             return FixResult(refused="the record changed in the catalog since this round read it")
         if on_branch == fixed and not opened:
@@ -1267,15 +1286,15 @@ class Activities:
                 return FixResult(refused=declined)
         if not self.cfg.github.catalog_fixes:
             return FixResult(fields)
+        held, writer = yaml.safe_load(source), self.catalog_writer or gh
+        title, body = pr_title({"id": record, **(held if isinstance(held, dict) else {})}, changes), pr_body(changes)
         try:
-            await gh.branch_from(branch, "main")
-            committed = await gh.put_file(path, fixed, branch, f"fix({record}): {', '.join(fields)}"[:200])
+            await writer.branch_from(branch, "main")
+            committed = await writer.put_file(path, fixed, branch, f"fix({record}): {', '.join(fields)}"[:200])
             if opened is None:
-                held = yaml.safe_load(source)
-                title = pr_title({"id": record, **(held if isinstance(held, dict) else {})}, changes)
-                opened = await gh.create_pr(title, pr_body(changes), branch, "main")
+                opened = await writer.create_pr(title, body, branch, "main")
             elif committed:
-                await gh.comment(opened["number"], pr_body(changes))
+                await writer.comment(opened["number"], body)
         except (GitHubError, RuntimeError) as error:
             return FixResult(refused=self._clean(f"the pull request could not be filed: {error}"))
         return FixResult(fields, opened["number"], opened["html_url"], True)

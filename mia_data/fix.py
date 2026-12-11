@@ -7,6 +7,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import yaml
@@ -86,23 +87,46 @@ def record_path(record: dict) -> str:
     return f"datasets/{imaging.get('dimensionality')}/{first}/{record.get('id')}.yaml"
 
 
+def _key_twice(node: yaml.Node) -> bool:
+    """Whether a mapping of a parsed record names a key twice: the parser keeps the last and shows no other."""
+    if isinstance(node, yaml.MappingNode):
+        keys = [(key.tag, key.value) for key, _ in node.value if isinstance(key, yaml.ScalarNode)]
+        return len(keys) != len(set(keys)) or any(_key_twice(value) for _, value in node.value)
+    return isinstance(node, yaml.SequenceNode) and any(_key_twice(item) for item in node.value)
+
+
 def _one_mapping(text: str) -> dict:
-    """The one mapping a record's text holds; refused when it is anything else."""
+    """The one mapping a record's text holds; refused when it is anything else, and when it holds text that
+    the parsed record does not show (an anchor's name, a key given twice) or that grows when it is read (an
+    alias)."""
     try:
+        events = list(yaml.parse(text, Loader=yaml.SafeLoader))
+        if any(isinstance(event, yaml.AliasEvent) or getattr(event, "anchor", None) for event in events):
+            raise FixRefused("the fixed record uses an anchor or an alias")
+        if any(_key_twice(node) for node in yaml.compose_all(text, Loader=yaml.SafeLoader)):
+            raise FixRefused("the fixed record names a key twice")
         documents = list(yaml.safe_load_all(text))
-    except yaml.YAMLError:
+    except (yaml.YAMLError, ValueError, RecursionError):  # a date that is none, brackets nested past the parser
         documents = []
     if len(documents) != 1 or not isinstance(documents[0], dict):
         raise FixRefused("the fixed record is not one YAML mapping")
     return documents[0]
 
 
-def check_fix(source: str, fixed: str, entries: object) -> list[Change]:
+def _without(text: str, private: Sequence[str]) -> str:
+    """Words a job wrote, with every word that holds one of the `private` names replaced."""
+    names = "|".join(re.escape(name) for name in private if len(name) > 3)
+    return re.sub(rf"\S*(?:{names})\S*", "…", text) if names else text
+
+
+def check_fix(source: str, fixed: str, entries: object, private: Sequence[str] = ()) -> list[Change]:
     """The changes a fix makes, each with its reason: `source` is the record's text as the catalog holds it,
     `fixed` the debugger's edit of it, `entries` its `record_fix` list ({field, why, evidence}). Raises
     FixRefused unless the fix may be filed: one mapping of a record's size that changes something, leaves the
     record's identity and its file's place alone, gives a reason for every field it changes (an entry at the
-    field or above it) and adds nothing a parsed record does not show (a comment)."""
+    field or above it) and adds nothing a parsed record does not show (a comment). `private` are the names
+    of this installation (its directories, hosts and the round): the catalog is public, so a fixed record that
+    names one is refused, and a reason or a line of evidence is kept without the words that do."""
     if len(fixed.encode()) > FIX_BYTES:
         raise FixRefused("the fixed record is larger than a record may be")
     after, before = _one_mapping(fixed), yaml.safe_load(source)
@@ -123,35 +147,48 @@ def check_fix(source: str, fixed: str, entries: object) -> list[Change]:
             raise FixRefused(f"no reason is given for `{_name(name)}`")
         entry = max(covering, key=lambda entry: len(entry["field"]))  # the nearest one above the field
         evidence = entry.get("evidence") if isinstance(entry.get("evidence"), list) else []
-        why = entry.get("why") if isinstance(entry.get("why"), str) else ""
-        said = [line for line in evidence if isinstance(line, str)]
+        why = _without(entry.get("why") if isinstance(entry.get("why"), str) else "", private)
+        said = [_without(line, private) for line in evidence if isinstance(line, str)]
         changes.append(Change(_name(name), _at(before, name), _at(after, name), why, said))
     held = set(source.splitlines())
-    if any(COMMENT_RE.search(line) for line in fixed.splitlines() if line not in held):
+    added = [line for line in fixed.splitlines() if line not in held]
+    if any(COMMENT_RE.search(line) for line in added):
         raise FixRefused("the fixed record adds a comment")
+    if any(_without(line, private) != line for line in added):
+        raise FixRefused("the fixed record names a path, a host or a job of this installation")
     return changes
 
 
 def _said(text: str, limit: int) -> str:
-    """Words a job wrote, as they go to GitHub: on one line, cut, with no marker of ours and nobody notified."""
-    return neutralize(" ".join(text.split())[:limit]).replace("@", "@​")
+    """Words a job wrote, as they go to GitHub: on one line, cut, with no marker of ours."""
+    return neutralize(" ".join(text.split())[:limit])
+
+
+def _plain(text: str, limit: int) -> str:
+    """Words a job wrote, outside a code span: they notify nobody and refer to no issue."""
+    return re.sub(r"#(?=\d)", "#\u200b", _said(text, limit).replace("@", "@\u200b"))
 
 
 def _name(path: str) -> str:
     """A field's path as it is shown. A record's keys are the debugger's to write, so a path is a job's words."""
-    return _said(path, NAME_CHARS).replace("`", "'")
+    return _plain(path, NAME_CHARS).replace("`", "'")
 
 
 def _shown(value: object) -> str:
-    """A record's value as a pull request shows it, in a code span."""
-    text = "nothing" if value is None else value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+    """A record's value as a pull request shows it, in a code span and so as it is written."""
+    text = "nothing" if value is None else str(value)
+    if isinstance(value, dict | list | bool | int | float):
+        try:
+            text = json.dumps(value, ensure_ascii=False, default=str)
+        except (TypeError, ValueError):  # a mapping whose key is a date or a list: as Python writes it
+            pass
     return f"`{_said(text, VALUE_CHARS).replace('`', chr(39))}`"
 
 
 def pr_title(record: dict, changes: list[Change]) -> str:
     """The pull request's title: the fields changed and the dataset's short name."""
     fields = ", ".join(change.field for change in changes)
-    return _said(f"Fix {fields}: {record.get('short_name') or record.get('id')}", TITLE_CHARS)
+    return _plain(f"Fix {fields}: {record.get('short_name') or record.get('id')}", TITLE_CHARS)
 
 
 def pr_body(changes: list[Change]) -> str:
@@ -161,10 +198,10 @@ def pr_body(changes: list[Change]) -> str:
     for change in changes:
         lines = [f"**`{change.field}`**", f"- was: {_shown(change.was)}", f"- now: {_shown(change.now)}"]
         if change.why:
-            lines.append(f"- why: {_said(change.why, WHY_CHARS)}")
+            lines.append(f"- why: {_plain(change.why, WHY_CHARS)}")
         if change.evidence:
             lines.append("- evidence:")
-            lines.extend(f"  - {_said(line, EVIDENCE_CHARS)}" for line in change.evidence[:EVIDENCE_LINES])
+            lines.extend(f"  - {_plain(line, EVIDENCE_CHARS)}" for line in change.evidence[:EVIDENCE_LINES])
         blocks.append("\n".join(lines))
     return "\n\n".join(blocks)
 

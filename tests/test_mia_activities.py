@@ -478,6 +478,55 @@ async def test_an_installation_that_files_no_fixes_says_what_it_would_propose(tm
     assert (t.cat.branches, t.cat.commits, t.cat.pulls) == ([], [], {})
 
 
+async def test_a_fix_with_a_date_is_filed(tmp_path):
+    t = _setup(tmp_path)
+    reasons = [*LINK_FIX, {"field": "released", "why": "the deposit's page says so", "evidence": []}]
+    advise = await _debugged(t, FIXED_BYTES + b"released: 2019-01-02\n", reasons)
+    result = await t.a.propose_fix(1, "i1-e98", str(advise))
+    assert (result.fields, result.pr, result.filed) == (["data.download_url", "released"], 12, True)
+    assert "- now: `2019-01-02`" in t.cat.pulls[12]["body"]
+
+
+async def test_the_pull_request_names_nothing_of_this_installation(tmp_path):
+    t = _setup(tmp_path)
+    work = t.cfg.paths.work_root
+    why = f"the log {work}/i1-e98/advise-1/describe.log of round i1-e98 shows a stub"
+    reasons = [{"field": "data.download_url", "why": why, "evidence": ["http://svc.example.org:8765/#job/a"]}]
+    await t.a.propose_fix(1, "i1-e98", str(await _debugged(t, entries=reasons)))
+    body = t.cat.pulls[12]["body"]
+    assert "- why: the log … of round … shows a stub" in body
+    for ours in ("svc.example.org", str(tmp_path), "i1-e98"):
+        assert ours not in body
+    local = CATALOG_BYTES.replace(b"https://data.example.org/a.zip", f"file://{work}/a.zip".encode())
+    assert local != CATALOG_BYTES
+    refused = await t.a.propose_fix(1, "i1-e98", str(await _debugged(t, local, attempt=2)))
+    assert refused == FixResult(refused="the fixed record names a path, a host or a job of this installation")
+    assert len(t.cat.commits) == 1
+
+
+async def test_a_fix_is_written_by_the_catalogs_writer_and_read_by_its_reader(tmp_path):
+    t = _setup(tmp_path)
+    t.a.catalog_writer = writer = FakeGH("o/catalog")
+    result = await t.a.propose_fix(1, "i1-e98", str(await _debugged(t)))
+    assert result == FixResult(["data.download_url"], pr=12, url=PR_URL, filed=True)
+    assert writer.commits == [(FIX_BRANCH, RECORD_PATH, "fix(rec-1): data.download_url")] and 12 in writer.pulls
+    assert (t.cat.branches, t.cat.commits, t.cat.pulls) == ([], [], {})
+
+
+async def test_a_fix_main_already_holds_waits_for_the_download(tmp_path):
+    """A person restarts while the catalog's download is behind the merged fix: the round reads the old record."""
+    t = _setup(tmp_path)
+    await t.a.propose_fix(1, "i1-e98", str(await _debugged(t)))
+    t.cat.pulls[12].update(state="closed", merged_at="2026-12-10T00:00:00Z")
+    t.cat.files[(RECORD_PATH, "main")] = FIXED_BYTES
+    advise = await _debugged(t, attempt=2)
+    assert (advise / "record.catalog.yaml").read_bytes() == CATALOG_BYTES  # as the download holds it
+    assert await t.a.propose_fix(1, "i1-e98", str(advise)) == FixResult(pr=12, url=PR_URL, filed=True)
+    t.cat.pulls.clear()  # the catalog fixed it without a pull request of ours: there is none to wait for
+    assert await t.a.propose_fix(1, "i1-e98", str(advise)) == FixResult()
+    assert len(t.cat.commits) == 1
+
+
 def test_a_long_timeline_is_given_from_its_end():
     entries = [{"at": f"2026-11-{day:02d}T00:00:00+00:00", "body": f"entry {day} " + "x" * 400} for day in range(1, 29)]
     text = history_text({"entries": entries, "actions": []}, 1000)

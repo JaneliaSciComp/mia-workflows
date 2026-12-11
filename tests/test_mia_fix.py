@@ -1,5 +1,6 @@
 """A record fix (spec record-fixes §5.2, §5.3): which fields changed, whether the fix may be filed, its words."""
 
+import datetime
 from pathlib import Path
 
 import pytest
@@ -139,3 +140,57 @@ def test_a_field_name_a_job_chose_is_shown_on_one_line_and_notifies_nobody():
     assert "@someone" not in refused and "<!--" not in refused
     (change,) = check_fix(SOURCE, hostile, [{"field": "a `key`\n@someone <!-- x -->", "why": "w", "evidence": []}])
     assert "`" not in change.field and "\n" not in change.field and "@someone" not in change.field
+
+
+def test_a_value_json_cannot_write_is_shown_as_it_reads():
+    values = {datetime.date(2019, 1, 2): [b"raw", {("a", "b"): 1}]}
+    body = pr_body([Change("released", None, datetime.date(2019, 1, 2), "w", []), Change("odd", None, values, "", [])])
+    assert "- now: `2019-01-02`" in body and "raw" in body
+
+
+def test_text_a_parsed_record_does_not_show_refuses_the_fix():
+    twice = SOURCE + "extra: read by nobody\nextra: shown\n"
+    assert refusal(twice, [*LINK, {"field": "extra"}]) == "the fixed record names a key twice"
+    anchored = fixed(URL_LINE, f"download_url: &read_by_nobody {NEW_URL}")
+    assert refusal(anchored) == "the fixed record uses an anchor or an alias"
+    grown = SOURCE + "a: &a [x, x]\nb: &b [*a, *a]\nc: [*b, *b]\n"  # each alias doubles what the record holds
+    assert refusal(grown, [{"field": "a"}, {"field": "b"}, {"field": "c"}]) == (
+        "the fixed record uses an anchor or an alias"
+    )
+
+
+def test_text_the_parser_gives_up_on_is_no_record():
+    for broken in ("released: 2019-13-45\n", f"deep: {'[' * 3000}{']' * 3000}\n"):
+        assert refusal(SOURCE + broken, [{"field": "released"}, {"field": "deep"}]) == (
+            "the fixed record is not one YAML mapping"
+        )
+
+
+def test_a_jobs_words_reference_no_issue_and_a_value_is_shown_as_it_is():
+    changes = [Change("data.download_url", "https://h.test/a#3", "https://user@h.test/a#4", "fixes #12, o/r#7", ["#3"])]
+    body = pr_body(changes)
+    assert "- was: `https://h.test/a#3`\n- now: `https://user@h.test/a#4`" in body
+    said = body.split("- why:")[1]
+    assert "#12" not in said and "#7" not in said and "#3" not in said
+    assert "#12" not in pr_title({"id": "r"}, [Change("a #12", 1, 2)])
+
+
+OURS = ["/shared/work", "svc.example.org", "i1-e98"]
+
+
+def test_words_that_name_this_installation_are_left_out_of_the_reasons():
+    entries = [
+        {
+            "field": "data.download_url",
+            "why": "the log /shared/work/i1-e98/advise-1/log.txt of round i1-e98 shows a stub",
+            "evidence": ["http://svc.example.org:8765/#job/a", "describe: size 1110"],
+        }
+    ]
+    (change,) = check_fix(SOURCE, fixed(URL_LINE, f"download_url: {NEW_URL}"), entries, OURS)
+    assert change.why == "the log … of round … shows a stub" and change.evidence == ["…", "describe: size 1110"]
+
+
+def test_a_fixed_record_that_names_this_installation_is_refused():
+    local = fixed(URL_LINE, "download_url: file:///shared/work/_raw/a.zip")
+    with pytest.raises(FixRefused, match="names a path, a host or a job of this installation"):
+        check_fix(SOURCE, local, LINK, OURS)

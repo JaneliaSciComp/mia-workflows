@@ -296,10 +296,12 @@ def test_collect_judge_set(monkeypatch, tmp_path, capsys):
     assert "skipped i8-e12:i8-e12-bbbbbbbbbbbb" in out and "1 items in" in out
 
 
-def test_the_catalog_client_gets_its_own_tokens_where_fixes_are_filed(tmp_path, monkeypatch):
+def test_only_the_catalogs_writer_gets_tokens_of_the_catalogs_installation(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "token_fn", lambda cfg: "shared")
     monkeypatch.setattr(cli, "repo_token_fn", lambda cfg, repo: f"for {repo}")
     cfg = make_cfg(tmp_path)
-    assert [client._token_fn for client in cli._github_clients(cfg)] == ["shared"] * 3
+    assert cli._catalog_writer(cfg) is None
     cfg.github.catalog_fixes = True
-    assert [client._token_fn for client in cli._github_clients(cfg)] == ["shared", "shared", "for o/catalog"]
+    writer = cli._catalog_writer(cfg)
+    assert (writer.repo, writer._token_fn) == ("o/catalog", "for o/catalog")
+    assert [client._token_fn for client in cli._github_clients(cfg)] == ["shared"] * 3  # reads need no installation

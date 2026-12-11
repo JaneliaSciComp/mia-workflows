@@ -1206,8 +1206,9 @@ over the whole installation; the rules it applies are pure functions in `mia_buf
    edit of `record.catalog.yaml` (the record's text as the catalog holds it, line for line), and a
    `record_fix` list in `outcome.json` with a reason and the evidence for each changed field. The round then
    runs `propose_fix`, which checks the fix (`mia_data/fix.py`, `check_fix`: one mapping, a reason for every
-   changed field, the record's identity and its file's place untouched, no comment, the record unchanged in
-   the catalog since the round read it) against the copy the round kept in its own directory, and files it:
+   changed field, the record's identity and its file's place untouched, no comment, anchor, alias or key
+   given twice, no name of this installation's directories, hosts or round, the record unchanged in the
+   catalog since the round read it) against the copy the round kept in its own directory, and files it:
    one branch `mia/fix/<record>` and so one open pull request per record, the commit the debugger's bytes.
    An installation with `github.catalog_fixes` off checks and says what it would have proposed. The stop
    that waits for the record then names the pull request in the subject's data (`fix_pr`), and its `record

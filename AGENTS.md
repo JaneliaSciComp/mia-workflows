@@ -156,8 +156,10 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   (`prompts/advise.md`). The worker commits the debugger's bytes once `check_fix` passed (`mia_data/fix.py`,
   `Activities.propose_fix`) and never rewrites a record's file: the check is against the copy the round kept in
   its own directory, never one in a job's workspace. One branch `mia/fix/<record>` and one open pull request per
-  record; a later fix adds a commit to it. The pull request is public: its words name no host, path, page or job
-  of this installation. A round never reads a correction the catalog has not merged: the stop names the pull
+  record; a later fix adds a commit to it. The pull request is public: `check_fix` refuses a record that names a
+  directory, a host or the round of this installation (`Activities._private`) and leaves such words out of the
+  reasons, and a job's words there notify nobody and refer to no issue. Only a fix's writes use the tokens of
+  the App's installation on the catalog (`catalog_writer`): every read of the catalog works without it. A round never reads a correction the catalog has not merged: the stop names the pull
   request (`fix_pr` in the subject's data), and the repair agent's case waits for the merge and, for a downloaded
   dataset, for the download to hold it (`OUTSIDE_STEPS` in `mia_buffers/repair.py`), each a step with a look a
   pass and a limit (`repair.fix_days`), before its `go`. Such a case holds no place among the cases in work. An

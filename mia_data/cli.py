@@ -356,15 +356,22 @@ async def run_test_pr(activities: Activities, pr: int, binding_file: Path, recor
 
 
 def _github_clients(cfg: Config) -> tuple[GitHub, GitHub, GitHub]:
-    """Clients for the data, snippets and catalog repos, in the order Activities takes them. Where record
-    fixes are filed the catalog's client writes, with tokens of the installation on the catalog repository."""
+    """Clients for the data, snippets and catalog repos, in the order Activities takes them. The catalog is
+    public, so its client reads with the tokens the others use."""
     tokens, github_cfg = token_fn(cfg), cfg.github
-    catalog_tokens = repo_token_fn(cfg, github_cfg.catalog_repo) if github_cfg.catalog_fixes else tokens
     return (
         _gh(cfg, github_cfg.data_repo, tokens),
         _gh(cfg, github_cfg.snippets_repo, tokens),
-        _gh(cfg, github_cfg.catalog_repo, catalog_tokens),
+        _gh(cfg, github_cfg.catalog_repo, tokens),
     )
+
+
+def _catalog_writer(cfg: Config) -> GitHub | None:
+    """The client that files record fixes, with tokens of the installation on the catalog repository; None
+    where the installation files none. Only a fix's writes go through it, so a catalog that has not installed
+    the App, or takes it away, costs a round nothing but its fix."""
+    catalog = cfg.github.catalog_repo
+    return _gh(cfg, catalog, repo_token_fn(cfg, catalog)) if cfg.github.catalog_fixes else None
 
 
 async def cmd_test_pr(cfg: Config, args: argparse.Namespace) -> int:
@@ -398,7 +405,7 @@ async def cmd_worker(cfg: Config, args: argparse.Namespace) -> int:
     from .workflows import MiaDataDataset, MiaDataPoll, MiaMirror
 
     client = await _client(cfg)
-    clients = _github_clients(cfg)
+    clients, writer = _github_clients(cfg), _catalog_writer(cfg)
     bot = await bot_login(cfg)
     activities = Activities(
         cfg,
@@ -406,6 +413,7 @@ async def cmd_worker(cfg: Config, args: argparse.Namespace) -> int:
         jobs=CsubJobs(cfg.deployment, cfg.paths.state_dir / "jobs", work_root=cfg.paths.work_root),
         bot=bot,
         client=client,
+        catalog_writer=writer,
     )
     # the dataset issues' mirror (spec webapp-actions §7)
     labels, openers = {"dataset": (cfg.label, STAGES)}, {"dataset": dataset_issue(cfg, clients[2])}
@@ -449,7 +457,7 @@ async def cmd_worker(cfg: Config, args: argparse.Namespace) -> int:
         log.info("worker shutting down")
     finally:
         report.cancel()
-        for gh in (*clients, mirror_gh):
+        for gh in (*clients, mirror_gh, *([writer] if writer else [])):
             await gh.aclose()
     return 0
 
