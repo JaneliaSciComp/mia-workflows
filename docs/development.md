@@ -1376,6 +1376,7 @@ above it in this table, never in a circle:
 | `markdown.js` | a timeline entry's markdown as DOM nodes, and its gist as one line |
 | `actions.js` | what each button says and does, the dialogs before a send, a subject's action bar, the Prepare button |
 | `job.js` | a job's record, every value of it inserted as text |
+| `hosts.js` | the hosts a dataset needs, how each stands, and the buttons that approve or withdraw them; imports `dom.js`, `api.js`, `table.js` and `job.js` only |
 | `designer.js`, `buffers.js`, `datasets.js`, `operations.js`, `subjects.js` | the views; `designer.js` is step 1 of a buffer (its definition and that definition's plan) |
 | `peek.js` | the serve step's peek: one crop as the tensorizer returns it, its levels side by side; imports `dom.js` and `api.js` only |
 | `overview.js` | Overview, the landing page: the system, the counts by status, what needs a human, what is in repair, what is working, the week's repairs and what is shelved, each a section that folds |

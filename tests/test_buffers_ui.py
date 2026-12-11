@@ -1063,8 +1063,9 @@ def hosts_dialog(scenarios: list[dict]) -> list[dict]:
         const body = document.body, banner = document.getElementById("banner"), out = [];
         for (fake of input) {
             banner.kids = []; body.kids = [];
-            const sent = []; let settled = false;
-            const done = askHosts({ records: [] }, hosts => sent.push(hosts)).then(() => { settled = true; });
+            const sent = [], fors = []; let settled = false;
+            const done = askHosts({ records: [] }, (hosts, approveFor) => { sent.push(hosts); fors.push(approveFor); })
+                .then(() => { settled = true; });
             await new Promise(r => setImmediate(r));
             const box = body.kids[0], seen = { shown: !!box };
             if (box) {
@@ -1073,12 +1074,13 @@ def hosts_dialog(scenarios: list[dict]) -> list[dict]:
                 for (const step of fake.steps) {
                     if (step === "all") { ticks[0].checked = true; ticks[0].fire("change"); }
                     else if (typeof step === "number") { ticks[step + 1].checked = true; ticks[step + 1].fire("change"); }
+                    else if (step === "everyone") walk(box).find(n => n.attrs.type === "radio" && n.attrs.value === "all").checked = true;
                     else box.close(step);
                 }
                 seen.enabledAfterTicks = !approve.disabled; seen.allChecked = ticks[0].checked; seen.text = textOf(box);
             }
             await done;
-            out.push({ ...seen, sent, banners: banner.kids.map(line => textOf(line.kids[0])), settled, removed: body.kids.length === 0 });
+            out.push({ ...seen, sent, fors, banners: banner.kids.map(line => textOf(line.kids[0])), settled, removed: body.kids.length === 0 });
         }
         print(out);
         """,
@@ -1089,7 +1091,7 @@ def hosts_dialog(scenarios: list[dict]) -> list[dict]:
 
 def test_the_hosts_dialog_works_as_it_runs() -> None:
     both = [{"host": "a.example.org", "records": ["rec-a"]}, {"host": "b.example.org", "records": ["rec-b", "rec-c"]}]
-    nothing, approved, one, anyway, cancelled, escaped, failed = hosts_dialog(
+    nothing, approved, one, anyway, cancelled, escaped, failed, everyone = hosts_dialog(
         [
             {"hosts": []},
             {"hosts": both, "steps": ["all", "approve"]},
@@ -1098,6 +1100,7 @@ def test_the_hosts_dialog_works_as_it_runs() -> None:
             {"hosts": both, "steps": ["cancel"]},
             {"hosts": both, "steps": [""]},
             {"fail": [503, "no broker"]},
+            {"hosts": both, "steps": [0, "everyone", "approve"]},
         ]
     )
     assert nothing["sent"] == [[]] and not nothing["shown"] and nothing["settled"]
@@ -1113,6 +1116,10 @@ def test_the_hosts_dialog_works_as_it_runs() -> None:
         assert closed["sent"] == [] and closed["removed"] and closed["settled"]
     assert failed["sent"] == [] and failed["settled"] and not failed["shown"]
     assert failed["banners"] == ["Hosts not checked (503): no broker. Nothing was started."]
+    # the checked hosts are approved for the datasets that need them, unless the person chose all datasets
+    choice = " ".join(approved["text"].split())
+    assert approved["fors"] == ["datasets"] and "Approve for the datasets that need them all datasets" in choice
+    assert everyone["sent"] == [["a.example.org"]] and everyone["fors"] == ["all"]
 
 
 def test_a_second_click_during_the_host_check_starts_nothing() -> None:
@@ -1654,8 +1661,8 @@ def test_steps_four_to_six_are_the_rounds_own_buttons_and_back_is_a_cancel() -> 
     """Plan, Source and Serve are the round's stages. Forward is the approve of that stage (the first after the
     host check); back from Plan and Source asks, then cancels the round; Serve names the version by its id."""
     flow = squeezed(FILES["flow.js"])
-    assert has("askHosts({ spec: subject.key }, hosts =>", flow)
-    assert has("...(hosts.length ? { approve_hosts: hosts } : {})", flow)
+    assert has("askHosts({ spec: subject.key }, (hosts, approveFor) =>", flow)
+    assert has("...(hosts.length ? { approve_hosts: hosts, approve_for: approveFor } : {})", flow)
     assert has('{ action: "approve", revision: subject.revision, key: newKey() }', flow)
     assert has('disabled: subject.stage !== "staged" || !!subject.asked', flow)  # Approve and serve
     assert has('sendAction(subject, { action: "cancel", key: newKey() }, redraw)', flow) and has("if (!confirm(", flow)
@@ -2024,7 +2031,9 @@ def test_the_page_has_one_list_of_states_for_a_buffer_and_its_versions() -> None
     assert has('export const stateOf = version => version?.latest_event?.kind || "";') and "STAGE_OF" not in scripts
     old = "|".join(word for word in OLD_WORDS if word != "needs-human")
     named = re.findall(
-        rf"""["'`]({old})["'`]|\b({old}):""", "\n".join(line for line in scripts.splitlines() if "asset" not in line)
+        rf"""["'`]({old})["'`]|(?:^\s*|[{{,]\s*)({old}):""",  # a quoted word, or a key (not prose: "has approved:")
+        "\n".join(line for line in scripts.splitlines() if "asset" not in line),
+        re.M,
     )
     assert named == [] and not re.search(r"""\bkeep:|["']keep["']""", scripts)
     helps, steps = run_js(
@@ -2583,3 +2592,153 @@ def test_the_bar_at_the_windows_lower_edge_brings_up_no_tooltip() -> None:
         }""",
         squeezed(re.sub(r"//[^\n]*", "", FILES["flow.js"])),  # the code without its comments
     )
+
+
+# The five hosts of the Hosts card's example (spec host-ledger §6.5), and two more ways a host can stand.
+CARD_ENTRIES = [
+    {
+        "host": "borealisdata.example",
+        "why": ["record"],
+        "state": "system",
+        "approval": {
+            "host": "borealisdata.example",
+            "record": "",
+            "state": "approved",
+            "at": "2026-12-07T10:00:00+00:00",
+            "by": "page",
+            "kind": "prep",
+            "number": 29457523,
+            "round": "",
+        },
+    },
+    {"host": "pkg.example.org", "why": ["record"], "state": "base", "approval": None},
+    {
+        "host": "olrc2.storage.example",
+        "why": ["refused"],
+        "state": "dataset",
+        "approval": {
+            "host": "olrc2.storage.example",
+            "record": "rec-a",
+            "state": "approved",
+            "at": "2026-12-11T08:00:00+00:00",
+            "by": "auto",
+            "kind": "dataset",
+            "number": 41,
+            "round": "r1",
+        },
+    },
+    {"host": "*.dl.files.example", "why": ["refused"], "state": "waiting", "approval": None},
+    {"host": "raw.githubusercontent.com", "why": ["record"], "state": "waiting", "approval": None},
+    {
+        "host": "gone.example.org",
+        "why": ["record", "refused"],
+        "state": "waiting",
+        "approval": {
+            "host": "gone.example.org",
+            "record": "rec-a",
+            "state": "withdrawn",
+            "at": "2026-12-10T08:00:00+00:00",
+            "by": "page",
+            "kind": "dataset",
+            "number": 41,
+            "round": "",
+        },
+    },
+    {
+        "host": "raw.githubusercontent.com",
+        "why": ["record"],
+        "state": "dataset",
+        "approval": {
+            "host": "raw.githubusercontent.com",
+            "record": "rec-a",
+            "state": "approved",
+            "at": "2026-12-09T08:00:00+00:00",
+            "by": "page",
+            "kind": "dataset",
+            "number": 41,
+            "round": "",
+        },
+    },
+]
+
+
+def test_the_hosts_card_says_how_each_host_stands_and_offers_what_fits() -> None:
+    """Each host a dataset needs says how it stands, and offers the buttons that change that: a host waiting for
+    approval for this dataset or for all, one approved for this dataset for all or to withdraw; raw GitHub is never
+    offered for all datasets, and a system approval is withdrawn on the Hosts page."""
+    out = run_js(
+        "print(input.map(entry => [standingWords(entry), cardButtons(entry)]));",
+        {"hosts.js": "standingWords, cardButtons"},
+        CARD_ENTRIES,
+    )
+    assert out == [
+        ["approved for all datasets 2026-12-07 by page", []],
+        ["allowed by the base policy", []],
+        ["approved for this dataset 2026-12-11 automatically", ["For all datasets", "Withdraw"]],
+        ["not approved", ["For this dataset", "For all datasets"]],
+        ["not approved", ["For this dataset"]],
+        ["withdrawn 2026-12-10 by page", ["For this dataset", "For all datasets"]],
+        ["approved for this dataset 2026-12-09 by page", ["Withdraw"]],
+    ]
+
+
+def test_the_card_and_the_dialog_call_the_hosts_action_route() -> None:
+    """A button of the card posts its host to `/hosts/actions` for this dataset or for all, and the card is reloaded
+    when it is done; a refusal goes to the banner. With no base policy the card says so; with no host, there is none."""
+    assert ("POST", "/hosts/actions") in requested_paths() and resolve("POST", "/hosts/actions") == "action"
+    assert has("approve_for") and has("the datasets that need them")
+    out = run_js(
+        """
+        const posts = [];
+        let refuse = false, reloads = 0;
+        globalThis.fetch = async (path, options) => {
+            posts.push([path, options.headers["Content-Type"], JSON.parse(options.body)]);
+            return refuse
+                ? { ok: false, status: 422, statusText: "", text: async () => JSON.stringify({ error: "no, not that" }) }
+                : { ok: true, status: 200, text: async () => "{}" };
+        };
+        const card = hostsCard("rec-a", { needs: input }, () => { reloads += 1; });
+        const text = textOf(card), links = walk(card).filter(n => n.tag === "a").map(a => [a.attrs.href, textOf(a)]);
+        const press = async (host, word) => {
+            const row = walk(card).find(n => n.tag === "tr" && textOf(n).startsWith(host));
+            byText(row, word).fire("click");
+            await new Promise(done => setTimeout(done, 10));
+        };
+        await press("*.dl.files.example", "For this dataset");
+        await press("*.dl.files.example", "For all datasets");
+        await press("olrc2.storage.example", "Withdraw");
+        refuse = true;
+        await press("*.dl.files.example", "For all datasets");
+        const banner = document.getElementById("banner").kids.map(line => textOf(line.kids[0]));
+        const unread = hostsCard("rec-a", { needs: null }, () => {});
+        print({ text, links, posts, reloads, banner, unread: textOf(unread), none: hostsCard("rec-a", { needs: [] }, () => {}),
+                failed: hostsCard("rec-a", undefined, () => {}) ?? null });
+        """,
+        {"hosts.js": "hostsCard"},
+        CARD_ENTRIES[:5],
+    )
+    assert "needed because" in out["text"] and "a job was refused it" in out["text"] and "record URL" in out["text"]
+    assert ["#find/29457523", "request 29457523"] in out["links"]
+    assert out["posts"] == [
+        [
+            "/hosts/actions",
+            "application/json",
+            {"action": "approve", "hosts": ["*.dl.files.example"], "records": ["rec-a"]},
+        ],
+        ["/hosts/actions", "application/json", {"action": "approve", "hosts": ["*.dl.files.example"], "all": True}],
+        [
+            "/hosts/actions",
+            "application/json",
+            {"action": "withdraw", "hosts": ["olrc2.storage.example"], "records": ["rec-a"]},
+        ],
+        ["/hosts/actions", "application/json", {"action": "approve", "hosts": ["*.dl.files.example"], "all": True}],
+    ]
+    assert out["reloads"] == 3 and out["banner"] == ["Hosts not changed (422): no, not that"]
+    assert "The csub base policy cannot be read." in out["unread"]
+    assert out["none"] is None and out["failed"] is None
+
+
+def test_no_text_sends_a_person_to_resume_for_a_host() -> None:
+    """A host is approved on the dataset's Hosts card or on the Hosts page; no text says to press Resume for it."""
+    assert not has("press Resume and check") and not has("Resume on the subject's page, and check them")
+    assert has("A host is not approved. ") and has('"Approve it below, "')
