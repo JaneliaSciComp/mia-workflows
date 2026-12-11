@@ -150,8 +150,9 @@ read-write. A backup of the ledger is a backup of the approvals.
 
 **Automatic approval is a choice for the installation.** With `network.auto_approve: true` in `mia.yaml`, buffer-api
 approves for a dataset, without a person, the exact host names the dataset needs, when a run of it starts and when
-one of its jobs is refused a host; it approves no pattern and no GitHub host, nothing a person withdrew, and at most
-five refused hosts per dataset that its catalog record does not name. A job can write only to its workspace and its
+one of its jobs is refused a host; it approves no pattern and no GitHub host, nothing a person withdrew nor a domain
+above it, and at most five refused hosts per dataset that its catalog record does not name (a withdrawn one keeps its
+place among the five). A job can write only to its workspace and its
 own dataset's directories, so a host approved this way can be sent that dataset's files and the API key of an agent
 job, and nothing else. An agent job that writes a reader also reads every directory in `agent.extra_mounts`: before
 turning the setting on, make sure those directories hold nothing that should not leave the installation. buffer-api
@@ -161,9 +162,11 @@ reads the setting when it starts; the page's Hosts tab says whether it is on and
 `<csub.policy_dir>/approved-hosts.jsonl`, good for every dataset, and listed in the ledger's `kv` entry
 `dataset_hosts` the datasets `raw.githubusercontent.com` was approved for. The first time buffer-api starts on a
 release with the table, it takes both in and marks that it did in the `kv` entry `hosts_imported`. Each approved host
-becomes a row for each dataset that needs it (its catalog record names the host, or a job of it was refused the host)
-and that either the approval was made on, directly or through a request or buffer that holds it, or has been run
-before; `raw.githubusercontent.com` becomes a row only for the datasets `dataset_hosts` lists. No row is for all
+becomes a row for each dataset that needs it, a name under its pattern or a pattern it is under (its catalog record,
+in any synced catalog, names the host, or a job of it was refused the host), and that either the approval was made on,
+directly or through a request or buffer that holds it, or has been run before (it has a subject or a registry row); the
+row is for the narrower name, the one the dataset's jobs were given. `raw.githubusercontent.com` becomes a row only for
+the datasets `dataset_hosts` lists, and a package host becomes none. No row is for all
 datasets. The file and the entry stay where they are and are not read again, so an earlier release still finds them
 after a rollback. Until buffer-api has taken them in, `mia up` generates the policy from the file.
 

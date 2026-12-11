@@ -262,11 +262,12 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   ask buffer-api fails and is retried, never falling back on the policy file. csub lets a job that is given a name reach
   every name under it. A person approves a host on a dataset's Hosts card, on the Hosts page or in the dialog of a
   start, for the dataset or for all, and may approve any host or pattern for all datasets, needed or not; nobody
-  approves a GitHub host other than `raw.githubusercontent.com`, an IP or the deployment's own host
-  (`HostCheck.never_approved`). With `network.auto_approve`, buffer-api approves for one dataset the exact names it
+  approves a GitHub host other than `raw.githubusercontent.com`, an IP, or the deployment's own host or a domain above
+  it (`HostCheck.never_approved`). With `network.auto_approve`, buffer-api approves for one dataset the exact names it
   needs, when a run of it starts and when one of its jobs is refused a host. Of the refused hosts that the dataset's
-  record does not name it approves at most five (the record's own hosts do not count), and it never approves a pattern,
-  `raw.githubusercontent.com` or a host a person withdrew for the dataset or for all. A host that names a server per
+  record does not name it approves at most five, counting such hosts approved by `auto` or withdrawn (the record's own
+  hosts do not count, and a withdrawal frees no place), and it never approves a pattern, `raw.githubusercontent.com`, a
+  host a person withdrew for the dataset or for all, or a domain above one. A host that names a server per
   download is approved as a pattern `*.<domain>`: the agent that is refused (the match agent, else the next round's
   debugger) asks for it, buffer-api keeps it only for a dataset whose jobs were refused a name directly under that
   domain, the generated policy holds the pattern and its domain, and a job gets the pattern for the harness and the

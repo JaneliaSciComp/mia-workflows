@@ -170,9 +170,10 @@
   all datasets before any dataset needs it, and a host approved for single datasets can be approved for all of them
   with one click. Clicking a host shows the datasets that need it. The first line says whether the installation
   approves hosts automatically. When it does, a host a dataset needs is approved for that dataset alone as soon as it
-  is needed; a pattern, <code>raw.githubusercontent.com</code>, a withdrawn host, and the refused hosts beyond five
-  that the dataset's catalog record does not name still wait for a person. No GitHub host other than <code>raw.githubusercontent.com</code> is ever approved, and that
-  one only for one dataset at a time.
+  is needed; a pattern, <code>raw.githubusercontent.com</code>, a withdrawn host and the domains above it, and the
+  refused hosts beyond five that the dataset's catalog record does not name still wait for a person. A withdrawn host
+  keeps its place among the five. No GitHub host other than <code>raw.githubusercontent.com</code> is ever approved,
+  and that one only for one dataset at a time.
 </p>
 <p>
   Approval is a security decision. A host approved for all datasets can be reached by every dataset's jobs, so
