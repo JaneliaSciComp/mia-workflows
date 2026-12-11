@@ -4350,14 +4350,23 @@ def test_the_hosts_list_says_how_each_host_is_approved_and_what_it_carried(tmp_p
 
 
 def test_the_hosts_list_answers_when_the_base_policy_cannot_be_read(tmp_path, _home):
+    """Nothing is said to wait when the base policy cannot be read: a host it allows is never `not approved`."""
     s, _ = _sharing(tmp_path)
+    s.ledger.create_subject("dataset", "rec-a")
+    assert _refuse(s, "rec-a", ["zenodo.org"])[0] == 200  # a base host the run dataset needs
     assert _hosts_action(s, {"action": "approve", "hosts": ["sys.example.org"], "all": True})[0] == 200
     s.hosts.base_policy.unlink()
     status, out, _ = call(s, "GET", "/hosts")
     assert status == 200 and out["base_read"] is False
-    assert {entry["host"]: entry["scope"] for entry in out["hosts"]}["sys.example.org"] == "system"
+    scopes = {entry["host"]: entry["scope"] for entry in out["hosts"]}
+    assert scopes["sys.example.org"] == "system" and "waiting" not in scopes.values()
+    assert all(entry["waiting"] == [] for entry in out["hosts"])
     status, page, _ = call(s, "GET", "/hosts/sys.example.org")
     assert status == 200 and page["base_read"] is False
+    page = call(s, "GET", "/hosts/zenodo.org")[1]
+    assert page["approval"]["waiting"] == [] and page["datasets"] == [
+        {"record": "rec-a", "why": ["refused"], "state": None, "status": "not started"}
+    ]
 
 
 def test_a_hosts_page_lists_the_datasets_that_need_it(tmp_path, _home):

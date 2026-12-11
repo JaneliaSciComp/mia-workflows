@@ -1005,12 +1005,14 @@ class BufferService:
 
     @staticmethod
     def _waiting(host: str, facts: HostFacts) -> list[str]:
-        """The datasets that were run, need the host and have it approved neither by the base policy nor by a row."""
-        base = facts.base or []
+        """The datasets that were run, need the host and have it approved neither by the base policy nor by a row;
+        none when the base policy cannot be read, which is never an answer of "not approved"."""
+        if facts.base is None:
+            return []
         return [
             record
             for record in facts.needed.get(host, [])
-            if record in facts.run and HostCheck.approved_as(host, record, facts.rows, base) is None
+            if record in facts.run and HostCheck.approved_as(host, record, facts.rows, facts.base) is None
         ]
 
     def _why(self, host: str, record: str, facts: HostFacts) -> list[str]:
@@ -1066,8 +1068,8 @@ class BufferService:
     def _host_levels(self, host: str, *, query: dict[str, str], body: bytes) -> Response:
         """One host's window by load level (a pattern's: the hosts under its domain; a host with no rows has no
         levels), how it stands (`approval`: `_host_entry` without what it carried), and every dataset that needs it
-        or holds a row for it, with why, how the host is approved for it and the dataset's status (null for a
-        dataset that was never run)."""
+        or holds a row for it, with why, how the host is approved for it (null when the base policy cannot be read)
+        and the dataset's status (null for a dataset that was never run)."""
         days, since, until = self._window(query)
         host = host.lower()
         if pattern_domain(host) is None:
@@ -1084,7 +1086,9 @@ class BufferService:
             {
                 "record": record,
                 "why": self._why(host, record, facts),
-                "state": HostCheck.approved_as(host, record, facts.rows, facts.base or []) or "waiting",
+                "state": None
+                if facts.base is None
+                else HostCheck.approved_as(host, record, facts.rows, facts.base) or "waiting",
                 "status": statuses.get(record),
             }
             for record in sorted(records)

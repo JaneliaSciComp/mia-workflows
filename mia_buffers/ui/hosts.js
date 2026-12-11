@@ -158,13 +158,14 @@ const HOSTS_SUB = {
   withdrawn: "Approvals that were taken back. A job that was running when it was withdrawn kept the host.",
 };
 
-// The entries of `GET /hosts` by the table each is listed in; a withdrawn table has one line per withdrawn row, and a
-// host that only carried something is in none.
+// The entries of `GET /hosts` by the table each is listed in: Waiting holds every host that datasets which were run
+// wait for, whatever else it is approved for, so a host approved for some datasets can be in two tables; a withdrawn
+// table has one line per withdrawn row, and a host that only carried something is in none.
 export function hostTables(answer) {
   const hosts = answer?.hosts || [];
   const scoped = (...scopes) => hosts.filter(entry => scopes.includes(entry.scope));
   return {
-    waiting: scoped("waiting"),
+    waiting: hosts.filter(entry => entry.waiting?.length),
     system: scoped("base", "system"),
     single: scoped("datasets"),
     withdrawn: hosts.flatMap(entry => entry.withdrawn || []),
@@ -219,22 +220,28 @@ const hostLink = host => el("a", { class: "mono", href: "#hosts/" + encodeURICom
 // who approved a row and when, as the tables say it
 const approvedWords = row => `${row.at.slice(0, 10)} ${row.by === "auto" ? "automatically" : `by ${row.by}`}`;
 
-// The buttons an entry of `GET /hosts` offers, in order: raw GitHub is never offered for all datasets, and only a
-// system approval of the host itself is withdrawn here (the base policy's hosts are not).
-export function hostButtons(entry) {
-  const raw = entry.host === RAW_GITHUB;
-  if (entry.scope === "waiting") return raw ? ["For its datasets"] : ["For its datasets", "For all datasets"];
+// The buttons of a host that datasets wait for: raw GitHub is never offered for all datasets.
+const waitingButtons = entry =>
+  entry.host === RAW_GITHUB ? ["For its datasets"] : ["For its datasets", "For all datasets"];
+// The buttons of a host by how it is approved for all datasets: only a system approval of the host itself is
+// withdrawn here (the base policy's hosts are not), and one approved for single datasets can be widened.
+function scopeButtons(entry) {
   if (entry.scope === "system") return entry.approval?.host === entry.host ? ["Withdraw"] : [];
-  if (entry.scope === "datasets") return raw ? [] : ["For all datasets"];
+  if (entry.scope === "datasets") return entry.host === RAW_GITHUB ? [] : ["For all datasets"];
   return [];
+}
+// The buttons an entry of `GET /hosts` offers on the host's own page, in order: those for the datasets that wait for
+// it, then those of how it is approved, each once.
+export function hostButtons(entry) {
+  return [...new Set([...(entry.waiting?.length ? waitingButtons(entry) : []), ...scopeButtons(entry)])];
 }
 const entryBody = {
   "For its datasets": entry => ({ action: "approve", hosts: [entry.host], records: entry.waiting }),
   "For all datasets": entry => ({ action: "approve", hosts: [entry.host], all: true }),
   "Withdraw": entry => ({ action: "withdraw", hosts: [entry.host], all: true }),
 };
-const entryButtons = (entry, reload) =>
-  hostButtons(entry).map(word => hostButton(word, PAGE_HELP[word], entryBody[word](entry), reload));
+const entryButtons = (entry, reload, words = hostButtons(entry)) =>
+  words.map(word => hostButton(word, PAGE_HELP[word], entryBody[word](entry), reload));
 // a withdrawn row approved again for what it was for: its dataset, or all datasets
 const againButton = (row, reload) =>
   hostButton(
@@ -259,10 +266,15 @@ function hostsTable(name, items, reload) {
   };
   const shapes = {
     waiting: [
-      [HOST_HEAD, DATASETS_HEAD, ["why", "Why the datasets that wait for it need it."], ACT_HEAD],
+      [
+        HOST_HEAD,
+        ["datasets", "How many datasets that were run wait for it.", true],
+        ["why", "Why the datasets that wait for it need it."],
+        ACT_HEAD,
+      ],
       entry => [
         el("td", {}, hostLink(entry.host)),
-        el("td", { class: "num" }, num(entry.datasets)),
+        el("td", { class: "num" }, num(entry.waiting.length)),
         el("td", {}, whyWords(entry.why)),
       ],
     ],
@@ -322,7 +334,11 @@ function hostsTable(name, items, reload) {
     ],
   };
   const [heads, cells] = shapes[name];
-  const buttons = name === "withdrawn" ? row => [againButton(row, reload)] : entry => entryButtons(entry, reload);
+  const buttons =
+    {
+      waiting: entry => entryButtons(entry, reload, waitingButtons(entry)),
+      withdrawn: row => [againButton(row, reload)],
+    }[name] || (entry => entryButtons(entry, reload, scopeButtons(entry)));
   const rows = items.map(item => el("tr", {}, ...cells(item), el("td", {}, ...buttons(item))));
   return card(titles[name], HOSTS_SUB[name], table(heads, rows));
 }
@@ -412,7 +428,7 @@ function hostPage(answer, reload, unread) {
       {},
       el("td", {}, datasetLink(dataset.record)),
       el("td", {}, whyWords(dataset.why) || "—"),
-      el("td", {}, STATE_WORDS[dataset.state] || dataset.state),
+      el("td", {}, STATE_WORDS[dataset.state] || dataset.state || "—"),
       el("td", {}, dataset.status ? statePill(dataset.status) : "never run"),
     ),
   );

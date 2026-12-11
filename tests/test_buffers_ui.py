@@ -2757,7 +2757,8 @@ def _host_entry(host: str, scope: str | None, **fields: Any) -> dict:
 
 
 RAW_GITHUB = "raw.githubusercontent.com"
-# The hosts of the Hosts page's example (spec host-ledger §6.6), a host that only carried, and raw GitHub waiting.
+# The hosts of the Hosts page's example (spec host-ledger §6.6), a host that only carried, raw GitHub waiting, and a
+# host approved for one dataset that two more wait for.
 HOSTS_ANSWER = {
     "days": 7.0,
     "base_read": True,
@@ -2789,13 +2790,17 @@ HOSTS_ANSWER = {
             ],
         ),  # fmt: skip
         _host_entry("carried.example.org", None, summary={"minutes": 1, "bytes": 60, "answers": {}, "final": {}}),
+        _host_entry(
+            "mixed.example.org", "datasets", datasets=3, rows=1, by=["page"], waiting=["rec-d", "rec-e"], why=["record"]
+        ),  # fmt: skip
     ],
 }
 
 
 def test_the_hosts_page_sorts_hosts_into_four_tables() -> None:
-    """Waiting, approved for all (the base policy's and the system's), approved for single datasets, and one line
-    per withdrawn row; a host that only carried is in none."""
+    """Waiting (every host that datasets which were run wait for, whatever else it is approved for), approved for all
+    (the base policy's and the system's), approved for single datasets, and one line per withdrawn row; a host that
+    only carried is in none."""
     out = run_js(
         "const tables = hostTables(input);"
         "print(Object.fromEntries(Object.entries(tables).map(([name, rows]) =>"
@@ -2804,9 +2809,9 @@ def test_the_hosts_page_sorts_hosts_into_four_tables() -> None:
         HOSTS_ANSWER,
     )
     assert out == {
-        "waiting": [["objectstore.example.nl", None], [RAW_GITHUB, None]],
+        "waiting": [["objectstore.example.nl", None], [RAW_GITHUB, None], ["mixed.example.org", None]],
         "system": [["zenodo.org", None], ["borealisdata.example", None]],
-        "single": [["olrc2.storage.example", None]],
+        "single": [["olrc2.storage.example", None], ["mixed.example.org", None]],
         "withdrawn": [["files.example.net", ""], ["files.example.net", "rec-c"]],
     }
 
@@ -2852,7 +2857,7 @@ def hosts_page(arg: str, answer: dict, auto: bool, presses: list[list[str]], typ
             byText(at, word).fire("click");
             await new Promise(done => setTimeout(done, 10));
         }
-        print({ text, links, posts, gets });
+        print({ text, links, posts, gets, rows: walk(root).filter(n => n.tag === "tr").map(textOf) });
         """,
         {"api.js": "S", "hosts.js": "viewHosts"},
         {"arg": arg, "answer": answer, "auto": auto, "presses": presses, "typed": typed},
@@ -2872,6 +2877,7 @@ def test_the_hosts_pages_buttons_post_what_each_row_is_for() -> None:
             ["objectstore.example.nl", "For all datasets"],
             ["borealisdata.example", "Withdraw"],
             ["olrc2.storage.example", "For all datasets"],
+            ["mixed.example.org", "For its datasets"],
             [None, "Approve"],
         ],
         typed=" new.example.org ",
@@ -2886,19 +2892,24 @@ def test_the_hosts_pages_buttons_post_what_each_row_is_for() -> None:
         {"action": "approve", "hosts": ["objectstore.example.nl"], "all": True},
         {"action": "withdraw", "hosts": ["borealisdata.example"], "all": True},
         {"action": "approve", "hosts": ["olrc2.storage.example"], "all": True},
+        {"action": "approve", "hosts": ["mixed.example.org"], "records": ["rec-d", "rec-e"]},
         {"action": "approve", "hosts": ["new.example.org"], "all": True},
     ]
-    assert out["gets"] == ["/hosts"] * 6  # shown, and shown again after each post
+    assert out["gets"] == ["/hosts"] * 7  # shown, and shown again after each post
+    # a host approved for one dataset that two more wait for: in Waiting with the two, and in single datasets
+    mixed = [row for row in out["rows"] if row.startswith("mixed.example.org")]
+    assert mixed[0] == "mixed.example.org2record URLFor its datasetsFor all datasets"
+    assert mixed[1].startswith("mixed.example.org3for 1 dataset by page") and mixed[1].endswith("For all datasets")
     again = hosts_page("", HOSTS_ANSWER, False, [["files.example.net", "Approve again"]])
     assert again["posts"] == [{"action": "approve", "hosts": ["files.example.net"], "all": True}]
     assert "approved automatically" not in again["text"].replace("not approved automatically", "")
     offered = run_js(
         "print(input.map(entry => hostButtons(entry)));",
         {"hosts.js": "hostButtons"},
-        HOSTS_ANSWER["hosts"][:5],
+        [*HOSTS_ANSWER["hosts"][:5], HOSTS_ANSWER["hosts"][-1]],
     )
     assert offered == [[], ["Withdraw"], ["For all datasets"], ["For its datasets", "For all datasets"],
-                       ["For its datasets"]]  # fmt: skip
+                       ["For its datasets"], ["For its datasets", "For all datasets"]]  # fmt: skip
 
 
 def test_a_hosts_page_shows_its_approval_its_window_and_its_datasets() -> None:
@@ -2931,3 +2942,8 @@ def test_a_hosts_page_shows_its_approval_its_window_and_its_datasets() -> None:
         assert words in out["text"], words
     assert "#datasets/rec-a" in out["links"] and "#datasets/rec-z" in out["links"] and "#hosts" in out["links"]
     assert out["posts"] == [{"action": "approve", "hosts": ["objectstore.example.nl"], "records": ["rec-a", "rec-b"]}]
+    # a host approved for one dataset offers its waiting datasets the approval on its own page too
+    mixed = {k: v for k, v in HOSTS_ANSWER["hosts"][-1].items() if k != "summary"}
+    out = hosts_page("mixed.example.org", {**answer, "host": "mixed.example.org", "approval": mixed}, False,
+                     [[None, "For its datasets"]])  # fmt: skip
+    assert out["posts"] == [{"action": "approve", "hosts": ["mixed.example.org"], "records": ["rec-d", "rec-e"]}]
