@@ -263,3 +263,31 @@ def test_needs_says_why_and_how_each_host_stands(tmp_path):
         ("own.org", ["record", "refused"], "dataset"), ("wait.org", ["refused"], "waiting"),
         ("zenodo.org", ["record"], "base")]  # fmt: skip
     assert got[0]["approval"]["by"] == "page" and got[1]["approval"] is None
+
+
+def test_a_narrower_pattern_is_not_approved_by_a_broader_row(tmp_path):
+    c = check(tmp_path)
+    rows = [row("*.dl.example", "rec-a"), row("*.sys.example")]
+    assert c.approved_as("*.x.dl.example", "rec-a", rows, c.base_patterns()) is None
+    assert c.approved_as("*.x.sys.example", "rec-a", rows, c.base_patterns()) is None
+
+
+def test_usable_gives_the_pattern_unless_the_datasets_own_exact_row_approves_the_name(tmp_path):
+    c = check(tmp_path)
+    base = c.base_patterns()
+    pattern = row("*.dl.example", "rec-a")
+    assert c.usable("rec-a", ["x.dl.example"], [pattern, row("x.dl.example", "rec-b")], base) == ["*.dl.example"]
+    assert c.usable("rec-a", ["x.dl.example"], [pattern, row("x.dl.example", "rec-a", "withdrawn")], base) == [
+        "*.dl.example"]  # fmt: skip
+    assert c.usable("rec-a", ["x.dl.example"], [pattern, row("x.dl.example", "rec-a")], base) == ["x.dl.example"]
+    assert c.usable("rec-a", ["x.fam.example"], [row("*.fam.example")], base) == ["*.fam.example"]
+
+
+def test_needs_gives_the_system_row_when_the_dataset_has_none_and_an_approved_row_before_a_withdrawn_one(tmp_path):
+    c = check(tmp_path)
+    base = c.base_patterns()
+    got = c.needs("rec-a", ["sys.org"], [], [row("sys.org", "", "approved")], base)
+    assert (got[0]["state"], got[0]["approval"]["record"]) == ("system", "")
+    rows = [row("x.dl.example", "rec-a", "withdrawn"), row("*.dl.example", "rec-a")]
+    got = c.needs("rec-a", ["x.dl.example"], [], rows, base)
+    assert (got[0]["state"], got[0]["approval"]["host"]) == ("dataset", "*.dl.example")

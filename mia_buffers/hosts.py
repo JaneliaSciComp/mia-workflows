@@ -175,12 +175,13 @@ class HostCheck:
         return None
 
     @staticmethod
-    def _row_approves(row: dict, host: str, owner: str) -> bool:
-        return (
-            row["state"] == "approved"
-            and row["record"] == owner
-            and (row["host"] == host or covered(host, row["host"]))
-        )
+    def _names(row: dict, host: str) -> bool:
+        """Whether the row names the host, or a pattern it is under; a pattern asked about is named by itself alone."""
+        return row["host"] == host or (pattern_domain(host) is None and covered(host, row["host"]))
+
+    @classmethod
+    def _row_approves(cls, row: dict, host: str, owner: str) -> bool:
+        return row["state"] == "approved" and row["record"] == owner and cls._names(row, host)
 
     def usable(self, record: str, hosts: Iterable[str], rows: list[dict], base: list[str]) -> list[str]:
         """Of the hosts, those approved for the dataset, sorted and each once; a name that a row's pattern
@@ -190,20 +191,21 @@ class HostCheck:
             if (scope := self.approved_as(host, record, rows, base)) is None:
                 continue
             owner = record if scope == "dataset" else ""
-            patterns = [r["host"] for r in rows if self._row_approves(r, host, owner) and r["host"] != host]
-            found.add(host if scope == "base" or any(r["host"] == host for r in rows) else patterns[0])
+            approving = [r["host"] for r in rows if self._row_approves(r, host, owner)]
+            found.add(host if scope == "base" or host in approving else approving[0])
         return sorted(found)
 
     def needs(
         self, record: str, record_hosts: list[str], refused: list[str], rows: list[dict], base: list[str]
     ) -> list[dict]:
         """One entry per host the dataset needs or was refused: why, how it is approved (`base`, `system`,
-        `dataset` or `waiting`), and the row behind it (the dataset's own, even withdrawn, else the system's)."""
+        `dataset` or `waiting`), and the row behind it (the dataset's own, an approved one first even when a
+        withdrawn one exists, else the system's)."""
         entries = []
         for host in self.group({record: [*record_hosts, *refused]}):
-            own = [r for r in rows if r["record"] == record and (r["host"] == host or covered(host, r["host"]))]
-            system = [r for r in rows if r["record"] == "" and r["state"] == "approved"]
-            system = [r for r in system if r["host"] == host or covered(host, r["host"])]
+            own = [r for r in rows if r["record"] == record and self._names(r, host)]
+            own.sort(key=lambda r: r["state"] != "approved")
+            system = [r for r in rows if self._row_approves(r, host, "")]
             entries.append(
                 {
                     "host": host,
