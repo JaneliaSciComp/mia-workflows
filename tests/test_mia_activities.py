@@ -1,3 +1,4 @@
+import dataclasses
 import hashlib
 import json
 import logging
@@ -25,7 +26,17 @@ from mia_core.jobrecord import write_finished, write_submitted
 from mia_core.registry import Registry, RegistryError
 from mia_data.activities import Activities, history_text, mia_permanent_errors, visible_snippets
 from mia_data.binding import record_gaps
-from mia_data.jobspec import HostsNotAllowed, NoReachableFiles, lock_dir
+from mia_data.jobspec import (
+    HostsNotAllowed,
+    NoReachableFiles,
+    crop_job,
+    debug_job,
+    judge_job,
+    lock_dir,
+    match_job,
+    smoke_job,
+    verify_job,
+)
 from mia_data.models import (
     DatasetState,
     DebugResult,
@@ -430,6 +441,40 @@ async def test_a_job_gets_the_pattern_its_host_lies_under(tmp_path):
     (job,) = t.csub.submitted
     assert {"abc.dl.example", "*.dl.example"} <= set(job["env"]["MIA_HARNESS_ALLOWED_HOSTS"].split(","))
     assert {"abc.dl.example", "dl.example"} <= set(job["allow_hosts"])  # csub is given the pattern as its domain
+
+
+async def test_a_job_writes_only_to_its_workspace_and_its_datasets_directories(tmp_path):
+    """Automatic approval trusts the host a job reports because the job can write to nothing but its workspace and
+    its own dataset's download cache (spec host-ledger §4): each kind of job a dataset round runs is held to it."""
+    t = _setup(tmp_path)
+    pins = await t.a.admit(1, "99")
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    (workspace / "record.yaml").write_text(yaml.safe_dump(RECORD))
+    (workspace / "binding.yaml").write_text(yaml.safe_dump(BINDING))
+    snap, existing = tmp_path / "snap", tmp_path / "dataset" / "manifest.json"
+    args = JobArgs(str(workspace), ROUND, pins, n_crops=2, seed="s", batch=1)
+    specs = [
+        match_job(t.cfg, args),
+        debug_job(t.cfg, args),
+        smoke_job(t.cfg, args, snap),
+        crop_job(t.cfg, dataclasses.replace(args, trusted=True), snap, existing),
+        crop_job(t.cfg, args, snap, existing),
+        verify_job(t.cfg, args, tmp_path / "crops", existing),
+        judge_job(t.cfg, args),
+    ]
+    cache = str(t.cfg.paths.work_root / "_cache" / pins.record)
+    assert {spec.name.removeprefix(f"{t.cfg.deployment}-") for spec in specs} == {
+        "match",
+        "debug",
+        "smoke",
+        "crop",
+        "verify",
+        "judge",
+    }
+    for spec in specs:
+        assert spec.workspace == str(workspace) and set(spec.rw_mounts) <= {cache}, spec.name
+    assert [cache in spec.rw_mounts for spec in specs] == [False, False, True, True, False, False, False]
 
 
 async def test_the_reader_is_not_asked_for_when_nothing_is_usable(tmp_path):

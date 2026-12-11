@@ -1297,6 +1297,29 @@ async def test_submit_checks_hosts_and_marks_the_staged_row(acts, server, monkey
     assert await acts.submit("k2", args) == "j42"
 
 
+async def test_a_job_writes_only_to_its_workspace_and_its_datasets_directories(acts, server, monkeypatch, tmp_path):
+    """Automatic approval trusts the host a job reports because the job can write to nothing but its workspace,
+    its own dataset's raw cache and the pyramid it builds (spec host-ledger §4); a stage of files a person dropped
+    writes only the pyramid."""
+    from mia_buffers.models import StageJobArgs
+    from mia_data import jobspec as data_jobspec
+
+    await bound_two_urls(acts)
+    acts.jobs = SubmitOnce()
+    monkeypatch.setattr(acts_module, "snapshot", lambda cfg_, sha, tokens: tmp_path / "snap")
+    # the fixture's pins name no harness checkout: the real stage_job is built over a pin taken as admitted
+    monkeypatch.setattr(data_jobspec, "assert_pin", lambda cfg_, pins_: None)
+    monkeypatch.setattr(data_jobspec, "harness_snapshot", lambda cfg_, commit: tmp_path / "hsnap")
+    pins = await admitted(acts)
+    workspace = await acts.prepare_stage(7, ROUND, U937)
+    for writable in (True, False):
+        args = StageJobArgs(workspace, ROUND, pins, U937, ["zenodo.org"], [1, 2, 4], 256, cache_writable=writable)
+        await acts.submit(f"k-{writable}", args)
+    out, raw = str(acts._building_dir(ROUND, U937)), str(acts.cfg.paths.raw_root / U937)
+    assert [spec.rw_mounts for spec in acts.jobs.specs] == [[raw, out], [out]]
+    assert all(spec.workspace == workspace for spec in acts.jobs.specs)
+
+
 # -- the cache keeper
 
 
