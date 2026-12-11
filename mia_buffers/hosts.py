@@ -29,6 +29,7 @@ from .status import _in_pool
 
 BINDING_LIMIT = 1_000_000  # a binding is a few KB
 PLAN_LIMIT = 100_000_000  # a plan for a large catalog is several MB
+AUTO_LIMIT = 5  # per dataset: the refused hosts its record does not name that are approved automatically
 Needed = dict[str, list[str]]  # host -> the sorted ids of the records that need it
 
 
@@ -213,6 +214,43 @@ class HostCheck:
                 }
             )
         return entries
+
+    def auto_hosts(
+        self, record: str, record_hosts: list[str], refused: list[str], rows: list[dict], base: list[str]
+    ) -> list[str]:
+        """Of the hosts the dataset waits for (`needs`), those automatic approval approves for it: exact names, never
+        `raw.githubusercontent.com`, none that a withdrawn row of the dataset or of all names, and of the hosts its
+        record does not name only as many as keep the dataset's approved `auto` rows for such hosts within
+        AUTO_LIMIT. `needs` holds no host that is never approved, and no name under a pattern the dataset needs:
+        the pattern stands for it and waits for a person."""
+        waiting = [
+            entry for entry in self.needs(record, record_hosts, refused, rows, base) if entry["state"] == "waiting"
+        ]
+        withdrawn = [row for row in rows if row["state"] == "withdrawn" and row["record"] in (record, "")]
+        counted = {
+            row["host"]
+            for row in rows
+            if row["record"] == record
+            and row["by"] == "auto"
+            and row["state"] == "approved"
+            and row["host"] not in record_hosts
+        }
+        room = AUTO_LIMIT - len(counted)
+        chosen = []
+        for entry in waiting:
+            host = entry["host"]
+            if (
+                pattern_domain(host) is not None
+                or host == RAW_GITHUB
+                or any(self._names(row, host) for row in withdrawn)
+            ):
+                continue
+            if entry["why"] == ["refused"]:
+                if room <= 0:
+                    continue
+                room -= 1
+            chosen.append(host)
+        return chosen
 
     def check(self, hosts: list[str], needed: Needed) -> None:
         """Raise ValueError naming the first host that is neither an exact hostname nor a pattern `*.<domain>`, is

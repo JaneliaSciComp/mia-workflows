@@ -782,6 +782,7 @@ class BufferService:
         self._empty: dict[str, deque[float]] = {}  # per buffer, the times of the last hour's 204s
         self._rng: dict[str, random.Random] = {}
         self._lock = threading.Lock()
+        self._auto_lock = threading.Lock()  # held by `_auto_approve` around its selection and its write
         self._sync_lock = threading.Lock()
         self._record_rows: tuple[str | None, list[dict]] = (None, [])  # a catalog ref's rows never change
         self._last_plan: tuple[Any, dict] = (None, {})  # the last plan built, with what it was built from
@@ -1116,6 +1117,45 @@ class BufferService:
                 needs = self.hosts.needs(record, record_hosts, refused, rows, base)
         return 200, {"hosts": refused, "approved": approved, "usable": usable, "needs": needs}, {}
 
+    def _auto_hosts(self, record: str) -> list[str]:
+        """The hosts automatic approval would approve for the dataset now (`HostCheck.auto_hosts`): none with the
+        setting off, for a record in no synced catalog, or when the base policy cannot be read."""
+        check = self.hosts
+        if check is None or not check.network.auto_approve:
+            return []
+        catalog = self._catalog_record(record)
+        if catalog is None or (base := self._base_patterns()) is None:
+            return []
+        refused = (self.ledger.kv("refused_hosts") or {}).get(record, [])
+        record_hosts = list(check.for_records({record: catalog}))
+        return check.auto_hosts(record, record_hosts, refused, self.ledger.host_approvals(record), base)
+
+    def _auto_approve(self, record: str, round_id: str = "") -> list[str]:
+        """Approve for the dataset, as `auto`, the hosts `_auto_hosts` picks, and say so on its subject's timeline
+        in the round; returns the hosts approved. When the policy cannot be written nothing is approved and the
+        failure is logged: the hosts wait for a person as they do with the setting off."""
+        with self._auto_lock:  # one selection and write at a time, so two reports cannot pass AUTO_LIMIT together
+            if not (hosts := self._auto_hosts(record)):
+                return []
+            number = self._dataset_numbers([record]).get(record)
+            try:
+                written = self._approve(hosts, [record], by="auto", kind="dataset", number=number, round_id=round_id)
+            except (PolicyError, ValueError) as error:
+                log.warning("hosts %s not approved automatically for %s: %s", hosts, record, error)
+                return []
+        approved = [row["host"] for row in written]
+        if approved and number is not None:
+            names = ", ".join(f"`{neutralize(host)}`" for host in approved)
+            self.ledger.append_entry(
+                "dataset",
+                number,
+                body=f"**Hosts approved:** {names} for this dataset, automatically",
+                marker=f"<!-- mia: hosts {time.time_ns()} -->",
+                round_id=round_id or None,
+            )
+            self._changed("dataset", number)
+        return approved
+
     def _base_patterns(self) -> list[str] | None:
         """The hosts every dataset may reach (`HostCheck.base_patterns`), or None when the base policy cannot be
         read."""
@@ -1133,7 +1173,7 @@ class BufferService:
         download, is kept only beside a name the dataset was refused directly under that domain (`asked_for`),
         and never one that cannot be approved. The answer says which of the kept names were not on the list
         before (`new`) and which are approved for the dataset now (`usable`, null when the base policy cannot be
-        read)."""
+        read), after automatic approval (`_auto_approve`) took its turn in the report's round."""
         parsed = _parse(RefusedHostsBody, body)
         with self._lock:
             refused = self.ledger.kv("refused_hosts") or {}
@@ -1147,6 +1187,7 @@ class BufferService:
             )
             refused[record] = sorted({*names, *patterns})
             self.ledger.put_kv("refused_hosts", refused)
+        self._auto_approve(record, parsed.round)
         reported = [host for host in dict.fromkeys(parsed.hosts) if host in refused[record]]
         usable = None
         if self.hosts is not None and (base := self._base_patterns()) is not None:
@@ -1627,8 +1668,8 @@ class BufferService:
         return {host: ids for host, ids in kept.items() if ids}
 
     def _hosts_missing(self, *, query: dict[str, str], body: bytes) -> Response:
-        """The hosts a run needs, each with the records it is not approved for. A read route: it writes
-        nothing."""
+        """The hosts a run needs, each with the records it is not approved for and that automatic approval would
+        not approve at the start (`_auto_hosts`). A read route: it writes nothing."""
         parsed = _parse(MissingBody, body)
         given = {name: value for name, value in parsed if value is not None}
         if len(given) != 1:
@@ -1640,6 +1681,9 @@ class BufferService:
         except (PolicyError, OSError, ValueError) as error:
             log.warning("the csub base policy cannot be read: %s", error)
             raise HttpError(503, "the csub base policy cannot be read") from None
+        auto = {record: self._auto_hosts(record) for record in {r for ids in absent.values() for r in ids}}
+        absent = {host: [r for r in ids if host not in auto[r]] for host, ids in absent.items()}
+        absent = {host: ids for host, ids in absent.items() if ids}
         # `per_dataset`: approving it lets these datasets' jobs reach it and no other dataset's, whatever the choice
         scope = {RAW_GITHUB: {"per_dataset": True}}
         rows = [{"host": host, "records": ids, **scope.get(host, {})} for host, ids in absent.items()]
@@ -2195,6 +2239,14 @@ class BufferService:
             return self._hold(subject, parsed, actor)
         if self.dispatcher is None:
             raise HttpError(503, "this service has no way to Temporal: no workflow can be started from it")
+        if needed is not None and self.hosts is not None and self.hosts.network.auto_approve:
+            try:
+                starting = sorted({record for records in needed().values() for record in records})
+            except HttpError as error:  # the run's hosts cannot be told: `_check_hosts` refuses a person's approval
+                log.warning("no hosts approved automatically for %s %s: %s", kind, number, error)
+                starting = []
+            for record in starting:
+                self._auto_approve(record)
         if (wanted := self._check_hosts(parsed, needed, kind, number)) is not None:
             everyone = parsed.approve_for == "all"
             system = [host for host in parsed.approve_hosts if everyone and host != RAW_GITHUB]
@@ -3038,7 +3090,7 @@ class BufferService:
             "version",
         )
         empty: dict[str, dict] = {"roots": {}, "quota": {}, "keeper": {}, "sourcing": {}}
-        return 200, {**dict.fromkeys(names), **empty, "lines": LINES}, {}
+        return 200, {**dict.fromkeys(names), **empty, "auto_approve": False, "lines": LINES}, {}
 
     def _usage(self, buffer: str, *, query: dict[str, str], body: bytes) -> Response:
         config = self._config(buffer)
@@ -3179,8 +3231,9 @@ def backup_forever(ledger: Ledger, directory: Path, minutes: int, stop: threadin
 def page_meta(cfg: Config) -> dict:
     """What the page reads from mia.yaml (`GET /meta`): the repos, the service URL, the Temporal UI prefix of a
     dataset's workflow (append the issue number; None without `temporal.ui_url`), each root's browser URL (None when
-    unset), the quota, the keeper's cadence, the stage jobs a round runs at once, each kind's lifecycle line and
-    the code this process started on (`mia_core.checkout.code_version`)."""
+    unset), the quota, the keeper's cadence, the stage jobs a round runs at once, whether hosts are approved
+    automatically (`network.auto_approve`), each kind's lifecycle line and the code this process started on
+    (`mia_core.checkout.code_version`)."""
     github, paths, ui_url = cfg.github, cfg.paths, cfg.temporal.ui_url
     # ponytail: mia-data's namespace is its default; read services.mia-data.temporal.namespace when a deployment renames it
     workflow_prefix = quote(f"mia-data/{github.datasets_repo}/issue-", safe="")
@@ -3200,6 +3253,7 @@ def page_meta(cfg: Config) -> dict:
         "quota": cfg.quota.model_dump(),
         "keeper": cfg.keeper.model_dump(),
         "sourcing": {"parallel": cfg.sourcing.parallel, "per_source": cfg.sourcing.per_source},
+        "auto_approve": cfg.network.auto_approve,
         "lines": LINES,
     }
 

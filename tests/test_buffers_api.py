@@ -962,6 +962,7 @@ def test_meta_route(tmp_path):
         "quota": {},
         "keeper": {},
         "sourcing": {},
+        "auto_approve": False,
         "lines": {
             "dataset": ["new", "matching", "developing", "testing", "review", "merging", "done"],
             "buffer": ["new", "planning", "plan-review", "sourcing", "staged", "serving", "retired"],
@@ -3252,8 +3253,9 @@ def _home(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
 
 
-def _checking(tmp_path):
-    """A service whose policy allows zenodo.org, with a catalog holding rec-a (data.example.org) and rec-b."""
+def _checking(tmp_path, auto=False):
+    """A service whose policy allows zenodo.org, with a catalog holding rec-a (data.example.org) and rec-b;
+    `auto` turns on automatic approval."""
     base = tmp_path / "base" / "broker.toml"
     base.parent.mkdir()
     base.write_text('[broker]\nallowed_hosts = ["zenodo.org"]\n')
@@ -3262,7 +3264,7 @@ def _checking(tmp_path):
     check = HostCheck(
         base_policy=base,
         policy_dir=policy_dir,
-        network=NetworkCfg(package_hosts=[]),
+        network=NetworkCfg(package_hosts=[], auto_approve=auto),
         storage_root=tmp_path / "storage",
         rounds_dir=tmp_path / "rounds",
         own_hosts=("buffer-api.internal.example", "temporal.internal.example"),
@@ -3384,9 +3386,9 @@ def test_serve_refuses_a_policy_dir_it_must_not_write(tmp_path, monkeypatch):
 # --- approve_hosts: the hosts a person ticked on an action that starts jobs ---
 
 
-def _starting(tmp_path):
+def _starting(tmp_path, auto=False):
     """`_checking`'s service with a gateway stand-in to send to."""
-    s = _checking(tmp_path)
+    s = _checking(tmp_path, auto)
     gateway = Gateway()
     s.dispatcher = gateway
     return s, gateway
@@ -4175,3 +4177,133 @@ def test_approving_what_is_approved_changes_nothing(tmp_path, _home):
     assert _hosts_action(s, payload)[0] == 200
     assert _hosts_action(s, payload)[:2] == (200, {"approved": []})
     assert len(_bodies(s, "dataset", subject["number"])) == 1
+
+
+# --- network.auto_approve: buffer-api approves the hosts a dataset needs, for that dataset ---
+
+
+def _auto_rows(s, record):
+    return {row["host"]: row for row in _approvals(s) if row["record"] == record and row["by"] == "auto"}
+
+
+def _refuse(s, record, hosts, round_id=""):
+    return worker(s, "PUT", f"/datasets/{record}/hosts", {"hosts": hosts, "round": round_id})
+
+
+def test_a_redirect_target_is_approved_for_its_dataset_at_the_refusal(tmp_path, _home):
+    """Run of 2026-12-07: datasets on hosts never read before stopped `blocked` at a redirect to a host no record
+    names, and each waited for a person to approve it."""
+    s, _ = _starting(tmp_path, auto=True)
+    number = s.ledger.create_subject("dataset", "rec-a")["number"]
+    status, out, _ = _refuse(s, "rec-a", ["store7.example.net"], "i1-e1")
+    assert status == 200 and out["usable"] == ["store7.example.net"]
+    row = _auto_rows(s, "rec-a")["store7.example.net"]
+    assert (row["record"], row["round"], row["state"]) == ("rec-a", "i1-e1", "approved")
+    assert call(s, "GET", "/datasets/rec-b/hosts", {"ask": "store7.example.net"})[1]["usable"] == []
+    (entry,) = [e for e in s.ledger.timeline("dataset", number) if "Hosts approved" in e["body"]]
+    assert entry["body"] == (
+        "**Hosts approved:** `data.example.org`, `store7.example.net` for this dataset, automatically"
+    )
+    assert entry["round"] == "i1-e1"
+
+
+def _left_to_a_person(s, case):
+    """Set up the case on rec-b and return the host that must still wait."""
+    if case == "pattern":
+        _refuse(s, "rec-b", [UC1, PATTERN])  # a name and the pattern over it, in one report
+        return PATTERN
+    if case == "raw-github":
+        _refuse(s, "rec-b", [RAW_GITHUB])
+        return RAW_GITHUB
+    if case in ("withdrawn-here", "withdrawn-for-all"):
+        record = "rec-b" if case == "withdrawn-here" else ""
+        row = {"host": "w.example.net", "record": record, "state": "withdrawn", "at": "t", "by": "page"}
+        s.ledger.put_host_approvals([{**row, "kind": None, "number": None, "round": ""}])
+        _refuse(s, "rec-b", ["w.example.net"])
+        return "w.example.net"
+    first = [f"h{index}.example.net" for index in range(1, 6)]
+    assert _refuse(s, "rec-b", first)[1]["usable"] == first
+    _refuse(s, "rec-b", ["h6.example.net"])
+    return "h6.example.net"
+
+
+@pytest.mark.parametrize("case", ["pattern", "raw-github", "withdrawn-here", "withdrawn-for-all", "sixth"])
+def test_what_is_left_to_a_person_waits(tmp_path, _home, case):
+    s, _ = _starting(tmp_path, auto=True)
+    s.ledger.create_subject("dataset", "rec-b")
+    host = _left_to_a_person(s, case)
+    assert host not in _auto_rows(s, "rec-b")
+    assert host not in call(s, "GET", "/datasets/rec-b/hosts", {"ask": host})[1]["usable"]
+    assert host in call(s, "GET", "/subjects/dataset/rec-b")[1]["hosts"]
+    if case == "pattern":
+        assert UC1 not in _auto_rows(s, "rec-b")  # the name under the pattern waits with it
+        assert UC1 not in call(s, "GET", "/datasets/rec-b/hosts")[1]["usable"]
+
+
+def test_a_records_own_hosts_do_not_count_towards_the_five(tmp_path, _home):
+    s, _ = _starting(tmp_path, auto=True)
+    assert _refuse(s, "rec-a", ["h1.example.net"])[1]["usable"] == ["h1.example.net"]
+    assert "data.example.org" in _auto_rows(s, "rec-a")  # the record's host, approved beside it
+    more = [f"h{index}.example.net" for index in range(2, 6)]
+    assert _refuse(s, "rec-a", more)[1]["usable"] == more
+    assert _refuse(s, "rec-a", ["h6.example.net"])[1]["usable"] == []
+    assert len(_auto_rows(s, "rec-a")) == 6
+
+
+@pytest.mark.parametrize(
+    "body, headers, stage",
+    [
+        ({"action": "go"}, None, None),
+        ({"action": "go", "actor": "prep:9", "root": "o/buffers#9"}, AUTH, None),
+        ({"action": "resume", "actor": "repair"}, AUTH, "blocked"),
+    ],
+    ids=["page-go", "request-go", "repair-resume"],
+)
+def test_a_start_approves_the_datasets_hosts_whoever_sends_it(tmp_path, _home, body, headers, stage):
+    s, gateway = _starting(tmp_path, auto=True)
+    number = s.ledger.create_subject("dataset", "rec-a")["number"]
+    if stage:
+        worker(s, "POST", f"/timeline/dataset/{number}", {"stage": stage})
+    assert _missing(s, {"records": ["rec-a"]})[:2] == (200, {"hosts": []})  # what the start approves is not asked
+    assert _approvals(s) == []
+    assert act(s, "/datasets/rec-a/actions", body, headers)[0] == 202
+    row = _auto_rows(s, "rec-a")["data.example.org"]
+    assert (row["kind"], row["number"]) == ("dataset", number) and len(gateway.sent) == 1
+    assert "**Hosts approved:** `data.example.org` for this dataset, automatically" in _bodies(s, "dataset", number)
+
+
+def test_nothing_is_approved_with_the_setting_off(tmp_path, _home):
+    s, gateway = _starting(tmp_path)
+    assert _refuse(s, "rec-a", ["store7.example.net"], "i1-e1")[1]["usable"] == []
+    assert act(s, "/datasets/rec-a/actions", {"action": "go"})[0] == 202 and len(gateway.sent) == 1
+    assert _approvals(s) == []
+    hosts = _missing(s, {"records": ["rec-a"]})[1]["hosts"]
+    assert [row["host"] for row in hosts] == ["data.example.org", "store7.example.net"]
+
+
+def test_a_refusal_for_a_dataset_without_a_catalog_record_approves_nothing(tmp_path, _home):
+    s, _ = _starting(tmp_path, auto=True)
+    status, out, _ = _refuse(s, "rec-z", ["x.example.net"])
+    assert status == 200 and out["hosts"] == ["x.example.net"] and out["usable"] == []
+    assert _approvals(s) == []
+
+
+def test_an_automatic_approval_that_cannot_write_the_policy_fails_nothing(tmp_path, _home, monkeypatch):
+    s, gateway = _starting(tmp_path, auto=True)
+
+    def failing(*args, **kwargs):
+        raise api_module.PolicyError("no room")
+
+    monkeypatch.setattr(api_module, "generate_policy", failing)
+    status, out, _ = _refuse(s, "rec-a", ["store7.example.net"])
+    assert status == 200 and out["hosts"] == ["store7.example.net"] and out["usable"] == []
+    assert act(s, "/datasets/rec-a/actions", {"action": "go"})[0] == 202 and len(gateway.sent) == 1
+    assert _approvals(s) == []
+
+
+def test_meta_says_whether_hosts_are_approved_automatically(tmp_path):
+    from mia_buffers.api import page_meta
+
+    assert call(svc(tmp_path), "GET", "/meta")[1]["auto_approve"] is False
+    assert page_meta(make_cfg(tmp_path))["auto_approve"] is False
+    assert page_meta(make_cfg(tmp_path, network={"auto_approve": True}))["auto_approve"] is True
