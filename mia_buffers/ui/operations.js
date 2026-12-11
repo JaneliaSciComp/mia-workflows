@@ -279,7 +279,7 @@ const RULE_HELP = {
   ],
   "host approved since": [
     "Host approved since",
-    "The round stopped because a job was refused a host, and a person has approved that host since, for this dataset or another. The repair agent resumes the dataset, once: its next job reaches the host.",
+    "The dataset waited for a person to approve a host its jobs were refused, and every such host is approved by now, for this dataset or another. The repair agent resumes the dataset, once: its next job reaches the host.",
   ],
   "record gap": [
     "Catalog record is incomplete",

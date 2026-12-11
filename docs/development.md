@@ -1193,9 +1193,10 @@ over the whole installation; the rules it applies are pure functions in `mia_buf
    a case keeps the worker's commit as `commit`, a second look as `looked`): a new case is opened only where
    the stop was the worker's own and the worker's code is newer than the stop (the rule `fixed since`), so a
    fault the agent could not repair is run again once its fix is deployed.
-   A dataset that stopped on a host its jobs were refused is resumed once the policy allows every such host
-   (the rule `host approved since`): at its first sighting, or, when its case gave up for a person's click
-   (`host not approved`), in the pass that finds the hosts approved, for this dataset or another.
+   A dataset whose case gave up for a person's click on a host (`host not approved`) is resumed once, in the
+   pass that finds every host its jobs were refused approved, for this dataset or another (the rule `host
+   approved since`, `_hosts_approved`). What a later stop says never opens that case: a stop that names an
+   approved host is read by the other rules.
 3. **Sightings and cases.** `sighting` says whether the subject is quiet or stopped and which rule covers it;
    `plan_for` turns the rule into steps. A request is sighted only for what is wrong with its own run (none, a
    frozen one, an activity that keeps failing) and, at `stopped`, for datasets that are all prepared or shelved
