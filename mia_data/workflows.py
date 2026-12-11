@@ -116,7 +116,7 @@ STOPPED = ("failed", "blocked")  # a round that stopped
 # activity errors a person has to resolve: the same run would stop on them again
 BLOCKING = ("Conflict", "HostsNotAllowed", "NoReachableFiles")
 HOST_ERRORS = ("HostsNotAllowed", "NoReachableFiles")  # activity errors whose details are the hosts they are about
-MATCH_AGAIN = 2  # how often a round matches again because its job was refused hosts the policy allows
+MATCH_AGAIN = 2  # how often a round matches again because its job was refused hosts approved for its dataset by now
 
 
 class RoundFailed(Exception):
