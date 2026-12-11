@@ -294,3 +294,12 @@ def test_collect_judge_set(monkeypatch, tmp_path, capsys):
     ).exists()
     assert "reasons" not in yaml.safe_load((item / "evidence" / "binding.yaml").read_text())
     assert "skipped i8-e12:i8-e12-bbbbbbbbbbbb" in out and "1 items in" in out
+
+
+def test_the_catalog_client_gets_its_own_tokens_where_fixes_are_filed(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "token_fn", lambda cfg: "shared")
+    monkeypatch.setattr(cli, "repo_token_fn", lambda cfg, repo: f"for {repo}")
+    cfg = make_cfg(tmp_path)
+    assert [client._token_fn for client in cli._github_clients(cfg)] == ["shared"] * 3
+    cfg.github.catalog_fixes = True
+    assert [client._token_fn for client in cli._github_clients(cfg)] == ["shared", "shared", "for o/catalog"]

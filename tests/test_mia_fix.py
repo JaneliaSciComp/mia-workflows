@@ -124,3 +124,18 @@ def test_the_rounds_line_says_what_became_of_the_fix():
     assert fix_line(FixResult(refused="the fixed record changes nothing")) == (
         "**The fix for the catalog was refused:** the fixed record changes nothing"
     )
+
+
+def test_a_stop_that_waits_for_an_open_fix_names_it_without_fields():
+    waiting = FixResult(pr=12, url="https://github.test/pull/12", filed=True)
+    assert fix_line(waiting) == "**Proposed to the catalog:** [#12](https://github.test/pull/12)"
+    assert fix_line(FixResult()) == ""
+
+
+def test_a_field_name_a_job_chose_is_shown_on_one_line_and_notifies_nobody():
+    hostile = SOURCE + '"a `key`\\n@someone <!-- x -->": 1\n'
+    refused = refusal(hostile, [])
+    assert refused.startswith("no reason is given for `a 'key'") and "\n" not in refused
+    assert "@someone" not in refused and "<!--" not in refused
+    (change,) = check_fix(SOURCE, hostile, [{"field": "a `key`\n@someone <!-- x -->", "why": "w", "evidence": []}])
+    assert "`" not in change.field and "\n" not in change.field and "@someone" not in change.field

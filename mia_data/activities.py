@@ -30,6 +30,7 @@ from temporalio.exceptions import ApplicationError
 
 from autodev.activities import NO_COMMITS, PERMANENT_CSUB, permanent_errors
 from autodev.agent import hosts_marker
+from autodev.github import GitHubError
 from autodev.jobs import JobSpec
 from mia_core import autonomy
 from mia_core.assets import raw_asset
@@ -62,6 +63,7 @@ from .binding import check_binding, granted_hosts, hosts, network_hosts, record_
 from .config import HUMAN_LABELS, STAGE_SENTENCES, STAGES, dataset_state, round_open
 from .fix import BASE_FILE as FIX_BASE
 from .fix import BRANCH as FIX_BRANCH
+from .fix import FIX_BYTES, FixRefused, NothingChanged, check_fix, pr_body, pr_title
 from .fix import FIXED_FILE as FIX_FILE
 from .fix import SOURCE_FILE as FIX_SOURCE
 from .gallery import crop_facts, crop_json, gallery_files, publish_gallery
@@ -95,6 +97,7 @@ from .models import (
     AutodevLook,
     DatasetState,
     DebugResult,
+    FixResult,
     GalleryResult,
     JobArgs,
     JobDone,
@@ -363,6 +366,7 @@ class Activities:
             self.prepare_match,
             self.prepare_debug,
             self.read_debug,
+            self.propose_fix,
             self.prepare_advise,
             self.debug_go,
             self.prepare_job,
@@ -1211,6 +1215,68 @@ class Activities:
             waits_for if outcome["outcome"] == "blocked" and waits_for in WAITS_FOR else "",
             fix=listed and read_untrusted(job_workspace, FIX_FILE, 1) is not None,
         )
+
+    @activity.defn(name="propose_fix")
+    @mia_permanent_errors
+    async def propose_fix(self, issue: int, round_id: str, workspace: str) -> FixResult:
+        """Check the fix the debugger of `workspace` left for the dataset's catalog record and file it as a pull
+        request against the catalog (spec record-fixes §5.2, §5.3). The fix is the job's `record.fixed.yaml`
+        and the `record_fix` list of its outcome.json, read as untrusted, and it is checked against the text
+        and the place this round kept in its own directory. A fix that may not be filed, and a write GitHub
+        refuses, end in the result's `refused`; an installation that files no fixes says which fields it would
+        have proposed. A debugger that proposes nothing new while a fix of the record is open gets that pull
+        request. Run again it files nothing twice: the branch and the pull request are found by name."""
+        job_workspace, round_dir = self._job_workspace(issue, round_id, workspace), self._round_dir(round_id)
+        record, gh = self._pins(round_id).record, self.gh_catalog
+        branch = FIX_BRANCH.format(record=record)
+        try:
+            base, source = json.loads((round_dir / FIX_BASE).read_text()), (round_dir / FIX_SOURCE).read_bytes()
+        except (OSError, ValueError):
+            return FixResult(refused="this round kept no copy of the record to check a fix against")
+        path = base["path"]
+        fixed = read_untrusted(job_workspace, FIX_FILE, FIX_BYTES + 1, binary=True)
+        outcome = _job_json(job_workspace, "outcome.json")
+        entries = outcome.get("record_fix") if isinstance(outcome, dict) else None
+        opened = await gh.find_pr(branch)
+        waiting = FixResult(pr=opened["number"], url=opened["html_url"], filed=True) if opened else FixResult()
+        if fixed is None:
+            return FixResult(refused="the debugger left no fixed record") if entries else waiting
+        try:
+            text = fixed.decode(errors="replace")
+            changes = check_fix(source.decode(errors="replace"), text, entries)
+            if text.encode() != fixed:
+                raise FixRefused("the fixed record is not one YAML mapping")
+        except NothingChanged as nothing:
+            return waiting if opened else FixResult(refused=str(nothing))
+        except FixRefused as refused:
+            return FixResult(refused=self._clean(str(refused)))
+        fields = [change.field for change in changes]
+        on_branch = await gh.get_file(path, branch)
+        read_at_branch = base["ref"] == branch
+        current = on_branch if read_at_branch else await gh.get_file(path, "main")
+        if current != source and not (read_at_branch and on_branch == fixed):  # equal: this activity's own commit
+            return FixResult(refused="the record changed in the catalog since this round read it")
+        if on_branch == fixed and not opened:
+            # ponytail: a commit whose pull request failed to open, on a branch that has an older declined pull
+            # request, reads as declined; the upgrade compares the closed pull request's head with the branch's.
+            closed = await gh.find_pr(branch, state="closed")
+            if closed and not closed.get("merged_at"):
+                declined = f"the catalog closed this fix without merging it: pull request #{closed['number']}"
+                return FixResult(refused=declined)
+        if not self.cfg.github.catalog_fixes:
+            return FixResult(fields)
+        try:
+            await gh.branch_from(branch, "main")
+            committed = await gh.put_file(path, fixed, branch, f"fix({record}): {', '.join(fields)}"[:200])
+            if opened is None:
+                held = yaml.safe_load(source)
+                title = pr_title({"id": record, **(held if isinstance(held, dict) else {})}, changes)
+                opened = await gh.create_pr(title, pr_body(changes), branch, "main")
+            elif committed:
+                await gh.comment(opened["number"], pr_body(changes))
+        except (GitHubError, RuntimeError) as error:
+            return FixResult(refused=self._clean(f"the pull request could not be filed: {error}"))
+        return FixResult(fields, opened["number"], opened["html_url"], True)
 
     @activity.defn(name="debug_go")
     @mia_permanent_errors

@@ -21,7 +21,7 @@ SOURCE_FILE = "record.catalog.yaml"  # the record's text as the catalog holds it
 FIXED_FILE = "record.fixed.yaml"  # the debugger's edit of it
 BASE_FILE = "fix_base.json"  # in the round's state directory: where the text was read ({path, ref, pr})
 FROZEN = ("id", "schema_version")  # what no fix may change: the record's identity and the schema it keeps to
-WHY_CHARS, EVIDENCE_CHARS, EVIDENCE_LINES, VALUE_CHARS, TITLE_CHARS = 500, 300, 10, 300, 240
+WHY_CHARS, EVIDENCE_CHARS, EVIDENCE_LINES, VALUE_CHARS, TITLE_CHARS, NAME_CHARS = 500, 300, 10, 300, 240, 200
 # ponytail: a line that holds ` #` inside a quoted value reads as a comment and refuses the fix; the upgrade
 # is a scanner that knows YAML's quotes.
 COMMENT_RE = re.compile(r"(^|\s)#")
@@ -30,6 +30,10 @@ MISSING = object()  # a field one of the two records does not have
 
 class FixRefused(Exception):
     """A fix that is not filed; the text says why, as a person reads it."""
+
+
+class NothingChanged(FixRefused):
+    """A fix that changes nothing in the record it was made from."""
 
 
 @dataclass
@@ -107,7 +111,7 @@ def check_fix(source: str, fixed: str, entries: object) -> list[Change]:
         raise FixRefused("record_fix is not a list of changes")
     fields = changed_fields(before, after)
     if not fields:
-        raise FixRefused("the fixed record changes nothing")
+        raise NothingChanged("the fixed record changes nothing")
     if any(name == frozen or name.startswith(f"{frozen}.") for name in fields for frozen in FROZEN):
         raise FixRefused("a fix may not change the record's id or schema_version")
     if record_path(before) != record_path(after):
@@ -116,12 +120,12 @@ def check_fix(source: str, fixed: str, entries: object) -> list[Change]:
     for name in fields:
         covering = [entry for entry in reasons if name == entry["field"] or name.startswith(entry["field"] + ".")]
         if not covering:
-            raise FixRefused(f"no reason is given for `{name}`")
+            raise FixRefused(f"no reason is given for `{_name(name)}`")
         entry = max(covering, key=lambda entry: len(entry["field"]))  # the nearest one above the field
         evidence = entry.get("evidence") if isinstance(entry.get("evidence"), list) else []
         why = entry.get("why") if isinstance(entry.get("why"), str) else ""
         said = [line for line in evidence if isinstance(line, str)]
-        changes.append(Change(name, _at(before, name), _at(after, name), why, said))
+        changes.append(Change(_name(name), _at(before, name), _at(after, name), why, said))
     held = set(source.splitlines())
     if any(COMMENT_RE.search(line) for line in fixed.splitlines() if line not in held):
         raise FixRefused("the fixed record adds a comment")
@@ -131,6 +135,11 @@ def check_fix(source: str, fixed: str, entries: object) -> list[Change]:
 def _said(text: str, limit: int) -> str:
     """Words a job wrote, as they go to GitHub: on one line, cut, with no marker of ours and nobody notified."""
     return neutralize(" ".join(text.split())[:limit]).replace("@", "@​")
+
+
+def _name(path: str) -> str:
+    """A field's path as it is shown. A record's keys are the debugger's to write, so a path is a job's words."""
+    return _said(path, NAME_CHARS).replace("`", "'")
 
 
 def _shown(value: object) -> str:
@@ -161,10 +170,12 @@ def pr_body(changes: list[Change]) -> str:
 
 
 def fix_line(result: FixResult) -> str:
-    """What a round says became of its debugger's fix, as one line of its entry."""
+    """What a round says became of its debugger's fix, as one line of its entry; "" when there was none."""
     fields = ", ".join(f"`{name}`" for name in result.fields)
     if result.refused:
         return f"**The fix for the catalog was refused:** {result.refused}"
-    if result.filed:
-        return f"**Proposed to the catalog:** [#{result.pr}]({result.url}): {fields}"
+    if result.filed:  # with no fields: the fix an earlier round proposed, which this one waits for
+        return f"**Proposed to the catalog:** [#{result.pr}]({result.url})" + (f": {fields}" if fields else "")
+    if not fields:
+        return ""
     return f"**A fix for the catalog was written and not filed** (this installation files none): {fields}"

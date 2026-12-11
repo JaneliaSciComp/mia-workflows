@@ -28,6 +28,7 @@ from mia_data.jobspec import lock_dir
 from mia_data.models import (
     DatasetState,
     DebugResult,
+    FixResult,
     JobArgs,
     JobDone,
     LockTaken,
@@ -340,6 +341,141 @@ async def test_read_debug_says_whether_a_fix_was_left(tmp_path):
     (advise / "record.fixed.yaml").unlink()
     (advise / "record.fixed.yaml").symlink_to(t.a._round_dir("i1-e98") / "pins.json")
     assert not (await t.a.read_debug(1, "i1-e98", str(advise))).fix  # a link out of the workspace is no file
+
+
+RECORD_PATH, FIX_BRANCH = "datasets/rec-1.yaml", "mia/fix/rec-1"
+FIXED_BYTES = CATALOG_BYTES.replace(b"a.zip", b"whole/a.zip")
+LINK_FIX = [{"field": "data.download_url", "why": "the old link serves a stub", "evidence": ["describe: size 1110"]}]
+PR_URL = "https://github.com/o/catalog/pull/12"
+
+
+async def _debugged(t, fixed: bytes = FIXED_BYTES, entries: object = LINK_FIX, attempt: int = 1, files: bool = True):
+    """The workspace of round i1-e98's debugger, which left `fixed` as the record's fix with `entries` as its
+    reasons. `files` says whether this installation files fixes."""
+    t.cfg.github.catalog_fixes = files
+    t.cat.files.setdefault((RECORD_PATH, "main"), CATALOG_BYTES)
+    advise = Path(await t.a.prepare_advise(1, "i1-e98", await _run_before(t), attempt))
+    (advise / "record.fixed.yaml").write_bytes(fixed)
+    said = {"outcome": "blocked", "diagnosis": "d", "waits_for": "record", "record_fix": entries}
+    (advise / "outcome.json").write_text(json.dumps(said))
+    return advise
+
+
+async def test_propose_fix_files_one_pull_request_with_the_debuggers_text(tmp_path):
+    """Incident 2026-12-08, marburg-macrophage-cells: the debugger found the link that serves the archive."""
+    t = _setup(tmp_path)
+    advise = await _debugged(t)
+    result = await t.a.propose_fix(1, "i1-e98", str(advise))
+    assert result == FixResult(["data.download_url"], pr=12, url=PR_URL, filed=True)
+    assert t.cat.files[(RECORD_PATH, FIX_BRANCH)] == FIXED_BYTES  # byte for byte, the long line unwrapped
+    assert t.cat.commits == [(FIX_BRANCH, RECORD_PATH, "fix(rec-1): data.download_url")]
+    pull = t.cat.pulls[12]
+    assert pull["title"] == "Fix data.download_url: rec-1" and pull["head"] == FIX_BRANCH
+    assert "- why: the old link serves a stub" in pull["body"] and "whole/a.zip" in pull["body"]
+    for ours in ("svc", str(tmp_path), "i1-e98", "advise-1"):  # the catalog is public
+        assert ours not in pull["body"] + pull["title"]
+
+
+async def test_propose_fix_run_again_files_nothing_twice(tmp_path):
+    t = _setup(tmp_path)
+    advise = await _debugged(t)
+    for write in ("put_file", "create_pr"):  # the branch is made and the commit fails; then the pull request does
+        t.cat.fail_next(write)
+        refused = (await t.a.propose_fix(1, "i1-e98", str(advise))).refused
+        assert refused.startswith("the pull request could not be filed:") and write in refused
+    again = await t.a.propose_fix(1, "i1-e98", str(advise))
+    assert again == FixResult(["data.download_url"], pr=12, url=PR_URL, filed=True)
+    assert (t.cat.branches, len(t.cat.commits), len(t.cat.pulls)) == ([FIX_BRANCH], 1, 1)
+
+
+async def test_a_fix_equal_to_the_branch_adds_no_commit(tmp_path):
+    t = _setup(tmp_path)
+    await t.a.propose_fix(1, "i1-e98", str(await _debugged(t)))
+    # a person restarts: the next debugger is given the branch's text and leaves the same fix
+    advise = await _debugged(t, attempt=2)
+    assert (advise / "record.catalog.yaml").read_bytes() == FIXED_BYTES
+    waiting = FixResult(pr=12, url=PR_URL, filed=True)  # nothing new to propose: the stop names the open one
+    assert await t.a.propose_fix(1, "i1-e98", str(advise)) == waiting
+    (advise / "record.fixed.yaml").unlink()  # or it leaves none and only says that it waits for the record
+    (advise / "outcome.json").write_text(json.dumps({"outcome": "blocked", "waits_for": "record"}))
+    assert await t.a.propose_fix(1, "i1-e98", str(advise)) == waiting
+    # the same activity run again after it filed: the pull request it finds, no commit and no comment
+    first = t.a._round_workspace(1, "i1-e98") / "advise-1"
+    json_base = t.a._round_dir("i1-e98") / "fix_base.json"
+    json_base.write_text(json.dumps({"path": RECORD_PATH, "ref": REC_SHA, "pr": None}))
+    (t.a._round_dir("i1-e98") / "record.catalog.yaml").write_bytes(CATALOG_BYTES)
+    assert await t.a.propose_fix(1, "i1-e98", str(first)) == FixResult(["data.download_url"], 12, PR_URL, True)
+    assert (len(t.cat.commits), len(t.cat.pulls), t.cat.comments) == (1, 1, {})
+
+
+async def test_a_later_fix_adds_a_commit_and_a_comment_to_the_open_pull_request(tmp_path):
+    t = _setup(tmp_path)
+    await t.a.propose_fix(1, "i1-e98", str(await _debugged(t)))
+    later = FIXED_BYTES.replace(b"Homo sapiens", b"Mus musculus")
+    entries = [{"field": "imaging.organism", "why": "the cells are a mouse line", "evidence": ["the readme"]}]
+    advise = await _debugged(t, later, entries, attempt=2)
+    result = await t.a.propose_fix(1, "i1-e98", str(advise))
+    assert result == FixResult(["imaging.organism.0"], pr=12, url=PR_URL, filed=True)
+    assert t.cat.files[(RECORD_PATH, FIX_BRANCH)] == later and len(t.cat.commits) == 2 and len(t.cat.pulls) == 1
+    (comment,) = t.cat.comments[12]
+    assert "**`imaging.organism.0`**" in comment["body"] and "- why: the cells are a mouse line" in comment["body"]
+
+
+async def test_a_fix_the_catalog_declined_is_not_filed_again(tmp_path):
+    t = _setup(tmp_path)
+    await t.a.propose_fix(1, "i1-e98", str(await _debugged(t)))
+    t.cat.pulls[12]["state"] = "closed"  # and not merged
+    advise = await _debugged(t, attempt=2)
+    declined = await t.a.propose_fix(1, "i1-e98", str(advise))
+    assert declined == FixResult(refused="the catalog closed this fix without merging it: pull request #12")
+    assert (len(t.cat.commits), len(t.cat.pulls)) == (1, 1)
+    # another fix for the same record is a new pull request
+    other = CATALOG_BYTES.replace(b"a.zip", b"all/a.zip")
+    result = await t.a.propose_fix(1, "i1-e98", str(await _debugged(t, other, attempt=3)))
+    assert (result.pr, result.filed, len(t.cat.commits)) == (13, True, 2)
+
+
+async def test_a_fix_for_a_record_that_changed_on_main_is_dropped(tmp_path):
+    t = _setup(tmp_path)
+    advise = await _debugged(t)
+    t.cat.files[(RECORD_PATH, "main")] = CATALOG_BYTES + b"license: CC0\n"
+    dropped = await t.a.propose_fix(1, "i1-e98", str(advise))
+    assert dropped == FixResult(refused="the record changed in the catalog since this round read it")
+    assert (t.cat.branches, t.cat.commits, t.cat.pulls) == ([], [], {})
+
+
+async def test_an_unreasoned_change_is_refused_and_nothing_is_written(tmp_path):
+    t = _setup(tmp_path)
+    reasons = [{"field": "data.formats", "why": "x", "evidence": []}]
+    refused = await t.a.propose_fix(1, "i1-e98", str(await _debugged(t, entries=reasons)))
+    assert refused == FixResult(refused="no reason is given for `data.download_url`")
+    advise = await _debugged(t)
+    (advise / "record.fixed.yaml").unlink()
+    (advise / "record.fixed.yaml").symlink_to(t.a._round_dir("i1-e98") / "record.catalog.yaml")
+    assert (await t.a.propose_fix(1, "i1-e98", str(advise))).refused == "the debugger left no fixed record"
+    # the record the fix is checked against is the round's own copy, never the one in the job's workspace
+    (advise / "record.fixed.yaml").unlink()
+    advise = await _debugged(t)
+    (advise / "record.catalog.yaml").write_bytes(FIXED_BYTES.replace(b"Homo sapiens", b"Mus musculus"))
+    assert (await t.a.propose_fix(1, "i1-e98", str(advise))).fields == ["data.download_url"]
+    t.cat.branches, t.cat.commits, t.cat.pulls = [], [], {}
+    hostile = CATALOG_BYTES + b'"a `key`\\n@someone <!-- x -->": 1\n'
+    named = await t.a.propose_fix(1, "i1-e98", str(await _debugged(t, hostile, entries=[])))
+    assert "<!--" not in named.refused and "\n" not in named.refused and "@someone" not in named.refused
+    assert (t.cat.branches, t.cat.commits, t.cat.pulls) == ([], [], {})
+
+
+async def test_an_installation_that_files_no_fixes_says_what_it_would_propose(tmp_path):
+    t = _setup(tmp_path)
+    advise = await _debugged(t, files=False)
+    assert await t.a.propose_fix(1, "i1-e98", str(advise)) == FixResult(["data.download_url"])
+    (advise / "record.fixed.yaml").unlink()  # a debugger that waits for the record and left no fix: nothing to say
+    (advise / "outcome.json").write_text(json.dumps({"outcome": "blocked", "waits_for": "record"}))
+    assert await t.a.propose_fix(1, "i1-e98", str(advise)) == FixResult()
+    assert (await t.a.propose_fix(1, "i1-e98", str(await _debugged(t, CATALOG_BYTES, files=False)))).refused == (
+        "the fixed record changes nothing"
+    )
+    assert (t.cat.branches, t.cat.commits, t.cat.pulls) == ([], [], {})
 
 
 def test_a_long_timeline_is_given_from_its_end():

@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Any
 
 import yaml
 
-from autodev.auth import bot_login, token_fn
+from autodev.auth import bot_login, repo_token_fn, token_fn
 from autodev.cli import _client, _setup_logging, apply_schedule, run_checks
 from autodev.github import GitHub
 from mia_core.fs import require_local_dir, require_secret_file
@@ -356,12 +356,14 @@ async def run_test_pr(activities: Activities, pr: int, binding_file: Path, recor
 
 
 def _github_clients(cfg: Config) -> tuple[GitHub, GitHub, GitHub]:
-    """Clients for the data, snippets and catalog repos, in the order Activities takes them."""
+    """Clients for the data, snippets and catalog repos, in the order Activities takes them. Where record
+    fixes are filed the catalog's client writes, with tokens of the installation on the catalog repository."""
     tokens, github_cfg = token_fn(cfg), cfg.github
+    catalog_tokens = repo_token_fn(cfg, github_cfg.catalog_repo) if github_cfg.catalog_fixes else tokens
     return (
         _gh(cfg, github_cfg.data_repo, tokens),
         _gh(cfg, github_cfg.snippets_repo, tokens),
-        _gh(cfg, github_cfg.catalog_repo, tokens),
+        _gh(cfg, github_cfg.catalog_repo, catalog_tokens),
     )
 
 
