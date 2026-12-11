@@ -35,7 +35,7 @@ from autodev.jobs import JobSpec
 from mia_core import autonomy
 from mia_core.assets import raw_asset
 from mia_core.config import manifest_path
-from mia_core.hosts import missing_hosts
+from mia_core.hosts import is_host_or_pattern, missing_hosts
 from mia_core.jobrecord import address, job_link, record_path, transferred_bytes
 from mia_core.judge.evidence import build as build_evidence
 from mia_core.judge.evidence import evidence_digest, read_claude_json
@@ -136,6 +136,13 @@ def _refused_host(report: dict) -> object:
     """The host a harness report says the job was refused (`host_not_allowed`: {host, chain}), or None."""
     refused = report.get("host_not_allowed")
     return refused.get("host") if isinstance(refused, dict) else None
+
+
+def _host_names(value: object) -> list[str]:
+    """What a job wrote as the hosts it was refused (a list, or one value), lowercased, keeping only exact host
+    names and patterns `*.<domain>`: at most 20."""
+    named = (item.lower() for item in (value if isinstance(value, list) else [value]) if isinstance(item, str))
+    return [host for host in named if is_host_or_pattern(host)][:20]
 
 
 TEST_PR_RE = re.compile(r"i0-e(\d+)-[0-9a-f]{7}")  # `mia-data test-pr`'s round id: PR <n> at a head, no data issue
@@ -856,8 +863,8 @@ class Activities:
         records of its jobs. A stage the dataset rests at is written by the open pass's result itself, which
         says how the pass ended and where the dataset rests; with no pass open it has an entry of its own.
         Entries are never edited: each start and each result is a new one. The subject's data gets, with
-        the stage, the sets a verdict may name and the class of the activity error that ended the round there
-        (`state.error`, empty when none did)."""
+        the stage, the sets a verdict may name, the class of the activity error that ended the round there
+        (`state.error`, empty when none did) and the hosts the stop is about (`state.host_stop`)."""
         if stage not in STAGES:
             raise ValueError(f"unknown stage {stage!r}")
         round_id = state.round_id if state else None
@@ -894,7 +901,7 @@ class Activities:
         view = sets_view(state, stage)  # which sets a verdict may name now: the page reads it with the stage
         for body, marker_text, sets in entries:
             marker = self.cfg.marker(marker_text)
-            data = {"sets": view, "error": state.error} if sets else None
+            data = {"sets": view, "error": state.error, "host_stop": state.host_stop} if sets else None
             await self._post(issue, f"{body}\n{marker}", marker, round_id=round_id, stage=sets, data=data)
 
     def _shown(self, state: DatasetState) -> str:
@@ -1161,6 +1168,7 @@ class Activities:
             outcome["outcome"],
             self._clean(_text(outcome.get("diagnosis"), 6000)) or "(the debugging agent gave no diagnosis)",
             self._clean(_text(outcome.get("advice"), 6000)),
+            _host_names(outcome.get("hosts")),
         )
 
     @activity.defn(name="debug_go")
@@ -1316,7 +1324,7 @@ class Activities:
             return MatchResult("failed", "outcome.json is missing, unreadable or not a JSON object")
         kind = outcome.get("outcome")
         hosts = outcome.get("hosts")
-        named = [host for host in hosts if isinstance(host, str)][:20] if isinstance(hosts, list) else []
+        named = _host_names(hosts) if isinstance(hosts, list) else []
         # worth running again: every host it names is approved for the dataset, and one is new to it, so the job
         # that was refused had not been given it; buffer-api not asked or not able to say: not granted
         answer = await self._note_refused(round_id, hosts)
@@ -1326,7 +1334,7 @@ class Activities:
             and answer is not None
             and answer.get("usable") is not None
             and bool(answer["new"])
-            and not missing_hosts([host.lower() for host in named], answer["usable"])
+            and not missing_hosts(named, answer["usable"])
         )
         if kind in ("blocked", "failed"):
             reason = _text(outcome.get("reason")) or f"the match agent reported {kind}, with no reason"
@@ -1408,6 +1416,7 @@ class Activities:
             _texts(report.get("warnings")),
             fetched if type(fetched) is int and fetched >= 0 else 0,
             _text(report.get("host_not_allowed"), 300) or None,
+            next(iter(_host_names([_refused_host(report)])), ""),
         )
 
     @activity.defn(name="read_verify")
@@ -1474,6 +1483,7 @@ class Activities:
             fetched,
             _texts(crop_report.get("errors"))[:10],
             _text(crop_report.get("host_not_allowed"), 300) or None,
+            next(iter(_host_names([_refused_host(crop_report)])), ""),
         )
 
     # --- publication -------------------------------------------------------------------------

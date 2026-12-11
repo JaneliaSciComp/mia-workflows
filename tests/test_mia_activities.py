@@ -610,6 +610,19 @@ async def test_set_stage_says_the_class_of_the_error_that_ended_the_round(tmp_pa
     assert t.ledger.subject("dataset", "rec-1")["data"]["error"] == ""
 
 
+async def test_the_stage_write_carries_the_hosts_of_a_stop(tmp_path):
+    """The repair agent resumes a dataset whose stop's hosts are approved by this field, never by the stop's text."""
+    t = _setup(tmp_path)
+    state = DatasetState(1, round_id=ROUND, pins=await t.a.admit(1, "99"))
+    t.a.registry.adopt_subject("dataset", 1, "rec-1")
+    state.host_stop = ["a.example.org"]
+    await t.a.set_stage(1, "blocked", state, "host not allowed: a.example.org")
+    assert t.ledger.subject("dataset", "rec-1")["data"]["host_stop"] == ["a.example.org"]
+    state.host_stop = []
+    await t.a.set_stage(1, "matching", state)
+    assert t.ledger.subject("dataset", "rec-1")["data"]["host_stop"] == []
+
+
 async def test_set_stage_reports_the_dataset_state(tmp_path):
     t = _setup(tmp_path)
     state = DatasetState(1, round_id=ROUND, pins=await t.a.admit(1, "99"))
@@ -1095,6 +1108,34 @@ async def test_read_verify_reports_the_lowered_n(tmp_path):
     (cw / "crops" / "report.json").write_text(json.dumps({"n": 3, "errors": ["x"], "host_not_allowed": refused}))
     assert "evil.invalid" in ((await t.a.read_verify(str(ws), str(cw))).host_not_allowed or "")
     assert (await t.a.read_verify(str(ws))).n_effective is None
+
+
+async def test_a_report_names_the_refused_host_bare(tmp_path):
+    """What a job reports is untrusted: the refused host is kept only as an exact host name, beside the text."""
+    t = _setup(tmp_path)
+    ws, cw, sws = tmp_path / "vws", tmp_path / "cws", tmp_path / "sws"
+    (cw / "crops").mkdir(parents=True)
+    ws.mkdir()
+    sws.mkdir()
+    (ws / "verify.json").write_text(json.dumps({"crops": [], "n": 0, "errors": []}))
+    refused = {"host": "store7.example.net", "chain": ["https://a.example.org/x", "https://store7.example.net/x"]}
+    (cw / "crops" / "report.json").write_text(json.dumps({"n": 3, "host_not_allowed": refused}))
+    (sws / "smoke.json").write_text(json.dumps({"ok": False, "host_not_allowed": refused}))
+    verify, smoke = await t.a.read_verify(str(ws), str(cw)), await t.a.read_smoke(str(sws))
+    assert verify.refused_host == smoke.refused_host == "store7.example.net"
+    assert "store7.example.net" in (verify.host_not_allowed or "") and smoke.host_not_allowed
+    for junk in ({"host": "not a host <!--"}, {"host": ["x.org"]}, "store7.example.net"):
+        (cw / "crops" / "report.json").write_text(json.dumps({"n": 3, "host_not_allowed": junk}))
+        assert (await t.a.read_verify(str(ws), str(cw))).refused_host == ""
+
+
+async def test_a_blocked_debugger_names_the_hosts_it_was_refused(tmp_path):
+    t = _setup(tmp_path)
+    ws = Path(await t.a.prepare_debug(1, ROUND, await t.a.admit(1, "99"), "it failed", None))
+    hosts = ["S3.Example.org", "*.cdn.example.org", "not a host", 7, *(f"h{index}.example.org" for index in range(30))]
+    (ws / "outcome.json").write_text(json.dumps({"outcome": "blocked", "diagnosis": "x", "hosts": hosts}))
+    result = await t.a.read_debug(1, ROUND, str(ws))
+    assert result.hosts[:3] == ["s3.example.org", "*.cdn.example.org", "h0.example.org"] and len(result.hosts) == 20
 
 
 async def test_admit_refuses_a_record_that_names_no_data_url(tmp_path):

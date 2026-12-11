@@ -145,7 +145,7 @@ class Mocks:
         self.lock_busy = lock_busy  # how many take_lock calls find the raw cache held by someone else
         self.paused, self.reservations = paused, reservations or {}  # job kind -> Reservation (default ok)
         self.assess_authorized = assess_authorized  # what the policy answers to an approve
-        self.submit_error = submit_error  # a message: every submit raises it, non-retryable
+        self.submit_error = submit_error  # a message, or the ApplicationError itself: every submit raises it
         self.revocation = revocation or Revocation("as-r", ["art1"], ["i3-e4"])  # what revoke_dataset answers
         self.crop_judge = crop_judge  # judge.crops.mode the limits activity reports
         self.judge_result = judge_result or JudgeResult(
@@ -199,6 +199,7 @@ class Mocks:
             rec("set_stage", stage, detail, extra)
             # the write carries the class of the activity error that ended the round, if one did
             rec("stage_error", stage, state.error if state else "")
+            rec("host_stop", stage, list(state.host_stop) if state else [])  # ... and the hosts it stopped on
 
         @activity.defn(name="write_sets")
         async def write_sets(issue: int, state: DatasetState) -> None:
@@ -258,6 +259,8 @@ class Mocks:
         @activity.defn(name="submit")
         async def submit(key: str, kind: str, a: JobArgs) -> str:
             rec("submit", key, kind, a)
+            if isinstance(self.submit_error, ApplicationError):
+                raise self.submit_error
             if self.submit_error:
                 raise ApplicationError(self.submit_error, non_retryable=True)
             if kind == "crop":
@@ -307,6 +310,7 @@ class Mocks:
                 self.n_effective if trusted else n,
                 bytes_fetched=1234,
                 host_not_allowed=self.host_not_allowed if trusted else None,
+                refused_host=(self.host_not_allowed or "") if trusted else "",
             )
 
         @activity.defn(name="publish_gallery")
@@ -1383,6 +1387,40 @@ async def test_a_match_refused_ever_new_hosts_stops_after_two_more_runs(env):
     async with started(env, m) as h:
         await idle(h, m, "blocked")
     assert m.stages == ["matching", "blocked"] and len([1 for _, kind, _ in m.of("submit") if kind == "match"]) == 3
+
+
+def refused(kind: str) -> ApplicationError:
+    """What `mia_permanent_errors` makes of a host error an activity raised: its hosts are the details."""
+    return ApplicationError(f"{kind}: a.org", "a.org", type=kind, non_retryable=True)
+
+
+@pytest.mark.parametrize(
+    "mocks, again",
+    [
+        ({"outcome": "blocked", "match_hosts": ["a.org"]}, False),
+        ({"debug_cycles": 1, "states": CROP_FAILS, "debug_result": DebugResult("blocked", "x", hosts=["a.org"])}, True),
+        ({"set_ok": 0, "host_not_allowed": "a.org"}, False),  # the crop job's report names the host it was refused
+        ({"submit_error": refused("HostsNotAllowed")}, False),
+        ({"submit_error": refused("NoReachableFiles")}, False),
+    ],
+)
+async def test_a_round_that_stops_over_hosts_says_which(env, mocks, again):
+    """The repair agent resumes a dataset once the hosts it stopped on are approved: the round names them in a
+    field of its stop, never only in the stop's text."""
+    m = Mocks(**mocks)
+    async with started(env, m, signal="restart") as h:
+        if again:
+            await run_again(env, h, m)
+        await idle(h, m, "blocked")
+    assert m.of("host_stop")[-1] == ("blocked", ["a.org"])
+    assert all(hosts == [] for _, hosts in m.of("host_stop")[:-1])  # every other stage write unsays it
+
+
+async def test_a_round_that_stops_on_something_else_says_no_hosts(env):
+    m = Mocks(outcome="blocked")
+    async with started(env, m) as h:
+        await idle(h, m, "blocked")
+    assert m.of("host_stop")[-1] == ("blocked", [])
 
 
 # --- the development path (§7.3) ------------------------------------------------------------

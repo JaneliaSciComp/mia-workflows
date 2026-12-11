@@ -210,9 +210,12 @@ class World:
             self.temporal.runs[number] = dict(RUN)
         return number
 
-    def stage(self, kind, number, stage, said="", error=""):
+    def stage(self, kind, number, stage, said="", error="", host_stop=None):
+        data = {"error": error}  # the class of the activity error that ended the round, if one did
+        if host_stop is not None:  # the hosts the round stopped on; a stop written before rounds said so has none
+            data["host_stop"] = host_stop
         body = {
-            "data": {"error": error},  # the class of the activity error that ended the round, if one did
+            "data": data,
             "stage": stage,
             "round": f"i{number}-e1",
             "body": f"**Stage:** `{stage}`\n\n{said}",
@@ -655,6 +658,16 @@ class Policy:
 
     def __init__(self):
         self.allowed: set[str] = set()
+        self.network = SimpleNamespace(auto_approve=False)
+
+    def never_approved(self, host):
+        return None
+
+    def base_patterns(self):
+        return sorted(self.allowed)
+
+    def usable(self, record, hosts, rows, base):
+        return sorted(host for host in hosts if host in self.allowed)
 
     def group(self, hosts_by_record):
         return {host: [record] for record, hosts in hosts_by_record.items() for host in hosts}
@@ -680,6 +693,49 @@ def test_a_stop_on_an_unapproved_host_is_resumed_once_the_host_is_approved(world
     new, old = world.cases()
     assert (old["state"], old["data"]["note"]) == ("resolved", "its hosts were approved")
     assert new["rule"] == "host approved since" and repair_actions(world, number) == ["resume"]
+
+
+def test_a_person_who_just_acted_does_not_delay_a_resume_over_approved_hosts(world):
+    """The approval is the reason to go on: neither the wait after a stop nor the one after a person's action
+    holds the resume back. A host approved automatically is approved when the stop is written."""
+    number = world.dataset(run=False)  # a person's go, minutes ago
+    world.stage("dataset", number, "blocked", "match blocked: refused s3.example.org", host_stop=["s3.example.org"])
+    world.sweep(0.1)
+    (case,) = world.cases()
+    assert case["rule"] == "host approved since" and repair_actions(world, number) == ["resume"]
+    assert (case["data"]["round"], case["data"]["hosts"]) == (f"i{number}-e1", ["s3.example.org"])
+
+
+def test_a_second_stop_of_the_round_on_the_same_hosts_goes_to_the_diagnosis(world):
+    number = world.dataset(run=False)
+    world.stage("dataset", number, "blocked", "match blocked: refused s3.example.org", host_stop=["s3.example.org"])
+    world.sweep()
+    world.stage("dataset", number, "matching")  # the resumed round
+    world.stage("dataset", number, "blocked", "match blocked: refused s3.example.org", host_stop=["s3.example.org"])
+    world.sweep()
+    assert [case["rule"] for case in world.cases()] == ["host approved since"]
+    assert repair_actions(world, number) == ["resume"] and len(world.submitted) == 1  # a diagnosis, no second resume
+
+
+def test_one_case_resumes_a_dataset_whose_gave_up_case_held_the_hosts(world):
+    worker(world.service, "PUT", "/workers/mia-data", {"commit": "a" * 40, "code": "b" * 16})
+    number = world.dataset(run=False)
+    world.service.hosts = Policy()
+    assert worker(world.service, "PUT", "/datasets/rec-a/hosts", {"hosts": ["s3.example.org"]})[0] == 200
+    world.stage("dataset", number, "blocked", "match blocked: refused", host_stop=["s3.example.org"])
+    world.sweep()
+    (case,) = world.cases()
+    assert (case["rule"], case["state"], case["data"]["hosts"]) == ("host not approved", "gave-up", ["s3.example.org"])
+    assert "(s3.example.org) on its page, under Hosts" in case["data"]["needs"]
+    world.service.hosts.allowed.add("s3.example.org")
+    worker(
+        world.service, "PUT", "/workers/mia-data", {"commit": "c" * 40, "code": "b" * 16}
+    )  # the sighting sees it too
+    world.sweep()
+    new, old = world.cases()
+    assert (old["state"], old["data"]["note"]) == ("resolved", "its hosts were approved")
+    assert new["rule"] == "host approved since" and repair_actions(world, number) == ["resume"]
+    assert (new["data"]["round"], new["data"]["hosts"]) == (f"i{number}-e1", ["s3.example.org"])
 
 
 def test_snippet_work_nobody_follows_is_closed_pull_request_first(world):
