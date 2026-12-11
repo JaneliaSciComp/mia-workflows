@@ -470,6 +470,7 @@ class TerminateBody(_Strict):
 
 class RefusedHostsBody(_Strict):
     hosts: list[str] = Field(max_length=20)  # hosts a job of the dataset was refused (`host_not_allowed`)
+    round: str = ""  # the run whose job was refused them, where there is one
 
 
 class WorkerBody(_Strict):
@@ -1130,12 +1131,15 @@ class BufferService:
         hosts the dataset's runs need, so its next start asks a person to approve them; a name that is no exact
         hostname is dropped. A pattern `*.<domain>`, which the debugger asks for when a host names a server per
         download, is kept only beside a name the dataset was refused directly under that domain (`asked_for`),
-        and never one that cannot be approved."""
+        and never one that cannot be approved. The answer says which of the kept names were not on the list
+        before (`new`) and which are approved for the dataset now (`usable`, null when the base policy cannot be
+        read)."""
         parsed = _parse(RefusedHostsBody, body)
         with self._lock:
             refused = self.ledger.kv("refused_hosts") or {}
+            before = set(refused.get(record, []))
             named = (host for host in parsed.hosts if HOST_RE.fullmatch(host) and not is_ip_literal(host))
-            names = {*refused.get(record, []), *named}
+            names = {*before, *named}
             patterns = (
                 host
                 for host in parsed.hosts
@@ -1143,7 +1147,12 @@ class BufferService:
             )
             refused[record] = sorted({*names, *patterns})
             self.ledger.put_kv("refused_hosts", refused)
-        return 200, {"hosts": refused[record]}, {}
+        reported = [host for host in dict.fromkeys(parsed.hosts) if host in refused[record]]
+        usable = None
+        if self.hosts is not None and (base := self._base_patterns()) is not None:
+            usable = self.hosts.usable(record, reported, self.ledger.host_approvals(record), base)
+        new = sorted(host for host in reported if host not in before)
+        return 200, {"hosts": refused[record], "new": new, "usable": usable}, {}
 
     # --- datasets as the page shows them: a catalog record joined with what the registry knows ------
 

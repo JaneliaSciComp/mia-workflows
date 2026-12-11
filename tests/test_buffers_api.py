@@ -3434,7 +3434,7 @@ def test_a_host_a_datasets_job_was_refused_is_offered_at_its_next_start(tmp_path
     the record's host alone, so the dataset stopped `blocked` at the redirect on every run."""
     s, gateway = _starting(tmp_path)
     put = worker(s, "PUT", "/datasets/rec-b/hosts", {"hosts": ["cdn.example.net", "not a host", "10.0.0.1"]})
-    assert put[:2] == (200, {"hosts": ["cdn.example.net"]})
+    assert put[:2] == (200, {"hosts": ["cdn.example.net"], "new": ["cdn.example.net"], "usable": []})
     out = call(s, "GET", "/datasets/rec-b/hosts")[1]
     assert (out["hosts"], out["approved"], out["usable"]) == (["cdn.example.net"], [], [])
     assert s.handle("PUT", "/datasets/rec-b/hosts", {}, b'{"hosts": ["x.example.net"]}', JSON)[0] == 401  # no token
@@ -3914,6 +3914,22 @@ def test_ask_drops_junk_and_refuses_more_than_64_names(tmp_path, _home):
     assert out["usable"] == ["ok.org"]
     names = ",".join(f"h{index}.example.org" for index in range(65))
     assert call(s, "GET", "/datasets/rec-a/hosts", {"ask": names})[0] == 422
+
+
+def test_a_refusal_report_says_what_is_new_and_usable(tmp_path, _home):
+    s, _ = _sharing(tmp_path)
+    s._approve(["data.example.org"], ["rec-a"], by="page", kind="dataset", number=None)
+    report = {"hosts": ["data.example.org", "zenodo.org", "cdn.example.net"], "round": "i3-e7"}
+    assert worker(s, "PUT", "/datasets/rec-a/hosts", report)[1] == {
+        "hosts": ["cdn.example.net", "data.example.org", "zenodo.org"],
+        "new": ["cdn.example.net", "data.example.org", "zenodo.org"],
+        "usable": ["data.example.org", "zenodo.org"],  # its own approval and the base policy's
+    }
+    again = worker(s, "PUT", "/datasets/rec-b/hosts", {"hosts": ["data.example.org"]})[1]
+    assert (again["new"], again["usable"]) == (["data.example.org"], [])  # approved for another dataset alone
+    assert worker(s, "PUT", "/datasets/rec-a/hosts", {"hosts": ["zenodo.org"]})[1]["new"] == []
+    s.hosts.base_policy.write_text("not = = toml")
+    assert worker(s, "PUT", "/datasets/rec-a/hosts", {"hosts": ["x.example.net"]})[1]["usable"] is None
 
 
 def test_a_failed_generation_leaves_no_row(tmp_path, _home):

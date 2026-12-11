@@ -42,8 +42,8 @@ from mia_core.registry import Registry, RegistryError, best_effort
 from mia_core.temporal import heartbeats
 from mia_core.untrusted import loads, neutralize, read_untrusted, text, texts, write_atomic
 from mia_data.activities import mia_permanent_errors
-from mia_data.binding import granted_hosts, missing_hosts
 from mia_data.binding import hosts as job_hosts
+from mia_data.binding import missing_hosts, usable_hosts
 from mia_data.catalog import dataset_folder
 from mia_data.config import round_open
 from mia_data.jobspec import SHA_RE, check_hosts_allowed, harness_pin, harness_snapshot, lock_dir, snapshot
@@ -1073,20 +1073,17 @@ class Activities:
         shutil.copyfile(source, dest)
         digest = hashlib.sha256(dest.read_bytes()).hexdigest()
         url_hosts = sorted({host for url in urls if (host := (urlsplit(url).hostname or "").lower())})
-        patterns = await asyncio.to_thread(self.probe)
-        manual = any(url.startswith("manual://") for url in urls) or bool(missing_hosts(url_hosts, patterns))
+        # what is approved for this dataset, of its URLs' hosts and the hosts its rounds were refused (redirect
+        # targets, raw GitHub); buffer-api not asked or not able to say: the read fails and is run again
+        noted = await asyncio.to_thread(self.registry.dataset_hosts, record, url_hosts)
+        usable, package_hosts = usable_hosts(noted), self.cfg.network.package_hosts
+        not_usable = missing_hosts(url_hosts, [*noted["usable"], *package_hosts])
+        manual = any(url.startswith("manual://") for url in urls) or bool(not_usable)
         staged, artifact, refused = await self._staged_before(round_id, record)
         if manual:
             drops = [list(pair) for pair in drop_names(urls)]
             return BindingInfo(True, str(dest), digest, [], drops, staged=staged, artifact=artifact, refused=refused)
-        # what a person approved for this dataset beside its URLs' hosts (redirect targets its rounds were refused,
-        # raw GitHub); buffer-api unreachable: none, and a job that needs one says `host_not_allowed`
-        try:
-            granted = granted_hosts(await asyncio.to_thread(self.registry.dataset_hosts, record), patterns)
-        except RegistryError as error:
-            activity.logger.warning("%s: registry unavailable, no host of its own granted: %s", record, error)
-            granted = []
-        hosts = sorted({*job_hosts(urls, self.cfg), *granted})
+        hosts = sorted({*job_hosts(urls, self.cfg), *usable})
         return BindingInfo(
             True, str(dest), digest, hosts, sources=url_hosts, staged=staged, artifact=artifact, refused=refused
         )

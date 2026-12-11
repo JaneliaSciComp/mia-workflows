@@ -19,12 +19,13 @@ from autodev.agent import hosts_marker, issue_hosts
 from autodev.jobs import CsubJobs
 from autodev.models import JobOutcome
 from mia_buffers.api import BufferService
+from mia_buffers.hosts import HostCheck
 from mia_buffers.ledger import Ledger
 from mia_core.jobrecord import write_finished, write_submitted
 from mia_core.registry import Registry, RegistryError
-from mia_data.activities import Activities, history_text, visible_snippets
+from mia_data.activities import Activities, history_text, mia_permanent_errors, visible_snippets
 from mia_data.binding import record_gaps
-from mia_data.jobspec import lock_dir
+from mia_data.jobspec import HostsNotAllowed, NoReachableFiles, lock_dir
 from mia_data.models import (
     DatasetState,
     DebugResult,
@@ -51,7 +52,8 @@ BINDING = {
 ROUND = "i1-e99"
 
 
-def _setup(tmp_path, probe=None, csub=None):
+def _setup(tmp_path, probe=None, csub=None, base=("*.example.org",)):
+    """Activities whose buffer-api runs in this process; its base policy allows `base`, the probe `probe`."""
     cfg = make_cfg(tmp_path, service={"url": "http://svc.example.org:8765"})
     h = cfg.harness.dir
     (h / "harness").mkdir()
@@ -89,7 +91,10 @@ def _setup(tmp_path, probe=None, csub=None):
     )
     assert jobs.transfers_sink == a.registry.put_transfers
     ledger = Ledger(tmp_path / "ledger.sqlite")  # buffer-api in this process: dataset 1 is rec-1
-    a.registry = registry_for(BufferService(ledger))
+    base_policy = tmp_path / "base.toml"
+    base_policy.write_text(f"[broker]\nallowed_hosts = {json.dumps(list(base))}\n")
+    check = HostCheck(base_policy, tmp_path / "policy", cfg.network, cfg.paths.storage_root, tmp_path / "rounds")
+    a.registry = registry_for(BufferService(ledger, hosts=check))
     ledger.adopt_subject("dataset", 1, "rec-1")
     t = SimpleNamespace(a=a, cfg=cfg, data=data, snip=snip, cat=cat, csub=csub, ledger=ledger)
     for event_id in (99, 98, 11):  # the rounds these tests admit are named by their go's id
@@ -378,17 +383,66 @@ async def test_submit_refuses_host_missing_from_probe(tmp_path):
     assert e.value.non_retryable and "data.example.org" in str(e.value) and t.csub.submitted == []
 
 
-async def test_a_blocked_match_says_when_its_next_job_would_reach_the_hosts_it_names(tmp_path):
+async def test_a_match_runs_again_when_its_refused_host_is_usable_and_new(tmp_path):
     """Incident 2026-12-07: five datasets rested for a person on a redirect target approved long before. A match
-    refused hosts that the policy allows, one of them new to its dataset, is worth running again: its job had
-    not been granted them, and the next one is."""
-    t = _setup(tmp_path)  # the policy allows *.example.org
-    _, ws = await _match_ws(t, {"outcome": "blocked", "reason": "refused", "hosts": ["cdn.example.org"]})
+    refused hosts that are approved for its dataset, one of them new to it, is worth running again: its job had
+    not been given them, and the next one is."""
+    t = _setup(tmp_path)  # the base policy allows *.example.org
+    _, ws = await _match_ws(t, {"outcome": "blocked", "reason": "refused", "hosts": ["CDN.example.org"]})
     assert (await t.a.read_match(str(ws))).granted
-    assert not (await t.a.read_match(str(ws))).granted  # noted by now: the job that was refused it had it
     refused = {"outcome": "blocked", "reason": "refused", "hosts": ["s3.example.org", "cdn.elsewhere.net"]}
     (ws / "outcome.json").write_text(json.dumps(refused))
     assert not (await t.a.read_match(str(ws))).granted  # nobody approved the second: a person's click
+
+
+async def test_a_match_runs_again_not_when_its_host_was_refused_before(tmp_path):
+    t = _setup(tmp_path)
+    t.a.registry.add_refused_hosts("rec-1", ["cdn.example.org"])
+    _, ws = await _match_ws(t, {"outcome": "blocked", "reason": "refused", "hosts": ["cdn.example.org"]})
+    assert not (await t.a.read_match(str(ws))).granted  # the job that was refused it had been given it
+
+
+async def test_a_job_is_refused_a_host_approved_for_another_dataset_alone(tmp_path):
+    """The csub policy holds every dataset's approvals; a job gets those of its own dataset alone."""
+    t = _setup(tmp_path, base=())  # the probe allows *.example.org
+    t.ledger.put_host_approvals([approval("data.example.org", "rec-other")])
+    with pytest.raises(ApplicationError) as refused:
+        await _submit_match(t)
+    assert refused.value.type == "HostsNotAllowed" and refused.value.non_retryable and t.csub.submitted == []
+    assert t.a.registry.dataset_hosts("rec-1")["hosts"] == ["data.example.org"]  # on the dataset's page
+
+
+async def test_a_job_gets_the_pattern_its_host_lies_under(tmp_path):
+    t = _setup(tmp_path, probe=lambda: ["*.example.org", "*.dl.example", "dl.example", *t.cfg.network.package_hosts])
+    record = {**RECORD, "data": {"download_url": "https://abc.dl.example/a.zip", "formats": ["tiff"]}}
+    t.cat.files[("datasets/rec-1.yaml", REC_SHA)] = yaml.safe_dump(record).encode()
+    t.ledger.put_host_approvals([approval("*.dl.example", "rec-1")])
+    await _submit_match(t)
+    (job,) = t.csub.submitted
+    assert {"abc.dl.example", "*.dl.example"} <= set(job["env"]["MIA_HARNESS_ALLOWED_HOSTS"].split(","))
+    assert {"abc.dl.example", "dl.example"} <= set(job["allow_hosts"])  # csub is given the pattern as its domain
+
+
+async def test_the_reader_is_not_asked_for_when_nothing_is_usable(tmp_path):
+    t = _setup(tmp_path, base=())
+    await t.a.admit(1, "99")
+    draft = {"draft_binding": BINDING, "what_fails": "no reader", "tried": []}
+    with pytest.raises(ApplicationError) as refused:
+        await t.a.open_snippet_issue(1, ROUND, draft)
+    assert refused.value.type == "NoReachableFiles" and not t.snip.created
+    assert "approve it on the dataset's page (Hosts)" in str(refused.value)
+    assert t.a.registry.dataset_hosts("rec-1")["hosts"] == ["data.example.org"]  # on the dataset's page
+
+
+async def test_a_host_error_carries_its_hosts():
+    @mia_permanent_errors
+    async def refuse(error: Exception) -> None:
+        raise error
+
+    for error in (HostsNotAllowed(["a.example.org", "b.example.org"]), NoReachableFiles(["a.example.org"])):
+        with pytest.raises(ApplicationError) as raised:
+            await refuse(error)
+        assert raised.value.details == tuple(error.hosts) and raised.value.type == type(error).__name__
 
 
 async def test_a_match_refused_two_names_of_a_host_family_notes_the_pattern_it_asks_for(tmp_path):
@@ -402,10 +456,10 @@ async def test_a_match_refused_two_names_of_a_host_family_notes_the_pattern_it_a
     assert t.a.registry.dataset_hosts("rec-1")["hosts"] == sorted(family)
 
 
-async def test_a_refused_host_is_noted_and_the_datasets_jobs_reach_it_once_the_policy_allows_it(tmp_path):
+async def test_a_refused_host_is_noted_and_the_datasets_jobs_reach_it_once_it_is_approved(tmp_path):
     """Incident 2026-11-17: a redirect target no record names. What a job was refused is the dataset's to ask
     for; its jobs get it when a person approved it, and only then."""
-    t = _setup(tmp_path)  # the policy allows *.example.org
+    t = _setup(tmp_path)  # the base policy allows *.example.org
     blocked = {"outcome": "blocked", "reason": "refused", "hosts": ["cdn.example.org", "CDN.Elsewhere.net", 7]}
     _, ws = await _match_ws(t, blocked)
     assert (await t.a.read_match(str(ws))).outcome == "blocked"
@@ -664,17 +718,17 @@ async def test_the_readers_job_may_reach_the_hosts_a_person_approved_for_its_dat
     own jobs were refused it, a person approved it, and the match job read the files; the developer's job was
     still granted the record's hosts alone, could read nothing and stopped with no commits. The issue names
     what the dataset's jobs may reach by now, also an issue opened before the host was approved."""
-    t = _setup(tmp_path)  # the policy allows *.example.org
+    t = _setup(tmp_path)  # the base policy allows *.example.org
     await t.a.admit(1, "99")
     draft = {"draft_binding": BINDING, "what_fails": "no reader", "tried": []}
     first = await t.a.open_snippet_issue(1, ROUND, draft)
     assert issue_hosts(t.snip.issues[first]["body"]) == ["data.example.org"]
-    # its jobs are refused a redirect target and another host; a person approves the first (the policy has it)
+    # its jobs are refused a redirect target and another host; the first is approved (the base policy has it)
     t.a.registry.add_refused_hosts("rec-1", ["s3.example.org", "cdn.elsewhere.net"])
     t.ledger.put_host_approvals([approval("raw.githubusercontent.com", "rec-1")])
     assert await t.a.open_snippet_issue(1, ROUND, draft, first) == first and len(t.snip.created) == 1
     body = t.snip.issues[first]["body"]
-    # not the unapproved one, nor GitHub's file host while the policy lacks it
+    # not the unapproved one, nor GitHub's file host, which neither its record nor its jobs named
     assert issue_hosts(body) == ["data.example.org", "s3.example.org"]
     assert "The reader's job may reach `data.example.org`, `s3.example.org`." in body
     assert body.count("<!-- autodev: hosts") == 1 and body.startswith("<!-- mia-data: issue=1 round=i1-e99 -->")
