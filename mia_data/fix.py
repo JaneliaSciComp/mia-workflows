@@ -4,9 +4,10 @@ activity that files the fix (`Activities.propose_fix`) reads the files and talks
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 import yaml
 
@@ -36,7 +37,7 @@ class Change:
     was: object
     now: object
     why: str = ""
-    evidence: list[str] = field(default_factory=list)
+    evidence: list[str] = dataclasses.field(default_factory=list)
 
 
 def changed_fields(before: object, after: object, path: str = "") -> list[str]:
@@ -71,7 +72,8 @@ def _at(record: object, path: str) -> object:
 
 def record_path(record: dict) -> str:
     """Where the catalog keeps a record's file: datasets/<dimensionality>/<first modality>/<id>.yaml."""
-    imaging = record.get("imaging") if isinstance(record.get("imaging"), dict) else {}
+    held = record.get("imaging")
+    imaging = held if isinstance(held, dict) else {}
     modality = imaging.get("modality")
     first = modality[0] if isinstance(modality, list) and modality else None
     return f"datasets/{imaging.get('dimensionality')}/{first}/{record.get('id')}.yaml"
