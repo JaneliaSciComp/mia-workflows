@@ -1,6 +1,6 @@
 # MIA: crops of every dimensionality — Spec
 
-**Status:** draft · 2026-12-12 · not approved, nothing built. Asked for by the user (2026-12-08) after a
+**Status:** approved by the user 2026-12-12 · not built. Asked for by the user (2026-12-08) after a
 buffer defined with a 32-plane 3D patch staged single planes. The requirement, from the user (2026-12-12):
 
 > 3D has multiscale, the same way 2D does. Everything works the same way in all dimensional cases, each higher
@@ -8,7 +8,7 @@ buffer defined with a 32-plane 3D patch staged single planes. The requirement, f
 > tensor has all the dimensions chosen: with 2D, 2D+t and 3D chosen it has x, y, z and t, and a 2D dataset has
 > empty z and t.
 
-What is marked *call* is the author's, and §9 lists the decisions that wait for the user. Rests on the
+§9 lists what the user decided; what is marked *call* is the author's and was not asked. Rests on the
 [training buffers](2026-10-21-training-buffers.md) spec (the definition's grammar), the [sparse
 staging](2026-11-01-sparse-ome-zarr-0.6-staging.md) spec (plan, chunks, checks), the [sample
 filters](2026-11-21-sample-filters.md) spec and the snippets repository's SPEC §0 (what belongs in the harness).
@@ -89,7 +89,7 @@ One stored definition names a size above 1 along z (`3d-pre-training`: `dims: {i
 | Question | Approach | Why not, or why |
 | --- | --- | --- |
 | How a definition asks | A new key beside the patch blocks | Two places that must agree; the blocks' `z` would still be read for fit and weight. |
-| | **The patch block of a dimensionality is the size of its crops** | Chosen (*call*). The grammar already says it and the planner already believes it; only the stage job does not. |
+| | **The patch block of a dimensionality is the size of its crops** | Chosen. The grammar already says it and the planner already believes it; only the stage job does not. |
 | What the rule carries | One number, a depth along z | A special case for z; time would need another. |
 | | **A size per axis** | Chosen. One rule for t and z, and 1 is today's behaviour through the same code. |
 | Several dimensionalities | One crop shape per buffer, the other records out of the plan | A definition that selects several would serve one; the requirement is one tensor for all. |
@@ -107,7 +107,7 @@ One stored definition names a size above 1 along z (`3d-pre-training`: `dims: {i
 - A patch block names the voxels of a crop along the axes of its dimensionality, in the order t, z, y, x:
   `2D: {y, x}`, `2D+t: {t, y, x}`, `3D: {z, y, x}`, `3D+t: {t, z, y, x}`.
 - **A buffer has one size per axis**: `P` along y and x, `D` along z, `T` along t. Blocks that name the same
-  axis name the same number; a definition whose blocks differ is an error (*call*; no stored definition's do).
+  axis name the same number; a definition whose blocks differ is an error (no stored definition's do).
   The blocks that count are those of the dimensionalities the definition selects: the ones its `select` admits
   and its patch has a block for. An axis none of them names has size 1.
 - **A record's crop is its dimensionality's block**: the buffer's size along each axis the block names, and
@@ -202,7 +202,7 @@ crop:
 - **A crop of a split is placed with its whole footprint inside the split's range along that axis, and anywhere
   along the others.** Crops of one split overlap one another, as they do today.
 - **A range is a run of whole footprints.** The footprints the axis holds are shared by largest remainder
-  (`split_counts`), and a split left with none takes one from the largest (*call*). At fractions .8/.1/.1, 50
+  (`split_counts`), and a split left with none takes one from the largest. At fractions .8/.1/.1, 50
   footprints give 40, 5 and 5; 8 give 6, 1 and 1; 4 give 2, 1 and 1; 3 give 1 each. What is left after the last
   whole footprint joins the last range. The order of the ranges along the axis is shuffled by the volume's
   seed, so val and test are not always at the same end.
@@ -229,8 +229,8 @@ that is wide enough gives every split crops where today it is all one split.
 **A small volume gives train less than its fraction.** With three to nine footprints along the axis, val and
 test hold one each: train has half of a volume of four, three quarters of one of eight. The number of crops
 per split does not change, only the room they are drawn from. The other answer (such a volume goes whole to
-one split) keeps the fractions and gives a record of one small volume a single split; it is part of
-decision 4.
+one split) keeps the fractions and gives a record of one small volume a single split; the user chose this one
+(§9, 4).
 
 **Why a cut, and not a draw that avoids the other splits.** A crop rules out every position within a footprint
 of it. In a volume of 100 × 2048 × 2048 one evaluation crop of 32 × 256 × 256 rules out 7% of the positions a
@@ -283,7 +283,7 @@ registration instead (`_put_volume`), for every buffer:
 
 ### 5.6 What is staged
 
-- **Chunks stay one plane of `P × P`**, at every level (*call*). A level's array of a deep rule is `f` times
+- **Chunks stay one plane of `P × P`**, at every level. A level's array of a deep rule is `f` times
   shorter along z, and a chunk of it is one of its own planes. So "a missing chunk was not planned" is
   untouched, and the source is asked for exactly the planes the crops cover.
 - The cost of that choice is files: a deep crop touches up to `4 × D` chunks per level and channel, 128 at 32
@@ -455,7 +455,7 @@ crops at 32 planes and one level come to at most 31 GB and 0.43 M chunk files, t
 
 ## 8. Rollout
 
-Two steps, z then t (*call*, decision 9). The first needs no reader to change and unblocks the buffer that
+Two steps, z then t. The first needs no reader to change and unblocks the buffer that
 waits; the second changes the contract every reader is written against.
 
 **Step 1: z.** Everything above along z, written for a size per axis: the rule's `size`, the cut, levels along
@@ -494,29 +494,25 @@ and with `limits.stage_bytes` as it is. Then:
   gets `t patch`.
 - The live check of step 1 again, with a `2D+t` dataset and the axes t, z, y, x.
 
-## 9. Decisions for the user (the author's recommendation in bold)
+## 9. Decisions (the user's, 2026-12-12)
 
-Given by the requirement and not asked again: deep crops have levels as planes do; a buffer may hold several
-dimensionalities; one tensor carries every axis in use.
+From the requirement: deep crops have levels as planes do; a buffer may hold several dimensionalities; one
+tensor carries every axis in use.
 
-1. **How a definition asks.** **The patch block of a dimensionality is the size of its crops**, and blocks
-   that name the same axis name the same number / a new key.
-2. **What "empty" means.** Settled by the user with decision 7: a record without an axis is one voxel along
-   it, and nothing is padded.
-3. **Levels and time.** Settled by the user for now, to be looked at again: levels scale space only, and a
-   crop of several frames has the same frames at every level.
-4. **Splits.** Given by the user: one rule for every dimensionality, splits may share planes and never a
-   voxel, and 2D records may be staged again for it. Open: **the ranges are one run each** / footprints dealt
-   at random along the axis, as planes are today (a split is spread through the volume, but neighbouring planes
-   fall to different splits and a deep evaluation crop has fewer places to lie). And: **a split gets one
-   footprint from a volume that holds three** / a volume under ten footprints goes whole to one split.
-5. **Chunks.** **One plane, measured in the rollout** / chunks several planes deep from the start (fewer files
-   for a consumer, more planes read from the source, a writer that fills whole chunks).
-6. **The tensorizer.** **`muvit-nd` for every new round, held to `muvit-2d`'s values on planes by a test** /
-   `muvit-2d` kept for definitions with plane crops only, `muvit-nd` for the rest.
-7. **Batches.** Settled by the user: a consumer names the dimensionalities it draws, and runs one dataset per
-   size.
-8. **Sizing.** **Keep `limits.stage_bytes` and choose the definition's `max_crops_per_dataset` against the
-   whole artifact** (all splits, levels, channels and labels: at 32 planes, 128 keeps three full splits of one
-   unlabelled 16-bit channel at 6.4 GB with one level, and 32 at 4.8 GB with three) / raise the limit.
-9. **Order.** **z first, then t** / both at once.
+1. **How a definition asks.** The patch block of a dimensionality is the size of its crops, and blocks that
+   name the same axis name the same number. Not a new key.
+2. **What "empty" means.** A record without an axis is one voxel along it, and nothing is padded.
+3. **Levels and time.** For now, to be looked at again: levels scale space only, and a crop of several frames
+   has the same frames at every level.
+4. **Splits.** One rule for every dimensionality: a volume is cut once along the axis with the most room,
+   splits may share planes and never a voxel, and 2D records are staged again for it. The ranges are one run
+   each, not footprints dealt at random. A split gets one footprint from a volume that holds three, where the
+   other answer sent a volume under ten footprints whole to one split.
+5. **Chunks.** One plane, measured in the rollout. Chunks several planes deep are built if the measurement
+   asks for them.
+6. **The tensorizer.** `muvit-nd` for every new round, held to `muvit-2d`'s values on planes by a test.
+7. **Batches.** A consumer names the dimensionalities it draws, and runs one dataset per size.
+8. **Sizing.** `limits.stage_bytes` stays, and a definition's `max_crops_per_dataset` is chosen against the
+   whole artifact (all splits, levels, channels and labels: at 32 planes, 128 keeps three full splits of one
+   unlabelled 16-bit channel at 6.4 GB with one level, and 32 at 4.8 GB with three).
+9. **Order.** z first, then t.
