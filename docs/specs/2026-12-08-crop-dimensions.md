@@ -57,7 +57,8 @@ One stored definition names a size above 1 along z (`3d-pre-training`: `dims: {i
 - A plane crop is untouched: the same rule, the same plan digest, the same artifact ids, the same bytes on
   disk, the same tensor values. The harness's staging version stays what it is, and its guard test passes
   unchanged.
-- No crop of one split shares a plane or a frame with a crop of another.
+- No crop of one split shares a voxel of the source with a crop of another, at any level, and a volume too
+  thin for a second crop along z still gives every split its crops.
 - The plan says what a buffer costs before a round starts: bytes per dataset count the crop's whole size.
 - A person sees on the page what size a definition's crops are, per dimensionality.
 
@@ -90,6 +91,9 @@ One stored definition names a size above 1 along z (`3d-pre-training`: `dims: {i
 | Several dimensionalities | One crop shape per buffer, the other records out of the plan | A definition that selects several would serve one; the requirement is one tensor for all. |
 | | Every crop padded to the buffer's full size | A plane would cost `T × D` times its bytes, and a consumer would need a mask to find it. |
 | | **One set of axes per buffer; a record is one voxel along an axis it lacks** | Chosen (*call* on what "empty" means). It is what the grammar's `missing_axes: singleton` already says. |
+| Splits of a deep crop | Blocks of the footprint along z, dealt as planes are | Many 3D volumes are thin: one that holds fewer than four crops along z would be all train. |
+| | Place every split anywhere and reject a draw that overlaps another split's | Evaluation crops scattered at random leave train no room (§5.4). |
+| | **One cut along the axis with the most room, a range per split** | Chosen. Splits share the planes, and nothing is compared pair by pair. |
 
 ## 5. Design
 
@@ -157,33 +161,50 @@ along x, about the same centre. The same holds along every axis:
 - The plan's figure for a dataset's staged bytes multiplies by `D` and `T` per level (`plan._planned`), so the
   existing warning about datasets over `limits.stage_bytes` speaks for deep crops too. It is an estimate (§6).
 
-### 5.4 Splits: cells
+### 5.4 Splits
 
-Today the planes of a volume are dealt to the splits one by one. A crop that spans planes cannot be dealt
-plane by plane, and the unit that is dealt becomes a **cell**:
+Today the planes of a volume are dealt to the splits one by one, so no crop of one split shares a pixel with a
+crop of another. That is the rule for every crop: **no two crops of different splits share a voxel of the
+source, at any level.** They may share planes. What keeps them apart is where in a volume each split may place
+a crop.
 
-- Along z the volume is cut into blocks of the crop's footprint there, and along t likewise. A block is one
-  plane or one frame along an axis the crop is one voxel along. The planes or frames left over after the last
-  whole block join it. A cell is one block along t by one along z.
-- The cells are dealt exactly as planes are today: the same function, seed, shuffle and largest-remainder cut,
-  over the number of cells (`split_planes` in the harness, `_split_planes` in `mia_buffers/register.py`, which
-  stay equal byte for byte). A volume with fewer cells than splits lets each cell pick its split by fraction.
-- A crop of a split is placed so that its whole footprint along z and t lies in cells of that split. Where
-  cells of one split are neighbours a crop may straddle them, so train crops, which hold most cells, start
-  almost anywhere.
-- For a plane rule on a volume without t a cell is a plane, and the same list goes to the same `rng.choice`:
-  every draw of a plane rule is the draw of today.
+- **A plane rule is today's.** Planes are dealt by `split_planes`, and every draw is the draw of today.
+- **A rule with a size cuts the volume once, along one axis, into one range per split.** The axis is the one
+  along which the volume holds the most whole footprints of the crop (of equal ones the first of t, z, y, x).
+  A crop of a split is placed with its whole footprint inside the split's range along that axis, and anywhere
+  along the others. Crops of one split overlap one another, as they do today.
+- **A range is a number of whole footprints.** The footprints the axis holds are shared by largest remainder
+  (`split_counts`), and a split left with none takes one from the largest. At fractions .8/.1/.1, 8 footprints
+  give 6, 1 and 1; 4 give 2, 1 and 1; 3 give 1 each. What is left after the last whole footprint joins the last
+  range. The order of the ranges along the axis is shuffled by the volume's seed, so val and test are not
+  always at the same end.
+- **A volume that holds fewer footprints than there are splits along every axis** goes whole to one split,
+  picked by fraction, as a single image does today.
+- Under the `holdout` policy the whole volume is test, as today.
+- A volume with an axis the crop is one voxel along (a time series under `3D+t: {z, y, x}`, a series of stacks
+  under `2D+t`) is dealt by its index along that axis, as planes are, when it has at least as many as there
+  are splits; otherwise it is cut as above.
 
-A registered volume lists the planes (and frames) of each split's cells. A record's crops are shared among its
-volumes by the cells each holds in the split, as by planes today.
+A volume of 100 × 2048 × 2048 under a crop of 32 × 256 × 256 and `levels: [1, 2]` has a footprint of 64 × 512 ×
+512. It holds one along z and four along y and along x, so it is cut along y: 1024 rows for train, 512 for val,
+512 for test, and every split uses the whole depth.
 
-**A shallow volume has no evaluation cells, and levels make it shallower.** Largest remainder gives the small
-splits nothing until there are enough cells: at fractions .8/.1/.1 a volume of three cells is all train, val
-gets its first at four and test at seven. At a size of 32 planes and `levels: [1]` that is 128 and 224 planes.
-At `levels: [1, 2, 4]` a block is 128 planes, and it is 512 and 896. The plan's error for a split that no
-record can supply holds, counted in cells; but it works on the chance of a draw, so over a few small volumes it
-can pass while the seeded draws leave val or test empty. The served buffer's capacity per split is what counts,
-and the rollout looks at it (§8).
+**Why a cut, and not a draw that avoids the other splits.** A crop rules out every position within a footprint
+of it. In that volume one evaluation crop of 32 × 256 × 256 rules out 7% of the positions a train crop could
+take, 32 of them over 90%, and 128 all but one in ten thousand. So evaluation crops have to lie together, and a
+range is the simplest region that holds them.
+
+The cut comes from one function (`split_ranges`, in the harness and its twin in `mia_buffers/register.py`,
+equal byte for byte as `split_planes` is). A registered volume names its axis and each split's range. A
+record's crops are shared among its volumes by the room each holds in the split: the footprints of its range
+times the footprints across the other axes, where it is planes today.
+
+The plan's error for a split that no record can supply holds: a record supplies every split when one of its
+arrays holds three footprints along some axis. A pool of volumes smaller than that leaves the splits to chance,
+so the served buffer's capacity per split is what counts, and the rollout looks at it (§8).
+
+A single 2D image goes whole to one split today and a 3D volume is cut. The same cut would serve single images,
+and is not proposed: it would stage every 2D record again.
 
 ### 5.5 The sample
 
@@ -203,8 +224,9 @@ registration instead (`_put_volume`), for every buffer:
 
 - A buffer's config holds its sizes (`size`, empty for the axes y, x). The candidates of one volume all have
   the same size, and along each axis it is the buffer's or 1.
-- A candidate's whole footprint lies inside the volume and in cells of the split the candidate is listed
-  under.
+- A candidate's whole footprint lies inside the volume and, along the volume's cut axis, inside the range of
+  the split the candidate is listed under. That is enough for no two splits to share a voxel, with no pair of
+  crops compared.
 - A buffer with a size above 1 refuses a volume without candidates. The uniform plane and centre that such a
   volume is served by has no size.
 
@@ -278,7 +300,7 @@ registration instead (`_put_volume`), for every buffer:
 | artifact ids, staged directories | unchanged | new ids under a levels key that names the size |
 | staging version | unchanged | unchanged |
 | levels | y and x, as today | every axis the crop is deep along |
-| split of a volume | by plane, as today | by cell |
+| split of a volume | by plane, as today | one cut along the axis with the most room |
 | tensor in a buffer whose axes are y, x | as today, value for value | — |
 | tensor in a buffer with more axes | the same pixels, one voxel along the others | its size along each |
 
@@ -321,9 +343,10 @@ crops at 32 planes and one level come to at most 31 GB and 0.43 M chunk files, t
   along z, `bbox` 0 to 0 and `pixel_size` 0 there. `muvit-2d` is refused a descriptor with a size.
 - `muvit-nd`'s `bbox` on a volume whose staged box starts above plane 0: the z values are the first and last
   voxel centres in the source volume, at every level.
-- Cells: the tail planes join the last block; no crop of one split covers a plane of another, at any level; a
-  volume shallower than the footprint has no crop; a block is the footprint, not the size, under several
-  levels.
+- Ranges: the cut is along the axis with the most footprints; a split with none takes one from the largest;
+  the tail joins the last range; no crop of one split shares a voxel with a crop of another, at any level; a
+  volume of one footprint along z gives every split crops; one with fewer than three along every axis goes
+  whole to one split; a range counts footprints, not sizes, under several levels.
 - A deep stage of a synthetic volume at levels `[1, 2]`: only the planned chunks exist; each sample reads back
   equal to the source at level 1 and to its block mean at level 2, a label to its nearest voxel; the levels of
   a sample share a centre along z; a deleted chunk of a middle plane fails `check-stage`.
@@ -348,8 +371,8 @@ crops at 32 planes and one level come to at most 31 GB and 0.43 M chunk files, t
   and the 2D rows' artifact ids are the ones a 2D definition of the same rule gives.
 - `plan.fit` under a size: a record shallower than the footprint, and one whose bound arrays are, are out with
   their reasons; a 2D record is in.
-- `_split_planes` equals the harness's over a table of sizes, levels and plane counts (the pinned outputs both
-  repositories hold).
+- `_split_planes` equals the harness's over a table of plane counts, and `_split_ranges` the harness's over a
+  table of shapes, sizes and levels (the pinned outputs both repositories hold).
 - The bytes estimate times the size and the levels; `create_buffer` puts the plan's sizes and axes in the
   buffer's config.
 - buffer-api refuses a volume: candidates of two sizes; a size the buffer does not have; a footprint whose
@@ -366,21 +389,21 @@ crops at 32 planes and one level come to at most 31 GB and 0.43 M chunk files, t
 Two steps, z then t (*call*, decision 9). The first needs no reader to change and unblocks the buffer that
 waits; the second changes the contract every reader is written against.
 
-**Step 1: z.** Everything above along z, written for a size per axis: the rule's `size`, cells, levels along
+**Step 1: z.** Everything above along z, written for a size per axis: the rule's `size`, the cut, levels along
 z, `muvit-nd`, a record's own levels key, pools of several dimensionalities, registration, the draw by
 dimensionality, the client, the page. The harness first: it is merged, taken to the installation's harness
 checkout, and a round pins it. Then this repository's change, merged with a restart. Nothing existing restages
 at either step. A round that was planned before the restart goes on as a plane round (§5.3).
 
 Live check, on the development installation: a definition that selects 2D and 3D records, 32 planes,
-`levels: [1, 2]`, with at least one 3D dataset seven cells deep (448 planes) so that every split can hold a
-cell, and with `limits.stage_bytes` as it is. Then:
+`levels: [1, 2]`, with at least one 3D dataset under 128 planes deep, so that its splits share every plane,
+and with `limits.stage_bytes` as it is. Then:
 
 - the crop boxes in a viewer are 32 and 64 planes deep, `check-stage` passes and a peek draws;
 - the 2D records' artifacts are the ones a 2D definition gives, where one staged them before;
 - the buffer's capacity is above zero for train, val and test, and a `BufferDataset` of each yields
   `img (2, C, 32, 256, 256)` for `dims=["3D"]` and `img (2, C, 1, 256, 256)` for `dims=["2D"]`. A split that
-  is empty is reported with the volumes and their cell counts, and the check is not passed on a train peek
+  is empty is reported with the volumes and their ranges, and the check is not passed on a train peek
   alone;
 - samples per second of one process are written down beside the same number for a plane buffer. That number
   decides whether the chunk depth of §5.6 is built before a large deep buffer is staged.
@@ -392,7 +415,8 @@ cell, and with `limits.stage_bytes` as it is. Then:
 - A time series is prepared one time point at a time today. Crops of several frames need a reader that
   presents the series as one array: a new snippet that supersedes the time-point one, and the dataset prepared
   again. Until then a `2D+t` record gives single frames whatever `t` its block names, and its plan row says so.
-- The staged arrays get a t axis, with a chunk per frame; cells run along t; the designer gets `t patch`.
+- The staged arrays get a t axis, with a chunk per frame; t is an axis a volume may be cut along; the designer
+  gets `t patch`.
 - The live check of step 1 again, with a `2D+t` dataset and the axes t, z, y, x.
 
 ## 9. Decisions for the user (the author's recommendation in bold)
@@ -407,9 +431,9 @@ dimensionalities; one tensor carries every axis in use.
    with a mask (one stackable shape, `T × D` times the bytes for a plane).
 3. **Levels and time.** **A level scales time like z, y and x, and time is counted in frames** / levels scale
    space only, and a crop of several frames has the same frames at every level.
-4. **Splits.** **Cells of the crop's footprint, dealt as planes are today** / three contiguous ranges of z per
-   volume (crops start anywhere in their range, but val and test always come from one end of a volume, and a
-   small split needs an even deeper volume).
+4. **Splits.** **One cut along the axis with the most room, a range per split, so that splits share planes
+   and no voxel** / the same cut for single 2D images too (every split from one image, and every 2D record
+   staged again).
 5. **Chunks.** **One plane, measured in the rollout** / chunks several planes deep from the start (fewer files
    for a consumer, more planes read from the source, a writer that fills whole chunks).
 6. **The tensorizer.** **`muvit-nd` for every new round, held to `muvit-2d`'s values on planes by a test** /
