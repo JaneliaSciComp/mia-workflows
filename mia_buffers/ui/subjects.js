@@ -6,6 +6,7 @@ import { pagedTable, pageOf } from "./table.js";
 import { cropsOf, gist, markdown, mdInline } from "./markdown.js";
 import { actionBar, BUTTON_HELP, onScreen, undelivered } from "./actions.js";
 import { datasetCards } from "./datasets.js";
+import { hostsCard } from "./hosts.js";
 
 // ---- a subject's page
 let subjectTurn = 0; // the newest load of a subject's page: one that started earlier never paints over it
@@ -73,15 +74,26 @@ const gapsNotice = gaps =>
     ". Start is offered once a catalog sync brings a record that has it; nothing has to be done here.",
   );
 // Hosts a job of the dataset was refused that nobody approved yet (`hosts` on its subject): a redirect target,
-// mostly. The start dialog lists them with the record's own.
-const hostsNotice = hosts =>
+// mostly. The Hosts card further down (`hostsNode`) lists them with their buttons; the notice links to it.
+const hostsNotice = hostsNode =>
   el(
     "div",
     { class: "notice" },
     el("b", {}, "A host is not approved. "),
-    "Its jobs were refused ",
-    ...mdInline(hosts.map(host => `\`${host}\``).join(", ")),
-    ": press Resume and check what its jobs may download from.",
+    "Approve it below, ",
+    el(
+      "a",
+      {
+        href: location.hash,
+        title: "Go to the Hosts card below.",
+        onclick: event => {
+          event.preventDefault();
+          hostsNode.scrollIntoView({ behavior: "smooth" });
+        },
+      },
+      "under Hosts",
+    ),
+    ".",
   );
 // A shelved subject (spec shelved-subjects): who set it aside, when and why. Its only button is Unshelve.
 export const shelvedNotice = hold =>
@@ -125,15 +137,18 @@ export async function viewSubject(kind, key, refresh) {
       if (location.hash === hash && turn === subjectTurn) redraw();
     }, RETRY_MS);
   };
-  const [subject, detail] = await Promise.all([
+  // a failed load of the hosts leaves their card out: the banner says how, and the rest of the page is drawn
+  const [subject, detail, hosts] = await Promise.all([
     load(`/subjects/${kind}/${encodeURIComponent(key)}`, true),
     kind === "dataset" ? load(`/catalog/datasets/${encodeURIComponent(key)}`, true) : null,
+    kind === "dataset" ? load(`/datasets/${encodeURIComponent(key)}/hosts`) : null,
   ]);
   if (location.hash !== hash || turn !== subjectTurn) return; // the reader moved on, or a later load started, while this loaded
   if (subject === undefined || detail === undefined) return failed();
   if (keepTyping(root, redraw)) return; // someone typed while this loaded
   const about = detail ? datasetCards(detail) : [];
   const [links = null, ...cards] = about; // a dataset's links stand right under its name, its cards at the end
+  const hostsNode = detail ? hostsCard(key, hosts, redraw) : null; // every dataset's, at every stage
   const again = !!detail && detail.row.state !== "unprepared"; // Start, or Start again: the same word before and after the click
   const gaps = (subject || detail?.row)?.gaps || [];
   if (!subject) {
@@ -180,6 +195,7 @@ export async function viewSubject(kind, key, refresh) {
         gaps.length ? gapsNotice(gaps) : null,
         missing ? el("div", { class: "empty" }, missing) : null,
         ...cards,
+        hostsNode,
       ].filter(Boolean),
     );
     return;
@@ -217,8 +233,8 @@ export async function viewSubject(kind, key, refresh) {
   parts.push(actionBar(subject, redraw), undelivered(subject, timeline?.actions || [], redraw));
   if (subject.shelved) parts.push(shelvedNotice(subject.shelved));
   if (gaps.length) parts.push(gapsNotice(gaps));
-  if (subject.hosts?.length && subject.actions.includes("go")) parts.push(hostsNotice(subject.hosts));
-  parts.push(...cards);
+  if (subject.hosts?.length && hostsNode) parts.push(hostsNotice(hostsNode));
+  parts.push(...cards, hostsNode);
   if (kind === "prep")
     parts.push(
       card(

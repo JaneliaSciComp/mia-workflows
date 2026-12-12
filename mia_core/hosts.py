@@ -1,8 +1,9 @@
-"""mia's own csub policy: the operator's base policy plus the hosts approved from the page.
+"""mia's own csub policy: the operator's base policy plus the approved hosts.
 
-`approved-hosts.jsonl` (append only, written by buffer-api) lists the approvals; `broker.toml` is generated from
-the base policy and that list, and published by a rename that is safe against other generations in this process
-or another. Every generation checks where the policy directory is before it writes anything.
+The approvals are rows of buffer-api's ledger (`host_approvals`); `approved-hosts.jsonl` is read only where the
+ledger has not taken it in yet. `broker.toml` is generated from the base policy and the approved hosts, and
+published by a rename that is safe against other generations in this process or another. Every generation checks
+where the policy directory is before it writes anything.
 """
 
 from __future__ import annotations
@@ -12,19 +13,17 @@ import ipaddress
 import json
 import os
 import re
+import sqlite3
 import tempfile
-import threading
 import tomllib
-from collections.abc import Sequence
-from datetime import UTC, datetime
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 POLICY_NAME = "broker.toml"
 APPROVALS_NAME = "approved-hosts.jsonl"
+IMPORTED_KEY = "hosts_imported"  # the ledger `kv` row that says the approvals file was taken into the ledger
 # an exact lowercase name with a dot, bounded as csub bounds a job's hosts (csub/protocol.py HOSTNAME_RE)
 HOST_RE = re.compile(r"(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+")
-
-_approval_lock = threading.Lock()
 
 
 class PolicyError(RuntimeError):
@@ -81,12 +80,13 @@ def missing_hosts(hosts: list[str], patterns: list[str]) -> list[str]:
     ]
 
 
-def approved_hosts(policy_dir: Path) -> list[str]:
-    """The approved hosts in approval order, each once; empty when there is no approvals file."""
+def approval_lines(policy_dir: Path) -> list[dict]:
+    """Every line of the approvals file as its dict, each checked to name a host or a pattern; empty when there is
+    no file."""
     path = policy_dir / APPROVALS_NAME
     if not path.exists():
         return []
-    hosts: list[str] = []
+    lines: list[dict] = []
     for number, line in enumerate(path.read_text().splitlines(), 1):
         if not line.strip():
             continue
@@ -97,9 +97,34 @@ def approved_hosts(policy_dir: Path) -> list[str]:
                 raise ValueError(f"not a hostname or a pattern: {host!r}")
         except (ValueError, KeyError, TypeError) as error:
             raise PolicyError(f"{path} line {number}: {error}") from error
-        if host not in hosts:
-            hosts.append(host)
-    return hosts
+        lines.append(record)
+    return lines
+
+
+def approved_hosts(policy_dir: Path) -> list[str]:
+    """The approved hosts in approval order, each once; empty when there is no approvals file."""
+    return list(dict.fromkeys(record["host"] for record in approval_lines(policy_dir)))
+
+
+def ledger_hosts(ledger_file: Path) -> list[str] | None:
+    """The sorted hosts the ledger file holds as approved, read without writing; None when the file is missing,
+    has no approvals table, or the upgrade that takes the approvals file into the ledger has not run."""
+    if not ledger_file.exists():
+        return None
+    try:
+        database = sqlite3.connect(ledger_file.resolve().as_uri() + "?mode=ro", uri=True)
+        try:
+            tables = {name for (name,) in database.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+            if not {"kv", "host_approvals"} <= tables:
+                return None
+            if database.execute("SELECT 1 FROM kv WHERE key = ?", (IMPORTED_KEY,)).fetchone() is None:
+                return None
+            rows = database.execute("SELECT DISTINCT host FROM host_approvals WHERE state = 'approved' ORDER BY host")
+            return [host for (host,) in rows]
+        finally:
+            database.close()
+    except sqlite3.Error as error:
+        raise PolicyError(f"cannot read the approvals in the ledger {ledger_file}: {error}") from error
 
 
 def placement_problem(base_policy: Path, policy_dir: Path, writable: Sequence[Path] = ()) -> str | None:
@@ -130,65 +155,9 @@ def _read_base(base_policy: Path) -> dict:
         raise PolicyError(f"base policy {base_policy}: {error}") from error
 
 
-def approve_hosts(
-    base_policy: Path,
-    policy_dir: Path,
-    hosts: list[str],
-    *,
-    by: str,
-    kind: str,
-    number: int,
-    writable: Sequence[Path] = (),
-) -> list[str]:
-    """Append an approval line for each host or pattern not yet approved, regenerate the policy, return those
-    added. The
-    policy for the known and the new hosts is rendered first, and an append whose generation then fails is cut
-    back off, so a failed approval records nothing."""
-    if bad := [host for host in hosts if not is_host_or_pattern(host) or is_ip_literal(pattern_domain(host) or host)]:
-        raise PolicyError(
-            f"not an approvable hostname or pattern (lowercase, no port, not an IP, `*.` only in front): "
-            f"{', '.join(bad)}"
-        )
-    with _approval_lock:
-        _check_placement(base_policy, policy_dir, writable)
-        path = policy_dir / APPROVALS_NAME
-        try:
-            policy_dir.mkdir(parents=True, exist_ok=True)
-            known = approved_hosts(policy_dir)
-            added = list(dict.fromkeys(host for host in hosts if host not in known))
-            _render(base_policy, known + added)
-            before = path.read_bytes() if path.exists() else None
-        except OSError as error:
-            raise PolicyError(f"cannot read the approvals in {policy_dir}: {error.strerror or error}") from error
-        now = datetime.now(UTC).isoformat()
-        lines = [json.dumps({"host": host, "at": now, "by": by, "kind": kind, "number": number}) for host in added]
-        try:
-            if lines:
-                with path.open("a") as approvals:  # a hand edit may have left the last line without its newline
-                    approvals.write(
-                        ("\n" if before and not before.endswith(b"\n") else "") + "".join(f"{line}\n" for line in lines)
-                    )
-            generate_policy(base_policy, policy_dir, writable)
-        except BaseException as error:
-            # ponytail: a generation that published and then failed on its re-read leaves the host in broker.toml
-            # until the next generation; regenerate after the take-back if that ever matters
-            if lines:
-                _take_back(path, None if before is None else len(before))
-            if isinstance(error, OSError):
-                raise PolicyError(f"cannot record the approvals in {policy_dir}: {error.strerror or error}") from error
-            raise
-        return added
-
-
-def _take_back(path: Path, size: int | None) -> None:
-    """Cut the approvals file back to `size` bytes, or remove it when it did not exist (None); best effort."""
-    try:
-        if size is None:
-            path.unlink(missing_ok=True)
-        else:
-            os.truncate(path, size)
-    except OSError:
-        pass
+def base_hosts(base_policy: Path) -> list[str]:
+    """The base policy's `broker.allowed_hosts`; PolicyError when the file cannot be read."""
+    return list(_read_base(base_policy).get("broker", {}).get("allowed_hosts", []))
 
 
 def _scalar(value: object, key: str) -> str:
@@ -260,15 +229,23 @@ def _render(base_policy: Path, approved: list[str]) -> str:
     raise PolicyError(f"generated policy for {base_policy} does not read back as written")
 
 
-def generate_policy(base_policy: Path, policy_dir: Path, writable: Sequence[Path] = ()) -> Path:
-    """Write `<policy_dir>/broker.toml`: the base with each approved host it lacks added to allowed_hosts."""
+def generate_policy(
+    base_policy: Path,
+    policy_dir: Path,
+    writable: Sequence[Path] = (),
+    approved: Callable[[], list[str]] | None = None,
+) -> Path:
+    """Write `<policy_dir>/broker.toml`: the base with each approved host it lacks added to allowed_hosts. The
+    hosts come from `approved`, or from the approvals file when it is None; they are read again after the write
+    and the policy is written again if they changed."""
+    hosts_now = approved or (lambda: approved_hosts(policy_dir))
     _check_placement(base_policy, policy_dir, writable)
     try:
         policy_dir.mkdir(parents=True, exist_ok=True)
         while True:
-            approved = approved_hosts(policy_dir)
-            _publish(_render(base_policy, approved), policy_dir)
-            if approved_hosts(policy_dir) == approved:
+            hosts = hosts_now()
+            _publish(_render(base_policy, hosts), policy_dir)
+            if hosts_now() == hosts:
                 return policy_dir / POLICY_NAME
     except OSError as error:
         raise PolicyError(f"cannot write the policy in {policy_dir}: {error.strerror or error}") from error

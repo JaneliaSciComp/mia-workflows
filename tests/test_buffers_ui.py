@@ -169,7 +169,7 @@ def test_overview_is_the_landing_page_and_names_six_folding_sections() -> None:
     """spec overview §5: one page for the whole system; the tabs Needs you and Cleaner are gone."""
     index = FILES["index.html"]
     tabs = re.findall(r'data-tab="(\w+)"', index)
-    assert tabs == ["overview", "datasets", "buffers", "cache", "decisions", "docs"]
+    assert tabs == ["overview", "datasets", "buffers", "cache", "hosts", "decisions", "docs"]
     assert 'data-view="overview"' in index and 'data-view="needs"' not in index and 'data-view="cleaner"' not in index
     assert has("overview: viewOverview") and has('VIEWS[name] ? name : "overview"')
     assert not has("viewNeeds") and not has("viewCleaner")
@@ -1028,6 +1028,7 @@ def test_a_prepared_dataset_nothing_was_asked_of_stands_at_done_and_says_where_i
 def test_the_page_asks_which_hosts_a_run_lacks_before_it_starts() -> None:
     """A start action first asks the service which hosts the run needs that the policy lacks."""
     assert ("POST", "/hosts/missing") in requested_paths() and resolve("POST", "/hosts/missing") == "read"
+    assert resolve("POST", "/hosts/actions") == "action"
     assert count("askHosts(") >= 3
     for body in (
         "{ records: [subject.key] }",
@@ -1075,8 +1076,9 @@ def hosts_dialog(scenarios: list[dict]) -> list[dict]:
         const body = document.body, banner = document.getElementById("banner"), out = [];
         for (fake of input) {
             banner.kids = []; body.kids = [];
-            const sent = []; let settled = false;
-            const done = askHosts({ records: [] }, hosts => sent.push(hosts)).then(() => { settled = true; });
+            const sent = [], fors = []; let settled = false;
+            const done = askHosts({ records: [] }, (hosts, approveFor) => { sent.push(hosts); fors.push(approveFor); })
+                .then(() => { settled = true; });
             await new Promise(r => setImmediate(r));
             const box = body.kids[0], seen = { shown: !!box };
             if (box) {
@@ -1085,12 +1087,13 @@ def hosts_dialog(scenarios: list[dict]) -> list[dict]:
                 for (const step of fake.steps) {
                     if (step === "all") { ticks[0].checked = true; ticks[0].fire("change"); }
                     else if (typeof step === "number") { ticks[step + 1].checked = true; ticks[step + 1].fire("change"); }
+                    else if (step === "everyone") walk(box).find(n => n.attrs.type === "radio" && n.attrs.value === "all").checked = true;
                     else box.close(step);
                 }
                 seen.enabledAfterTicks = !approve.disabled; seen.allChecked = ticks[0].checked; seen.text = textOf(box);
             }
             await done;
-            out.push({ ...seen, sent, banners: banner.kids.map(line => textOf(line.kids[0])), settled, removed: body.kids.length === 0 });
+            out.push({ ...seen, sent, fors, banners: banner.kids.map(line => textOf(line.kids[0])), settled, removed: body.kids.length === 0 });
         }
         print(out);
         """,
@@ -1101,7 +1104,7 @@ def hosts_dialog(scenarios: list[dict]) -> list[dict]:
 
 def test_the_hosts_dialog_works_as_it_runs() -> None:
     both = [{"host": "a.example.org", "records": ["rec-a"]}, {"host": "b.example.org", "records": ["rec-b", "rec-c"]}]
-    nothing, approved, one, anyway, cancelled, escaped, failed = hosts_dialog(
+    nothing, approved, one, anyway, cancelled, escaped, failed, everyone = hosts_dialog(
         [
             {"hosts": []},
             {"hosts": both, "steps": ["all", "approve"]},
@@ -1110,6 +1113,7 @@ def test_the_hosts_dialog_works_as_it_runs() -> None:
             {"hosts": both, "steps": ["cancel"]},
             {"hosts": both, "steps": [""]},
             {"fail": [503, "no broker"]},
+            {"hosts": both, "steps": [0, "everyone", "approve"]},
         ]
     )
     assert nothing["sent"] == [[]] and not nothing["shown"] and nothing["settled"]
@@ -1125,6 +1129,10 @@ def test_the_hosts_dialog_works_as_it_runs() -> None:
         assert closed["sent"] == [] and closed["removed"] and closed["settled"]
     assert failed["sent"] == [] and failed["settled"] and not failed["shown"]
     assert failed["banners"] == ["Hosts not checked (503): no broker. Nothing was started."]
+    # the checked hosts are approved for the datasets that need them, unless the person chose all datasets
+    choice = " ".join(approved["text"].split())
+    assert approved["fors"] == ["datasets"] and "Approve for the datasets that need them all datasets" in choice
+    assert everyone["sent"] == [["a.example.org"]] and everyone["fors"] == ["all"]
 
 
 def test_a_second_click_during_the_host_check_starts_nothing() -> None:
@@ -1666,8 +1674,8 @@ def test_steps_four_to_six_are_the_rounds_own_buttons_and_back_is_a_cancel() -> 
     """Plan, Source and Serve are the round's stages. Forward is the approve of that stage (the first after the
     host check); back from Plan and Source asks, then cancels the round; Serve names the version by its id."""
     flow = squeezed(FILES["flow.js"])
-    assert has("askHosts({ spec: subject.key }, hosts =>", flow)
-    assert has("...(hosts.length ? { approve_hosts: hosts } : {})", flow)
+    assert has("askHosts({ spec: subject.key }, (hosts, approveFor) =>", flow)
+    assert has("...(hosts.length ? { approve_hosts: hosts, approve_for: approveFor } : {})", flow)
     assert has('{ action: "approve", revision: subject.revision, key: newKey() }', flow)
     assert has('disabled: subject.stage !== "staged" || !!subject.asked', flow)  # Approve and serve
     assert has('sendAction(subject, { action: "cancel", key: newKey() }, redraw)', flow) and has("if (!confirm(", flow)
@@ -2036,7 +2044,9 @@ def test_the_page_has_one_list_of_states_for_a_buffer_and_its_versions() -> None
     assert has('export const stateOf = version => version?.latest_event?.kind || "";') and "STAGE_OF" not in scripts
     old = "|".join(word for word in OLD_WORDS if word != "needs-human")
     named = re.findall(
-        rf"""["'`]({old})["'`]|\b({old}):""", "\n".join(line for line in scripts.splitlines() if "asset" not in line)
+        rf"""["'`]({old})["'`]|(?:^\s*|[{{,]\s*)({old}):""",  # a quoted word, or a key (not prose: "has approved:")
+        "\n".join(line for line in scripts.splitlines() if "asset" not in line),
+        re.M,
     )
     assert named == [] and not re.search(r"""\bkeep:|["']keep["']""", scripts)
     helps, steps = run_js(
@@ -2595,3 +2605,372 @@ def test_the_bar_at_the_windows_lower_edge_brings_up_no_tooltip() -> None:
         }""",
         squeezed(re.sub(r"//[^\n]*", "", FILES["flow.js"])),  # the code without its comments
     )
+
+
+# The five hosts of the Hosts card's example (spec host-ledger §6.5), and two more ways a host can stand.
+CARD_ENTRIES = [
+    {
+        "host": "borealisdata.example",
+        "why": ["record"],
+        "state": "system",
+        "approval": {
+            "host": "borealisdata.example",
+            "record": "",
+            "state": "approved",
+            "at": "2026-12-07T10:00:00+00:00",
+            "by": "page",
+            "kind": "prep",
+            "number": 29457523,
+            "round": "",
+        },
+    },
+    {"host": "pkg.example.org", "why": ["record"], "state": "base", "approval": None},
+    {
+        "host": "olrc2.storage.example",
+        "why": ["refused"],
+        "state": "dataset",
+        "approval": {
+            "host": "olrc2.storage.example",
+            "record": "rec-a",
+            "state": "approved",
+            "at": "2026-12-11T08:00:00+00:00",
+            "by": "auto",
+            "kind": "dataset",
+            "number": 41,
+            "round": "r1",
+        },
+    },
+    {"host": "*.dl.files.example", "why": ["refused"], "state": "waiting", "approval": None},
+    {"host": "raw.githubusercontent.com", "why": ["record"], "state": "waiting", "approval": None},
+    {
+        "host": "gone.example.org",
+        "why": ["record", "refused"],
+        "state": "waiting",
+        "approval": {
+            "host": "gone.example.org",
+            "record": "rec-a",
+            "state": "withdrawn",
+            "at": "2026-12-10T08:00:00+00:00",
+            "by": "page",
+            "kind": "dataset",
+            "number": 41,
+            "round": "",
+        },
+    },
+    {
+        "host": "raw.githubusercontent.com",
+        "why": ["record"],
+        "state": "dataset",
+        "approval": {
+            "host": "raw.githubusercontent.com",
+            "record": "rec-a",
+            "state": "approved",
+            "at": "2026-12-09T08:00:00+00:00",
+            "by": "page",
+            "kind": "dataset",
+            "number": 41,
+            "round": "",
+        },
+    },
+]
+
+
+def test_the_hosts_card_says_how_each_host_stands_and_offers_what_fits() -> None:
+    """Each host a dataset needs says how it stands, and offers the buttons that change that: a host waiting for
+    approval for this dataset or for all, one approved for this dataset for all or to withdraw; raw GitHub is never
+    offered for all datasets, and a system approval is withdrawn on the Hosts page."""
+    out = run_js(
+        "print(input.map(entry => [standingWords(entry), cardButtons(entry)]));",
+        {"hosts.js": "standingWords, cardButtons"},
+        CARD_ENTRIES,
+    )
+    assert out == [
+        ["approved for all datasets 2026-12-07 by page", []],
+        ["allowed by the base policy", []],
+        ["approved for this dataset 2026-12-11 automatically", ["For all datasets", "Withdraw"]],
+        ["not approved", ["For this dataset", "For all datasets"]],
+        ["not approved", ["For this dataset"]],
+        ["withdrawn 2026-12-10 by page", ["For this dataset", "For all datasets"]],
+        ["approved for this dataset 2026-12-09 by page", ["Withdraw"]],
+    ]
+
+
+def test_a_row_with_no_date_reads_without_one() -> None:
+    """A row the upgrade took from an approvals line that had no date carries an empty one."""
+    approval = CARD_ENTRIES[-1]["approval"]
+    entries = [{**CARD_ENTRIES[-1], "approval": {**approval, "at": at}} for at in ("", None)]
+    out = run_js("print(input.map(standingWords));", {"hosts.js": "standingWords"}, entries)
+    assert out == ["approved for this dataset by page"] * 2
+
+
+def test_the_start_dialog_says_what_approving_does() -> None:
+    """The default approves a host for the datasets that need it, not for every job of the deployment."""
+    assert not has("Jobs of this deployment may download from an approved host from then on.")
+    assert has("Each host is approved for the datasets of this run that need it")
+
+
+def test_the_card_and_the_dialog_call_the_hosts_action_route() -> None:
+    """A button of the card posts its host to `/hosts/actions` for this dataset or for all, and the card is reloaded
+    when it is done; a refusal goes to the banner. With no base policy the card says so; with no host, there is none."""
+    assert ("POST", "/hosts/actions") in requested_paths() and resolve("POST", "/hosts/actions") == "action"
+    assert has("approve_for") and has("the datasets that need them")
+    out = run_js(
+        """
+        const posts = [];
+        let refuse = false, reloads = 0;
+        globalThis.fetch = async (path, options) => {
+            posts.push([path, options.headers["Content-Type"], JSON.parse(options.body)]);
+            return refuse
+                ? { ok: false, status: 422, statusText: "", text: async () => JSON.stringify({ error: "no, not that" }) }
+                : { ok: true, status: 200, text: async () => "{}" };
+        };
+        const card = hostsCard("rec-a", { needs: input }, () => { reloads += 1; });
+        const text = textOf(card), links = walk(card).filter(n => n.tag === "a").map(a => [a.attrs.href, textOf(a)]);
+        const press = async (host, word) => {
+            const row = walk(card).find(n => n.tag === "tr" && textOf(n).startsWith(host));
+            byText(row, word).fire("click");
+            await new Promise(done => setTimeout(done, 10));
+        };
+        await press("*.dl.files.example", "For this dataset");
+        await press("*.dl.files.example", "For all datasets");
+        await press("olrc2.storage.example", "Withdraw");
+        refuse = true;
+        await press("*.dl.files.example", "For all datasets");
+        const banner = document.getElementById("banner").kids.map(line => textOf(line.kids[0]));
+        const unread = hostsCard("rec-a", { needs: null }, () => {});
+        print({ text, links, posts, reloads, banner, unread: textOf(unread), none: hostsCard("rec-a", { needs: [] }, () => {}),
+                failed: hostsCard("rec-a", undefined, () => {}) ?? null });
+        """,
+        {"hosts.js": "hostsCard"},
+        CARD_ENTRIES[:5],
+    )
+    assert "needed because" in out["text"] and "a job was refused it" in out["text"] and "record URL" in out["text"]
+    assert ["#find/29457523", "request 29457523"] in out["links"]
+    assert out["posts"] == [
+        [
+            "/hosts/actions",
+            "application/json",
+            {"action": "approve", "hosts": ["*.dl.files.example"], "records": ["rec-a"]},
+        ],
+        ["/hosts/actions", "application/json", {"action": "approve", "hosts": ["*.dl.files.example"], "all": True}],
+        [
+            "/hosts/actions",
+            "application/json",
+            {"action": "withdraw", "hosts": ["olrc2.storage.example"], "records": ["rec-a"]},
+        ],
+        ["/hosts/actions", "application/json", {"action": "approve", "hosts": ["*.dl.files.example"], "all": True}],
+    ]
+    assert out["reloads"] == 3 and out["banner"] == ["Hosts not changed (422): no, not that"]
+    assert "The csub base policy cannot be read." in out["unread"]
+    assert out["none"] is None and out["failed"] is None
+
+
+def test_no_text_sends_a_person_to_resume_for_a_host() -> None:
+    """A host is approved on the dataset's Hosts card or on the Hosts page; no text says to press Resume for it."""
+    assert not has("press Resume and check") and not has("Resume on the subject's page, and check them")
+    assert has("A host is not approved. ") and has('"Approve it below, "')
+
+
+def _host_row(host: str, record: str, state: str, by: str = "page") -> dict:
+    """An approval row as the ledger holds it."""
+    return {"host": host, "record": record, "state": state, "at": "2026-12-07T10:00:00+00:00", "by": by,
+            "kind": "prep", "number": 29457523, "round": ""}  # fmt: skip
+
+
+def _host_entry(host: str, scope: str | None, **fields: Any) -> dict:
+    """An entry of `GET /hosts`, nothing in it but what `fields` says."""
+    empty = {"approval": None, "rows": 0, "by": [], "withdrawn": [], "datasets": 0, "waiting": [], "why": []}
+    return {"host": host, "scope": scope, **empty, "summary": None, **fields}
+
+
+RAW_GITHUB = "raw.githubusercontent.com"
+# The hosts of the Hosts page's example (spec host-ledger §6.6), a host that only carried, raw GitHub waiting, and a
+# host approved for one dataset that two more wait for.
+HOSTS_ANSWER = {
+    "days": 7.0,
+    "base_read": True,
+    "hosts": [
+        _host_entry(
+            "zenodo.org",
+            "base",
+            datasets=212,
+            summary={
+                "minutes": 10,
+                "bytes": 6e9,
+                "answers": {"200": 999, "503": 1},
+                "final": {},
+                "last_minute": 29000000,
+            },
+        ),  # fmt: skip
+        _host_entry(
+            "borealisdata.example", "system", datasets=3, approval=_host_row("borealisdata.example", "", "approved")
+        ),  # fmt: skip
+        _host_entry("olrc2.storage.example", "datasets", datasets=1, rows=1, by=["auto"]),
+        _host_entry("objectstore.example.nl", "waiting", datasets=2, waiting=["rec-a", "rec-b"], why=["refused"]),
+        _host_entry(RAW_GITHUB, "waiting", datasets=1, waiting=["rec-g"], why=["record"]),
+        _host_entry(
+            "files.example.net",
+            None,
+            withdrawn=[
+                _host_row("files.example.net", "", "withdrawn"),
+                _host_row("files.example.net", "rec-c", "withdrawn"),
+            ],
+        ),  # fmt: skip
+        _host_entry("carried.example.org", None, summary={"minutes": 1, "bytes": 60, "answers": {}, "final": {}}),
+        _host_entry(
+            "mixed.example.org", "datasets", datasets=3, rows=1, by=["page"], waiting=["rec-d", "rec-e"], why=["record"]
+        ),  # fmt: skip
+    ],
+}
+
+
+def test_the_hosts_page_sorts_hosts_into_four_tables() -> None:
+    """Waiting (every host that datasets which were run wait for, whatever else it is approved for), approved for all
+    (the base policy's and the system's), approved for single datasets, and one line per withdrawn row; a host that
+    only carried is in none."""
+    out = run_js(
+        "const tables = hostTables(input);"
+        "print(Object.fromEntries(Object.entries(tables).map(([name, rows]) =>"
+        " [name, rows.map(row => [row.host, row.record ?? null])])));",
+        {"hosts.js": "hostTables"},
+        HOSTS_ANSWER,
+    )
+    assert out == {
+        "waiting": [["objectstore.example.nl", None], [RAW_GITHUB, None], ["mixed.example.org", None]],
+        "system": [["zenodo.org", None], ["borealisdata.example", None]],
+        "single": [["olrc2.storage.example", None], ["mixed.example.org", None]],
+        "withdrawn": [["files.example.net", ""], ["files.example.net", "rec-c"]],
+    }
+
+
+def test_speed_and_failures_are_computed_from_the_counts() -> None:
+    out = run_js(
+        "print([speed({ bytes: 6e9, minutes: 10 }), failedShare({ answers: { 200: 98, 503: 1, timeout: 1 } }),"
+        " speed(null), failedShare(null), failedShare({ answers: {} })]);",
+        {"hosts.js": "speed, failedShare"},
+    )
+    assert out == [1e7, 0.02, None, None, None]
+
+
+def test_the_page_has_a_hosts_tab() -> None:
+    assert 'data-tab="hosts"' in FILES["index.html"] and 'data-view="hosts"' in FILES["index.html"]
+    index = FILES["index.html"]
+    assert index.index('data-tab="cache"') < index.index('data-tab="hosts"') < index.index('data-tab="decisions"')
+    assert has("hosts: viewHosts")
+    requested = requested_paths()
+    for path in ("/hosts", "/hosts/x"):
+        assert ("GET", path) in requested and resolve("GET", path) == "read", path
+
+
+def hosts_page(arg: str, answer: dict, auto: bool, presses: list[list[str]], typed: str = "") -> dict:
+    """Show the Hosts page (`arg` empty) or a host's page over a fake service answering `answer`, then press each
+    [row's first text, button word] (a row of None: the button anywhere on the page, the field filled with `typed`
+    first when there is one)."""
+    return run_js(
+        """
+        S.meta = { auto_approve: input.auto };
+        const posts = [], gets = [];
+        globalThis.fetch = async (path, options) => {
+            if (options?.method === "POST") posts.push(JSON.parse(options.body));
+            else gets.push(path);
+            return { ok: true, status: 200, text: async () => JSON.stringify(options?.method ? {} : input.answer) };
+        };
+        await viewHosts(input.arg);
+        const root = document.getElementById("hostsBody");
+        const text = textOf(root), links = walk(root).filter(n => n.tag === "a").map(a => a.attrs.href);
+        for (const [first, word] of input.presses) {
+            const at = first === null ? root : walk(root).find(n => n.tag === "tr" && textOf(n.kids[0]) === first);
+            if (first === null && input.typed) walk(root).find(n => n.tag === "input").value = input.typed;
+            byText(at, word).fire("click");
+            await new Promise(done => setTimeout(done, 10));
+        }
+        print({ text, links, posts, gets, rows: walk(root).filter(n => n.tag === "tr").map(textOf) });
+        """,
+        {"api.js": "S", "hosts.js": "viewHosts"},
+        {"arg": arg, "answer": answer, "auto": auto, "presses": presses, "typed": typed},
+    )
+
+
+def test_the_hosts_pages_buttons_post_what_each_row_is_for() -> None:
+    """Each button of the Hosts page posts the host for the datasets that wait for it, for all datasets, takes a
+    system approval back, or approves a withdrawn row again for what it was for; the field approves for all. Raw
+    GitHub is never offered for all datasets, and the base policy's hosts cannot be withdrawn."""
+    out = hosts_page(
+        "",
+        HOSTS_ANSWER,
+        True,
+        [
+            ["objectstore.example.nl", "For its datasets"],
+            ["objectstore.example.nl", "For all datasets"],
+            ["borealisdata.example", "Withdraw"],
+            ["olrc2.storage.example", "For all datasets"],
+            ["mixed.example.org", "For its datasets"],
+            [None, "Approve"],
+        ],
+        typed=" new.example.org ",
+    )
+    assert "Hosts a dataset needs are approved automatically for that dataset." in out["text"]
+    for words in ("Waiting for approval", "Approved for all datasets", "Approved for single datasets", "Withdrawn",
+                  "Approve a host for all datasets", "base policy", "6.0 GB", "10.0 MB/s", "0.1%"):  # fmt: skip
+        assert words in out["text"], words
+    assert "#hosts/objectstore.example.nl" in out["links"] and "#datasets/rec-c" in out["links"]
+    assert out["posts"] == [
+        {"action": "approve", "hosts": ["objectstore.example.nl"], "records": ["rec-a", "rec-b"]},
+        {"action": "approve", "hosts": ["objectstore.example.nl"], "all": True},
+        {"action": "withdraw", "hosts": ["borealisdata.example"], "all": True},
+        {"action": "approve", "hosts": ["olrc2.storage.example"], "all": True},
+        {"action": "approve", "hosts": ["mixed.example.org"], "records": ["rec-d", "rec-e"]},
+        {"action": "approve", "hosts": ["new.example.org"], "all": True},
+    ]
+    assert out["gets"] == ["/hosts"] * 7  # shown, and shown again after each post
+    # a host approved for one dataset that two more wait for: in Waiting with the two, and in single datasets
+    mixed = [row for row in out["rows"] if row.startswith("mixed.example.org")]
+    assert mixed[0] == "mixed.example.org2record URLFor its datasetsFor all datasets"
+    assert mixed[1].startswith("mixed.example.org3for 1 dataset by page") and mixed[1].endswith("For all datasets")
+    again = hosts_page("", HOSTS_ANSWER, False, [["files.example.net", "Approve again"]])
+    assert again["posts"] == [{"action": "approve", "hosts": ["files.example.net"], "all": True}]
+    assert "approved automatically" not in again["text"].replace("not approved automatically", "")
+    offered = run_js(
+        "print(input.map(entry => hostButtons(entry)));",
+        {"hosts.js": "hostButtons"},
+        [*HOSTS_ANSWER["hosts"][:5], HOSTS_ANSWER["hosts"][-1]],
+    )
+    assert offered == [[], ["Withdraw"], ["For all datasets"], ["For its datasets", "For all datasets"],
+                       ["For its datasets"], ["For its datasets", "For all datasets"]]  # fmt: skip
+
+
+def test_a_hosts_page_shows_its_approval_its_window_and_its_datasets() -> None:
+    answer = {
+        "host": "objectstore.example.nl",
+        "days": 7.0,
+        "base_read": False,
+        "levels": [
+            {
+                "level": 1,
+                "minutes": 2,
+                "bytes": 1200,
+                "bytes_per_second": 10.0,
+                "answers": {"200": 3, "503": 1},
+                "final": {"503": 1},
+                "jobs_per_minute": 1.0,
+                "failed_share": 0.25,
+            },  # fmt: skip
+        ],
+        "approval": {k: v for k, v in HOSTS_ANSWER["hosts"][3].items() if k != "summary"},
+        "datasets": [
+            {"record": "rec-a", "why": ["refused"], "state": "waiting", "status": "needs human"},
+            {"record": "rec-z", "why": [], "state": "dataset", "status": None},
+        ],
+    }
+    out = hosts_page("objectstore.example.nl", answer, False, [[None, "For its datasets"]])
+    assert out["gets"][0] == "/hosts/objectstore.example.nl"
+    assert "The csub base policy cannot be read." in out["text"]
+    for words in ("1.2 KB", "25.0%", "1 given up", "a job was refused it", "needs human", "for this dataset"):
+        assert words in out["text"], words
+    assert "#datasets/rec-a" in out["links"] and "#datasets/rec-z" in out["links"] and "#hosts" in out["links"]
+    assert out["posts"] == [{"action": "approve", "hosts": ["objectstore.example.nl"], "records": ["rec-a", "rec-b"]}]
+    # a host approved for one dataset offers its waiting datasets the approval on its own page too
+    mixed = {k: v for k, v in HOSTS_ANSWER["hosts"][-1].items() if k != "summary"}
+    out = hosts_page("mixed.example.org", {**answer, "host": "mixed.example.org", "approval": mixed}, False,
+                     [[None, "For its datasets"]])  # fmt: skip
+    assert out["posts"] == [{"action": "approve", "hosts": ["mixed.example.org"], "records": ["rec-d", "rec-e"]}]

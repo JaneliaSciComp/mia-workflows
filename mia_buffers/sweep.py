@@ -48,6 +48,7 @@ from .diagnose import (
 from .repair import (
     ACTIVE,
     ALL_KINDS,
+    APPROVED_SINCE,
     CASE_DAYS,
     CATALOG,
     OUTSIDE_STEPS,
@@ -58,6 +59,8 @@ from .repair import (
     STAGE_READ,
     STARTS_WORK,
     WORKFLOW_TYPES,
+    all_approved,
+    approved_stop,
     evidence_findings,
     last_person,
     leftover_reason,
@@ -199,13 +202,13 @@ class Sweep:
         ]
 
     def _due(self, view: dict) -> bool:
-        """Whether the subject is worth its evidence: working or stuck for long enough, and not looked at
-        already as it stands (a case of its revision exists)."""
+        """Whether the subject is worth its evidence: working or stuck for long enough (a stop whose hosts are all
+        approved at once), and not looked at already as it stands (a case of its revision exists)."""
         age = self.now - (view.get("updated") or self.now)
         if standing(view) == "working":
             old = age >= self.rules.quiet_minutes * 60
         elif standing(view) == "stopped":
-            old = age >= self.rules.stopped_minutes * 60
+            old = age >= self.rules.stopped_minutes * 60 or bool(approved_stop(view))
         else:
             return False
         seen = any(
@@ -381,7 +384,12 @@ class Sweep:
                 await self._not_helped(active[0], found["seen"])
             return
         acted = last_person(item["actions"])
-        if acted is not None and self.now - acted < self.rules.hands_off_hours * 3600:
+        # an approval of the hosts it stopped on is the reason to go on, whoever acted on it last
+        if (
+            found["rule"] != APPROVED_SINCE
+            and acted is not None
+            and self.now - acted < self.rules.hands_off_hours * 3600
+        ):
             return
         data = {
             "seen": found["seen"],
@@ -398,6 +406,8 @@ class Sweep:
             data["commit"] = commit  # the code the subject's worker ran when the agent looked (`_given_up`)
         if found["rule"] == "record gap":
             data["record"] = await self._record_digest(subject["key"])
+        if "hosts" in found:  # the hosts it stopped on, and the round that stopped on them (`_hosts_approved`)
+            data |= {"round": found["round"], "hosts": found["hosts"]}
         await self._open(kind, number, subject["key"], found["rule"] or "diagnosis", data)
 
     async def _record_digest(self, record: str) -> str | None:
@@ -421,17 +431,24 @@ class Sweep:
         await self._open(case["kind"], case["number"], case["key"], "input changed", data)
 
     async def _hosts_approved(self, case: dict, views: dict) -> None:
-        """A dataset that waits for a person to approve hosts (`host not approved`), none of which waits any
-        more: a person approved them, for this dataset or another. Its case is closed and a new one resumes it."""
-        view = views.get((case["kind"], case["number"]))
+        """A dataset that waited for a person to approve hosts (`host not approved`) whose hosts are approved by
+        now: each its round stopped on (the case's `hosts`) approved for it, else none of those its jobs were
+        refused waiting. Its case is closed and a new one resumes it, unless a case of this pass does already."""
+        view, hosts = views.get((case["kind"], case["number"])), case["data"].get("hosts")
         if view is None or view["revision"] != case["data"].get("revision"):
             return
-        if view.get("hosts") or not view.get("hosts_approved"):
+        if hosts is not None and not all_approved(hosts, view):
+            return
+        if hosts is None and (view.get("hosts") or not view.get("hosts_approved")):
             return
         await self._save(case, "resolved", "its hosts were approved")
+        if any(other["state"] in ACTIVE for other in self._cases_of(case["kind"], case["number"])):
+            return
         seen = f"{case['data']['seen']}. Every host its jobs were refused is approved by now"
         data = {"seen": seen, "what": "stopped", "revision": view["revision"], "plan": [{"do": "resume"}], "steps": []}
-        await self._open(case["kind"], case["number"], case["key"], "host approved since", data)
+        if hosts is not None:
+            data |= {"round": case["data"].get("round"), "hosts": hosts}
+        await self._open(case["kind"], case["number"], case["key"], APPROVED_SINCE, data)
 
     async def _failed_stages(self, views: list[dict], skipped: set[str]) -> None:
         """Stage jobs that failed on a dataset in a buffer round that went on without it (spec stage-failure-repair

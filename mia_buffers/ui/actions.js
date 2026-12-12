@@ -35,7 +35,8 @@ export const BUTTON_HELP = {
   cancelReject: "Close this without sending anything.",
   sendShelve: "Shelve it with this reason. Unshelve on its page takes it back.",
   cancelShelve: "Close this without shelving anything.",
-  approveHosts: "Allow jobs to download from the checked hosts, then start.",
+  approveHosts:
+    "Allow jobs to download from the checked hosts, for the datasets that need them or for all datasets as chosen above, then start.",
   startUnapproved:
     "Start with the policy as it is. A dataset on one of these hosts stops and needs a human; a buffer waits for that dataset's files to be copied in by hand, or refuses its job.",
   cancelHosts: "Close this without starting anything.",
@@ -297,9 +298,10 @@ function askNote(subject, dialog, send) {
   box.showModal();
 }
 // Before a run starts, the service says which hosts it needs that the csub policy lacks (`run`: {records}, {prep} or
-// {spec}). `send(hosts)` is called once: [] when nothing is missing or the person starts without approving, the checked
-// hosts on "Approve and start". On Cancel, and when the check fails, it is not called. The promise settles when the
-// check has failed or the dialog has closed, whether or not `send` ran.
+// {spec}). `send(hosts, approveFor)` is called once: [] when nothing is missing or the person starts without approving,
+// the checked hosts on "Approve and start", with whom they are approved for (`datasets`: those that need them, or
+// `all`). On Cancel, and when the check fails, it is not called. The promise settles when the check has failed or the
+// dialog has closed, whether or not `send` ran.
 export async function askHosts(run, send) {
   let missing;
   try {
@@ -309,11 +311,14 @@ export async function askHosts(run, send) {
     return;
   }
   if (!missing.length) {
-    send([]);
+    send([], "datasets");
     return;
   }
   const ticks = missing.map(() => el("input", { type: "checkbox" }));
   const all = el("input", { type: "checkbox", "aria-label": "select all hosts" });
+  // whom the checked hosts are approved for; raw GitHub is approved for the datasets whatever is chosen
+  const forDatasets = el("input", { type: "radio", name: "approveFor", value: "datasets", checked: true });
+  const forAll = el("input", { type: "radio", name: "approveFor", value: "all" });
   const approveButton = el(
     "button",
     { type: "submit", class: "btn", value: "approve", title: BUTTON_HELP.approveHosts },
@@ -356,9 +361,20 @@ export async function askHosts(run, send) {
       "form",
       { method: "dialog" },
       el("h2", { id: "askTitle" }, "Hosts to approve"),
-      el("p", { class: "small" }, "Jobs of this deployment may download from an approved host from then on."),
+      el(
+        "p",
+        { class: "small" },
+        "Each host is approved for the datasets of this run that need it, or for every dataset when that is chosen below.",
+      ),
       el("label", {}, all, " Select all"),
       ...rows,
+      el(
+        "div",
+        { class: "approvefor" },
+        "Approve for ",
+        el("label", {}, forDatasets, " the datasets that need them"),
+        el("label", {}, forAll, " all datasets"),
+      ),
       el(
         "div",
         { class: "actions" },
@@ -375,8 +391,13 @@ export async function askHosts(run, send) {
   refresh();
   await new Promise(settle => {
     box.addEventListener("close", () => {
-      if (box.returnValue === "approve") send(missing.filter((_host, n) => ticks[n].checked).map(m => m.host));
-      else if (box.returnValue === "start") send([]);
+      const approveFor = forAll.checked ? "all" : "datasets";
+      if (box.returnValue === "approve")
+        send(
+          missing.filter((_host, n) => ticks[n].checked).map(m => m.host),
+          approveFor,
+        );
+      else if (box.returnValue === "start") send([], approveFor);
       box.remove();
       settle();
     });
@@ -447,8 +468,8 @@ export function actionBar(subject, after, skip) {
               if (!run) return send(more);
               if (checking) return;
               checking = true;
-              return askHosts(run, hosts =>
-                send({ ...more, ...(hosts.length ? { approve_hosts: hosts } : {}) }),
+              return askHosts(run, (hosts, approveFor) =>
+                send({ ...more, ...(hosts.length ? { approve_hosts: hosts, approve_for: approveFor } : {}) }),
               ).finally(() => {
                 checking = false;
               });
@@ -541,7 +562,7 @@ export function prepareButton(container, all, blocker, done, text, owner, restar
         onclick: async e => {
           if (checking) return;
           checking = true;
-          askHosts({ records: todo }, hosts => start(e.target, hosts)).finally(() => {
+          askHosts({ records: todo }, (hosts, approveFor) => start(e.target, hosts, approveFor)).finally(() => {
             checking = false;
           });
         },
@@ -549,7 +570,7 @@ export function prepareButton(container, all, blocker, done, text, owner, restar
       label,
     ),
   );
-  async function start(button, hosts) {
+  async function start(button, hosts, approveFor) {
     button.disabled = true;
     // more than 25 records need the count written into the request: the button's label names it
     const yaml =
@@ -563,7 +584,7 @@ export function prepareButton(container, all, blocker, done, text, owner, restar
         body: JSON.stringify({
           spec: yaml,
           key: newKey(),
-          ...(hosts.length ? { approve_hosts: hosts } : {}),
+          ...(hosts.length ? { approve_hosts: hosts, approve_for: approveFor } : {}),
           ...(owner == null ? {} : { buffer: owner }),
         }),
       });

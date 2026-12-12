@@ -31,12 +31,13 @@ from temporalio.exceptions import ApplicationError
 
 from autodev.activities import NO_COMMITS, PERMANENT_CSUB, permanent_errors
 from autodev.agent import hosts_marker
+from autodev.config import RAW_GITHUB
 from autodev.github import GitHubError
 from autodev.jobs import JobSpec
 from mia_core import autonomy
 from mia_core.assets import raw_asset
 from mia_core.config import manifest_path
-from mia_core.hosts import missing_hosts
+from mia_core.hosts import csub_hosts, is_host_or_pattern, missing_hosts
 from mia_core.jobrecord import address, job_link, record_path, transferred_bytes
 from mia_core.judge.evidence import build as build_evidence
 from mia_core.judge.evidence import evidence_digest, read_claude_json
@@ -60,7 +61,7 @@ from mia_core.untrusted import write_atomic as write_atomic
 
 from . import catalog
 from . import publish as crop_publish
-from .binding import check_binding, granted_hosts, hosts, network_hosts, record_gaps, record_urls
+from .binding import check_binding, hosts, network_hosts, record_gaps, record_urls, usable_hosts
 from .config import HUMAN_LABELS, STAGE_SENTENCES, STAGES, dataset_state, round_open
 from .fix import BASE_FILE as FIX_BASE
 from .fix import BRANCH as FIX_BRANCH
@@ -76,6 +77,7 @@ from .jobspec import (
     PinMoved,
     advise_prompt,
     check_hosts_allowed,
+    check_usable,
     crop_job,
     debug_job,
     debug_prompt,
@@ -145,6 +147,13 @@ def _refused_host(report: dict) -> object:
     return refused.get("host") if isinstance(refused, dict) else None
 
 
+def _host_names(value: object) -> list[str]:
+    """What a job wrote as the hosts it was refused (a list, or one value), lowercased, keeping only exact host
+    names and patterns `*.<domain>`: at most 20."""
+    named = (item.lower() for item in (value if isinstance(value, list) else [value]) if isinstance(item, str))
+    return [host for host in named if is_host_or_pattern(host)][:20]
+
+
 TEST_PR_RE = re.compile(r"i0-e(\d+)-[0-9a-f]{7}")  # `mia-data test-pr`'s round id: PR <n> at a head, no data issue
 ROUND_RE = re.compile(rf"i\d+-e\d+|{TEST_PR_RE.pattern}")
 # what a job leaves in its workspace that says how it went: copied for the debugging agent, each cut at this size
@@ -204,7 +213,7 @@ def mia_permanent_errors[Fn: Callable[..., Awaitable]](fn: Fn) -> Fn:
     """Decorator: autodev's permanent_errors, plus mia-data's own permanent failures.
 
     A moved pin, a host outside the policy, a publication conflict, a bad input (malformed YAML too) or a
-    missing state file stop the round instead of burning retries."""
+    missing state file stop the round instead of burning retries. A host error's hosts are the failure's details."""
     inner = permanent_errors(fn)
 
     @functools.wraps(fn)
@@ -212,7 +221,8 @@ def mia_permanent_errors[Fn: Callable[..., Awaitable]](fn: Fn) -> Fn:
         try:
             return await inner(*args, **kwargs)
         except PERMANENT as error:  # the type names the exception: an ApplicationError's text begins with it
-            raise ApplicationError(str(error), type=type(error).__name__, non_retryable=True) from error
+            details = getattr(error, "hosts", ())
+            raise ApplicationError(str(error), *details, type=type(error).__name__, non_retryable=True) from error
 
     return cast(Fn, wrapper)
 
@@ -472,36 +482,23 @@ class Activities:
     def _pins(self, round_id: str) -> Pins:
         return Pins(**json.loads((self._round_dir(round_id) / "pins.json").read_text()))
 
-    async def _note_refused(self, round_id: str, hosts: object) -> None:
-        """Tell the registry which hosts a job of a dataset round was refused, best effort: the dataset's next
-        start asks a person to approve them. `hosts` is what a job left: anything but host names is dropped."""
+    async def _note_refused(self, round_id: str, hosts: object) -> dict | None:
+        """Tell the registry which hosts a job of a dataset round was refused, best effort: they show on the
+        dataset's page, where a person approves them. `hosts` is what a job left: anything but host names is
+        dropped. The registry's answer (`Registry.add_refused_hosts`), or None when nothing was sent or the call
+        failed."""
         named = [host.lower() for host in (hosts if isinstance(hosts, list) else [hosts]) if isinstance(host, str)]
         if not named:
-            return
+            return None
         try:
             record = self._pins(round_id).record
         except (OSError, ValueError, TypeError):
-            return  # ponytail: a PR head's test round lies elsewhere and tells nobody; its match round did
-        put = functools.partial(self.registry.add_refused_hosts, record, named[:20])
-        await asyncio.to_thread(best_effort, put, f"refused hosts of {record}", log)
-
-    async def _next_job_reaches(self, record: str, hosts: list[str]) -> bool:
-        """Whether a job of the dataset submitted now would reach every one of `hosts`, which the job before it
-        was refused: the csub policy allows them all (a person approved each, for some dataset), and one is new
-        to this dataset, so the job that was refused had not been granted it (`granted_hosts`). False when the
-        registry cannot say."""
-        named = {host.lower() for host in hosts}
-        if not named:
-            return False
+            return None  # ponytail: a PR head's test round lies elsewhere and tells nobody; its match round did
         try:
-            noted = await asyncio.to_thread(self.registry.dataset_hosts, record)
+            return await asyncio.to_thread(self.registry.add_refused_hosts, record, named[:20], round_id)
         except RegistryError as error:
-            log.warning("refused hosts of %s: registry read skipped: %s", record, error)
-            return False
-        patterns = await asyncio.to_thread(self.probe)
-        return (
-            bool(named - set(noted.get("hosts") or [])) and set(granted_hosts({"hosts": [*named]}, patterns)) == named
-        )
+            log.warning("refused hosts of %s: registry write skipped: %s", record, error)
+            return None
 
     def _round_workspace(self, issue: int, round_id: str) -> Path:
         """work_root/issue-<n>/<round>, the parent of the round's job workspaces; a test-pr round's is
@@ -881,9 +878,9 @@ class Activities:
         says how the pass ended and where the dataset rests; with no pass open it has an entry of its own.
         Entries are never edited: each start and each result is a new one. The subject's data gets, with
         the stage, the sets a verdict may name, the class of the activity error that ended the round there
-        (`state.error`, empty when none did), what outside a round the stop waits for (`state.waits_for`,
-        empty when the round does not know) and the catalog pull request that proposes the record's fix
-        (`state.fix_pr`, 0 when the stop waits for none)."""
+        (`state.error`, empty when none did), the hosts the stop is about (`state.host_stop`), what outside a
+        round the stop waits for (`state.waits_for`, empty when the round does not know) and the catalog pull
+        request that proposes the record's fix (`state.fix_pr`, 0 when the stop waits for none)."""
         if stage not in STAGES:
             raise ValueError(f"unknown stage {stage!r}")
         round_id = state.round_id if state else None
@@ -920,8 +917,8 @@ class Activities:
         view = sets_view(state, stage)  # which sets a verdict may name now: the page reads it with the stage
         for body, marker_text, sets in entries:
             marker = self.cfg.marker(marker_text)
-            said = {"error": state.error, "waits_for": state.waits_for, "fix_pr": state.fix_pr}
-            data = {"sets": view, **said} if sets else None
+            said = {"error": state.error, "host_stop": state.host_stop, "waits_for": state.waits_for}
+            data = {"sets": view, **said, "fix_pr": state.fix_pr} if sets else None
             await self._post(issue, f"{body}\n{marker}", marker, round_id=round_id, stage=sets, data=data)
 
     def _shown(self, state: DatasetState) -> str:
@@ -1219,6 +1216,7 @@ class Activities:
             outcome["outcome"],
             self._clean(_text(outcome.get("diagnosis"), 6000)) or "(the debugging agent gave no diagnosis)",
             self._clean(_text(outcome.get("advice"), 6000)),
+            _host_names(outcome.get("hosts")),
             waits_for if outcome["outcome"] == "blocked" and waits_for in WAITS_FOR else "",
             fix=listed and read_untrusted(job_workspace, FIX_FILE, 1) is not None,
         )
@@ -1360,20 +1358,31 @@ class Activities:
     @mia_permanent_errors
     @heartbeats
     async def submit(self, key: str, kind: str, args: JobArgs) -> str:
-        """Build the job (the builders refuse a moved harness pin), let it reach what a person approved for its
-        dataset beside its URLs' hosts (`granted_hosts`), refuse hosts a fresh `csub probe` doesn't allow, and submit at most
-        once per key. Returns the job id."""
+        """Build the job (the builders refuse a moved harness pin), refuse it a host that is not approved for its
+        dataset (`check_usable`, as buffer-api answers), let it reach every host that is (`usable_hosts`), refuse
+        hosts a fresh `csub probe` doesn't allow, and submit at most once per key. A refused host is reported for
+        the dataset's page first. Returns the job id."""
         from csub import CsubError  # pixi-only dependency, imported where used (as autodev does)
 
         patterns = await asyncio.to_thread(self.probe)
-        noted = await asyncio.to_thread(self.registry.dataset_hosts, args.pins.record)
         snapshot_dir = (
             await self._snapshot(args.sha or args.pins.snippets_commit) if kind in ("smoke", "crop") else None
         )
 
-        def build() -> JobSpec:
-            spec = with_hosts(self._spec(kind, args, snapshot_dir), granted_hosts(noted, patterns))
-            check_hosts_allowed(spec, patterns)
+        async def build() -> JobSpec:
+            spec = self._spec(kind, args, snapshot_dir)
+            try:
+                if spec.allow_hosts:  # a job that reaches no host (a judge) stays offline: nothing to ask
+                    package_hosts = self.cfg.network.package_hosts
+                    # a job's own hosts hold no GitHub one: raw GitHub is asked about, approved for one dataset alone
+                    asked = [*(host for host in spec.allow_hosts if host not in package_hosts), RAW_GITHUB]
+                    noted = await asyncio.to_thread(self.registry.dataset_hosts, args.pins.record, asked)
+                    check_usable(spec, noted["usable"], package_hosts)  # before the usable patterns join the spec
+                    spec = with_hosts(spec, usable_hosts(noted))
+                check_hosts_allowed(spec, patterns)
+            except HostsNotAllowed as error:
+                await self._note_refused(args.round_id, error.missing)
+                raise
             return spec
 
         try:
@@ -1441,9 +1450,19 @@ class Activities:
             return MatchResult("failed", "outcome.json is missing, unreadable or not a JSON object")
         kind = outcome.get("outcome")
         hosts = outcome.get("hosts")
-        named = [host for host in hosts if isinstance(host, str)][:20] if isinstance(hosts, list) else []
-        granted = kind == "blocked" and await self._next_job_reaches(pins.record, named)  # before they are noted
-        await self._note_refused(round_id, hosts)
+        named = _host_names(hosts) if isinstance(hosts, list) else []
+        # worth running again: every host it names is approved for the dataset (a pattern with its domain, which is
+        # what its job names to csub), and one is new to it, so the job that was refused had not been given it;
+        # buffer-api not asked or not able to say: not granted
+        answer = await self._note_refused(round_id, hosts)
+        granted = (
+            kind == "blocked"
+            and bool(named)
+            and answer is not None
+            and answer.get("usable") is not None
+            and bool(answer["new"])
+            and not missing_hosts(named, [*answer["usable"], *csub_hosts(answer["usable"])])
+        )
         if kind in ("blocked", "failed"):
             reason = _text(outcome.get("reason")) or f"the match agent reported {kind}, with no reason"
             # only the agent's plain `false` rules the debugger's look out: one that does not say is given it
@@ -1527,6 +1546,7 @@ class Activities:
             _texts(report.get("warnings")),
             fetched if type(fetched) is int and fetched >= 0 else 0,
             _text(report.get("host_not_allowed"), 300) or None,
+            next(iter(_host_names([_refused_host(report)])), ""),
         )
 
     @activity.defn(name="read_verify")
@@ -1593,6 +1613,7 @@ class Activities:
             fetched,
             _texts(crop_report.get("errors"))[:10],
             _text(crop_report.get("host_not_allowed"), 300) or None,
+            next(iter(_host_names([_refused_host(crop_report)])), ""),
         )
 
     # --- publication -------------------------------------------------------------------------
@@ -1805,24 +1826,25 @@ class Activities:
 
     async def _reach_line(self, round_id: str) -> str:
         """The line of a snippets issue that says what the reader's job may reach: the hosts the dataset's files
-        are on, and what a person approved for this dataset since (`granted_hosts`: a host its own jobs were
-        refused, a redirect target mostly, and `raw.githubusercontent.com`). autodev grants its agent's job
-        these, of what the policy allows, and no other approved host.
+        are on that are approved for the dataset, then every other host approved for it (`usable_hosts`: a host
+        its own jobs were refused, a redirect target mostly, and `raw.githubusercontent.com`). autodev grants its
+        agent's job these, of what the policy allows, and no other approved host.
 
-        NoReachableFiles when the policy allows none of them: the developer could read no file of the record,
-        so it is not asked."""
-        urls, network = record_urls(self._record(round_id)), self.cfg.network
-        patterns = await asyncio.to_thread(self.probe)
-        noted = await asyncio.to_thread(self.registry.dataset_hosts, self._pins(round_id).record)
-        reach = [
-            host
-            for host in dict.fromkeys([*hosts(urls, self.cfg), *granted_hosts(noted, patterns)])
-            if host not in network.package_hosts
+        NoReachableFiles when none is approved: the developer could read no file of the record, so it is not
+        asked; the record's hosts a person could approve are reported for the dataset's page first."""
+        urls, package_hosts = record_urls(self._record(round_id)), self.cfg.network.package_hosts
+        # what a person could approve, as buffer-api lists it at a start
+        approvable = [
+            host for host in network_hosts(urls, self.cfg.network, raw_github=True) if host not in package_hosts
         ]
-        if len(missing_hosts(reach, patterns)) == len(reach):  # none, or none the policy allows
-            # what a person could approve, as buffer-api lists it at a start
-            wanted = network_hosts(urls, network, raw_github=True)
-            raise NoReachableFiles([host for host in wanted if host not in network.package_hosts])
+        noted = await asyncio.to_thread(self.registry.dataset_hosts, self._pins(round_id).record, approvable)
+        usable = usable_hosts(noted)
+        record_hosts = [host for host in hosts(urls, self.cfg) if host not in package_hosts]
+        passing = [host for host in record_hosts if not missing_hosts([host], [*noted["usable"], *package_hosts])]
+        reach = list(dict.fromkeys([*passing, *usable]))
+        if not reach:
+            await self._note_refused(round_id, approvable)
+            raise NoReachableFiles(approvable)
         return f"The reader's job may reach {', '.join(f'`{host}`' for host in reach)}. {hosts_marker(reach)}"
 
     async def _name_reach(self, existing: dict, reach_line: str) -> None:

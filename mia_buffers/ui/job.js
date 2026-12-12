@@ -101,7 +101,7 @@ function turnNode(turn) {
 const count = value => (Number(value) > 0 && Number.isFinite(Number(value)) ? Number(value) : 0);
 const added = (minutes, name) => minutes.reduce((sum, minute) => sum + count(minute[name]), 0);
 const perSecond = (bytes, seconds) => (seconds > 0 ? fmtBytes(Math.round(bytes / seconds)) + "/s" : "—");
-const failedAnswer = outcome => !/^[23]\d\d$/.test(outcome); // anything but a 2xx or 3xx status
+export const failedAnswer = outcome => !/^[23]\d\d$/.test(outcome); // anything but a 2xx or 3xx status
 // a map of outcomes as "206 ×7, dropped ×1"; `only` picks the outcomes counted
 const outcomes = (map, only = () => true) =>
   Object.entries(part(map))

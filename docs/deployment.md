@@ -41,7 +41,7 @@ disk): what only this host's processes read, and what must not be on NFS.
 | `paths.work_root`, `storage_root`, `raw_root`, `staged_root` | shared | jobs mount them; buffer-api and `BufferDataset` clients read them |
 | `paths.state_root` | local or shared | the worker and buffer-api on this host; never mounted into a job. Backed-up storage is the better place |
 | `csub.policy_dir`, `csub.base_policy` | under home (shared) | the broker, on the submit host with the relay; `policy_dir` must be under home in any case, so when `state_root` is local it is set explicitly |
-| `paths.local_root` | local, required | locks and the ledger; refused on NFS |
+| `paths.local_root` | local, required | locks and the ledger, which holds the host approvals; refused on NFS, and its `service/` directory refused inside any directory a worker sandbox binds read-write |
 | `temporal.state_dir` (managed) | local, required | the Temporal dev server's SQLite; refused on NFS |
 | `csub.run_dir` | local | the broker or relay socket (default `/scratch/<user>`) |
 | `github.token_file`, `service.token_file`, the ssh key | local or home | this host's worker, buffer-api and relay |
@@ -137,6 +137,48 @@ running jobs run on, every workflow continues. A release whose `workflows.py` ch
 What a change owes an installation by hand beyond the restart (labels to create or delete, a file to convert, a
 key in `mia.yaml`) is in the Rollout section of its spec under [`specs/`](specs/), with the checks for
 afterwards. Before a release, read the Rollout sections of the changes it carries.
+
+## Host approvals
+
+An installation keeps the hosts its jobs may reach in buffer-api's ledger (`<local_root>/service/buffers.sqlite`, table
+`host_approvals`): each approval is for one dataset or for all datasets, and a person makes or withdraws it on the page
+([`development.md`](development.md), Hosts); buffer-api can also make one by itself (below). Three things about it are
+the operator's.
+
+**The ledger decides what the policy holds.** `mia up` and buffer-api generate `<csub.policy_dir>/broker.toml` from
+the base policy, the approved rows and the package hosts, so no job may be able to write the ledger's directory:
+`mia up` refuses to start when `<local_root>/service` lies inside, or holds, a directory that a worker sandbox binds
+read-write. A backup of the ledger is a backup of the approvals.
+
+**Automatic approval is a choice for the installation.** With `network.auto_approve: true` in `mia.yaml`, buffer-api
+approves for a dataset, without a person, the exact host names the dataset needs, when a run of it starts and when
+one of its jobs is refused a host; it approves no pattern and no GitHub host, nothing a person withdrew nor a domain
+above it, and at most five refused hosts per dataset that its catalog record does not name (a withdrawn one keeps its
+place among the five). A job can write only to its workspace and its
+own dataset's directories, so a host approved this way can be sent that dataset's files and the API key of an agent
+job, and nothing else. An agent job that writes a reader also reads every directory in `agent.extra_mounts`: before
+turning the setting on, make sure those directories hold nothing that should not leave the installation. buffer-api
+reads the setting when it starts; the page's Hosts tab says whether it is on and cannot change it.
+
+**The upgrade to approvals in the ledger.** Releases before the approvals table kept each approval as a line of
+`<csub.policy_dir>/approved-hosts.jsonl`, good for every dataset, and listed in the ledger's `kv` entry
+`dataset_hosts` the datasets `raw.githubusercontent.com` was approved for. The first time buffer-api starts on a
+release with the table, it takes both in and marks that it did in the `kv` entry `hosts_imported`. Each approved host
+becomes a row for each dataset that needs it, a name under its pattern, its pattern's bare domain, or a pattern it is
+under (its catalog record, in any synced catalog, names the host, or a job of it was refused the host), and that either
+the approval was made on, directly or through a request or buffer that holds it, or has been run before (it has a
+subject or a registry row). The row is for the narrower name, the one the dataset's jobs were given, and a name under a
+pattern the dataset needs becomes its row only when its record or its refused hosts name it.
+`raw.githubusercontent.com` becomes a row only for the datasets `dataset_hosts` lists, and a package host becomes none.
+No row is for all datasets. The file and the entry stay where they are and are not read again, so an earlier release
+still finds them after a rollback. Until buffer-api has taken them in, `mia up` generates the policy from the file.
+
+The release that brings the table restarts the whole installation once with buffer-api first, as `mia release` does: the
+new workers ask buffer-api which hosts each dataset may use, which an earlier buffer-api does not answer. Afterwards the
+only hosts open to every dataset are those of the base policy and the package hosts, and a host of the file that became
+no row drops out of the policy. Check afterwards that the ledger's `kv` holds `hosts_imported`; that the Hosts tab lists
+under "Approved for all datasets" only hosts of the base policy; that a prepared dataset's Hosts card shows its hosts as
+approved for this dataset; and that the generated `broker.toml` still allows every host a prepared dataset uses.
 
 ## Runbook: the cutover of a single checkout to prod
 

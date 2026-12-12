@@ -25,6 +25,7 @@ from autodev.models import JobOutcome
 from mia_buffers import activities as acts_module
 from mia_buffers.activities import Activities, _followed_state, voxel_size_json
 from mia_buffers.drop import cache_key, read_manifest
+from mia_buffers.hosts import HostCheck
 from mia_buffers.jobspec import artifact_id
 from mia_buffers.models import (
     BufferPins,
@@ -122,6 +123,10 @@ def acts(tmp_path, monkeypatch, token_server):  # noqa: F811
         probe=lambda: ["zenodo.org", "*.zenodo.org"],
     )
     activities.gh = gh
+    base_policy = tmp_path / "base.toml"  # the hosts every dataset may reach: as the probe's
+    base_policy.write_text('[broker]\nallowed_hosts = ["zenodo.org", "*.zenodo.org"]\n')
+    check = HostCheck(base_policy, tmp_path / "policy", cfg.network, cfg.paths.storage_root, tmp_path / "rounds")
+    token_server.service.hosts = check
     registry = activities.registry = Registry(token_server, "t")
     activities.ledger_path = tmp_path / "l.sqlite"  # the fixture service's ledger (`token_server`)
     registry.adopt_subject("buffer", 7, SPEC_NAME, data={"spec": spec_text()})
@@ -593,6 +598,36 @@ async def test_read_binding_manual_when_host_not_allowed(acts):
         ["https://drive.google.com/uc?export=download&id=1", "file-0"],
         ["manual://x/b.zip", "b.zip"],
     ]
+
+
+async def test_a_binding_read_fails_when_buffer_api_cannot_be_asked(acts, server, monkeypatch):
+    """Could not ask is neither approved nor not approved: the read fails and Temporal runs it again, and the
+    dataset is not sent to the manual drop."""
+    await acts.plan(7, ROUND, await admitted(acts))
+    write_binding(acts, U937, ["https://zenodo.org/api/records/1/files/a.tif/content"])
+    server.service.hosts.base_policy.write_text("not = = toml")  # buffer-api answers `usable: null`
+    with pytest.raises(RegistryError):
+        await acts.read_binding(ROUND, U937)
+
+    def down(*args, **kwargs):
+        raise RegistryError(None, "buffer-api not reached")
+
+    monkeypatch.setattr(acts.registry, "dataset_hosts", down)
+    with pytest.raises(RegistryError):
+        await acts.read_binding(ROUND, U937)
+
+
+async def test_a_stage_job_is_not_given_a_host_approved_for_another_dataset(acts, server):
+    await acts.plan(7, ROUND, await admitted(acts))
+    write_binding(acts, BCSS, ["https://data.example.org/b.zip::m.png"], snippet="png-pairs")
+    row = {"host": "data.example.org", "record": "rec-other", "state": "approved", "at": "t", "by": "page",
+           "kind": "dataset", "number": 1, "round": ""}  # fmt: skip
+    server.service.ledger.put_host_approvals([row])  # the csub policy holds it: for another dataset
+    info = await acts.read_binding(ROUND, BCSS)
+    assert info.manual == [["https://data.example.org/b.zip", "b.zip"]] and info.hosts == []
+    server.service.ledger.put_host_approvals([{**row, "record": BCSS}])
+    info = await acts.read_binding(ROUND, BCSS)
+    assert info.manual == [] and "data.example.org" in info.hosts
 
 
 async def test_read_binding_missing_or_wrong_record(acts):
@@ -1094,7 +1129,11 @@ async def test_read_binding_reports_a_pyramid_staged_earlier_for_the_same_bindin
     write_binding(acts, U937, ["https://zenodo.org/api/records/1/files/b.tif/content"])  # a new binding
     info = await acts.read_binding(ROUND, U937)
     assert not info.staged and info.artifact not in ("", artifact)
-    acts.registry = Registry("http://127.0.0.1:9")  # buffer-api down: the binding is still read, nothing reused
+
+    def down(*args, **kwargs):
+        raise RegistryError(None, "buffer-api not reached")
+
+    acts.registry.asset = down  # the pyramids buffer-api holds cannot be read: the binding is, nothing is reused
     info = await acts.read_binding(ROUND, U937)
     assert info.found and not info.staged
 
@@ -1238,7 +1277,7 @@ async def test_submit_checks_hosts_and_marks_the_staged_row(acts, server, monkey
     monkeypatch.setattr(acts_module, "stage_job", spec)
     pins = await admitted(acts)
     stage_workspace = await acts.prepare_stage(7, ROUND, U937)
-    with pytest.raises(ApplicationError, match="hosts not allowed by the csub policy: evil.example"):
+    with pytest.raises(ApplicationError, match="not allowed by the csub policy: evil.example"):
         await acts.submit("k1", StageJobArgs(stage_workspace, ROUND, pins, U937, ["evil.example"], [1, 2, 4], 256))
     acts._building_dir(ROUND, U937).rmdir()  # the keeper's sweep took it between prepare and submit
     args = StageJobArgs(stage_workspace, ROUND, pins, U937, ["zenodo.org"], [1, 2, 4], 256)
@@ -1256,6 +1295,29 @@ async def test_submit_checks_hosts_and_marks_the_staged_row(acts, server, monkey
     assert acts.registry.asset("raw", U937) is None  # the raw row is written when the stage's report is read
     acts.registry = Registry("http://127.0.0.1:9")  # the rows are best effort: the job id still comes back
     assert await acts.submit("k2", args) == "j42"
+
+
+async def test_a_job_writes_only_to_its_workspace_and_its_datasets_directories(acts, server, monkeypatch, tmp_path):
+    """Automatic approval trusts the host a job reports because the job can write to nothing but its workspace,
+    its own dataset's raw cache and the pyramid it builds (spec host-ledger §4); a stage of files a person dropped
+    writes only the pyramid."""
+    from mia_buffers.models import StageJobArgs
+    from mia_data import jobspec as data_jobspec
+
+    await bound_two_urls(acts)
+    acts.jobs = SubmitOnce()
+    monkeypatch.setattr(acts_module, "snapshot", lambda cfg_, sha, tokens: tmp_path / "snap")
+    # the fixture's pins name no harness checkout: the real stage_job is built over a pin taken as admitted
+    monkeypatch.setattr(data_jobspec, "assert_pin", lambda cfg_, pins_: None)
+    monkeypatch.setattr(data_jobspec, "harness_snapshot", lambda cfg_, commit: tmp_path / "hsnap")
+    pins = await admitted(acts)
+    workspace = await acts.prepare_stage(7, ROUND, U937)
+    for writable in (True, False):
+        args = StageJobArgs(workspace, ROUND, pins, U937, ["zenodo.org"], [1, 2, 4], 256, cache_writable=writable)
+        await acts.submit(f"k-{writable}", args)
+    out, raw = str(acts._building_dir(ROUND, U937)), str(acts.cfg.paths.raw_root / U937)
+    assert [spec.rw_mounts for spec in acts.jobs.specs] == [[raw, out], [out]]
+    assert all(spec.workspace == workspace for spec in acts.jobs.specs)
 
 
 # -- the cache keeper

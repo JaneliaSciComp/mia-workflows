@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from mia_data.binding import check_binding, granted_hosts, hosts, missing_hosts, network_hosts, record_urls
+from mia_data.binding import check_binding, hosts, missing_hosts, network_hosts, record_urls, usable_hosts
 from mia_data.models import Pins
 from tests.mia_helpers import make_cfg
 
@@ -101,22 +101,14 @@ def test_hosts_are_the_url_hosts_and_the_package_hosts(tmp_path):
     assert hosts(github, cfg) == ["h.example.org", "pypi.org"]  # a job's hosts never hold a GitHub one
     assert "raw.githubusercontent.com" in network_hosts(github, cfg.network, raw_github=True)  # approvable
     assert "github.com" not in network_hosts(github, cfg.network, raw_github=True)
-    noted = {"hosts": ["cdn.example.org", "raw.githubusercontent.com"], "approved": []}
-    allowed = ["*.example.org", "raw.githubusercontent.com"]
-    assert granted_hosts(noted, allowed) == ["cdn.example.org"]  # the policy allowing raw GitHub is not enough
-    approved = {"hosts": [], "approved": ["raw.githubusercontent.com", "github.com"]}
-    assert granted_hosts(approved, allowed) == ["raw.githubusercontent.com"]  # approved for this dataset
-    assert granted_hosts(approved, ["*.example.org"]) == []
 
 
-def test_a_noted_pattern_is_granted_once_the_policy_allows_it_and_its_domain():
-    """Incident 2026-12-08: Dropbox names a server per download, so a dataset approved by name was refused the
-    next name every round."""
-    pattern, name = "*.dl.dropboxusercontent.com", "uc1.dl.dropboxusercontent.com"
-    noted = {"hosts": [name, pattern, "*.github.com"], "approved": []}
-    assert granted_hosts(noted, [pattern, "dl.dropboxusercontent.com", "*.github.com", "github.com"]) == [name, pattern]
-    assert granted_hosts(noted, [pattern]) == [name]  # the pattern without its domain: csub would refuse the job
-    assert granted_hosts(noted, []) == []
+def test_usable_hosts_never_holds_a_github_host_but_the_raw_one():
+    """What buffer-api says is approved for the dataset, less every GitHub host but `raw.githubusercontent.com`,
+    which buffer-api approves for one dataset alone."""
+    usable = ["cdn.example.org", "raw.githubusercontent.com", "github.com", "*.github.com", "*.dl.example.org"]
+    noted = {"hosts": [], "approved": [], "usable": usable}
+    assert usable_hosts(noted) == ["cdn.example.org", "raw.githubusercontent.com", "*.dl.example.org"]
 
 
 def test_missing_hosts():

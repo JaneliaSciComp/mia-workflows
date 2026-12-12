@@ -184,6 +184,9 @@ class DatasetState:
     # the set an active crop judge owes its verdict on (`set_id`), or None: while it is the set under review,
     # automation has the next move and the dataset reads `working` (spec overview §3.5)
     judging: str | None = None
+    # the hosts the stop being written is about (the round's job was refused them), sorted; empty when it is about
+    # none, and for every other stage write. The repair agent resumes a dataset once none of them waits
+    host_stop: list[str] = field(default_factory=list)
 
 
 def sets_view(state: DatasetState, stage: str) -> dict:
@@ -290,6 +293,7 @@ class DebugResult:
     outcome: str
     diagnosis: str = ""
     advice: str = ""
+    hosts: list[str] = field(default_factory=list)  # blocked: the hosts it says the dataset's jobs were refused
     waits_for: str = ""  # blocked: what outside a round has to change first, when it is one of `WAITS_FOR`
     fix: bool = False  # it left a fix for the dataset's catalog record: record.fixed.yaml and a `record_fix` list
 
@@ -318,6 +322,7 @@ class SmokeResult:
     warnings: list[str] = field(default_factory=list)
     bytes_fetched: int = 0
     host_not_allowed: str | None = None
+    refused_host: str = ""  # the host of `host_not_allowed` alone, when it is a host name or a pattern `*.<domain>`
 
 
 @dataclass
@@ -332,6 +337,7 @@ class VerifyResult:
     bytes_fetched: int = 0  # the crop job's, from its report.json, else from its record's transfers
     crop_errors: list[str] = field(default_factory=list)  # the crop job's own errors (report.json): why it failed
     host_not_allowed: str | None = None  # the host the crop job was refused (report.json), with its redirect chain
+    refused_host: str = ""  # that host alone, when it is a host name or a pattern `*.<domain>`
 
 
 @dataclass

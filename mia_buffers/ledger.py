@@ -21,7 +21,7 @@ import sqlite3
 import threading
 import time
 import uuid
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -100,9 +100,13 @@ CREATE TABLE IF NOT EXISTS transfers (host TEXT, minute INTEGER, job TEXT, servi
     connection_seconds REAL, peak INTEGER, bytes INTEGER, asked_wait_seconds REAL, backoff_seconds REAL,
     answers TEXT NOT NULL, recovered TEXT NOT NULL, final TEXT NOT NULL, PRIMARY KEY (host, minute, job));
 CREATE INDEX IF NOT EXISTS transfers_minute ON transfers (minute);
+CREATE TABLE IF NOT EXISTS host_approvals (host TEXT, record TEXT, state TEXT, at TEXT, by TEXT, kind TEXT,
+    number INTEGER, round TEXT, PRIMARY KEY (host, record));
 """
 
 CASE_COLUMNS = ("id", "kind", "number", "key", "rule", "state", "opened", "updated", "data")
+
+HOST_APPROVAL_COLUMNS = ("host", "record", "state", "at", "by", "kind", "number", "round")
 
 ACTION_COLUMNS = ("id", "kind", "number", "action", "actor", "at", "key", "payload", "state", "detail")
 NUMBER_EPOCH = 1767225600  # 2026-01-01T00:00:00Z: a new subject's number is the whole seconds since then
@@ -458,6 +462,33 @@ class Ledger:
         with self._lock:
             self._db.execute("INSERT OR REPLACE INTO kv VALUES (?, ?)", (key, json.dumps(value)))
 
+    def put_host_approvals(self, rows: list[dict], drop: Sequence[tuple[str, str]] = ()) -> None:
+        """Insert or replace each approval by (host, record) and delete each (host, record) in `drop`, in one
+        transaction. A system approval has the record ''."""
+        with self._transaction() as db:
+            for row in rows:
+                db.execute(
+                    f"INSERT OR REPLACE INTO host_approvals VALUES ({', '.join('?' * len(HOST_APPROVAL_COLUMNS))})",
+                    [row[column] for column in HOST_APPROVAL_COLUMNS],
+                )
+            db.executemany("DELETE FROM host_approvals WHERE host = ? AND record = ?", list(drop))
+
+    def host_approvals(self, record: str | None = None) -> list[dict]:
+        """Every approval ordered by (host, record); with `record`, that dataset's and the system's."""
+        query = f"SELECT {', '.join(HOST_APPROVAL_COLUMNS)} FROM host_approvals"
+        with self._lock:
+            if record is None:
+                rows = self._db.execute(f"{query} ORDER BY host, record").fetchall()
+            else:
+                rows = self._db.execute(f"{query} WHERE record IN (?, '') ORDER BY host, record", (record,)).fetchall()
+        return [dict(zip(HOST_APPROVAL_COLUMNS, row, strict=True)) for row in rows]
+
+    def approved_hosts(self) -> list[str]:
+        """The distinct hosts with an approved row, sorted."""
+        with self._lock:
+            rows = self._db.execute("SELECT DISTINCT host FROM host_approvals WHERE state = 'approved' ORDER BY host")
+            return [host for (host,) in rows]
+
     def kv(self, key: str) -> dict | None:
         with self._lock:
             row = self._db.execute("SELECT value FROM kv WHERE key = ?", (key,)).fetchone()
@@ -628,6 +659,11 @@ class Ledger:
             stored = self._db.execute("SELECT data, updated_at FROM datasets WHERE id = ?", (record,)).fetchone()
             hold = self._shelved_datasets(self._db).get(record)
         return self._dataset_read(record, stored, hold)
+
+    def dataset_ids(self) -> set[str]:
+        """The records with a stored dataset row: those a round or the datasets sync wrote."""
+        with self._lock:
+            return {record for (record,) in self._db.execute("SELECT id FROM datasets")}
 
     def datasets(self, state: str | None = None) -> list[dict]:
         """Every dataset's row as it reads (`_dataset_read`), or those that read `state`."""

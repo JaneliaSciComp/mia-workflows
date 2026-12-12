@@ -40,7 +40,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("mia_data")
 
-# the catalog's data hosts a mia-data job may need: approved on the page when a run starts, or in the base policy
+# the catalog's data hosts a mia-data job may need: approved for a dataset or for all on the page, or in the base policy
 DATA_HOSTS = [
     "zenodo.org",
     "ftp.ebi.ac.uk",

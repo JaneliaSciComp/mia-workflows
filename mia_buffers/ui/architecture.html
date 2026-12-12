@@ -460,9 +460,14 @@
 <p>
   Sandboxed job output is untrusted. Workers read it through size and symlink checks, reduce it to typed results and
   neutralize text before posting it to GitHub. Job sandboxes cannot write the job-record directory. Network access
-  follows the csub broker policy. Only a person's start action approves additional hosts, and approval updates the
-  generated broker policy. A job still requests only hosts allowed for its work. A refused host is recorded, not
-  automatically approved. Access to raw.githubusercontent.com requires separate approval for each dataset.
+  follows the csub broker policy. A host is approved for one dataset or for all datasets, by a person on a dataset's
+  Hosts card, on the Hosts tab or when starting a run, and each approval is a row of the ledger that regenerates the
+  broker policy. The broker checks every job against the same policy, so the worker keeps each dataset to its own
+  hosts: a job is given only the hosts buffer-api says are approved for its dataset, and a worker that cannot ask
+  fails and retries. A refused host is recorded for its dataset. With <code>network.auto_approve</code> buffer-api
+  approves the exact host names a dataset needs for that dataset alone, at most five refused hosts its record does
+  not name, and never a pattern, a withdrawn host or raw.githubusercontent.com, which a person approves for each
+  dataset separately.
 </p>
 
 <h2 id="chapter-architecture-5">5. Operate an installation</h2>
@@ -476,8 +481,9 @@
 <p>
   Place <code>paths.local_root</code> and managed <code>temporal.state_dir</code> on host-local disk. Protect the
   service token file, which authorizes worker writes. Keep the broker policy directory separate from paths mounted
-  read-write into worker sandboxes. The operator's base policy remains distinct from the generated broker policy and
-  approved-host list.
+  read-write into worker sandboxes, and keep the ledger's directory out of them too, since the ledger holds the host
+  approvals the generated policy is built from. The operator's base policy remains distinct from the generated broker
+  policy.
 </p>
 <p>
   <code>limits</code> controls individual jobs. <code>quota</code> controls cache management. <code>autonomy</code>

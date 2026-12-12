@@ -33,7 +33,18 @@ from autodev.config import RAW_GITHUB
 from mia_core.assets import ASSET_STATES
 from mia_core.checkout import code_version
 from mia_core.fs import require_local_dir
-from mia_core.hosts import HOST_RE, PolicyError, covered, generate_policy, is_ip_literal
+from mia_core.hosts import (
+    HOST_RE,
+    IMPORTED_KEY,
+    PolicyError,
+    approval_lines,
+    covered,
+    generate_policy,
+    is_host_or_pattern,
+    is_ip_literal,
+    pattern_domain,
+    placement_problem,
+)
 from mia_core.jobrecord import RECORDS_DIR
 from mia_core.judge.policy import GATES, SUBJECT_KINDS, VERDICTS
 from mia_core.locks import LockDir
@@ -63,7 +74,7 @@ from .explore import (
     record_row,
     start_gaps,
 )
-from .hosts import HostCheck, Needed, asked_for
+from .hosts import HostCheck, Needed, asked_for, upgrade_rows
 from .jobspec import levels_key
 from .ledger import BOARD_STATUSES, EVENT_KINDS, Ledger, head_of
 from .peek import Peeker, PeekFailed
@@ -119,6 +130,7 @@ SHELVABLE = ("not started", "stopped", "done")
 HOLD_ACTIONS = ("shelve", "unshelve")  # carried out by this service: the subject's workflow hears of neither
 ISSUE_URL_RE = re.compile(r"^https://github\.com/([^/]+/[^/]+)/issues/(\d+)")
 RECORD_ID_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,120}")  # a catalog record id (mia_data.seed.ID_RE)
+MAX_ASKED = 64  # GET /datasets/<record>/hosts: the most hosts one `ask` may name
 DROP_QUIET_S = 60  # `dropped` is refused while a file under incoming/ changed this recently
 # a key sent again this soon is the same click again (a retry after a lost answer) and is not checked a second
 # time; later it is a new decision about an old notice, and the stage table applies to it like to any click
@@ -226,6 +238,23 @@ class MissingBody(_Strict):
     spec: str | None = None  # a buffer spec's key
 
 
+class HostsActionBody(_Strict):
+    """Approve or withdraw hosts for datasets (`records`) or for all of them (`all`) without starting a run."""
+
+    action: Literal["approve", "withdraw"]
+    hosts: list[str] = Field(min_length=1, max_length=20)
+    records: list[str] = []
+    all: bool = False
+
+    @model_validator(mode="after")
+    def _one_scope(self) -> HostsActionBody:
+        if bool(self.records) == self.all:
+            raise ValueError("give exactly one of records (not empty) and all")
+        if not all(self.records):  # an empty id would name the rows for all datasets
+            raise ValueError("a record id is not empty")
+        return self
+
+
 class BoardBody(_Strict):
     status: str
     reason: str = ""
@@ -330,6 +359,7 @@ class ActionBody(_Strict):
     records: list[str] = []  # a buffer's revoke: the records that leave it
     record: str | None = None  # dropped: the dataset whose files are in place
     approve_hosts: list[str] = []  # a start action: hosts the run needs that the person checked (spec host-approval §5)
+    approve_for: Literal["datasets", "all"] = "datasets"  # approve_hosts: for the run's datasets that need them, or all
 
 
 class SpecBody(_Strict):
@@ -340,6 +370,7 @@ class SpecBody(_Strict):
     plan_first: bool = False
     key: str | None = None
     approve_hosts: list[str] = []  # a preparation request: hosts the run needs that the person checked
+    approve_for: Literal["datasets", "all"] = "datasets"
     buffer: int | None = None  # a preparation request: the number of the buffer whose Prepare step filed it
 
 
@@ -414,6 +445,22 @@ REPORT_STALE = 3  # a sweep's report is overdue once this many of its periods pa
 REPORT_EVERY_S = 600.0  # the period of a report that names none
 
 
+def _under(name: str, host: str) -> bool:
+    """Whether the name is the host, or under it when the host is a pattern `*.<domain>`."""
+    return name == host or covered(name, host)
+
+
+class HostFacts(NamedTuple):
+    """What the Hosts routes read every host's entry from, read once per request (`BufferService._host_facts`)."""
+
+    rows: list[dict]  # every approval row
+    base: list[str] | None  # the hosts the base policy allows, None when it cannot be read
+    refused: dict[str, list[str]]  # record -> the hosts its jobs were refused
+    records: dict[str, dict]  # record -> its entry in the newest catalog
+    needed: Needed  # host -> the records of the newest catalog that need it
+    run: set[str]  # the records that have a dataset subject
+
+
 class Repairs(NamedTuple):
     """What the repair agent has on the subjects, read once for many views."""
 
@@ -448,6 +495,7 @@ class TerminateBody(_Strict):
 
 class RefusedHostsBody(_Strict):
     hosts: list[str] = Field(max_length=20)  # hosts a job of the dataset was refused (`host_not_allowed`)
+    round: str = ""  # the run whose job was refused them, where there is one
 
 
 class WorkerBody(_Strict):
@@ -692,6 +740,7 @@ ROUTES = [
     ("GET", re.compile(r"^/health$"), "health", "read"),
     ("GET", re.compile(r"^/run/([a-z]+)/(\d+)$"), "run_status", "read"),
     ("POST", re.compile(r"^/hosts/missing$"), "hosts_missing", "read"),
+    ("POST", re.compile(r"^/hosts/actions$"), "hosts_action", "action"),
     ("GET", re.compile(r"^/hosts$"), "host_summaries", "read"),
     ("GET", re.compile(r"^/hosts/([^/]+)/minutes$"), "host_minutes", "read"),
     ("GET", re.compile(r"^/hosts/([^/]+)$"), "host_levels", "read"),
@@ -758,6 +807,7 @@ class BufferService:
         self._empty: dict[str, deque[float]] = {}  # per buffer, the times of the last hour's 204s
         self._rng: dict[str, random.Random] = {}
         self._lock = threading.Lock()
+        self._auto_lock = threading.Lock()  # held by `_auto_approve` around its selection and its write
         self._sync_lock = threading.Lock()
         self._record_rows: tuple[str | None, list[dict]] = (None, [])  # a catalog ref's rows never change
         self._last_plan: tuple[Any, dict] = (None, {})  # the last plan built, with what it was built from
@@ -946,24 +996,116 @@ class BufferService:
         until = int(time.time() // 60)
         return days, until - int(days * 1440), until
 
+    def _host_facts(self) -> HostFacts:
+        """What every host's entry is read from: the approval rows, the base policy, which datasets of the newest
+        catalog need each host, and the datasets that have been run."""
+        rows = self.ledger.host_approvals()
+        base = self._base_patterns() if self.hosts is not None else None
+        refused = self.ledger.kv("refused_hosts") or {}
+        records: dict[str, dict] = {}
+        needed: Needed = {}
+        if self.hosts is not None and (ref := self.ledger.latest_catalog()) is not None:
+            # ponytail: one pass over the newest catalog per request; cache by catalog ref if it shows
+            records = {record["id"]: record for _, record in self.ledger.records(ref) if record.get("id")}
+            needed = self.hosts.for_records(records, refused)
+        run = {subject["key"] for subject in self.ledger.find_subjects(kind="dataset")}
+        return HostFacts(rows, base, refused, records, needed, run)
+
+    @staticmethod
+    def _waiting(host: str, facts: HostFacts) -> list[str]:
+        """The datasets that were run, need the host and have it approved neither by the base policy nor by a row;
+        none when the base policy cannot be read, which is never an answer of "not approved"."""
+        if facts.base is None:
+            return []
+        return [
+            record
+            for record in facts.needed.get(host, [])
+            if record in facts.run and HostCheck.approved_as(host, record, facts.rows, facts.base) is None
+        ]
+
+    def _why(self, host: str, record: str, facts: HostFacts) -> list[str]:
+        """Why the dataset needs the host or a name under it, by the words of `needs`: `record`, `refused` or both."""
+        catalog = facts.records.get(record)
+        named = self.hosts.for_records({record: catalog}) if self.hosts is not None and catalog else {}
+        refused = facts.refused.get(record, [])
+        return [
+            why for why, names in (("record", named), ("refused", refused)) if any(_under(name, host) for name in names)
+        ]
+
+    def _host_entry(self, host: str, facts: HostFacts, minutes: dict[str, list[dict]]) -> dict:
+        """How one host stands for all datasets (`scope`: `base`, `system`, `datasets`, `waiting` or null), the
+        system row that approves it, its approved rows for single datasets, its withdrawn rows, how many datasets
+        need it, which datasets that were run wait for it and why, and what it carried in the window (`minutes`:
+        host -> its minutes; a pattern adds up the hosts under its domain)."""
+        base = facts.base or []
+        scope = HostCheck.approved_as(host, "", facts.rows, base)
+        own = [row for row in facts.rows if row["host"] == host and row["record"] and row["state"] == "approved"]
+        waiting = self._waiting(host, facts)
+        carried = [minute for name, found in minutes.items() if _under(name, host) for minute in found]
+        system = scope == "system"
+        if scope not in ("base", "system"):
+            scope = "datasets" if own else "waiting" if waiting else None
+        return {
+            "host": host,
+            "scope": scope,
+            "approval": HostCheck.approving_row(host, "", facts.rows, base) if system else None,
+            "rows": len(own),
+            "by": sorted({row["by"] for row in own}),
+            "withdrawn": [row for row in facts.rows if row["host"] == host and row["state"] == "withdrawn"],
+            "datasets": len({record for name, ids in facts.needed.items() if _under(name, host) for record in ids}),
+            "waiting": waiting,
+            "why": sorted({why for record in waiting for why in self._why(host, record, facts)}),
+            "summary": summary(carried) if carried else None,
+        }
+
     def _host_summaries(self, *, query: dict[str, str], body: bytes) -> Response:
-        """Every host with rows in the window: its minutes added over jobs and read as one row, most bytes first."""
+        """Every host the installation knows: one with an approval row, named exactly by the base policy, waited for
+        by a dataset that was run, or with transfer rows in the window, each as `_host_entry` reads it, most bytes
+        first. `base_read` is false when the base policy cannot be read, and the scopes are then read without it."""
         days, since, until = self._window(query)
         minutes: dict[str, list[dict]] = {}
         for minute in by_minute(self.ledger.transfers(since, until)):
             minutes.setdefault(minute["host"], []).append(minute)
-        hosts = [{"host": host, **summary(rows)} for host, rows in minutes.items()]
-        return 200, {"days": days, "hosts": sorted(hosts, key=lambda row: (-row["bytes"], row["host"]))}, {}
+        facts = self._host_facts()
+        names = (
+            {row["host"] for row in facts.rows} | set(minutes) | {name for name in facts.base or [] if "*" not in name}
+        )
+        names |= {host for host in facts.needed if self._waiting(host, facts)}
+        hosts = [self._host_entry(host, facts, minutes) for host in names]
+        hosts.sort(key=lambda entry: (-(entry["summary"] or {}).get("bytes", 0), entry["host"]))
+        return 200, {"days": days, "base_read": facts.base is not None, "hosts": hosts}, {}
 
     def _host_levels(self, host: str, *, query: dict[str, str], body: bytes) -> Response:
-        """One host's window by load level; a host with no rows has no levels."""
+        """One host's window by load level (a pattern's: the hosts under its domain; a host with no rows has no
+        levels), how it stands (`approval`: `_host_entry` without what it carried), and every dataset that needs it
+        or holds a row for it, with why, how the host is approved for it (null when the base policy cannot be read)
+        and the dataset's status (null for a dataset that was never run)."""
         days, since, until = self._window(query)
         host = host.lower()
-        return (
-            200,
-            {"host": host, "days": days, "levels": by_level(by_minute(self.ledger.transfers(since, until, host)))},
-            {},
-        )
+        if pattern_domain(host) is None:
+            transfers = self.ledger.transfers(since, until, host)
+        else:
+            transfers = [row for row in self.ledger.transfers(since, until) if covered(row["host"], host)]
+        facts = self._host_facts()
+        approval = self._host_entry(host, facts, {})
+        del approval["summary"]
+        records = {record for name, ids in facts.needed.items() if _under(name, host) for record in ids}
+        records |= {row["record"] for row in facts.rows if row["host"] == host and row["record"]}
+        statuses = self._dataset_statuses()
+        datasets = [
+            {
+                "record": record,
+                "why": self._why(host, record, facts),
+                "state": None
+                if facts.base is None
+                else HostCheck.approved_as(host, record, facts.rows, facts.base) or "waiting",
+                "status": statuses.get(record),
+            }
+            for record in sorted(records)
+        ]
+        levels = by_level(by_minute(transfers))
+        answer = {"host": host, "days": days, "levels": levels, "approval": approval, "datasets": datasets}
+        return 200, {**answer, "base_read": facts.base is not None}, {}
 
     def _host_minutes(self, host: str, *, query: dict[str, str], body: bytes) -> Response:
         """One host's minutes between `from` and `to` (unix seconds; `to` defaults to now, `from` to a day before)."""
@@ -1072,22 +1214,94 @@ class BufferService:
         return 200, with_status(row, self._dataset_statuses(record)), {}
 
     def _refused_hosts(self, record: str, *, query: dict[str, str], body: bytes) -> Response:
-        """What is held for the dataset alone: the hosts its jobs were refused, and those a person approved for it
-        and no other dataset (`_approve_for`)."""
+        """What is held for the dataset: the hosts its jobs were refused (`hosts`), the hosts of its own approved
+        rows (`approved`), which of the refused hosts and those asked about (`?ask=a.org,b.org`) are approved for
+        it (`usable`), and how each host it needs stands (`needs`, null for a record in no synced catalog).
+        `usable` and `needs` are null when the base policy cannot be read: that is never an answer of "not
+        approved"."""
+        names = [name.strip().lower() for name in query.get("ask", "").split(",") if name.strip()]
+        if len(names) > MAX_ASKED:
+            raise HttpError(422, f"ask about at most {MAX_ASKED} hosts")
+        asked = [name for name in names if is_host_or_pattern(name)]
         refused = (self.ledger.kv("refused_hosts") or {}).get(record, [])
-        return 200, {"hosts": refused, "approved": (self.ledger.kv("dataset_hosts") or {}).get(record, [])}, {}
+        rows = self.ledger.host_approvals(record)
+        approved = sorted({row["host"] for row in rows if row["record"] == record and row["state"] == "approved"})
+        usable = needs = None
+        if self.hosts is not None and (base := self._base_patterns()) is not None:
+            usable = self.hosts.usable(record, [*refused, *asked], rows, base)
+            if (catalog := self._catalog_record(record)) is not None:
+                record_hosts = list(self.hosts.for_records({record: catalog}))
+                needs = self.hosts.needs(record, record_hosts, refused, rows, base)
+        return 200, {"hosts": refused, "approved": approved, "usable": usable, "needs": needs}, {}
+
+    def _auto_hosts(self, record: str) -> list[str]:
+        """The hosts automatic approval would approve for the dataset now (`HostCheck.auto_hosts`): none with the
+        setting off, for a record in no synced catalog, or when the base policy cannot be read."""
+        check = self.hosts
+        if check is None or not check.network.auto_approve:
+            return []
+        catalog = self._catalog_record(record)
+        if catalog is None or (base := self._base_patterns()) is None:
+            return []
+        refused = (self.ledger.kv("refused_hosts") or {}).get(record, [])
+        record_hosts = list(check.for_records({record: catalog}))
+        return check.auto_hosts(record, record_hosts, refused, self.ledger.host_approvals(record), base)
+
+    def _auto_approve(self, records: list[str], round_id: str = "") -> list[dict]:
+        """Approve for each dataset, as `auto`, the hosts `_auto_hosts` picks for it, with one write and one policy
+        generation, and say so on each dataset's subject timeline in the round; returns the rows written. When the
+        policy cannot be written nothing is approved and the failure is logged: the hosts wait for a person as they
+        do with the setting off."""
+        with self._auto_lock:  # one selection and write at a time, so two reports cannot pass AUTO_LIMIT together
+            chosen = {record: hosts for record in dict.fromkeys(records) if (hosts := self._auto_hosts(record))}
+            if not chosen:
+                return []
+            numbers = self._dataset_numbers(list(chosen))
+            pairs = [(host, record) for record, hosts in chosen.items() for host in hosts]
+            try:
+                written = self._approve_pairs(
+                    pairs, by="auto", kind="dataset", number=None, round_id=round_id, numbers=numbers
+                )
+            except (PolicyError, ValueError) as error:
+                log.warning("hosts %s not approved automatically: %s", pairs, error)
+                return []
+        for record, number in numbers.items():
+            if approved := [row["host"] for row in written if row["record"] == record]:
+                names = ", ".join(f"`{neutralize(host)}`" for host in approved)
+                self.ledger.append_entry(
+                    "dataset",
+                    number,
+                    body=f"**Hosts approved:** {names} for this dataset, automatically",
+                    marker=f"<!-- mia: hosts {time.time_ns()} -->",
+                    round_id=round_id or None,
+                )
+                self._changed("dataset", number)
+        return written
+
+    def _base_patterns(self) -> list[str] | None:
+        """The hosts every dataset may reach (`HostCheck.base_patterns`), or None when the base policy cannot be
+        read."""
+        assert self.hosts is not None
+        try:
+            return self.hosts.base_patterns()
+        except (PolicyError, OSError, ValueError) as error:
+            log.warning("the csub base policy cannot be read: %s", error)
+            return None
 
     def _put_refused_hosts(self, record: str, *, query: dict[str, str], body: bytes) -> Response:
         """A worker says which hosts a job of the dataset was refused (a redirect target, mostly). They join the
         hosts the dataset's runs need, so its next start asks a person to approve them; a name that is no exact
         hostname is dropped. A pattern `*.<domain>`, which the debugger asks for when a host names a server per
         download, is kept only beside a name the dataset was refused directly under that domain (`asked_for`),
-        and never one that cannot be approved."""
+        and never one that cannot be approved. The answer says which of the kept names were not on the list
+        before (`new`) and which are approved for the dataset now (`usable`, null when the base policy cannot be
+        read), after automatic approval (`_auto_approve`) took its turn in the report's round."""
         parsed = _parse(RefusedHostsBody, body)
         with self._lock:
             refused = self.ledger.kv("refused_hosts") or {}
+            before = set(refused.get(record, []))
             named = (host for host in parsed.hosts if HOST_RE.fullmatch(host) and not is_ip_literal(host))
-            names = {*refused.get(record, []), *named}
+            names = {*before, *named}
             patterns = (
                 host
                 for host in parsed.hosts
@@ -1095,7 +1309,13 @@ class BufferService:
             )
             refused[record] = sorted({*names, *patterns})
             self.ledger.put_kv("refused_hosts", refused)
-        return 200, {"hosts": refused[record]}, {}
+        self._auto_approve([record], parsed.round)
+        reported = [host for host in dict.fromkeys(parsed.hosts) if host in refused[record]]
+        usable = None
+        if self.hosts is not None and (base := self._base_patterns()) is not None:
+            usable = self.hosts.usable(record, reported, self.ledger.host_approvals(record), base)
+        new = sorted(host for host in reported if host not in before)
+        return 200, {"hosts": refused[record], "new": new, "usable": usable}, {}
 
     # --- datasets as the page shows them: a catalog record joined with what the registry knows ------
 
@@ -1293,23 +1513,27 @@ class BufferService:
         if row["kind"] == "dataset":
             view["hosts"] = self._unapproved(row["key"])
             refused = (self.ledger.kv("refused_hosts") or {}).get(row["key"], [])
-            # refused once, allowed by now; a name under a pattern that still waits is neither
+            # refused once, allowed by now; a name under a pattern that still waits is neither, and a name that is
+            # never approved (a GitHub host, an own host) waits for nobody and is not approved either
             waiting = view["hosts"]
             view["hosts_approved"] = sorted(
-                host for host in set(refused) - set(waiting) if not any(covered(host, pattern) for pattern in waiting)
+                host
+                for host in set(refused) - set(waiting)
+                if not any(covered(host, pattern) for pattern in waiting)
+                and (self.hosts is None or self.hosts.never_approved(host) is None)
             )
         view["name"] = (row.get("data") or {}).get("name") or row["key"]  # a buffer's name is not its key
         return view
 
     def _unapproved(self, record: str) -> list[str]:
-        """The hosts the dataset's jobs were refused that the csub policy still lacks: its next start lists them
-        for a person to approve. All of them when the policy cannot be read."""
+        """The hosts the dataset's jobs were refused that are not approved for it: its next start lists them for a
+        person to approve. All of them when the base policy cannot be read."""
         refused = (self.ledger.kv("refused_hosts") or {}).get(record, [])
         if not refused or self.hosts is None:
             return refused
         try:
-            return sorted(self.hosts.missing(self.hosts.group({record: refused}), self.ledger.kv("dataset_hosts")))
-        except (OSError, ValueError):
+            return sorted(self.hosts.missing(self.hosts.group({record: refused}), self.ledger.host_approvals(record)))
+        except (PolicyError, OSError, ValueError):
             return refused
 
     def _gaps(self, record: str) -> list[str]:
@@ -1571,7 +1795,8 @@ class BufferService:
         return {host: ids for host, ids in kept.items() if ids}
 
     def _hosts_missing(self, *, query: dict[str, str], body: bytes) -> Response:
-        """The hosts a run needs that the csub policy lacks. A read route: it writes nothing."""
+        """The hosts a run needs, each with the records it is not approved for and that automatic approval would
+        not approve at the start (`_auto_hosts`). A read route: it writes nothing."""
         parsed = _parse(MissingBody, body)
         given = {name: value for name, value in parsed if value is not None}
         if len(given) != 1:
@@ -1579,13 +1804,142 @@ class BufferService:
         needed = self._needed(**given)
         assert self.hosts is not None  # _needed answered 503 otherwise
         try:
-            absent = self.hosts.missing(needed, self.ledger.kv("dataset_hosts"))
-        except (OSError, ValueError):  # a TOMLDecodeError is a ValueError
-            raise HttpError(503, "the generated csub policy cannot be read: `mia up` regenerates it") from None
-        # `per_dataset`: approving it lets these datasets' jobs reach it and no other dataset's
+            absent = self.hosts.missing(needed, self.ledger.host_approvals())
+        except (PolicyError, OSError, ValueError) as error:
+            log.warning("the csub base policy cannot be read: %s", error)
+            raise HttpError(503, "the csub base policy cannot be read") from None
+        auto = {record: self._auto_hosts(record) for record in {record for ids in absent.values() for record in ids}}
+        absent = {host: [record for record in ids if host not in auto[record]] for host, ids in absent.items()}
+        absent = {host: ids for host, ids in absent.items() if ids}
+        # `per_dataset`: approving it lets these datasets' jobs reach it and no other dataset's, whatever the choice
         scope = {RAW_GITHUB: {"per_dataset": True}}
         rows = [{"host": host, "records": ids, **scope.get(host, {})} for host, ids in absent.items()]
         return 200, {"hosts": rows}, {}
+
+    def _hosts_action(self, *, query: dict[str, str], body: bytes, headers: dict[str, str]) -> Response:
+        """Approve or withdraw hosts for the named datasets or for all, starting nothing. The page's buttons call
+        it and it takes no token, so every host is checked here before the ledger is touched: written as
+        csub reads it, one that can be approved, and for a dataset one that dataset needs."""
+        parsed = _parse(HostsActionBody, body)
+        check = self.hosts
+        if check is None:
+            raise HttpError(503, "this service has no csub policy to approve hosts in")
+        for host in parsed.hosts:
+            if not is_host_or_pattern(host):
+                raise HttpError(422, f"{host!r} is not an approvable hostname or pattern (lowercase, no port)")
+        records = None if parsed.all else list(dict.fromkeys(parsed.records))
+        try:
+            if parsed.action == "withdraw":
+                changed = self._withdraw(parsed.hosts, records, by="page")
+                numbers = self._dataset_numbers(records or [])
+                self._tell_hosts(
+                    {
+                        number: [row["host"] for row in changed if numbers.get(row["record"]) == number]
+                        for number in numbers.values()
+                    },
+                    "withdrawn",
+                    "",
+                )
+                return 200, {"withdrawn": [{"host": row["host"], "record": row["record"]} for row in changed]}, {}
+            for host in parsed.hosts:
+                if reason := check.never_approved(host):
+                    raise HttpError(422, f"{host!r} {reason} and is never approved")
+                if records is None and host == RAW_GITHUB:
+                    raise HttpError(422, f"{host!r} is approved for one dataset at a time, never for all")
+            waiting: dict[int, list[str]] = {}
+            if records is not None:
+                needed = self._needed(records=records)
+                for host in parsed.hosts:
+                    if absent := [record for record in records if record not in needed.get(host, [])]:
+                        raise HttpError(422, f"{host!r} is not a host {absent[0]!r} needs")
+            else:
+                waiting = self._waiting_datasets(parsed.hosts)
+            numbers = self._dataset_numbers(records or [])
+            written = self._approve(parsed.hosts, records, by="page", kind=None, number=None, numbers=numbers)
+        except PolicyError as error:
+            raise HttpError(503, str(error)) from None
+        except ValueError as error:
+            raise HttpError(422, str(error)) from None
+        if records is not None:
+            self._tell_hosts(
+                {numbers[record]: [row["host"] for row in written if row["record"] == record] for record in numbers},
+                "approved",
+                "for this dataset",
+            )
+        else:
+            self._tell_hosts(
+                {
+                    number: [host for host in hosts if any(row["host"] == host for row in written)]
+                    for number, hosts in waiting.items()
+                },
+                "approved",
+                "for all datasets",
+            )
+        return 200, {"approved": [{"host": row["host"], "record": row["record"]} for row in written]}, {}
+
+    def _dataset_numbers(self, records: list[str]) -> dict[str, int]:
+        """Record id -> the number of its dataset subject, for those of the records that have one."""
+        subjects = self.ledger.find_subjects(kind="dataset")
+        return {subject["key"]: subject["number"] for subject in subjects if subject["key"] in records}
+
+    def _withdraw(self, hosts: list[str], records: list[str] | None, *, by: str) -> list[dict]:
+        """Set the approved rows of the hosts for each of the records (`records=None`: the rows for all datasets) to
+        `withdrawn`, then regenerate the policy; returns the rows it changed, which leaves out a host with no
+        approved row. As `_approve_pairs`, the rows are put back and the PolicyError raised when the policy cannot
+        be written."""
+        scope = records if records is not None else [""]
+        wanted = {(host, record) for host in hosts for record in scope}
+        with self._lock:
+            before = [row for row in self.ledger.host_approvals() if (row["host"], row["record"]) in wanted]
+            before = [row for row in before if row["state"] == "approved"]
+            if not before:
+                return []
+            now = datetime.now(UTC).isoformat()
+            changed = [{**row, "state": "withdrawn", "at": now, "by": by} for row in before]
+            self.ledger.put_host_approvals(changed)
+            try:
+                self._generate_policy()
+            except PolicyError:
+                self.ledger.put_host_approvals(before)
+                raise
+        return changed
+
+    def _waiting_datasets(self, hosts: list[str]) -> dict[int, list[str]]:
+        """Dataset subject number -> those of the hosts it needs and is still waiting for, as the policy and the
+        approvals stand now; none when the base policy cannot be read."""
+        check = self.hosts
+        base = self._base_patterns()
+        assert check is not None
+        if base is None:
+            return {}
+        rows, refused = self.ledger.host_approvals(), self.ledger.kv("refused_hosts") or {}
+        found: dict[int, list[str]] = {}
+        for subject in self.ledger.find_subjects(kind="dataset"):
+            record = subject["key"]
+            catalog = self._catalog_record(record)
+            record_hosts = list(check.for_records({record: catalog})) if catalog is not None else []
+            waits = [
+                entry["host"]
+                for entry in check.needs(record, record_hosts, refused.get(record, []), rows, base)
+                if entry["state"] == "waiting"
+            ]
+            if names := [host for host in hosts if any(host == name or covered(name, host) for name in waits)]:
+                found[subject["number"]] = names
+        return found
+
+    def _tell_hosts(self, hosts_by_number: dict[int, list[str]], verb: str, scope: str) -> None:
+        """One timeline entry per dataset subject that has hosts, naming them."""
+        for number, hosts in hosts_by_number.items():
+            if hosts:
+                names = ", ".join(f"`{neutralize(host)}`" for host in hosts)
+                suffix = f" {scope}" if scope else ""
+                self.ledger.append_entry(
+                    "dataset",
+                    number,
+                    body=f"**Hosts {verb}:** {names}{suffix} by `page`",
+                    marker=f"<!-- mia: hosts {time.time_ns()} -->",
+                )
+                self._changed("dataset", number)
 
     def _dataset_action(self, record: str, *, query: dict[str, str], body: bytes, headers: dict[str, str]) -> Response:
         parsed = _parse(ActionBody, body)
@@ -1760,7 +2114,13 @@ class BufferService:
             raise HttpError(422, f"not a preparation request: {error}") from None
         if parsed.buffer is not None and not self.ledger.find_subjects(kind="buffer", number=parsed.buffer):
             raise HttpError(422, f"no buffer #{parsed.buffer} for this request to belong to")
-        go = ActionBody(action="go", key=parsed.key, spec=parsed.spec, approve_hosts=parsed.approve_hosts)
+        go = ActionBody(
+            action="go",
+            key=parsed.key,
+            spec=parsed.spec,
+            approve_hosts=parsed.approve_hosts,
+            approve_for=parsed.approve_for,
+        )
         needed = partial(self._needed, request=records)
         repeat = self.ledger.action_by_key(parsed.key) if parsed.key else None
         if repeat is not None and repeat["kind"] == "prep":  # a double click: the request filed by the first one
@@ -1864,41 +2224,134 @@ class BufferService:
 
     def _check_hosts(
         self, parsed: ActionBody, needed: Callable[[], Needed] | None, kind: str, number: int | None
-    ) -> bool:
+    ) -> Needed | None:
         """Refuse approve_hosts that cannot be approved here: the action starts no job (422), the service has no
         policy (503), or a host is not one the run needs (422); a key used for another action is a 409. The key
         comes first: one that carried this same action is a repeat, whatever the stage is by now.
-        Nothing is written. False when there is nothing to approve: no hosts, or a key that already carried this
-        action (the first try checked and approved them). `number` is None while the subject is not created."""
+        Nothing is written. Returns the hosts the run needs, or None when there is nothing to approve: no hosts,
+        or a key that already carried this action (the first try checked and approved them). `number` is None
+        while the subject is not created."""
         if not parsed.approve_hosts:
-            return False
+            return None
         if parsed.key and (seen := self.ledger.action_by_key(parsed.key)) is not None:
             if (seen["kind"], seen["number"], seen["action"]) != (kind, number, parsed.action):
                 raise HttpError(409, f"the key {parsed.key!r} was used for another action")  # as Ledger.add_action
-            return False
+            return None
         if needed is None:
             raise HttpError(422, "approve_hosts goes with an action that starts jobs")
         if self.hosts is None:
             raise HttpError(503, "this service has no csub policy to approve hosts in")
+        hosts = needed()
         try:
-            self.hosts.check(parsed.approve_hosts, needed())
+            self.hosts.check(parsed.approve_hosts, hosts)
         except ValueError as error:
             raise HttpError(422, str(error)) from None
-        return True
+        return hosts
 
-    def _approve_for(self, hosts: list[str], needed: Callable[[], Needed] | None) -> list[str]:
-        """Write down the approvals that hold for one dataset at a time: `raw.githubusercontent.com`, for each
-        record of the run that needs it. The policy allows that host to every job once it is approved anywhere;
-        a worker grants it only to jobs of a dataset named here. Returns the hosts newly approved for a record."""
-        if RAW_GITHUB not in hosts or needed is None:
-            return []
+    def _approve(
+        self,
+        hosts: list[str],
+        records: list[str] | None,
+        *,
+        by: str,
+        kind: str | None,
+        number: int | None,
+        round_id: str = "",
+        numbers: dict[str, int] | None = None,
+    ) -> list[dict]:
+        """Approve each host for each of the records (`records=None`: for all datasets): `_approve_pairs`."""
+        scope = records if records is not None else [""]
+        pairs = [(host, record) for host in hosts for record in scope]
+        return self._approve_pairs(pairs, by=by, kind=kind, number=number, round_id=round_id, numbers=numbers)
+
+    def _approve_pairs(
+        self,
+        pairs: list[tuple[str, str]],
+        *,
+        by: str,
+        kind: str | None,
+        number: int | None,
+        round_id: str = "",
+        numbers: dict[str, int] | None = None,
+    ) -> list[dict]:
+        """Approve each host for its record (`""`: for all datasets), writing a row where there is no approved one
+        yet, then regenerate the policy once; returns the rows it wrote. The rows are committed before the policy
+        is written, so a generation elsewhere (`mia up`) reads them; when the policy cannot be written they are
+        put back as they were and the PolicyError is raised. ValueError, with nothing written, for a host that is
+        never approved, or `raw.githubusercontent.com` for all datasets. `numbers` (record -> its dataset subject's
+        number) gives a record's row its own subject; a row of a record not in it takes `kind` and `number`."""
+        check = self.hosts
+        assert check is not None
+        for host, record in pairs:
+            if reason := check.never_approved(host):
+                raise ValueError(f"{host!r} {reason} and is never approved")
+            if host == RAW_GITHUB and not record:
+                raise ValueError(f"{host!r} is approved for one dataset at a time, never for all")
+        now = datetime.now(UTC).isoformat()
+        numbers = numbers or {}
         with self._lock:
-            approved = self.ledger.kv("dataset_hosts") or {}
-            new = [record for record in needed().get(RAW_GITHUB, []) if RAW_GITHUB not in approved.get(record, [])]
-            for record in new:
-                approved[record] = sorted({*approved.get(record, []), RAW_GITHUB})
-            self.ledger.put_kv("dataset_hosts", approved)
-        return [RAW_GITHUB] if new else []
+            rows = self.ledger.host_approvals()
+            before = {(row["host"], row["record"]): row for row in rows}
+            new = [pair for pair in dict.fromkeys(pairs) if (before.get(pair) or {}).get("state") != "approved"]
+            if by == "auto":  # a withdrawal that landed after automatic approval chose its hosts stands
+                new = [(host, record) for host, record in new if not check.withdrawn_over(host, record, rows)]
+            fields = {"state": "approved", "at": now, "by": by, "round": round_id}
+            written = [
+                {
+                    "host": host,
+                    "record": record,
+                    **fields,
+                    **(
+                        {"kind": "dataset", "number": numbers[record]}
+                        if record in numbers
+                        else {"kind": kind, "number": number}
+                    ),
+                }
+                for host, record in new
+            ]
+            if not written:
+                return []
+            self.ledger.put_host_approvals(written)
+            try:
+                self._generate_policy()
+            except PolicyError:
+                kept = [before[pair] for pair in new if pair in before]
+                self.ledger.put_host_approvals(kept, drop=[pair for pair in new if pair not in before])
+                raise
+        return written
+
+    def _members(self, kind: str, number: int) -> list[str]:
+        """The records of the dataset, request or buffer with this number: the dataset's own, the records a
+        request names, the pools of a buffer's plans; none for a subject that is gone or a plan that is."""
+        found = self.ledger.find_subjects(kind=kind, number=number)
+        if not found:
+            return []
+        if kind == "dataset":
+            return [found[0]["key"]]
+        if kind == "prep":
+            return _prep_records(found[0])
+        check = self.hosts
+        if kind != "buffer" or check is None:
+            return []
+        pools: list[str] = []
+        for entry in self.ledger.timeline(kind, number):
+            if entry["stage"] == "plan-review" and entry["round"]:
+                try:
+                    pools += check.pool(entry["round"])
+                except (OSError, ValueError):
+                    continue
+        return pools
+
+    def _generate_policy(self) -> None:
+        """Write the csub policy: the base policy, every host with an approved row, and the package hosts."""
+        check = self.hosts
+        assert check is not None
+        generate_policy(
+            check.base_policy,
+            check.policy_dir,
+            check.writable,
+            approved=lambda: [*self.ledger.approved_hosts(), *check.network.package_hosts],
+        )
 
     def _act_on(
         self,
@@ -1912,26 +2365,35 @@ class BufferService:
         action, send it to Temporal, and settle it with its timeline entry. A key seen before is the same action
         sent again under its id, whatever the stage is by now. `approve_hosts` (only with `needed`, the hosts this
         run needs) is checked, approved and written to the timeline after every other refusal and before the
-        action is recorded."""
+        action is recorded: for each dataset of the run that needs the host, or with `approve_for: all` for all
+        datasets, except `raw.githubusercontent.com`, which is only ever approved for its datasets."""
         kind, number = subject["kind"], subject["number"]
         self._accepts(subject, parsed)
         if parsed.action in HOLD_ACTIONS:
             return self._hold(subject, parsed, actor)
         if self.dispatcher is None:
             raise HttpError(503, "this service has no way to Temporal: no workflow can be started from it")
-        if self._check_hosts(parsed, needed, kind, number):
-            assert self.hosts is not None  # _check_hosts answered 503 otherwise
+        if needed is not None and self.hosts is not None and self.hosts.network.auto_approve:
             try:
-                added = self.hosts.approve(parsed.approve_hosts, by=actor, kind=kind, number=number)
+                starting = sorted({record for records in needed().values() for record in records})
+            except HttpError as error:  # the run's hosts cannot be told: `_check_hosts` refuses a person's approval
+                log.warning("no hosts approved automatically for %s %s: %s", kind, number, error)
+                starting = []
+            self._auto_approve(starting)
+        if (wanted := self._check_hosts(parsed, needed, kind, number)) is not None:
+            everyone = parsed.approve_for == "all"
+            system = [host for host in parsed.approve_hosts if everyone and host != RAW_GITHUB]
+            pairs = [(host, "") for host in system]
+            pairs += [(host, record) for host in parsed.approve_hosts if host not in system for record in wanted[host]]
+            try:
+                written = self._approve_pairs(pairs, by=actor, kind=kind, number=number)
             except PolicyError as error:
                 raise HttpError(503, str(error)) from None
-            added = list(dict.fromkeys([*added, *self._approve_for(parsed.approve_hosts, needed)]))
-            if added:
-                names = ", ".join(f"`{neutralize(host)}`" for host in added)
+            if written:
                 self.ledger.append_entry(
                     kind,
                     number,
-                    body=f"**Hosts approved:** {names} by `{neutralize(actor)}`",
+                    body=f"**Hosts approved:** {_approved_scopes(written)} by `{neutralize(actor)}`",
                     marker=f"<!-- mia: hosts {time.time_ns()} -->",
                 )
         try:
@@ -2761,7 +3223,7 @@ class BufferService:
             "version",
         )
         empty: dict[str, dict] = {"roots": {}, "quota": {}, "keeper": {}, "sourcing": {}}
-        return 200, {**dict.fromkeys(names), **empty, "lines": LINES}, {}
+        return 200, {**dict.fromkeys(names), **empty, "auto_approve": False, "lines": LINES}, {}
 
     def _usage(self, buffer: str, *, query: dict[str, str], body: bytes) -> Response:
         config = self._config(buffer)
@@ -2902,8 +3364,9 @@ def backup_forever(ledger: Ledger, directory: Path, minutes: int, stop: threadin
 def page_meta(cfg: Config) -> dict:
     """What the page reads from mia.yaml (`GET /meta`): the repos, the service URL, the Temporal UI prefix of a
     dataset's workflow (append the issue number; None without `temporal.ui_url`), each root's browser URL (None when
-    unset), the quota, the keeper's cadence, the stage jobs a round runs at once, each kind's lifecycle line and
-    the code this process started on (`mia_core.checkout.code_version`)."""
+    unset), the quota, the keeper's cadence, the stage jobs a round runs at once, whether hosts are approved
+    automatically (`network.auto_approve`), each kind's lifecycle line and the code this process started on
+    (`mia_core.checkout.code_version`)."""
     github, paths, ui_url = cfg.github, cfg.paths, cfg.temporal.ui_url
     # ponytail: mia-data's namespace is its default; read services.mia-data.temporal.namespace when a deployment renames it
     workflow_prefix = quote(f"mia-data/{github.datasets_repo}/issue-", safe="")
@@ -2923,8 +3386,51 @@ def page_meta(cfg: Config) -> dict:
         "quota": cfg.quota.model_dump(),
         "keeper": cfg.keeper.model_dump(),
         "sourcing": {"parallel": cfg.sourcing.parallel, "per_source": cfg.sourcing.per_source},
+        "auto_approve": cfg.network.auto_approve,
         "lines": LINES,
     }
+
+
+def _approved_scopes(written: list[dict]) -> str:
+    """The hosts of the written approval rows by scope, for one timeline entry: "`a.org` for all datasets, and
+    `b.org` for the datasets that need them,"."""
+    system = dict.fromkeys(row["host"] for row in written if not row["record"])
+    own = dict.fromkeys(row["host"] for row in written if row["record"])
+    parts = [
+        ", ".join(f"`{neutralize(host)}`" for host in hosts) + f" for {scope}"
+        for hosts, scope in ((system, "all datasets"), (own, "the datasets that need them"))
+        if hosts
+    ]
+    return ", and ".join(parts) + ("," if len(parts) > 1 else "")
+
+
+def prepare_hosts(ledger: Ledger, check: HostCheck, service: BufferService) -> None:
+    """At start: take the approvals file and the `dataset_hosts` entry into the ledger the first time
+    (`upgrade_rows`, marked done by the `kv` entry IMPORTED_KEY; the file and the entry are left as they are), then
+    generate the csub policy from the ledger. A policy directory in the wrong place or an approvals file that
+    cannot be read ends the process (SystemExit) with nothing written; so does a policy that cannot be written,
+    after the upgrade's rows are kept."""
+    if problem := placement_problem(check.base_policy, check.policy_dir, check.writable):
+        raise SystemExit(problem)  # a misplaced directory's approvals file may have been written by a job
+    try:
+        if ledger.kv(IMPORTED_KEY) is None:
+            lines = approval_lines(check.policy_dir)
+            latest = ledger.latest_catalog()
+            catalog = {str(record.get("id")): record for _, record in ledger.records(latest)} if latest else {}
+            refused = ledger.kv("refused_hosts") or {}
+            # run before: a dataset subject, or a registry row that a round or the datasets sync wrote
+            started = {row["key"] for row in ledger.find_subjects(kind="dataset")} | ledger.dataset_ids()
+            older = service._catalog_records(sorted(started - set(catalog)))  # a run record the newest lacks
+            named = check.named_by({**dict.fromkeys(refused, {}), **older, **catalog}, refused)
+            packages = {host.lower() for host in check.network.package_hosts}  # open to every dataset: no row
+            needed = {host: records for host, records in check.group(named).items() if host not in packages}
+            raw_github = ledger.kv("dataset_hosts") or {}
+            rows = upgrade_rows(lines, raw_github, needed, service._members, started, named=named)
+            ledger.put_host_approvals(rows)
+            ledger.put_kv(IMPORTED_KEY, {"at": datetime.now(UTC).isoformat(), "rows": len(rows)})
+        service._generate_policy()
+    except PolicyError as error:
+        raise SystemExit(str(error)) from error
 
 
 def serve(cfg: Config) -> None:
@@ -2942,10 +3448,6 @@ def serve(cfg: Config) -> None:
     assert url.port is not None  # ServiceCfg requires an explicit port
 
     check = HostCheck.from_config(cfg)
-    try:
-        generate_policy(check.base_policy, check.policy_dir, check.writable)
-    except PolicyError as error:
-        raise SystemExit(str(error)) from error
     service = BufferService(
         ledger,
         token=token,
@@ -2963,6 +3465,7 @@ def serve(cfg: Config) -> None:
         hosts=check,
         peeker=Peeker.from_config(cfg),
     )
+    prepare_hosts(ledger, check, service)
     service.kick_unmirrored()  # what a crash, or Temporal being away, left unposted
     # a request whose datasets settled with nobody telling it; beside the start, which Temporal being away must not hold
     threading.Thread(target=service.recheck_resting, daemon=True).start()

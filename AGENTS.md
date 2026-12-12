@@ -266,22 +266,36 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   they are. A module imports only modules above it in the table of `docs/development.md` (The page), never in a
   circle; the tests import the modules under node, so a module must not touch the DOM when it is imported beyond
   what `dom.js` does. What a job or a record wrote is inserted as text, never parsed as HTML.
-- **Only a person's click approves a host.** Brokers read `<csub.policy_dir>/broker.toml`, generated from the operator's
-  `csub.base_policy` plus `approved-hosts.jsonl`, which buffer-api alone appends to, on a start action, with hosts
-  that run's jobs need (records' URL hosts, bindings' too if the record names them, package hosts,
-  the hosts a dataset's jobs were refused; never an IP or the deployment's own host); nothing writes the operator's
-  `broker.toml`. A host that names a server per download is approved as a pattern `*.<domain>`: the agent that
-  is refused (the match agent, else the next round's debugger) asks for it, buffer-api keeps it only for a dataset whose jobs were refused a name directly under that domain, the
-  generated policy holds the pattern and its domain, and a job gets the pattern for the harness and the domain for
-  csub (`csub_hosts`). A job that is refused a host notes it for its dataset; noting approves nothing, and the dataset's
-  jobs, and the job of the reader autodev writes for it (its snippets issue names them), get the host only once
-  the policy allows it; until then a request sends that dataset no `go` once it has
-  stopped, and the repair agent says which hosts wait. No job reaches a GitHub host, except that a person may approve
-  `raw.githubusercontent.com` for one dataset at a time: the policy allowing it grants it to no other dataset's
-  jobs, and autodev grants it only to the reader's job of an issue that names it. A round asks for no reader
-  whose job could reach none of its record's files: it ends `blocked` naming the host to approve
-  (`NoReachableFiles`, raised where the issue's host line is written). `policy_dir` is under home, apart from every directory a worker sandbox binds read-write, and its
-  `broker.toml` is not the base policy file.
+- **A host is approved for one dataset or for all.** An approval is a row of the ledger's `host_approvals`: a host or a
+  pattern, the dataset it is for or none (for all datasets), who approved it, when, and on which dataset, request or
+  buffer. Only buffer-api writes the table; a withdrawn approval stays as a row whose state is `withdrawn`. Brokers read
+  `<csub.policy_dir>/broker.toml`, generated from the operator's `csub.base_policy`, every approved row and the package
+  hosts (by buffer-api after each change, and by `mia up`, which reads the ledger and never writes it); nothing writes
+  the operator's `broker.toml`. The broker checks every job against the same list, so the worker keeps a dataset to its
+  own hosts: a dataset's job gets a host only when buffer-api answers that it is `usable` for the job's dataset (allowed
+  by the base policy, a package host, or approved by a row for all or by the dataset's own), and a worker that cannot
+  ask buffer-api fails and is retried, never falling back on the policy file. csub lets a job that is given a name reach
+  every name under it. A person approves a host on a dataset's Hosts card, on the Hosts page or in the dialog of a
+  start, for the dataset or for all, and may approve any host or pattern for all datasets, needed or not; nobody
+  approves a GitHub host other than `raw.githubusercontent.com`, an IP, or the deployment's own host or a domain above
+  it (`HostCheck.never_approved`). With `network.auto_approve`, buffer-api approves for one dataset the exact names it
+  needs, when a run of it starts and when one of its jobs is refused a host. Of the refused hosts that the dataset's
+  record does not name it approves at most five, counting such hosts approved by `auto` or withdrawn (the record's own
+  hosts do not count, and a withdrawal frees no place), and it never approves a pattern, `raw.githubusercontent.com`, a
+  host a person withdrew for the dataset or for all, or a domain above one. A host that names a server per
+  download is approved as a pattern `*.<domain>`: the agent that is refused (the match agent, else the next round's
+  debugger) asks for it, buffer-api keeps it only for a dataset whose jobs were refused a name directly under that
+  domain, the generated policy holds the pattern and its domain, and a job gets the pattern for the harness and the
+  domain for csub (`csub_hosts`). A job that is refused a host notes it for its dataset, and a round that stops over
+  hosts writes them as `host_stop` in the dataset's data. The repair agent resumes the dataset once each of those hosts
+  is approved for the dataset, never merely because none waits; until then a request sends that dataset no `go` once it
+  has stopped. No job reaches a GitHub host, except `raw.githubusercontent.com`, which only a row of the dataset itself
+  approves; autodev grants it only to the reader's job of an issue that names it, and a round names on its snippets
+  issue only hosts that are `usable` for its dataset. A round asks for no reader whose job could reach none of its
+  record's files: it ends `blocked` naming the host to approve (`NoReachableFiles`, raised where the issue's host line
+  is written). `policy_dir` is under home, apart from every directory a worker sandbox binds read-write, and its
+  `broker.toml` is not the base policy file; `mia up` also refuses a ledger directory that a worker sandbox binds
+  read-write.
 - **Output of sandboxed jobs is untrusted.** Read it with `read_untrusted`, reduce it to a small typed result,
   `neutralize` it before posting to GitHub.
 - **The harness keeps promises to every dataset; a snippet knows one source** (mia-snippets SPEC §0). No agent can

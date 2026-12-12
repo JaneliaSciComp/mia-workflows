@@ -6,7 +6,7 @@ import asyncio
 import functools
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from types import TracebackType
 from typing import Any
@@ -110,14 +110,23 @@ class Registry:
     def dataset(self, record: str) -> dict | None:
         return self._lookup(f"/datasets/{quote(record, safe='')}")
 
-    def dataset_hosts(self, record: str) -> dict:
-        """What is held for the dataset alone: `hosts` its jobs were refused (its runs need them beside its
-        record's own) and `approved`, the hosts a person approved for it and no other dataset."""
-        return self.request("GET", f"/datasets/{quote(record, safe='')}/hosts")
+    def dataset_hosts(self, record: str, ask: Sequence[str] = ()) -> dict:
+        """What is held for the dataset: `hosts` its jobs were refused, `approved` the hosts of its own approvals,
+        and `usable`, which of the refused hosts and of `ask` are approved for it (a name under an approved pattern
+        `*.<domain>` as the pattern). RegistryError when buffer-api cannot say what is usable: never an answer of
+        "not approved"."""
+        params = {"ask": ",".join(ask)} if ask else None
+        answer = self.request("GET", f"/datasets/{quote(record, safe='')}/hosts", params=params)
+        if answer.get("usable") is None:
+            raise RegistryError(503, f"buffer-api cannot say which hosts are approved for {record}")
+        return answer
 
-    def add_refused_hosts(self, record: str, hosts: list[str]) -> list[str]:
-        """Say that a job of the dataset was refused these hosts; the dataset's list after it."""
-        return self.request("PUT", f"/datasets/{quote(record, safe='')}/hosts", json={"hosts": hosts})["hosts"]
+    def add_refused_hosts(self, record: str, hosts: list[str], round_id: str = "") -> dict:
+        """Say that a job of the dataset (of the run `round_id`) was refused these hosts. The answer: the dataset's
+        list after it (`hosts`), the reported names that were not on it before (`new`), and those of them approved
+        for the dataset now (`usable`, null when buffer-api cannot say)."""
+        body = {"hosts": hosts, "round": round_id}
+        return self.request("PUT", f"/datasets/{quote(record, safe='')}/hosts", json=body)
 
     def datasets(self, state: str | None = None) -> list[dict]:
         return self.request("GET", "/datasets", params={"state": state} if state else None)["datasets"]

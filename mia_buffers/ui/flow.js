@@ -765,9 +765,12 @@ function planStep(pane, subject, redraw, _wanted, entries) {
             onclick: e => {
               if (checking) return;
               checking = true;
-              askHosts({ spec: subject.key }, hosts => {
+              askHosts({ spec: subject.key }, (hosts, approveFor) => {
                 e.target.disabled = true;
-                const run = { ...approval(subject), ...(hosts.length ? { approve_hosts: hosts } : {}) };
+                const run = {
+                  ...approval(subject),
+                  ...(hosts.length ? { approve_hosts: hosts, approve_for: approveFor } : {}),
+                };
                 sendAction(subject, run, redraw);
               }).finally(() => {
                 checking = false;

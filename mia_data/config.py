@@ -226,6 +226,8 @@ class HarnessCfg(BaseModel):
 
 class NetworkCfg(BaseModel):
     package_hosts: list[str] = ["pypi.org", "files.pythonhosted.org", "conda.anaconda.org", "repo.prefix.dev"]
+    # buffer-api approves the exact host names a dataset needs, for that dataset, without waiting for a person
+    auto_approve: bool = False
 
 
 class EvaluateCfg(BaseModel):
