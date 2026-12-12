@@ -262,11 +262,11 @@ AUTODEV_STOPPED = {"issue": 72, "state": "open", "stopped": True, "pr": None, "m
 
 
 def test_autodevs_failed_run_is_asked_for_again_once_per_issue():
-    # air-ug-…: "Refusing to create empty bundle"; empiar-10554: agent job ended EXIT (exit 140)
+    # air-ug-…: "Refusing to create empty bundle"
     said = "mia-snippets issue #72: autodev stopped before it opened a pull request."
     party = {
         **AUTODEV_STOPPED,
-        "last_word": "### snippets: stopped **Error:** agent job 155317003 ended EXIT (exit 140)",
+        "last_word": "### snippets: stopped **Error:** agent job 155317003 ended EXIT (exit 1)",
     }
     rule, plan = stopped(said, party)
     assert rule == "autodev's run failed"
@@ -275,6 +275,19 @@ def test_autodevs_failed_run_is_asked_for_again_once_per_issue():
     assert stopped(said, party, earlier=before)[1] == [{"do": "diagnose"}]
     other = [{"rule": rule, "data": {"steps": [{"do": "snippets_go", "issue": 49}]}}]
     assert stopped(said, party, earlier=other)[1][0]["do"] == "snippets_go"  # another issue's try does not count
+
+
+def test_a_reader_whose_agent_job_ended_at_its_time_limit_is_diagnosed_not_asked_for_again():
+    # zenodo-10652021, 2026-12-11: the reader's agent was ended at its one-hour limit, asked for again, and ended
+    # there again; empiar-10554: agent job ended EXIT (exit 140)
+    said = "mia-snippets issue #72: autodev stopped before it opened a pull request."
+    by_lsf = "(exit 141; LSF: TERM_RUNLIMIT: job killed after reaching LSF run time limit)"
+    for ended in (by_lsf, "(exit 140)"):
+        party = {
+            **AUTODEV_STOPPED,
+            "last_word": f"### snippets: stopped **Error:** agent job 156507085 ended EXIT {ended}",
+        }
+        assert stopped(said, party) == ("time limit", [{"do": "diagnose"}])
 
 
 def test_a_reader_autodevs_agent_did_not_write_is_diagnosed_not_asked_for_again():

@@ -563,7 +563,7 @@ def test_autodevs_failed_run_is_asked_for_again_and_the_dataset_follows_once_aut
         "dataset", number, "blocked", "mia-snippets issue #72: autodev stopped before it opened a pull request."
     )
     world.snippets.issue(
-        72, number, ["snippets:needs-human"], said=["### snippets: stopped agent job 1 ended EXIT (exit 140)"]
+        72, number, ["snippets:needs-human"], said=["### snippets: stopped agent job 1 ended EXIT (exit 1)"]
     )
     world.sweep()
     (case,) = world.cases()
