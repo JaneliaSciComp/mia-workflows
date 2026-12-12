@@ -512,7 +512,8 @@ epoch), so a ledger restored from a backup issues no id twice.
 worker; body `{body, marker, round, stage, data}`): an entry is appended once per marker, a stage always becomes
 the subject's and raises its `revision`, and each key of `data` replaces that key of the subject's data. Data may
 be written alone (`write_sets`): that moves nothing, so the revision stays and an action that was asked is still
-unanswered. `GET /timeline/<kind>/<number>` (read) answers `{subject, entries}`.
+unanswered. `GET /timeline/<kind>/<number>` (read) answers `{subject, entries, actions, cases}`: the subject's actions, and
+every repair case about it, whatever its state, with its job records.
 
 Every write kicks the subject's **mirror**: buffer-api starts the `MiaMirror` workflow (id
 `mirror/<kind>/<number>`), or signals it when it runs. The mirror opens the subject's GitHub issue when it has
@@ -1626,7 +1627,13 @@ Each tab is one kind of thing, and each thing has one page:
   a round a stage pass is one row (`rowsOf`): its start, its result and the action that started it, with the
   note of its resume, read as `<when> · <stage> (<action> by <actor>) → <where it went> after <how long>` over
   the result, the start under the fold *how it started*. The row stands where its newest entry does and says
-  when that was written, so what was written while the pass ran is under it. Which entries are one pass is read from their markers
+  when that was written, so what was written while the pass ran is under it. A result of more than 700
+  characters is shown as its lead (`leadOf` in `markdown.js`: the paragraph a round labels `**What it needs:**`,
+  else its first) over the fold *the rest of the result*, and a round's line says the lead. What the repair
+  agent wrote about one case (`repair <case> …`) is one row as well, where the newest of it stands: the
+  problem and the status as Overview words them (`caseRows`), what the agent did and what it takes, and the
+  case's full description (`caseDetail`) under the fold *the whole case*. The cases come with the timeline's
+  answer; entries of a case that answer does not hold stay rows of their own. Which entries are one pass is read from their markers
   (`stage <round> <stage> [n]`, `result <round> <stage> <n>`, `resume <round> <action>`, `action <id>`) and the
   subject's actions, never from a body; an action that starts no pass, and every other entry, is a row of its
   own.

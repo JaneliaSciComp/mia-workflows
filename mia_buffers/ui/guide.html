@@ -468,7 +468,8 @@ print(batch["bbox"].shape)</pre>
 <p>
   Each dataset, request and buffer has a stage and a timeline. The stage describes where the work is. The timeline
   explains what happened and links to job records when available. It shows one fold per round, the newest open,
-  and one row per stage of a round: who started it, where it went and how long it took. Overview separates work in progress, work in
+  and one row per stage of a round: who started it, where it went and how long it took. A long result shows what
+  it comes to, with the rest under a fold, and each case of the repair agent is one row. Overview separates work in progress, work in
   repair, work that waits for the catalog and work with the status <b>needs human</b>.
 </p>
 <p>
