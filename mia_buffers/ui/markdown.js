@@ -86,6 +86,22 @@ export function gist(body, limit = 220) {
   }
   return { text: whole.slice(0, Math.max(whole.lastIndexOf(" ", limit), end) || limit).trimEnd() + "…", cut: true };
 }
+// A result in two parts, for a row that folds the second: `lead`, the paragraph that says what the result comes
+// to (the one a round labels `**What it needs:**`, else the first), and `rest`, the body without it. A body of at
+// most `limit` characters is all lead, and so is one that begins with a fold, a table or code. A paragraph inside
+// a fold or after one is never the lead.
+export function leadOf(body, limit = 700) {
+  const text = (body || "").replace(/<!--[\s\S]*?-->/g, "").trim(),
+    paras = text.split(/\n\s*\n/),
+    block = paras.findIndex(para => /^(<details|`{3,}|~{3,}|\|)/.test(para)),
+    above = paras.slice(0, block < 0 ? paras.length : block);
+  if (text.length <= limit || !above.length) return { lead: text, rest: "" };
+  const at = Math.max(
+    above.findIndex(para => para.startsWith("**What it needs:**")),
+    0,
+  );
+  return { lead: paras[at], rest: paras.filter((_, n) => n !== at).join("\n\n") };
+}
 // paragraphs, headings, fenced code, pipe tables, lists, quotes and a <details> fold; comments (markers) are dropped.
 // A fold is built closed: whoever shows the nodes says which one is open. `crops` (see cropsOf) is optional.
 // `skip` (optional): a Set of the blocks to leave out, "table", "fold" or "list"; a list left out leaves its length

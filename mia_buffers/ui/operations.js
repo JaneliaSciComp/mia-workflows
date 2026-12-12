@@ -210,6 +210,7 @@ const STEP_WORDS = {
   stop: "force-stop the run",
   kill_jobs: "end the round's cluster jobs",
   go: "run it again",
+  resume: "resume it",
   leave: "leave the dataset as it is",
   recheck: "tell the request to look at its datasets again",
   terminate: "terminate the run",

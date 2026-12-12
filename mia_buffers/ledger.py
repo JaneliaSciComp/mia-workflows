@@ -1027,6 +1027,11 @@ class Ledger:
                 return self._cases(self._db, f"WHERE state IN ({marks})", states)
             return self._cases(self._db, f"WHERE state IN ({marks}) OR updated > ?", (*states, since))
 
+    def cases_of(self, kind: str, number: int) -> list[dict]:
+        """Every case about one subject, whatever its state, newest first."""
+        with self._lock:
+            return self._cases(self._db, "WHERE kind = ? AND number = ?", (kind, number))
+
     # --- assessments: the append-only record every gate decision leaves (spec autonomous-gates §5) ----
 
     def put_assessment(self, assessment: dict) -> dict:

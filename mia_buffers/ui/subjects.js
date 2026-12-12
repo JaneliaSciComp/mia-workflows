@@ -18,9 +18,10 @@ import {
 } from "./dom.js";
 import { api, load, S } from "./api.js";
 import { pagedTable, pageOf } from "./table.js";
-import { cropsOf, gist, markdown, mdInline, underHeading } from "./markdown.js";
+import { cropsOf, gist, leadOf, markdown, mdInline, underHeading } from "./markdown.js";
 import { actionBar, BUTTON_HELP, onScreen, undelivered } from "./actions.js";
 import { datasetCards } from "./datasets.js";
+import { caseDetail, caseRows } from "./operations.js";
 import { hostsCard } from "./hosts.js";
 
 // ---- a subject's page
@@ -287,7 +288,7 @@ export async function viewSubject(kind, key, refresh) {
     );
   if (kind === "prep" && subject.data?.spec)
     parts.push(card("The request", "As it was filed.", el("pre", { class: "err" }, subject.data.spec)));
-  const log = timelineCard(entries, null, timeline?.actions);
+  const log = timelineCard(entries, null, timeline?.actions, timeline?.cases);
   parts.push(log);
   root.replaceChildren(...parts.filter(Boolean));
 }
@@ -391,10 +392,13 @@ const saysMore = ({ payload = {} }) =>
 // pass is one row: its start (`stage <round> <stage> [n]`), its result (`result <round> <stage> <n>`) and, when
 // the entry before its start is the action that started it, that action (`asked`) with the note of its resume
 // (`before`: their entries). The row stands where its newest entry does. `next` is the stage the round went on
-// to when the result names none. Every other entry is a row of its own (`entries`: the one). An action waits
-// for the start it leads to: one that ends a pass which another follows starts that one.
-export function rowsOf(entries, actions = []) {
-  const asked = new Map(actions.map(action => [String(action.id), action]));
+// to when the result names none. What the repair agent wrote about one of the subject's `cases` (`repair <case>
+// …`) is one row too (`case`, `entries`), where the newest of it stands. Every other entry is a row of its own
+// (`entries`: the one). An action waits for the start it leads to: one that ends a pass which another follows
+// starts that one.
+export function rowsOf(entries, actions = [], cases = []) {
+  const asked = new Map(actions.map(action => [String(action.id), action])),
+    repairs = new Map(cases.map(found => [String(found.id), { case: found, entries: [] }]));
   const rows = [],
     passes = new Map();
   let held = [];
@@ -427,6 +431,12 @@ export function rowsOf(entries, actions = []) {
       if (entry.stage) flush(); // the subject rests there: no pass follows for a held action to start
       rows.splice(rows.indexOf(row), 1);
       rows.push(Object.assign(row, { result: entry }));
+    } else if (kind === "repair" && repairs.has(words[0])) {
+      const row = repairs.get(words[0]);
+      flush();
+      if (row.entries.length) rows.splice(rows.indexOf(row), 1);
+      row.entries.push(entry);
+      rows.push(row);
     } else {
       flush();
       rows.push({ entries: [entry] });
@@ -465,10 +475,12 @@ function took(from, to) {
 const folds = new Map(); // a round a person opened or closed stays so over the page's redraws: round -> open
 // A subject's timeline as a card: what was asked and what each round did, the newest first. A round is a fold
 // under one line that says how it ended, and only the newest starts open; a stage pass is one row (`rowsOf`),
-// its start folded under its result. `skips(entry)` (optional): the blocks of that entry to leave out, as
-// `markdown` takes them. `actions`: the subject's, which say who started a pass. `log.rows` maps an entry's
+// its start folded under its result, and a long result is its lead over a fold of the rest (`leadOf`). What the
+// repair agent wrote about a case is one row that says the case as Overview does (`caseRows`), whole under a
+// fold. `skips(entry)` (optional): the blocks of that entry to leave out, as `markdown` takes them. `actions`
+// and `cases`: the subject's, which say who started a pass and what a case came to. `log.rows` maps an entry's
 // `seq` to the row that shows it (`showEntry`).
-export function timelineCard(entries, skips, actions) {
+export function timelineCard(entries, skips, actions, cases) {
   const log = el(
     "div",
     { class: "card" },
@@ -488,7 +500,26 @@ export function timelineCard(entries, skips, actions) {
   const drawn = row => {
     const shown = entriesOf(row);
     let node;
-    if (!row.start)
+    if (row.case) {
+      const [found] = caseRows([row.case]),
+        did = found.did.map(step => step.what).join(", "),
+        said = [did && `Did: ${did}.`, found.needs && `What it takes: ${found.needs}`].filter(Boolean).join(" ");
+      node = el(
+        "div",
+        { class: "entry" },
+        el(
+          "div",
+          { class: "at" },
+          when(shown.at(-1).at),
+          " · ",
+          el("b", {}, "Repair agent"),
+          ` · ${found.problem} · ${found.status}`,
+          mirrored(shown),
+        ),
+        el("div", { class: "md" }, said ? el("p", {}, ...mdInline(said)) : null),
+        el("details", { class: "whole" }, el("summary", {}, "the whole case"), caseDetail(found)),
+      );
+    } else if (!row.start)
       node = el(
         "div",
         { class: "entry" },
@@ -500,6 +531,8 @@ export function timelineCard(entries, skips, actions) {
         ended = result && (result.stage || row.next),
         help = stageHelp(row.stage),
         stage = el("b", {}, row.stage),
+        main = result || start,
+        { lead, rest } = result ? leadOf(underHeading(result.body)) : { lead: underHeading(start.body), rest: "" },
         told = asked && !saysMore(asked), // the row's first line says all of the action's entry
         folded = [...row.before.slice(told ? 1 : 0), ...(result ? [start] : [])],
         blocks = folded.flatMap(entry => body(entry, underHeading(entry.body))); // oldest first, as `crops` is read
@@ -516,14 +549,17 @@ export function timelineCard(entries, skips, actions) {
           result ? ` → ${ended ? ended + " " : ""}after ${took(start.at, result.at)}` : "",
           mirrored(shown),
         ),
-        el("div", { class: "md" }, ...body(result || start, underHeading((result || start).body))),
+        el("div", { class: "md" }, ...body(main, lead)),
+        rest
+          ? el("details", { class: "rest" }, el("summary", {}, "the rest of the result"), ...body(main, rest))
+          : null,
         blocks.length ? el("details", { class: "started" }, el("summary", {}, "how it started"), ...blocks) : null,
       );
     }
     for (const entry of shown) log.rows.set(entry.seq, node);
     return node;
   };
-  const rounds = roundsOf(rowsOf(entries, actions)).map(({ round, rows }) => {
+  const rounds = roundsOf(rowsOf(entries, actions, cases)).map(({ round, rows }) => {
     const nodes = rows.map(drawn).reverse();
     if (!round) return nodes; // what stands before the first round is not folded
     // where the round left the subject (the stage of its newest entry that set one) and what its newest pass
@@ -531,7 +567,7 @@ export function timelineCard(entries, skips, actions) {
     const all = rows.flatMap(entriesOf),
       rested = [...all].reverse().find(entry => entry.stage),
       pass = [...rows].reverse().find(row => row.start),
-      said = gist((pass?.result || pass?.start || rested)?.body, 140).text,
+      said = gist(leadOf(underHeading((pass?.result || pass?.start || rested)?.body)).lead, 140).text,
       lead = `**${rested?.stage}**: `;
     const fold = el(
       "details",

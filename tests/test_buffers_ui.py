@@ -953,6 +953,107 @@ def test_a_round_is_a_fold_and_only_the_newest_is_open() -> None:
     assert has("if (!round) return nodes;") and has("folds.get(fold.round) ?? n === 0")
 
 
+def test_a_long_result_leads_with_what_it_comes_to() -> None:
+    """A result too long to read at a glance is shown as the paragraph that says what it comes to: the one a
+    round labels `What it needs`, else its first. The rest, the evidence and the history, is under a fold of the
+    row. A short result is shown whole, and so is one that begins with a fold or a table."""
+    history = ("**blocked**: **Debugger:** " + "the same story again. " * 40).strip()
+    needs = "**What it needs:** put the working link into the record."
+    bullets = "- first read\n- second read"
+    jobs = "**Jobs:** [advise-1](https://page.example/#job/a)"
+    fold = "<details><summary>2 crops</summary>\n\n**What it needs:** nothing, this is a caption\n\n</details>"
+    bodies = [
+        "\n\n".join((history, needs, bullets, jobs)),
+        "\n\n".join(("**blocked**: match blocked: the link is dead.", "- " + "evidence " * 100, jobs)),
+        "**blocked**: the link is dead\n\n" + jobs,
+        "\n\n".join((fold, history)),
+        "\n\n".join(("**failed**: the crop job failed.", fold, history)),
+    ]
+    told, match, short, folded, later = run_js(
+        "print(input.map(body => leadOf(body)));", {"markdown.js": "leadOf"}, bodies
+    )
+    assert told == {"lead": needs, "rest": "\n\n".join((history, bullets, jobs))}
+    assert match["lead"] == "**blocked**: match blocked: the link is dead." and match["rest"].endswith(jobs)
+    assert short == {"lead": bodies[2], "rest": ""} and folded == {"lead": bodies[3], "rest": ""}
+    assert later["lead"] == "**failed**: the crop job failed."  # a label inside a fold is no paragraph of the result
+    # the row: the lead, then the rest under a fold that no redraw opens, then how the pass started
+    entries = timeline_entries(
+        ("00", "stage r1 matching", "r1", "matching", "**Stage:** `data:matching`\n\nAn agent looks for a reader."),
+        ("03", "result r1 matching 1", "r1", "blocked", "**Result:** `data:matching`\n\n" + bodies[0]),
+    )
+    script = (
+        "const log = timelineCard(input), round = walk(log).find(node => node.attrs.class === 'round');\n"
+        "const row = round.kids[1], rest = row.kids[2];\n"
+        "print([textOf(round.kids[0]), textOf(row.kids[1]), rest.attrs.class, textOf(rest.kids[0]),\n"
+        "  textOf(rest).includes('the same story again') && textOf(rest).includes('advise-1'), !!rest.open,\n"
+        "  row.kids[3].attrs.class]);"
+    )
+    summary, shown, kind, label, holds, opened, after = run_js(script, {"subjects.js": "timelineCard"}, entries)
+    assert summary.endswith("r1 · blocked · What it needs: put the working link into the record.")
+    assert shown == "What it needs: put the working link into the record."
+    assert [kind, label, holds, opened, after] == ["rest", "the rest of the result", True, False, "started"]
+
+
+def test_a_repair_case_is_one_row_of_the_timeline() -> None:
+    """Everything the repair agent wrote about one case is one row, where its newest entry stands: the problem,
+    how the case ended, what the agent did and what it takes, with the whole case under a fold. The case is the
+    subject's own, read by its id in the entries' markers; entries of a case the page was not given stay rows."""
+    entries = timeline_entries(
+        ("00", "stage r1 matching", "r1", "matching", "**Stage:** `data:matching`"),
+        ("03", "result r1 matching 1", "r1", "blocked", "**Result:** `data:matching`\n\n**blocked**: dead link"),
+        ("10", "repair 7 start", None, None, "**Repair agent:** stopped at `blocked`. Doing: resume it."),
+        ("10", "stage r1 matching 2", "r1", "matching", "**Stage:** `data:matching`"),
+        ("12", "result r1 matching 2", "r1", "blocked", "**Result:** `data:matching`\n\n**blocked**: still dead"),
+        ("30", "repair 7 diagnosis 1", None, None, "**Repair agent:** Diagnosis (record): the link is dead."),
+        ("31", "repair 7 needs", None, None, "**Repair agent:** could not repair this: correct the record"),
+        ("40", "repair 8 start", None, None, "**Repair agent:** a case the page was not given"),
+    )
+    case = {
+        "id": 7,
+        "kind": "dataset",
+        "number": 1,
+        "key": "rec-a",
+        "rule": "record gap",
+        "state": "gave-up",
+        "opened": 1797000000,
+        "updated": 1797000600,
+        "jobs": ["repair/7/diagnose-1"],
+        "data": {
+            "seen": "stopped at blocked",
+            "needs": "correct the `record`",
+            "diagnosis": {"cause": "record", "diagnosis": "the link is dead"},
+            "steps": [
+                {"do": "go", "result": "action 5", "at": 1797000100},
+                {"do": "diagnose", "result": "record: the link is dead", "at": 1797000200},
+                {"do": "needs", "text": "correct the record", "result": "left to a person"},
+            ],
+        },
+    }
+    rows = run_js(
+        "print(rowsOf(input[0], [], input[1]).map(row => row.case ? ['case', row.case.id, row.entries.map(e => e.seq)]"
+        " : row.start ? row.start.seq : row.entries[0].seq));",
+        {"subjects.js": "rowsOf"},
+        [entries, [case]],
+    )
+    assert rows == [1, 4, ["case", 7, [3, 6, 7]], 8]  # it stands above the pass it resumed, and case 8 is no row of it
+    script = (
+        "const log = timelineCard(input[0], null, [], input[1]);\n"
+        "const row = log.rows.get(7), fold = row.kids[2];\n"
+        "print([log.rows.get(3) === row, textOf(row.kids[0]), textOf(row.kids[1]), fold.attrs.class,\n"
+        "  textOf(fold.kids[0]), textOf(fold), !!fold.open, textOf(log).includes('Doing: resume it')]);"
+    )
+    same, head, said, kind, label, whole, opened, repeated = run_js(
+        script, {"subjects.js": "timelineCard"}, [entries, [case]]
+    )
+    assert same and " ".join(head.split()).endswith("· Repair agent · Catalog record is incomplete · gave up")
+    assert said == "Did: run it again, diagnose it. What it takes: correct the record"
+    assert [kind, label, opened, repeated] == ["whole", "the whole case", False, False]
+    assert "Cause: the catalog record." in whole and "diagnose-1" in whole  # the Overview's description of a case
+    # the page asks for no case: the timeline's answer carries them, on a buffer's page too
+    assert has("timelineCard(entries, null, timeline?.actions, timeline?.cases)")
+    assert has("bufferTimeline(entries, actions, cases)", squeezed(FILES["flow.js"]))
+
+
 def test_what_a_subject_needs_stands_first_and_links_to_its_entry() -> None:
     """While somebody has to act, the first line under the lifecycle says what it takes: from a person what the
     repair agent wrote when it gave up, from the catalog the pull request that fixes the record. Its link goes to
@@ -1779,7 +1880,7 @@ def test_a_buffer_is_one_page_and_the_tabs_name_no_spec_and_no_preparation() -> 
         "actionBar(subject, redraw, ", flow
     )
     assert has("bar.prepend(", flow) and has('document.querySelectorAll("details.more[open]")')  # Clone first; closes
-    assert has("bufferTimeline(entries, actions)", flow) and has("shelvedNotice(subject.shelved)", flow)
+    assert has("bufferTimeline(entries, actions, cases)", flow) and has("shelvedNotice(subject.shelved)", flow)
     # the stream redraws the buffer's page, not a subject's
     assert has("if (onScreen.redraw) onScreen.redraw();") and has("onScreen.redraw = null;")
 
