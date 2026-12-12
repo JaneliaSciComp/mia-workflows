@@ -1,11 +1,15 @@
-# MIA: a 3D definition gives 3D crops — Spec
+# MIA: crops of every dimensionality — Spec
 
-**Status:** draft v0.2 · 2026-12-08 · not approved, nothing built. Asked for by the user (2026-12-08) after a
-buffer defined with a 32-plane 3D patch staged single planes. v0.2 takes in a review of the same day: the
-round's plan decides the shape (§5.2), the plane tensor contract is kept by name (§5.7), registration enforces
-the shape and the split (§5.4), an empty evaluation split is a rollout check (§5.3, §8), and the byte figure is
-an estimate (§6). What is marked *call* is the author's, and §9 lists the decisions that wait for the user.
-Rests on the [training buffers](2026-10-21-training-buffers.md) spec (the definition's grammar), the [sparse
+**Status:** draft · 2026-12-12 · not approved, nothing built. Asked for by the user (2026-12-08) after a
+buffer defined with a 32-plane 3D patch staged single planes. The requirement, from the user (2026-12-12):
+
+> 3D has multiscale, the same way 2D does. Everything works the same way in all dimensional cases, each higher
+> one a generalization of the lower one: 2D+t is 2D generalized into time, 3D is 2D generalized into z. The
+> tensor has all the dimensions chosen: with 2D, 2D+t and 3D chosen it has x, y, z and t, and a 2D dataset has
+> empty z and t.
+
+What is marked *call* is the author's, and §9 lists the decisions that wait for the user. Rests on the
+[training buffers](2026-10-21-training-buffers.md) spec (the definition's grammar), the [sparse
 staging](2026-11-01-sparse-ome-zarr-0.6-staging.md) spec (plan, chunks, checks), the [sample
 filters](2026-11-21-sample-filters.md) spec and the snippets repository's SPEC §0 (what belongs in the harness).
 
@@ -15,324 +19,404 @@ A definition can say `3D: {z: 32, y: 256, x: 256}`. A person who writes that exp
 gets crops one plane deep. Nothing says so: the definition validates, the plan counts 32-deep slabs for the
 weights, the round stages, and the only place the truth shows is the crop boxes in a viewer.
 
-The depth a definition names becomes the depth of its crops. A crop of such a buffer is `z` consecutive planes
-at one position, staged, checked, served and tensorized as one sample. A definition that names no depth gives
-plane crops, as every buffer does today, and nothing staged for one changes.
+A crop gets the size its definition names along every axis: frames along t, planes along z, pixels along y and
+x. Plan, levels, splits, staging, checks, serving and the tensor treat the four axes by the same rules, so a 2D
+crop is the case where z and t are one voxel, and nothing staged for one changes. A definition may select
+several dimensionalities at once; its buffer serves them all through one tensor that has every axis in use.
 
 ## 2. Today
 
-- The definition's grammar has a patch block per dimensionality, and the `3D` block takes a `z`
-  (`mia_buffers/spec.py`, `PatchSize`).
-- The planner reads the `z` twice: a record whose largest array is shallower is out of the plan (`plan.fit`),
-  and a record's weight counts the `z`-deep slabs it holds (`plan.positions`).
-- The rule the stage job gets holds one number, the 2D block's edge (`plan.plan_rule`). The harness's
-  `PlanRule` has no depth: a sample is a plane of its split and a y, x position (`select_samples`).
+- The definition's grammar has a patch block per dimensionality (`2D`, `2D+t`, `3D`, `3D+t`), and a block may
+  name `z` and `t` beside `y` and `x` (`mia_buffers/spec.py`, `PatchSize`).
+- The planner reads a block's `z` twice: a record whose largest array is shallower is out of the plan
+  (`plan.fit`), and a record's weight counts the `z`-deep slabs it holds (`plan.positions`). Nothing reads `t`.
+- The rule the stage job gets holds one number, the 2D block's edge, for every record (`plan.plan_rule`). The
+  harness's `PlanRule` has no size along z or t: a sample is a plane of its split and a y, x position.
 - So every crop is `1 × P × P`: on disk (chunks of one plane), in the crop boxes, in the served descriptor and
-  in the tensor (`img (L, C, P, P)`, tensorizer `muvit-2d`).
-- A volume's planes are dealt to the splits one by one (`split_planes`), so a train plane may lie between two
-  val planes.
+  in the tensor (`img (L, C, P, P)`, tensorizer `muvit-2d`). Levels scale y and x.
+- A volume's planes are dealt to the splits one by one (`split_planes`).
+- A plan whose pool holds more than one dimensionality is an error (`one buffer serves one dimensionality`),
+  though the designer lets a person select several.
+- The harness has no time axis (`Array.axes` ⊆ `czyx`). A reader of a time series presents one time point,
+  named by a parameter of its binding (`ome-zarr2-http-timepoint`, `tiff-zip-member-timepoint`).
+- The designer has a `z patch` field (8 to 64, 32 at first) and writes it into the `3D` and `3D+t` blocks. It
+  writes no `t`.
 
-One stored definition names a depth above 1 (`3d-pre-training`: `dims: {in: [3D]}`, `z: 32`, `levels: [1]`).
-Every other stored definition selects 2D records only and has no `3D` block.
+One stored definition names a size above 1 along z (`3d-pre-training`: `dims: {in: [3D]}`, `z: 32`,
+`levels: [1]`). Every other stored definition selects 2D records only and has no `3D` block.
 
 ## 3. Goals, non-goals, anti-goals
 
 **Goals**
 
-- A definition whose `3D` block names `z` above 1 gets crops `z` planes deep, end to end: plan, stage, checks,
-  crop boxes, registration, serving, tensor, peek.
-- No crop of one split shares a plane with a crop of another.
-- A definition without a depth is untouched: the same rule, the same plan digest, the same artifact ids, the
-  same bytes on disk. The harness's staging version stays what it is, and its guard test passes unchanged.
-- The plan says what a 3D buffer costs before a round starts: bytes per dataset count the depth.
-- A person sees on the page that a definition gives 3D crops, and how deep.
+- One model of a crop for every dimensionality: a size along each of t, z, y and x, 1 along an axis its record
+  does not have. A plane crop is that model at 1 along z and t.
+- Levels work along every axis a crop is more than one voxel along, as they do along y and x today.
+- A definition may select records of several dimensionalities. Its buffer's tensor has every axis that some
+  selected dimensionality is deep along; a record without the axis is one voxel there.
+- A plane crop is untouched: the same rule, the same plan digest, the same artifact ids, the same bytes on
+  disk, the same tensor values. The harness's staging version stays what it is, and its guard test passes
+  unchanged.
+- No crop of one split shares a plane or a frame with a crop of another.
+- The plan says what a buffer costs before a round starts: bytes per dataset count the crop's whole size.
+- A person sees on the page what size a definition's crops are, per dimensionality.
 
 **Non-goals**
 
-- Resampling to a common voxel size, or to isotropic voxels. A crop is `z × P × P` voxels of the source, and
-  its voxel size travels with it.
-- Downsampling along z, and so 3D crops at more than one level (§5.5).
-- Time: the `2D+t` and `3D+t` blocks stay as they are. The harness has no t axis.
-- 3D crops in dataset preparation. The crops a dataset's round saves for review, and the crop judge, stay 2D
-  pictures; a prepared dataset is prepared for any depth.
-- A chunk layout tuned for 3D reads (§5.6).
+- Resampling to a common voxel size, or to isotropic voxels. A crop is voxels of the source, and its voxel size
+  per axis and level travels with it.
+- Padding. A record smaller than the crop's footprint along any axis is out of the plan, as it is along y and
+  x today.
+- Deep crops in dataset preparation. The crops a dataset's round saves for review, and the crop judge, stay 2D
+  pictures; a prepared dataset is prepared for any size.
+- A chunk layout tuned for deep reads (§5.6).
 
 **Anti-goals**
 
-- A second pipeline for 3D. Depth is one number on the rule, and 1 is today's behaviour through the same code.
-- Format or dataset special cases in the harness. Depth is a promise to every dataset with a z axis: which
-  pixels are needed and what is written.
-- A buffer whose samples have two shapes.
+- A rule that one axis has and another does not. What holds along z holds along t, and what holds along both
+  is what holds along y and x today.
+- A second pipeline, or a tensorizer per dimensionality.
+- Format or dataset special cases in the harness. A size along an axis is a promise to every dataset that has
+  the axis: which pixels are needed and what is written.
 
 ## 4. Approaches
 
-How a definition asks for 3D crops:
-
-| Approach | Why not, or why |
-| --- | --- |
-| A new key (`sampling.crop_dims: 3D`) beside the patch blocks | Two places that must agree; the `3D` block's `z` would still be read for fit and weight and still mean nothing for the crop. |
-| **The `3D` block's `z` is the depth** | Chosen (*call*). The grammar already says it and the planner already believes it; only the stage job does not. One stored definition changes meaning, the one that asked for it. |
-| Depth per record: 2D records give planes and 3D records slabs in one buffer | A consumer cannot batch two shapes, and one buffer has one tensorizer. |
+| Question | Approach | Why not, or why |
+| --- | --- | --- |
+| How a definition asks | A new key beside the patch blocks | Two places that must agree; the blocks' `z` would still be read for fit and weight. |
+| | **The patch block of a dimensionality is the size of its crops** | Chosen (*call*). The grammar already says it and the planner already believes it; only the stage job does not. |
+| What the rule carries | One number, a depth along z | A special case for z; time would need another. |
+| | **A size per axis** | Chosen. One rule for t and z, and 1 is today's behaviour through the same code. |
+| Several dimensionalities | One crop shape per buffer, the other records out of the plan | A definition that selects several would serve one; the requirement is one tensor for all. |
+| | Every crop padded to the buffer's full size | A plane would cost `T × D` times its bytes, and a consumer would need a mask to find it. |
+| | **One set of axes per buffer; a record is one voxel along an axis it lacks** | Chosen (*call* on what "empty" means). It is what the grammar's `missing_axes: singleton` already says. |
 
 ## 5. Design
 
-### 5.1 The definition
+### 5.1 A crop's size
 
-- **Depth** is the `z` the definition's patch blocks name; with none, or 1, it gives plane crops. `Spec.depth`
-  is the one place that reads it. Two blocks can name one, `3D` and `3D+t`, and the designer writes `3D+t`
-  alone when only that is selected: its `z` is then the depth, and its records give slabs. *Call:* where both
-  blocks are present they name the same `z`, and a block that names none beside one that names a depth is an
-  error, never planes.
-- Every patch block of a definition names the same y and x edge. The rule, the chunks and the levels key take
-  one edge, and today the 2D block's is used for every record whatever its own block says. *Call:* a
-  definition whose blocks differ is an error; no stored definition does.
-- These errors, and the one of §5.5, come from one function of the definition (`shape_errors`), asked where a
-  definition is saved and where it is planned. The loader does not ask it: the copy of a definition that a
-  round keeps always loads, whatever it says.
-- **One buffer, one crop shape.** Under a depth above 1 a record needs a z axis at least that deep. `plan.fit`
-  refuses the others with the reason, before a round exists: a record without a z axis (`no z axis: crops are
-  32 planes deep`), a record whose largest array is shallower (as today), and a record none of whose bound
-  arrays holds the depth (as `bound` refuses for y and x today).
-- A definition with a depth above 1 and levels other than `[1]` is an error (§5.5).
+- A patch block names the voxels of a crop along the axes of its dimensionality, in the order t, z, y, x:
+  `2D: {y, x}`, `2D+t: {t, y, x}`, `3D: {z, y, x}`, `3D+t: {t, z, y, x}`.
+- **A buffer has one size per axis**: `P` along y and x, `D` along z, `T` along t. Blocks that name the same
+  axis name the same number; a definition whose blocks differ is an error (*call*; no stored definition's do).
+  An axis no block names has size 1.
+- **A record's crop is its dimensionality's block**: the buffer's size along each axis the block names, and
+  one voxel along the others. A block may leave out an axis its dimensionality has: `2D+t: {y, x}`, which the
+  designer writes today, gives single frames, and `3D+t: {z, y, x}` gives 3D crops at one time point each.
+- **A buffer's axes** are y and x, z when `D` is above 1 and t when `T` is above 1. They are the axes of its
+  tensor (§5.7). A definition with only plane crops has the axes y, x, as every buffer has today.
+- The errors of a definition's sizes come from one function (`shape_errors`), asked where a definition is
+  saved and where it is planned. The loader does not ask it: the copy of a definition that a round keeps always
+  loads, whatever it says.
 
-### 5.2 The rule, the plan and the levels key
+With 2D, 2D+t and 3D selected, `z: 32` and `t: 8`: a 2D record gives `1 × 1 × 256 × 256`, a 2D+t record
+`8 × 1 × 256 × 256`, a 3D record `1 × 32 × 256 × 256`, and the buffer's axes are t, z, y, x.
 
+### 5.2 Levels
+
+Today a level of factor `f` is a crop of `P × P` pixels that covers `f` times as much of the source along y and
+along x, about the same centre. The same holds along every axis:
+
+- **A level of factor `f` has the crop's size in voxels and covers `f` times as much of the source along every
+  axis the crop is more than one voxel along.** A `32 × 256 × 256` crop at level 2 is 32 by 256 by 256 voxels
+  that cover 64 planes and 512 by 512 pixels. Along an axis where the crop is one voxel a level changes
+  nothing, so the levels of a plane crop are today's, pixel for pixel.
+- A raw level's voxel is the mean of the source voxels it covers and a label level's is the nearest one, as
+  along y and x.
+- The levels of a crop share one centre along every such axis, and a crop is placed as it is in y and x: its
+  coarsest level lies inside the volume and starts on a multiple of the coarsest factor.
+- **The footprint** of a crop along an axis is its size times the coarsest factor there (its size alone where
+  it is one voxel). A record whose array is smaller than the footprint along any axis is out of the plan with
+  the reason (`plan.fit`: `footprint z 128 exceeds 96`), and so is one none of whose bound arrays holds it.
+- A level scales z by the same factor as y and x whatever the voxel sizes are (no resampling, §3). Each
+  level's voxel size per axis is in its metadata on disk and in the tensor's `pixel_size`.
+- *Call:* time is scaled like any other axis. A crop of 8 frames at level 2 is 8 frames, each the mean of two,
+  that cover 16. "Everything works the same way" reads that way; the other answer (levels scale space only)
+  is decision 3.
+
+### 5.3 The rule, the plan and the levels key
+
+- **A record's rule carries its crop's size.** `plan_rule` takes the block of the record's dimensionality and
+  adds `"size": {"z": 32}` (or `{"t": 8}`, or both) for the axes above 1; it writes no key when there are none,
+  as it does for `filters`. The harness's `PlanRule` gets `size: dict` and leaves it out of `document()` when
+  empty. So a plane rule's digest, and with it every existing artifact id, is what it is today.
 - **The round's plan says the shape, not its definition.** A round keeps its plan (`plan.json`), and the stage
-  job gets the rule saved there. The plan records its depth, and everything that needs the shape of a round
-  reads it from the plan: the levels key and the artifact id (`_levels_key`, `_artifact`), the buffer's config
-  and its tensorizer (`create_buffer`). A plan that records none has depth 1. So a round planned before this
-  change, whose definition names `z: 32` and whose rules are plane rules, stays a plane round wherever it is
-  picked up again: its planes are found under the plane levels key and served through `muvit-2d`.
+  job gets the rule saved there. Everything that needs a shape reads the plan: a record's levels key and
+  artifact id from its row's rule (`_levels_key`, `_artifact`), the buffer's axes and sizes from the plan as a
+  whole (`create_buffer`). A row whose rule has no `size` is a plane row, and a plan that records no sizes has
+  the axes y, x. So a round planned before this change, whose definition names `z: 32` and whose rules are
+  plane rules, stays a plane round wherever it is picked up again.
+- **The levels key is a record's, not a buffer's**, and names the sizes above 1: `p256-l1-2-4` for a plane
+  record, `p256-z32-l1-2-4` for a deep one, `p256-t8-z32-l1` with frames. A 2D record in a buffer of several
+  dimensionalities has the key and the artifact it has in a 2D buffer of the same rule, and the two share it.
+- The plan accepts a pool of several dimensionalities: the error of §2 goes.
+- A record's weight counts the coarsest crops that fit side by side along every axis (`plan.positions`): its
+  z extent over the footprint along z, where today it is over `z` alone. A deep record holds far fewer of them
+  than a stack of planes; a definition that should balance the two says `weighting.over: [dims, dataset]`,
+  which the grammar has.
+- The plan's figure for a dataset's staged bytes multiplies by `D` and `T` per level (`plan._planned`), so the
+  existing warning about datasets over `limits.stage_bytes` speaks for deep crops too. It is an estimate (§6).
 
-- `plan_rule` adds `"depth": <z>` to the rule when it is above 1 and writes no key otherwise, as it does for
-  `filters`. The harness's `PlanRule` gets `depth: int = 1` and leaves it out of `document()` at 1. So a plane
-  rule's digest, and with it every existing artifact id, is what it is today.
-- The levels key names the depth when it is above 1: `p256-z32-l1`. The staged tree then says what a directory
-  holds, and the designer's "staged here" (a dataset's known levels keys) is not true of a plane artifact when
-  the definition asks for slabs.
-- The plan's figure for a dataset's staged bytes multiplies by the depth (`plan._planned`), so the existing
-  warning about datasets over `limits.stage_bytes` speaks for 3D too. It is an estimate (§6). Its count of the
-  planes a split surely holds becomes a count of blocks (§5.3), taken from the array's z extent: the planes it
-  counts today include t.
+### 5.4 Splits: cells
 
-### 5.3 Splits: blocks of planes
+Today the planes of a volume are dealt to the splits one by one. A crop that spans planes cannot be dealt
+plane by plane, and the unit that is dealt becomes a **cell**:
 
-A crop that spans planes cannot be dealt to a split plane by plane. The unit that is dealt becomes a **block**
-of `depth` consecutive planes:
+- Along z the volume is cut into blocks of the crop's footprint there, and along t likewise. A block is one
+  plane or one frame along an axis the crop is one voxel along. The planes or frames left over after the last
+  whole block join it. A cell is one block along t by one along z.
+- The cells are dealt exactly as planes are today: the same function, seed, shuffle and largest-remainder cut,
+  over the number of cells (`split_planes` in the harness, `_split_planes` in `mia_buffers/register.py`, which
+  stay equal byte for byte). A volume with fewer cells than splits lets each cell pick its split by fraction.
+- A crop of a split is placed so that its whole footprint along z and t lies in cells of that split. Where
+  cells of one split are neighbours a crop may straddle them, so train crops, which hold most cells, start
+  almost anywhere.
+- For a plane rule on a volume without t a cell is a plane, and the same list goes to the same `rng.choice`:
+  every draw of a plane rule is the draw of today.
 
-- A volume of `Z` planes has `Z // depth` blocks; block `b` holds planes `[b·depth, (b+1)·depth)`, and the last
-  block also holds the `Z % depth` planes after it. A volume shallower than the depth has none and gives no
-  crop.
-- The blocks are dealt exactly as planes are today: the same function, seed, shuffle and largest-remainder
-  cut, over `Z // depth` items (`split_planes` in the harness, `_split_planes` in `mia_buffers/register.py`,
-  which stay equal byte for byte). A volume with fewer blocks than splits lets each block pick its split by
-  fraction, as a volume with fewer planes does.
-- A split's planes are the planes of its blocks. A crop of the split starts at a plane `z0` such that all of
-  `[z0, z0 + depth)` are planes of the split, drawn uniformly from those starts. Where blocks of one split are
-  neighbours a crop may straddle them, so train crops, which hold most blocks, start almost anywhere.
-- With a depth of 1 a block is a plane and the starts are the split's planes in order: the same list goes to
-  the same `rng.choice`, so every draw of a plane rule is the draw of today.
+A registered volume lists the planes (and frames) of each split's cells. A record's crops are shared among its
+volumes by the cells each holds in the split, as by planes today.
 
-A registered volume's `split_planes` lists the planes of each split's blocks. A record's crops are shared among
-its volumes by the planes each holds in the split, as today.
+**A shallow volume has no evaluation cells, and levels make it shallower.** Largest remainder gives the small
+splits nothing until there are enough cells: at fractions .8/.1/.1 a volume of three cells is all train, val
+gets its first at four and test at seven. At a size of 32 planes and `levels: [1]` that is 128 and 224 planes.
+At `levels: [1, 2, 4]` a block is 128 planes, and it is 512 and 896. The plan's error for a split that no
+record can supply holds, counted in cells; but it works on the chance of a draw, so over a few small volumes it
+can pass while the seeded draws leave val or test empty. The served buffer's capacity per split is what counts,
+and the rollout looks at it (§8).
 
-**A shallow volume has no evaluation blocks.** Blocks are few where planes are many, and largest remainder
-gives the small splits nothing until there are enough: at fractions .8/.1/.1 a volume of three blocks is all
-train, val gets its first block at four and test at seven (128 and 224 planes at a depth of 32). A volume of
-one or two blocks lands whole in whichever split each block draws. The plan's error for a split that no record
-can supply holds, counted in blocks; but it works on the chance of a draw, so over a few small volumes it can
-pass while the seeded draws leave val or test empty. The served buffer's capacity per split is what counts, and
-the rollout looks at it (§8).
+### 5.5 The sample
 
-### 5.4 The sample
-
-A planned sample of a deep rule is today's descriptor with one more key:
+A plane crop's descriptor is today's, key for key. A deeper crop's names its size and has a centre and a start
+along each axis it is deep along, before y and x:
 
 ```
-{"plane": {"z": 112}, "depth": 32, "centre_nm": [y, x], "levels": [1], "patch": 256, "starts": {"1": [y0, x0]}}
+{"plane": {}, "size": {"z": 32}, "centre_nm": [z, y, x], "levels": [1, 2], "patch": 256,
+ "starts": {"1": [z0, y0, x0], "2": [z0, y0, x0]}}
 ```
 
-`plane.z` is the crop's first plane. A plane crop has no `depth` key, and its depth is 1.
+`plane` holds the index along an axis the volume has and the crop is one voxel along: the plane of a stack, or
+the time point of a 3D crop from a time series.
 
 The descriptor is served to a consumer verbatim, so a wrong one fails only there. buffer-api refuses it at
 registration instead (`_put_volume`), for every buffer:
 
-- A buffer's config holds its `depth` (1 when absent). Each candidate's depth equals it: a plane candidate in
-  a deep buffer, or a deep one in a plane buffer, refuses the volume.
-- All of a candidate's planes, `[z0, z0 + depth)`, lie inside the volume and are planes of the split the
-  candidate is listed under (`split_planes`).
-- A volume without candidates is refused by a deep buffer. The uniform plane and centre that such a volume is
-  served by has no depth.
-
-### 5.5 Levels
-
-The pyramid's levels scale y and x only. A 3D crop at a coarser level would cover more of y and x and the same
-planes, which suits anisotropic volumes and is wrong for isotropic ones; the other answer, downsampling z too,
-needs a 3D block mean in the writer and a rule for which planes a coarse level reads. *Call:* neither is built
-now. A definition with a depth above 1 takes `levels: [1]` only and is refused otherwise, with that sentence.
-The first buffer that needs a 3D pyramid decides which of the two it wants.
+- A buffer's config holds its sizes (`size`, empty for the axes y, x). The candidates of one volume all have
+  the same size, and along each axis it is the buffer's or 1.
+- A candidate's whole footprint lies inside the volume and in cells of the split the candidate is listed
+  under.
+- A buffer with a size above 1 refuses a volume without candidates. The uniform plane and centre that such a
+  volume is served by has no size.
 
 ### 5.6 What is staged
 
-- **Chunks stay one plane of `P × P`** (*call*). A deep crop's chunks are those of its `depth` planes at its
-  y, x position, so the writer, the box of a level (lowest to highest planned plane) and "a missing chunk was
-  not planned" are untouched, and the source is asked for exactly the planes the crops hold.
-- The cost of that choice is files: a crop touches up to `4 × depth` chunks per channel, 128 at a depth of 32,
-  where a plane crop touches 4. A consumer opens each. The rollout measures it (§8); if a 3D buffer cannot feed
-  a trainer, the answer is chunks several planes deep, set by a key of the rule so that only deep volumes are
-  staged again. Marked `# ponytail:` at the chunk shape.
-- `stage_plan` gives each sample `depth` chunk layers instead of one, and the box's z extent ends at the last
-  plane of the deepest-reaching sample. `planned_bytes` counts chunks and needs no change.
-- **Crop boxes.** A deep crop's box spans its planes: `[(z0 − ½)·v, (z0 + depth − ½)·v]` in z.
-- **Filters** (`stage.keeper`) are given the whole crop: `content` the raw's `depth × P × P` box, `labelled`
-  the labels over the same planes, which it reads plane by plane and stops at the first that holds annotation.
-  A rejected draw then costs up to `depth` plane reads where it costs one today.
-- **The geometry check** reads each of its eight samples whole, every plane, against a fresh read through the
-  reader. `check-stage`'s coverage locates each sample with its depth, so a missing chunk of any of its planes
+- **Chunks stay one plane of `P × P`**, at every level (*call*). A level's array of a deep rule is `f` times
+  shorter along z, and a chunk of it is one of its own planes. So "a missing chunk was not planned" is
+  untouched, and the source is asked for exactly the planes the crops cover.
+- The cost of that choice is files: a deep crop touches up to `4 × D` chunks per level and channel, 128 at 32
+  planes, where a plane crop touches 4. A consumer opens each. The rollout measures it (§8); if a deep buffer
+  cannot feed a trainer, the answer is chunks several planes deep, set by a key of the rule so that only deep
+  volumes are staged again. Marked `# ponytail:` at the chunk shape.
+- The writer still reads each source plane once. A plane of a coarse level of a deep rule is built from `f`
+  source planes; a label's is cut from the nearest.
+- **Crop boxes.** A level's box spans what the level covers: along z from half a voxel before its first source
+  plane to half a voxel after its last. The layer stays spatial; a crop of several frames is drawn once.
+- **Filters** (`stage.keeper`) are given the whole crop: `labelled` the labels over the coarsest level's
+  footprint on every axis, read plane by plane until one holds annotation, then `content` the raw's
+  full-resolution box. A rejected draw costs up to a footprint of plane reads where it costs one today.
+- **The geometry check** reads each of its eight samples whole, every level, against a fresh read through the
+  reader. `check-stage`'s coverage locates each sample with its size, so a missing chunk of any of its planes
   fails the stage.
-- The volume's intensity sample is drawn from written chunks as today.
+- The staging version does not change: the same inputs give the same arrays, levels and layout, and a rule
+  with a `size` is an input no artifact has had.
 
 ### 5.7 The tensor
 
-- **A plane descriptor reads what it reads today.** Without a `depth`, `read_stack` gives `(C, P, P)` per level
-  and `(P, P)` per label, and `muvit-2d`, which cannot change, sees no difference. With one, `Pyramid.locate`
-  returns `z` as a range and `read_stack` gives `(C, depth, P, P)` and `(depth, P, P)`. The `Stack` carries
-  `depth`, and a level its z step and its first plane beside the y, x ones.
-- The tensorizer contract gets the symbol `D`. A tensorizer whose `describe()` names `D` takes deep stacks; the
-  harness refuses a deep descriptor to one that does not, and a plane descriptor to one that does.
-- A new tensorizer, `muvit-3d`, beside `muvit-2d` (a merged tensorizer is immutable): `img (L, C, D, P, P)`
-  float32, `bbox (L, 2, 3)` nm in z, y, x, `pixel_size (L, 3)`, `label/* (L, D, P, P)` int32. Normalisation and
-  channel recipes as `muvit-2d`, the percentiles taken over the whole crop.
-- `bbox` keeps MuViT's convention on every axis: the centre of the first voxel and the centre of the last. In
-  z that is `z0 · v` and `(z0 + depth − 1) · v`, `z0` being the plane in the source volume, not the index in
-  the staged array, whose box starts at the lowest planned plane. The viewer's crop box (§5.6) is half a voxel
-  wider on each side.
-- The installation names it: `sourcing.tensorizer_3d` (default `muvit-3d`) beside `sourcing.tensorizer`. A
-  buffer with a depth above 1 is registered with it, and its served config gains `depth`.
-- `BufferDataset` sets `ndim` from the config's depth (3 when it is above 1). MuViT's base class checks a
-  sample against it; the base used without MuViT (`_Base._sanity_check`) expects `img` of four dimensions and
-  comes to expect `2 + ndim`.
-- **Peek** (`harness tensorize --png`) draws the middle plane of each level. *Call:* one picture, not a montage.
+- **A plane descriptor reads what it reads today**: `(C, P, P)` per level and `(P, P)` per label. A deeper one
+  reads `(C, [T,] [D,] P, P)` with the axes it is deep along. The contract gets the symbols `D` and `T`, the
+  sample's own sizes, 1 where it has none.
+- **One tensorizer, `muvit-nd`**, beside `muvit-2d` (a merged tensorizer is immutable). It is given the
+  buffer's axes and gives every sample all of them, in the order t, z, y, x. For the axes z, y, x:
+  `img (L, C, D, P, P)` float32, `bbox (L, 2, 3)`, `pixel_size (L, 3)`, `label/* (L, D, P, P)` int32; for t, z,
+  y, x one more axis before z. Normalisation and channel recipes as `muvit-2d`, the percentiles taken over the
+  whole crop.
+- **A record without an axis is one voxel along it** (*call*, decision 2): a plane in a buffer whose axes are
+  z, y, x is `img (L, C, 1, P, P)`. Its `bbox` there is 0 to 0 and its `pixel_size` 0, so a consumer can tell
+  an axis the record does not have from a crop that is thin.
+- For the axes y, x `muvit-nd` gives what `muvit-2d` gives, value for value, and a test holds it to that. It
+  becomes the tensorizer of every new round (`sourcing.tensorizer`); a buffer that exists keeps the one its
+  config names. The harness refuses a descriptor with a size, or axes beyond y, x, to a tensorizer whose
+  `describe()` names neither `D` nor `T`.
+- `bbox` keeps MuViT's convention on every axis: the centre of the first voxel and the centre of the last, in
+  the source volume's coordinates, not the staged array's, whose box starts at the lowest planned plane. Space
+  is in nm. *Call:* time is in frames; the harness holds no time unit.
+- The served config gains `size`, and its tensorizer parameters the axes. `BufferDataset` sets `ndim` from the
+  number of axes. MuViT's base class checks a sample against it; the base used without MuViT
+  (`_Base._sanity_check`) expects `img` of four dimensions and comes to expect `2 + ndim`.
+- **Batches.** The samples of one buffer have the same axes and, across dimensionalities, different sizes, so
+  they do not stack. *Call* (decision 7): a consumer may name the dimensionalities it draws
+  (`BufferDataset(..., dims=["3D"])`). A registered volume names its record's dimensionality, buffer-api then
+  draws by weight among the volumes of the named ones, and a frozen list is read in its order with the others
+  left out. A trainer that wants all of them runs one dataset per dimensionality. `collate` says so when it is
+  handed two sizes.
+- **Peek** (`harness tensorize --png`) draws the middle plane and frame of each level. *Call:* one picture,
+  not a montage.
 
 ### 5.8 The page
 
-- The designer's depth field writes `3D.z` and starts at 1; the plan step says `crops: 32 × 256 × 256` or
-  `256 × 256`, and lists the records a depth refuses with their reason (`dom.js` gets the sentence for
-  `no z axis`).
-- A buffer's source step shows the depth beside the patch and the levels.
+- The designer's `z patch` field stays as it is and gets a `t patch` beside it, shown with the dimensionalities
+  that have the axis; each is written into the blocks of those dimensionalities. Both take 1.
+- The plan step names the crop size of each dimensionality in the pool (`3D: 32 × 256 × 256`) and the buffer's
+  axes, and lists the records a footprint refuses with their reason.
+- A buffer's source step shows the sizes beside the patch and the levels.
 
 ## 6. What changes and what does not
 
-| | plane definitions | a definition with a depth |
+| | a plane record | a record with a size above 1 |
 | --- | --- | --- |
-| rule and plan digest | unchanged | `depth` in the rule: new digests |
-| artifact ids, staged directories | unchanged | new ids under `p<P>-z<depth>-l1` |
+| rule and plan digest | unchanged | `size` in the rule: new digests |
+| artifact ids, staged directories | unchanged | new ids under a levels key that names the size |
 | staging version | unchanged | unchanged |
-| split of a volume | by plane, as today | by block of `depth` planes |
-| tensorizer | `muvit-2d` | `muvit-3d` |
+| levels | y and x, as today | every axis the crop is deep along |
+| split of a volume | by plane, as today | by cell |
+| tensor in a buffer whose axes are y, x | as today, value for value | — |
+| tensor in a buffer with more axes | the same pixels, one voxel along the others | its size along each |
 
 No workflow issues other commands: the change is in the planner, the activities, registration, buffer-api and
 the client, and the replay tests pass as they are.
 
-**Versions.** A round is a version of its buffer. The next round of the one stored definition with a depth
+**Versions.** A round is a version of its buffer. The next round of the one stored definition with a size
 makes a new version with deep artifacts. The version before it is not touched: it goes on serving its planes
 and its frozen evaluation lists, and its artifacts stay referenced, until it is retired. Both are on disk
 meanwhile.
 
-**Cost.** One crop of `32 × 256 × 256` is 2.1 M voxels, against 65 k for a plane. With chunks touched on four
-sides, a crop that overlaps no other stages up to 8.4 M voxels per channel: 17 MB at 16 bits, where a plane
-crop costs 0.5 MB. What the stage job holds against `limits.stage_bytes` is the whole artifact: the crops of
-every split, times the channels, plus every paired label, each in whole chunks. Crops of one volume overlap,
-so an artifact never holds more than its volumes.
+**Cost.** One level of a `32 × 256 × 256` crop is 2.1 M voxels, against 65 k for a plane. With chunks touched
+on four sides, a crop that overlaps no other stages up to 8.4 M voxels per level and channel: 17 MB at 16 bits,
+where a plane crop costs 0.5 MB. Every level costs the same again. What the stage job holds against
+`limits.stage_bytes` is the whole artifact: the crops of every split, times the levels and channels, plus every
+paired label, each in whole chunks. Crops of one volume overlap, so an artifact never holds more than its
+volumes.
 
 The plan's figure is an estimate of that, not a bound: it takes the expected crop counts and leaves the labels
-out. One unlabelled 16-bit channel at 256 crops in each of three splits comes to 12.9 GB when no two crops
-share a chunk, above a `limits.stage_bytes` of 10 GB; the stage job then refuses the plan before it writes a
-voxel. What a job transfers is a limit of its own (`limits.job_bytes`), and can be more than it stages: a
-reader may take whole planes, or a whole file.
+out. One unlabelled 16-bit channel at 128 crops in each of three splits comes to 6.4 GB at one level and
+19.3 GB at three when no two crops share a chunk, the second above a `limits.stage_bytes` of 10 GB; the stage
+job then refuses the plan before it writes a voxel.
+
+What a job reads is a limit of its own (`limits.job_bytes`), and levels raise it far more than they raise what
+is staged: the coarsest level of `[1, 2, 4]` covers 128 planes of 1024 by 1024 pixels, 268 MB of a 16-bit
+source for a crop that stages 50 MB. It is never more than the volume.
 
 Of the seven datasets `3d-pre-training` has staged, the 11,808 plane crops come to at most 5 GB; the same
-crops at a depth of 32 come to at most 31 GB and 0.43 M chunk files, the volumes whole being 40 GB.
+crops at 32 planes and one level come to at most 31 GB and 0.43 M chunk files, the volumes whole being 40 GB.
 
 ## 7. Tests
 
 **Harness** (mia-snippets):
 
 - The guard of the staging version passes unchanged.
-- A rule with `depth: 1` in hand and a rule without the key give the same digest, samples and bytes.
-- A plane descriptor through the unchanged `muvit-2d` gives the arrays it gives today, value for value.
-- `muvit-3d`'s `bbox` on a volume whose staged box starts above plane 0: the z values are the first and last
-  voxel centres in the source volume.
-- `split_planes` over blocks: the tail planes join the last block; no start of one split reaches a plane of
-  another; a volume shallower than the depth has no start.
-- A deep stage of a synthetic volume: only the planned chunks exist; each sample reads back equal to the
-  source over all its planes; the box ends at the last planned plane; a deleted chunk of a middle plane fails
-  `check-stage`.
-- Filters on a deep rule: `labelled` keeps a crop whose only annotation is on its last plane.
-- Crop boxes of a deep sample span its planes.
-- `muvit-3d` on a deep stack gives the described shapes; `muvit-2d` is refused a deep descriptor.
+- A rule with an empty `size` in hand and a rule without the key give the same digest, samples and bytes.
+- A plane descriptor through the unchanged `muvit-2d` gives the arrays it gives today, value for value, and
+  `muvit-nd` with the axes y, x gives the same.
+- `muvit-nd` with the axes z, y, x: a deep stack gives the described shapes; a plane descriptor gives one voxel
+  along z, `bbox` 0 to 0 and `pixel_size` 0 there. `muvit-2d` is refused a descriptor with a size.
+- `muvit-nd`'s `bbox` on a volume whose staged box starts above plane 0: the z values are the first and last
+  voxel centres in the source volume, at every level.
+- Cells: the tail planes join the last block; no crop of one split covers a plane of another, at any level; a
+  volume shallower than the footprint has no crop; a block is the footprint, not the size, under several
+  levels.
+- A deep stage of a synthetic volume at levels `[1, 2]`: only the planned chunks exist; each sample reads back
+  equal to the source at level 1 and to its block mean at level 2, a label to its nearest voxel; the levels of
+  a sample share a centre along z; a deleted chunk of a middle plane fails `check-stage`.
+- A plane rule with levels `[1, 2]` on a volume with a z axis stages what it stages today, byte for byte.
+- Filters on a deep rule: `labelled` keeps a crop whose only annotation is on the last plane of its footprint.
+- Crop boxes of a deep sample span what each level covers.
 
 **Workflows:**
 
-- `Spec.depth`, from a `3D` block, from a `3D+t` block alone, and from both; the errors of §5.1 (unequal
-  edges, a depth with other levels, two depths, a block with no `z` beside a depth). A stored definition with
-  such an error still loads.
-- The designer's text for each selection of dims reads back to the same controls, `3D+t` alone included.
-- The shared definition fixture names `z: 32` with levels `[1, 2, 4]`, which becomes an error. It is split in
-  two: a plane fixture that keeps the three levels and every test that uses them, and a deep one with
-  `levels: [1]`; the combination is a rejection case of its own.
-- A round planned before the change and picked up after it: its definition names a depth, its plan none. Its
-  levels key, artifact ids and buffer config are the plane ones, and its tensorizer `muvit-2d`.
-- `plan_rule` writes no `depth` at 1, and the digest of every recorded plane rule is what it was.
-- `plan.fit` under a depth: a 2D record, a shallow record and a record whose bound arrays are shallow are out
-  with their reasons.
-- `_split_planes` equals the harness's over a table of depths and plane counts (the pinned outputs both
+- A definition's sizes: from each block and from several; the errors of §5.1 (unequal edges, two blocks that
+  name different `z` or `t`). A stored definition with such an error still loads.
+- A record's crop: the buffer's size along the axes its block names, 1 along the others; `2D+t: {y, x}` gives
+  single frames.
+- The designer's text for each selection of dims reads back to the same controls.
+- The shared definition fixture names `z: 32` with levels `[1, 2, 4]` and selects all four dimensionalities.
+  It stays valid; a test that pins a 3D record's rule under it now pins a rule with a size, and one that needs
+  a pool of planes takes a fixture without the `3D` blocks.
+- A round planned before the change and picked up after it: its definition names a size, its plan none. Its
+  levels keys, artifact ids and buffer config are the plane ones.
+- `plan_rule` writes no `size` for a plane record, and the digest of every recorded plane rule is what it was.
+- A pool of 2D and 3D records plans: each row has its own rule and levels key, the plan names the axes z, y, x,
+  and the 2D rows' artifact ids are the ones a 2D definition of the same rule gives.
+- `plan.fit` under a size: a record shallower than the footprint, and one whose bound arrays are, are out with
+  their reasons; a 2D record is in.
+- `_split_planes` equals the harness's over a table of sizes, levels and plane counts (the pinned outputs both
   repositories hold).
-- The levels key; the bytes estimate times the depth; blocks counted from the z extent of an array that also
-  has t; `create_buffer` puts the plan's `depth` and the 3D tensorizer in the buffer's config.
-- buffer-api refuses a volume: a candidate without `depth` in a deep buffer; a deep one in a plane buffer; a
-  slab whose last plane is outside the volume; a slab whose last plane belongs to another split; a volume
-  without candidates in a deep buffer.
-- `BufferDataset` without MuViT on a deep buffer: `ndim` is 3 and the sanity check passes on
-  `img (L, C, D, P, P)`.
-- The page: the designer writes the depth, and the plan step names the crop's shape.
+- The bytes estimate times the size and the levels; `create_buffer` puts the plan's sizes and axes in the
+  buffer's config.
+- buffer-api refuses a volume: candidates of two sizes; a size the buffer does not have; a footprint whose
+  last plane is outside the volume; one whose last plane belongs to another split; a volume without candidates
+  in a buffer with a size.
+- buffer-api draws by dimensionality: only volumes of the named records, by their weights; a frozen list keeps
+  its order.
+- `BufferDataset` without MuViT on a buffer with the axes z, y, x: `ndim` is 3 and the sanity check passes on
+  a deep sample and on a plane; `collate` on the two together names the remedy.
+- The page: the designer writes the sizes, and the plan step names each dimensionality's crop.
 
 ## 8. Rollout
 
-The harness first: it is merged, taken to the installation's harness checkout, and a round pins it. Then this
-repository's change, merged with a restart. Nothing existing restages at either step.
+Two steps, z then t (*call*, decision 9). The first needs no reader to change and unblocks the buffer that
+waits; the second changes the contract every reader is written against.
 
-A round that was planned before the restart goes on as a plane round (§5.2). A buffer whose definition names
-a depth gets its deep version with its next round, and the disk holds that version and the one before it until
-the older is retired.
+**Step 1: z.** Everything above along z, written for a size per axis: the rule's `size`, cells, levels along
+z, `muvit-nd`, a record's own levels key, pools of several dimensionalities, registration, the draw by
+dimensionality, the client, the page. The harness first: it is merged, taken to the installation's harness
+checkout, and a round pins it. Then this repository's change, merged with a restart. Nothing existing restages
+at either step. A round that was planned before the restart goes on as a plane round (§5.3).
 
-Live check, on the development installation: a definition with a depth of 32 over prepared 3D datasets, at
-least one of them seven blocks deep (224 planes) so that every split can hold a block, and with
-`limits.stage_bytes` as it is. Then:
+Live check, on the development installation: a definition that selects 2D and 3D records, 32 planes,
+`levels: [1, 2]`, with at least one 3D dataset seven cells deep (448 planes) so that every split can hold a
+cell, and with `limits.stage_bytes` as it is. Then:
 
-- the crop boxes in a viewer are 32 planes deep, `check-stage` passes and a peek draws;
+- the crop boxes in a viewer are 32 and 64 planes deep, `check-stage` passes and a peek draws;
+- the 2D records' artifacts are the ones a 2D definition gives, where one staged them before;
 - the buffer's capacity is above zero for train, val and test, and a `BufferDataset` of each yields
-  `img (1, C, 32, 256, 256)`. A split that is empty is reported with the volumes and their block counts, and
-  the check is not passed on a train peek alone;
+  `img (2, C, 32, 256, 256)` for `dims=["3D"]` and `img (2, C, 1, 256, 256)` for `dims=["2D"]`. A split that
+  is empty is reported with the volumes and their cell counts, and the check is not passed on a train peek
+  alone;
 - samples per second of one process are written down beside the same number for a plane buffer. That number
-  decides whether the chunk depth of §5.6 is built before a large 3D buffer is staged.
+  decides whether the chunk depth of §5.6 is built before a large deep buffer is staged.
+
+**Step 2: t.** What time adds to step 1, each an item of its own:
+
+- The reader contract takes a t axis (`Array.axes` ⊆ `tczyx`, snippets SPEC §2). A reader that gives none is
+  unchanged.
+- A time series is prepared one time point at a time today. Crops of several frames need a reader that
+  presents the series as one array: a new snippet that supersedes the time-point one, and the dataset prepared
+  again. Until then a `2D+t` record gives single frames whatever `t` its block names, and its plan row says so.
+- The staged arrays get a t axis, with a chunk per frame; cells run along t; the designer gets `t patch`.
+- The live check of step 1 again, with a `2D+t` dataset and the axes t, z, y, x.
 
 ## 9. Decisions for the user (the author's recommendation in bold)
 
-1. **How a definition asks.** **The `3D` block's `z` is the depth** / a new key.
-2. **Mixed selections.** **One shape per buffer: under a depth, records without a deep enough z axis are out
-   of the plan with the reason** / planes from 2D records and slabs from 3D ones in one buffer.
-3. **Splits.** **Blocks of `depth` planes dealt as planes are today** / three contiguous ranges of z per volume
-   (crops start anywhere in their range and splits touch at two planes only, but val and test always come from
-   one end of a volume).
-4. **Levels.** **`[1]` only for now** / y and x only at coarser levels / z too.
+Given by the requirement and not asked again: deep crops have levels as planes do; a buffer may hold several
+dimensionalities; one tensor carries every axis in use.
+
+1. **How a definition asks.** **The patch block of a dimensionality is the size of its crops**, and blocks
+   that name the same axis name the same number / a new key.
+2. **What "empty" means.** **A record without an axis is one voxel along it**, so the samples of a buffer have
+   the same axes and, across dimensionalities, different sizes / every sample padded to the buffer's full size
+   with a mask (one stackable shape, `T × D` times the bytes for a plane).
+3. **Levels and time.** **A level scales time like z, y and x, and time is counted in frames** / levels scale
+   space only, and a crop of several frames has the same frames at every level.
+4. **Splits.** **Cells of the crop's footprint, dealt as planes are today** / three contiguous ranges of z per
+   volume (crops start anywhere in their range, but val and test always come from one end of a volume, and a
+   small split needs an even deeper volume).
 5. **Chunks.** **One plane, measured in the rollout** / chunks several planes deep from the start (fewer files
    for a consumer, more planes read from the source, a writer that fills whole chunks).
-6. **The tensor.** **`muvit-3d` with `img (L, C, D, P, P)` and `bbox (L, 2, 3)`**, named per installation by
-   `sourcing.tensorizer_3d`. Whether the model wants cubes (`z` equal to the edge) is the definition's choice,
-   not the harness's.
-7. **Sizing.** **Keep `limits.stage_bytes` and choose the definition's `max_crops_per_dataset` against the
-   whole artifact** (all splits, channels and labels: 128 keeps three full splits of one unlabelled 16-bit
-   channel at 6.4 GB) / raise the limit.
-8. **The designer's depth field.** **Starts at 1** (planes, whatever dims are selected) / starts at 32 when
-   only 3D is selected.
+6. **The tensorizer.** **`muvit-nd` for every new round, held to `muvit-2d`'s values on planes by a test** /
+   `muvit-2d` kept for definitions with plane crops only, `muvit-nd` for the rest.
+7. **Batches.** **A consumer names the dimensionalities it draws, and runs one dataset per size** / padding
+   (decision 2) / the consumer sorts samples by size itself.
+8. **Sizing.** **Keep `limits.stage_bytes` and choose the definition's `max_crops_per_dataset` against the
+   whole artifact** (all splits, levels, channels and labels: at 32 planes, 128 keeps three full splits of one
+   unlabelled 16-bit channel at 6.4 GB with one level, and 32 at 4.8 GB with three) / raise the limit.
+9. **Order.** **z first, then t** / both at once.
