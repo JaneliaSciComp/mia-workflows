@@ -467,7 +467,8 @@ print(batch["bbox"].shape)</pre>
 <h2 id="chapter-guide-7">7. Follow work and manage its lifetime</h2>
 <p>
   Each dataset, request and buffer has a stage and a timeline. The stage describes where the work is. The timeline
-  explains what happened and links to job records when available. Overview separates work in progress, work in
+  explains what happened and links to job records when available. It shows one fold per round, the newest open,
+  and one row per stage of a round: who started it, where it went and how long it took. Overview separates work in progress, work in
   repair, work that waits for the catalog and work with the status <b>needs human</b>.
 </p>
 <p>
@@ -476,7 +477,8 @@ print(batch["bbox"].shape)</pre>
   before it is shelved.
 </p>
 <p>
-  In <b>Needs human</b>, the most recent timeline entry explains the decision. <b>Cancel the round</b> asks a
+  When a dataset or a request <b>needs human</b>, the first line of its page says what it takes and links to the
+  timeline entry that explains it. <b>Cancel the round</b> asks a
   running workflow to stop. Force stop is a last resort for a workflow that does not answer cancellation. It
   terminates the workflow but does not itself kill a running cluster job. A version that no training job draws from keeps
   serving. By default it is retired after 72 hours and then 365 more days without use. The buffer definition sets

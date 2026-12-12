@@ -1025,7 +1025,8 @@ const DATASET_ROWS = {
   result: new Set(["table", "fold", "list"]),
 };
 export const shownEntries = entries => entries.filter(entry => entryKind(entry) !== "dataset");
-export const bufferTimeline = entries => timelineCard(shownEntries(entries), entry => DATASET_ROWS[entryKind(entry)]);
+export const bufferTimeline = (entries, actions) =>
+  timelineCard(shownEntries(entries), entry => DATASET_ROWS[entryKind(entry)], actions);
 
 function draw(subject, step, entries, run, actions, redraw, versions = []) {
   head(subject, versions, redraw, ["go", "revoke", "approve"]); // each has its own button on a step
@@ -1043,7 +1044,7 @@ function draw(subject, step, entries, run, actions, redraw, versions = []) {
     () => drawn === turn,
     entries,
   );
-  $("bufferTimeline").replaceChildren(...(subject ? [bufferTimeline(entries)] : [])); // under every step
+  $("bufferTimeline").replaceChildren(...(subject ? [bufferTimeline(entries, actions)] : [])); // under every step
 }
 
 // `key`: the buffer's, or null for one that is not saved yet. `rest`: what the address says after it, a version's

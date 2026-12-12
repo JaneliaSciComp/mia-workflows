@@ -1615,7 +1615,21 @@ Each tab is one kind of thing, and each thing has one page:
   hang under the step the round stopped at. Under it one line says what the newest timeline entry says and
   when (`latestLine`; `gist` in `markdown.js`: the entry's sentence, at most 220 characters, cut between words),
   and ends in a link that scrolls to the timeline, where that entry is the first. A buffer's page has the same
-  line under its heading, about the newest entry its timeline shows.
+  line under its heading, about the newest entry its timeline shows. While somebody has to act on a dataset or
+  a request, a line before it says what it takes (`needsLine`): for the status `needs human` what the repair
+  agent wrote when it gave up, else the stage's sentence; for `needs catalog` the pull request that fixes the
+  record (`fix_pr`). Its link goes to the entry of the timeline that says so, and the line about the newest
+  entry is left out when that is the same entry.
+- **A timeline** (`timelineCard` in `subjects.js`, on every subject's page) shows rounds, newest first, each a
+  fold under one line: when it began, its id, the stage it left the subject at and what its newest pass said.
+  The newest round is open; another opens on a click and stays as a person left it while the page redraws. In
+  a round a stage pass is one row (`rowsOf`): its start, its result and the action that started it, with the
+  note of its resume, read as `<when> · <stage> (<action> by <actor>) → <where it went> after <how long>` over
+  the result, the start under the fold *how it started*. The row stands where its newest entry does and says
+  when that was written, so what was written while the pass ran is under it. Which entries are one pass is read from their markers
+  (`stage <round> <stage> [n]`, `result <round> <stage> <n>`, `resume <round> <action>`, `action <id>`) and the
+  subject's actions, never from a body; an action that starts no pass, and every other entry, is a row of its
+  own.
 - **A job's record** (`#job/<address>`) reads `/jobs/<address>`. The address is the job's workspace relative to
   `paths.work_root`, slashes included, and buffer-api answers with the file `<work_root>/_jobs/<address>.json.gz`
   as it is on disk (`Content-Encoding: gzip`; the browser inflates it). Every segment of the address is a plain
