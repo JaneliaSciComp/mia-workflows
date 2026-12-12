@@ -597,6 +597,24 @@ def test_a_command_autodev_took_and_answered_between_two_passes_was_taken(world)
     assert case["state"] == "waiting" and repair_actions(world, number) == ["resume"]
 
 
+def test_a_reader_autodevs_agent_did_not_write_is_diagnosed_and_autodev_is_not_asked_again(world):
+    # zenodo-20547754, 2026-12-11: the agent found that a reader merged after the round's pin fits
+    number = world.dataset(run=False)
+    world.stage(
+        "dataset", number, "blocked", "mia-snippets issue #72: autodev stopped before it opened a pull request."
+    )
+    answer = "### snippets: round 1 made no commits · $1.57\n\nI made no commits: `mrc-x-161` on main reads it."
+    stop = "### snippets: stopped\n\n**Error:** the agent made no commits; its summary is above"
+    world.snippets.issue(72, number, ["snippets:needs-human"], said=[answer, stop])
+    world.sweep()
+    (case,) = world.cases()
+    assert case["rule"] == "no reader written" and len(world.submitted) == 1  # the diagnosis job
+    assert "snippets:go" not in world.snippets.labels(72) and len(world.snippets.comments[72]) == 2
+    world.answer({"diagnosis": "a reader exists", "cause": "autodev", "remedies": [{"do": "go", "note": "use it"}]})
+    world.sweep(3.2)
+    assert repair_actions(world, number) == ["go"]
+
+
 def test_a_dataset_is_not_run_again_when_autodev_does_not_take_the_command(world):
     number = world.dataset(run=False)
     world.stage(

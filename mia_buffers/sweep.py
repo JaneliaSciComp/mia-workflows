@@ -22,6 +22,7 @@ from urllib.parse import quote
 
 from temporalio import activity
 
+from autodev.activities import NO_COMMITS
 from autodev.github import GitHubError
 from mia_core import autonomy
 from mia_core.checkout import code_digest
@@ -31,6 +32,7 @@ from mia_core.judge.evidence import read_claude_json
 from mia_core.registry import RegistryError
 from mia_core.untrusted import neutralize, write_atomic
 from mia_data import catalog
+from mia_data.activities import NO_COMMITS_RE
 from mia_data.models import REPAIR, REPAIR_ADVISED
 
 from .diagnose import (
@@ -323,8 +325,9 @@ class Sweep:
 
     async def _snippets(self, number: int, dataset: int) -> dict | None:
         """The snippets issue as the rules read it: {issue, state, working, stopped, pr, mergeable, merged,
-        last_word}. `pr` is its open pull request, or the one autodev merged when the issue is closed.
-        `last_word` is autodev's last comment on the issue or its pull request, on one line. None when the issue
+        last_word, answered}. `pr` is its open pull request, or the one autodev merged when the issue is closed.
+        `last_word` is autodev's last comment on the issue or its pull request, on one line. `answered`: autodev
+        stopped because its agent ended a round with no commit, so the agent's summary says why. None when the issue
         is not the one a round of this dataset opened: its number came from a timeline entry, which quotes what
         jobs and agents wrote."""
         gh, bot = self.activities.gh_snippets, self.activities.bot
@@ -344,6 +347,7 @@ class Sweep:
             if (comment.get("user") or {}).get("login") == bot and "<!-- mia" not in (comment.get("body") or "")
         ]
         last = max(said, key=lambda comment: comment.get("created_at") or "", default=None)
+        unchanged = any(NO_COMMITS_RE.match(comment.get("body") or "") for comment in said)
         return {
             "issue": number,
             "state": issue.get("state"),
@@ -353,6 +357,7 @@ class Sweep:
             "mergeable": pull.get("mergeable") if pull else None,
             "merged": bool(pull and pull.get("merged")),
             "last_word": neutralize(" ".join((last.get("body") or "").split()))[:LAST_WORD_CHARS] if last else "",
+            "answered": unchanged and NO_COMMITS in ((last or {}).get("body") or ""),  # as `autodev_said` reads it
         }
 
     async def _request_datasets(self, subject: dict) -> list[dict]:

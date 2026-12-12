@@ -1325,6 +1325,13 @@ over the whole installation; the rules it applies are pure functions in `mia_buf
    its hosts waits; one whose hosts are all approved when the repair agent looks at it is not resumed at once but is the
    `record gap` that waits for the catalog (`approved_stop`): a round resumed before the catalog took the fix would stop
    on the record again.
+   A stop on a snippets issue where autodev stopped before a pull request is one of two. `autodev's run failed`: its
+   agent job failed or was ended; autodev is asked once more (`snippets:go`), the case waits until autodev has taken
+   it (the `needs-human` label gone, or a comment of autodev's since the ask: a round may begin and stop again within
+   one pass) and resumes the dataset. `no reader written`: its agent ended a round with no commit, so its summary is
+   an answer (a reader merged after the round's pin fits, the files cannot be read) that asking again would only
+   repeat (`answered` in `_snippets`, read as `autodev_said` reads it). That one is diagnosed, and the diagnosis's
+   `go` starts a round on today's readers.
 3. **Sightings and cases.** `sighting` says whether the subject is quiet or stopped and which rule covers it;
    `plan_for` turns the rule into steps. A request is sighted only for what is wrong with its own run (none, a
    frozen one, an activity that keeps failing) and, at `stopped`, for datasets that are all prepared or shelved

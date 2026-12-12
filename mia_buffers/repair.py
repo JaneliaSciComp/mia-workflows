@@ -402,6 +402,8 @@ def stop_rule(item: dict, said: str, since: float) -> str | None:
             return "merge conflict"
         if REVISION_LIMIT_RE.search(words):
             return "revision limit"
+        if not party.get("pr") and party.get("answered"):  # its agent chose to write none: asked again, the same
+            return "no reader written"
         if not party.get("pr") and RUN_FAILED_RE.search(words):
             return "autodev's run failed"
         return None

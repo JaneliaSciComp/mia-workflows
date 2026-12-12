@@ -277,6 +277,17 @@ def test_autodevs_failed_run_is_asked_for_again_once_per_issue():
     assert stopped(said, party, earlier=other)[1][0]["do"] == "snippets_go"  # another issue's try does not count
 
 
+def test_a_reader_autodevs_agent_did_not_write_is_diagnosed_not_asked_for_again():
+    # zenodo-20547754, 2026-12-11: a reader that fits was merged after the round's pin; autodev's agent said so
+    # and made no commits, was asked again, said the same, and the dataset rested for a person
+    said = "mia-snippets issue #214: autodev stopped before it opened a pull request."
+    last = "### snippets: stopped **Error:** the agent made no commits; its summary is above"
+    assert stopped(said, {**AUTODEV_STOPPED, "issue": 214, "answered": True, "last_word": last}) == (
+        "no reader written",
+        [{"do": "diagnose"}],
+    )
+
+
 def test_a_merge_refused_for_conflicts_asks_autodev_to_merge_main():
     # empiar-10070 waited seven hours at `merging` for a pull request that could not merge
     party = {**AUTODEV_STOPPED, "pr": 44, "mergeable": False, "last_word": "Approved, but merging failed: conflicts"}
