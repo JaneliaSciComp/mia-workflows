@@ -108,12 +108,16 @@ One stored definition names a size above 1 along z (`3d-pre-training`: `dims: {i
   `2D: {y, x}`, `2D+t: {t, y, x}`, `3D: {z, y, x}`, `3D+t: {t, z, y, x}`.
 - **A buffer has one size per axis**: `P` along y and x, `D` along z, `T` along t. Blocks that name the same
   axis name the same number; a definition whose blocks differ is an error (*call*; no stored definition's do).
-  An axis no block names has size 1.
+  The blocks that count are those of the dimensionalities the definition selects: the ones its `select` admits
+  and its patch has a block for. An axis none of them names has size 1.
 - **A record's crop is its dimensionality's block**: the buffer's size along each axis the block names, and
   one voxel along the others. A block may leave out an axis its dimensionality has: `2D+t: {y, x}`, which the
   designer writes today, gives single frames, and `3D+t: {z, y, x}` gives 3D crops at one time point each.
 - **A buffer's axes** are y and x, z when `D` is above 1 and t when `T` is above 1. They are the axes of its
   tensor (§5.7). A definition with only plane crops has the axes y, x, as every buffer has today.
+- **The axes follow the selection, not the records that fit.** A definition that selects 2D and 3D has the axes
+  z, y, x in a round where every 3D record is out of the plan, so a trainer's input keeps its rank when the
+  catalog changes.
 - The errors of a definition's sizes come from one function (`shape_errors`), asked where a definition is
   saved and where it is planned. The loader does not ask it: the copy of a definition that a round keeps always
   loads, whatever it says.
@@ -132,12 +136,16 @@ along x, about the same centre. The same holds along every axis of space:
   level changes nothing, so the levels of a plane crop are today's, pixel for pixel.
 - A raw level's voxel is the mean of the source voxels it covers and a label level's is the nearest one, as
   along y and x.
-- The levels of a crop share one centre along every such axis, and a crop is placed as it is in y and x: its
-  coarsest level lies inside the volume and starts on a multiple of the coarsest factor.
+- A crop is placed as it is in y and x: its coarsest level lies inside the volume and starts on a multiple of
+  the coarsest factor, and each finer level is placed by the function y and x have today (`start_index`), along
+  every axis it scales. Every level lies inside the coarsest one. A level's centre is the sample's to within one
+  of that level's voxels, and to within half of one when the factors are powers of two: a crop of 3 planes at
+  `[1, 2]` covers planes 0 to 5 at level 2 and planes 2 to 4 at level 1, half a plane off the middle.
 - **The footprint** of a crop along an axis is its size times the coarsest factor there (its size alone along
   t, and where it is one voxel). A record whose array is smaller than the footprint along any axis is out of
   the plan with the reason (`plan.fit`: `footprint z 128 exceeds 96`), and so is one none of whose bound arrays
-  holds it.
+  holds it. A time series whose reader presents one time point is such a record under a size of 8 frames
+  (`footprint t 8 exceeds 1`); it serves a definition that asks for one frame.
 - A level scales z by the same factor as y and x whatever the voxel sizes are (no resampling, §3). Each
   level's voxel size per axis is in its metadata on disk and in the tensor's `pixel_size`.
 - **Levels do not scale time** (the user's, for now). A crop of 8 frames is the same 8 frames at every level,
@@ -149,12 +157,19 @@ along x, about the same centre. The same holds along every axis of space:
   adds `"size": {"z": 32}` (or `{"t": 8}`, or both) for the axes above 1; it writes no key when there are none,
   as it does for `filters`. The harness's `PlanRule` gets `size: dict` and leaves it out of `document()` when
   empty. So a plane rule's document and digest are what they are today.
-- **The round's plan says the shape, not its definition.** A round keeps its plan (`plan.json`), and the stage
-  job gets the rule saved there. Everything that needs a shape reads the plan: a record's levels key and
-  artifact id from its row's rule (`_levels_key`, `_artifact`), the buffer's axes and sizes from the plan as a
-  whole (`create_buffer`). A row whose rule has no `size` is a plane row, and a plan that records no sizes has
-  the axes y, x. So a round planned before this change, whose definition names `z: 32` and whose rules are
-  plane rules, stays a plane round wherever it is picked up again.
+- **The round's plan says the shape, not its definition and not the live configuration.** A round keeps its
+  plan (`plan.json`), and the stage job gets the rule saved there. The plan names, at its top, the buffer's
+  axes and sizes (from the definition's selection, §5.1) and its tensorizer. Everything that needs one reads
+  the plan: a record's levels key and artifact id from its row's rule (`_levels_key`, `_artifact`), the
+  buffer's config from the top (`create_buffer`, which today reads the tensorizer from the configuration as it
+  is when it runs). A row whose rule has no `size` is a plane row, and a plan without the top fields has the
+  axes y, x and `muvit-2d`.
+- **The pinned harness says what a round can be asked.** A round pins its harness, and with it a staging
+  version, when it is admitted, before it plans; a restart may fall between the two. A round pinned to the
+  staging version of today is a plane round at every step: a plane rule for every row, planes dealt
+  (`_split_planes`), the axes y, x, `muvit-2d`. One function reads the pin, and the planner, registration and
+  `create_buffer` ask it. So no harness is handed a rule it cannot read (today's `PlanRule` refuses a key it
+  does not know) or named a tensorizer it does not hold, whether the restart came before the plan or after.
 - **The levels key is a record's, not a buffer's**, and names the sizes above 1: `p256-l1-2-4` for a plane
   record, `p256-z32-l1-2-4` for a deep one, `p256-t8-z32-l1` with frames. A 2D record in a buffer of several
   dimensionalities has the key and the artifact it has in a 2D buffer of the same rule, and the two share it.
@@ -217,6 +232,11 @@ equal byte for byte and pinned by both repositories). A registered volume names 
 range. A record's crops are shared among its volumes by the room each holds in the split: the footprints of
 its range times the footprints across the other axes.
 
+**Splits are taken in the order of their names** wherever order decides: the shares and their ties, the split
+a footprint is taken for, the ranges before the shuffle, the pick of a whole volume. A rule's digest sorts its
+keys, so two definitions that differ only in the order of their fractions have one artifact id, and they must
+have one cut. Today the order written decides, under that same id.
+
 For the same rule a plane crop now lies elsewhere, so the staging version changes (§5.6) and every record is
 staged again by its buffer's next round (§6). A volume staged under the version of today keeps the planes it
 was dealt: it is registered and served as it is (`_split_planes` stays for it).
@@ -241,8 +261,10 @@ the time point of a 3D crop from a time series.
 The descriptor is served to a consumer verbatim, so a wrong one fails only there. buffer-api refuses it at
 registration instead (`_put_volume`), for every buffer:
 
-- A buffer's config holds its sizes (`size`, empty for the axes y, x). The candidates of one volume all have
-  the same size, and along each axis it is the buffer's or 1.
+- A buffer's config holds its sizes (`size`, empty for the axes y, x). A registered volume names the size of
+  its row's rule in the round's plan, and its record's dimensionality. Every candidate of the volume has
+  exactly that size, and along each axis the size is the buffer's or 1. So a volume planned 32 planes deep
+  whose candidates are planes is refused, also in a buffer that holds planes of other records.
 - A candidate's whole footprint lies inside the volume and, along the volume's cut axis, inside the range of
   the split the candidate is listed under. That is enough for no two splits to share a voxel, with no pair of
   crops compared.
@@ -286,8 +308,8 @@ registration instead (`_put_volume`), for every buffer:
   z, y, x is `img (L, C, 1, P, P)`. Its `bbox` there is 0 to 0 and its `pixel_size` 0, so a consumer can tell
   an axis the record does not have from a crop that is thin.
 - For the axes y, x `muvit-nd` gives what `muvit-2d` gives, value for value, and a test holds it to that. It
-  becomes the tensorizer of every new round (`sourcing.tensorizer`); a buffer that exists keeps the one its
-  config names. The harness refuses a descriptor with a size, or axes beyond y, x, to a tensorizer whose
+  is the tensorizer of every round pinned to a harness that holds it (`sourcing.tensorizer`, written into the
+  round's plan, §5.3); a buffer that exists keeps the one its config names. The harness refuses a descriptor with a size, or axes beyond y, x, to a tensorizer whose
   `describe()` names neither `D` nor `T`.
 - `bbox` keeps MuViT's convention on every axis: the centre of the first voxel and the centre of the last, in
   the source volume's coordinates, not the staged array's, whose box starts at the lowest planned plane. Space
@@ -348,7 +370,9 @@ job then refuses the plan before it writes a voxel.
 
 What a job reads is a limit of its own (`limits.job_bytes`), and levels raise it far more than they raise what
 is staged: the coarsest level of `[1, 2, 4]` covers 128 planes of 1024 by 1024 pixels, 268 MB of a 16-bit
-source for a crop that stages 50 MB. It is never more than the volume.
+source for a crop that stages 50 MB. That counts the source voxels a crop covers. A job may transfer some of
+them more than once: a draw that a filter rejects is read and dropped, and the geometry check reads its samples
+a second time.
 
 Of the seven datasets `3d-pre-training` has staged, the 11,808 plane crops come to at most 5 GB; the same
 crops at 32 planes and one level come to at most 31 GB and 0.43 M chunk files, the volumes whole being 40 GB.
@@ -376,6 +400,9 @@ crops at 32 planes and one level come to at most 31 GB and 0.43 M chunk files, t
   along y, and a small image goes whole to one split; each staged crop reads back equal to the source.
 - Filters on a deep rule: `labelled` keeps a crop whose only annotation is on the last plane of its footprint.
 - Crop boxes of a deep sample span what each level covers.
+- A size of 3 planes at `[1, 2]` and at `[1, 2, 3]`: every level lies inside the coarsest, and its centre is
+  within the stated distance of the sample's.
+- A rule whose fractions are written in another order gives the same ranges and the same samples.
 - A rule with a size along t (step 2): every level of a sample holds the same frames.
 
 **Workflows:**
@@ -394,14 +421,19 @@ crops at 32 planes and one level come to at most 31 GB and 0.43 M chunk files, t
 - A pool of 2D and 3D records plans: each row has its own rule and levels key, the plan names the axes z, y, x,
   and the 2D rows' artifact ids are the ones a 2D definition of the same rule gives.
 - `plan.fit` under a size: a record shallower than the footprint, and one whose bound arrays are, are out with
-  their reasons; a 2D record is in.
-- `_split_ranges` equals the harness's over a table of shapes, sizes and levels (the pinned outputs both
-  repositories hold). A volume staged under the version of today is registered with the planes it was dealt.
+  their reasons; a 2D record is in. A time series bound to one time point is out under 8 frames and in under 1.
+- A definition that selects 2D and 3D in a round where every 3D record is out: the plan's axes are z, y, x.
+- Restarts: a round admitted before the change and planned after it has a plane rule for every row and a plan
+  that names `muvit-2d` and the axes y, x; one planned before it and registered after it gets its tensorizer
+  from the plan while the configuration names `muvit-nd`.
+- `_split_ranges` equals the harness's over a table of shapes, sizes and levels, under every order of the
+  fractions (the pinned outputs both repositories hold). A volume staged under the version of today is
+  registered with the planes it was dealt.
 - The bytes estimate times the size and the levels; `create_buffer` puts the plan's sizes and axes in the
   buffer's config.
-- buffer-api refuses a volume: candidates of two sizes; a size the buffer does not have; a footprint whose
-  last plane is outside the volume; one whose last plane belongs to another split; a volume without candidates
-  in a buffer with a size.
+- buffer-api refuses a volume: candidates of two sizes; a size the buffer does not have; a row planned 32
+  planes deep whose candidates are planes; a footprint whose last plane is outside the volume; one whose last
+  plane belongs to another split; a volume without candidates in a buffer with a size.
 - buffer-api draws by dimensionality: only volumes of the named records, by their weights; a frozen list keeps
   its order.
 - `BufferDataset` without MuViT on a buffer with the axes z, y, x: `ndim` is 3 and the sanity check passes on
@@ -418,7 +450,7 @@ z, `muvit-nd`, a record's own levels key, pools of several dimensionalities, reg
 dimensionality, the client, the page. The harness first: it is merged, taken to the installation's harness
 checkout, and a round pins it. Then this repository's change, merged with a restart. No serving version is
 touched; every record is staged again by the next round of a buffer that holds it (§6). A round that was
-planned before the restart goes on as a plane round (§5.3).
+admitted before the restart goes on as a plane round, planned or not (§5.3).
 
 Live check, on the development installation: a definition that selects 2D and 3D records, 32 planes,
 `levels: [1, 2]`, with at least one 3D dataset under 128 planes deep, so that its splits share every plane,
@@ -431,8 +463,10 @@ and with `limits.stage_bytes` as it is. Then:
   `img (2, C, 32, 256, 256)` for `dims=["3D"]` and `img (2, C, 1, 256, 256)` for `dims=["2D"]`. A split that
   is empty is reported with the volumes and their ranges, and the check is not passed on a train peek
   alone;
-- samples per second of one process are written down beside the same number for a plane buffer. That number
-  decides whether the chunk depth of §5.6 is built before a large deep buffer is staged.
+- samples per second of one process are written down beside the same number for a plane buffer, and the bytes
+  the stage job transferred (its record's `transfers`) beside the bytes it staged. The two say whether the
+  slow side is the source or the trainer's reads, and decide whether the chunk depth of §5.6 is built before a
+  large deep buffer is staged.
 
 **Step 2: t.** What time adds to step 1, each an item of its own:
 
@@ -440,7 +474,7 @@ and with `limits.stage_bytes` as it is. Then:
   unchanged.
 - A time series is prepared one time point at a time today. Crops of several frames need a reader that
   presents the series as one array: a new snippet that supersedes the time-point one, and the dataset prepared
-  again. Until then a `2D+t` record gives single frames whatever `t` its block names, and its plan row says so.
+  again. Until then such a record is out of a plan that asks for more than one frame, with the reason (§5.2).
 - The staged arrays get a t axis, with a chunk per frame; t is an axis a volume may be cut along; the designer
   gets `t patch`.
 - The live check of step 1 again, with a `2D+t` dataset and the axes t, z, y, x.
