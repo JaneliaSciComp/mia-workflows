@@ -53,7 +53,7 @@ One stored definition names a size above 1 along z (`3d-pre-training`: `dims: {i
 
 - One model of a crop for every dimensionality: a size along each of t, z, y and x, 1 along an axis its record
   does not have. A plane crop is that model at 1 along z and t.
-- Levels work along every axis a crop is more than one voxel along, as they do along y and x today.
+- Levels work along every axis of space a crop is more than one voxel along: along z as along y and x today.
 - A definition may select records of several dimensionalities. Its buffer's tensor has every axis that some
   selected dimensionality is deep along; a record without the axis is one voxel there.
 - A plane crop is the crop it is today: the same rule and digest, the same descriptor, the same pixels and
@@ -73,11 +73,13 @@ One stored definition names a size above 1 along z (`3d-pre-training`: `dims: {i
 - Deep crops in dataset preparation. The crops a dataset's round saves for review, and the crop judge, stay 2D
   pictures; a prepared dataset is prepared for any size.
 - A chunk layout tuned for deep reads (§5.6).
+- Levels along time. A crop of several frames has the same frames at every level (§5.2); the user looks at
+  it again later.
 
 **Anti-goals**
 
 - A rule that one axis has and another does not. What holds along z holds along t, and what holds along both
-  is what holds along y and x today.
+  is what holds along y and x today. The one exception is the user's: levels do not scale time (§5.2).
 - A second pipeline, or a tensorizer per dimensionality.
 - Format or dataset special cases in the harness. A size along an axis is a promise to every dataset that has
   the axis: which pixels are needed and what is written.
@@ -122,24 +124,23 @@ With 2D, 2D+t and 3D selected, `z: 32` and `t: 8`: a 2D record gives `1 × 1 × 
 ### 5.2 Levels
 
 Today a level of factor `f` is a crop of `P × P` pixels that covers `f` times as much of the source along y and
-along x, about the same centre. The same holds along every axis:
+along x, about the same centre. The same holds along every axis of space:
 
 - **A level of factor `f` has the crop's size in voxels and covers `f` times as much of the source along every
-  axis the crop is more than one voxel along.** A `32 × 256 × 256` crop at level 2 is 32 by 256 by 256 voxels
+  axis of space (z, y, x) the crop is more than one voxel along.** A `32 × 256 × 256` crop at level 2 is 32 by 256 by 256 voxels
   that cover 64 planes and 512 by 512 pixels. Along an axis where the crop is one voxel a level changes
   nothing, so the levels of a plane crop are today's, pixel for pixel.
 - A raw level's voxel is the mean of the source voxels it covers and a label level's is the nearest one, as
   along y and x.
 - The levels of a crop share one centre along every such axis, and a crop is placed as it is in y and x: its
   coarsest level lies inside the volume and starts on a multiple of the coarsest factor.
-- **The footprint** of a crop along an axis is its size times the coarsest factor there (its size alone where
-  it is one voxel). A record whose array is smaller than the footprint along any axis is out of the plan with
+- **The footprint** of a crop along an axis is its size times the coarsest factor there (its size alone along
+  t, and where it is one voxel). A record whose array is smaller than the footprint along any axis is out of the plan with
   the reason (`plan.fit`: `footprint z 128 exceeds 96`), and so is one none of whose bound arrays holds it.
 - A level scales z by the same factor as y and x whatever the voxel sizes are (no resampling, §3). Each
   level's voxel size per axis is in its metadata on disk and in the tensor's `pixel_size`.
-- *Call:* time is scaled like any other axis. A crop of 8 frames at level 2 is 8 frames, each the mean of two,
-  that cover 16. "Everything works the same way" reads that way; the other answer (levels scale space only)
-  is decision 3.
+- **Levels do not scale time** (the user's, for now). A crop of 8 frames is the same 8 frames at every level,
+  each frame at that level's scale in space. So a series as long as the crop holds it whatever the levels.
 
 ### 5.3 The rule, the plan and the levels key
 
@@ -317,7 +318,7 @@ registration instead (`_put_volume`), for every buffer:
 | rule and plan digest | unchanged | `size` in the rule: new digests |
 | artifact ids, staged directories | new, by the staging version | new, under a levels key that names the size |
 | staging version | changed | changed |
-| levels | y and x, as today | every axis the crop is deep along |
+| levels | y and x, as today | every axis of space the crop is deep along, never time |
 | split of a volume | one cut along the axis with the most room | the same |
 | tensor of a given crop in a buffer whose axes are y, x | as today, value for value | — |
 | tensor in a buffer with more axes | the same pixels, one voxel along the others | its size along each |
@@ -374,6 +375,7 @@ crops at 32 planes and one level come to at most 31 GB and 0.43 M chunk files, t
   along y, and a small image goes whole to one split; each staged crop reads back equal to the source.
 - Filters on a deep rule: `labelled` keeps a crop whose only annotation is on the last plane of its footprint.
 - Crop boxes of a deep sample span what each level covers.
+- A rule with a size along t (step 2): every level of a sample holds the same frames.
 
 **Workflows:**
 
@@ -451,8 +453,8 @@ dimensionalities; one tensor carries every axis in use.
    that name the same axis name the same number / a new key.
 2. **What "empty" means.** Settled by the user with decision 7: a record without an axis is one voxel along
    it, and nothing is padded.
-3. **Levels and time.** **A level scales time like z, y and x, and time is counted in frames** / levels scale
-   space only, and a crop of several frames has the same frames at every level.
+3. **Levels and time.** Settled by the user for now, to be looked at again: levels scale space only, and a
+   crop of several frames has the same frames at every level.
 4. **Splits.** Given by the user: one rule for every dimensionality, splits may share planes and never a
    voxel, and 2D records may be staged again for it. Open: **the ranges are one run each** / footprints dealt
    at random along the axis, as planes are today (a split is spread through the volume, but neighbouring planes
