@@ -18,6 +18,7 @@ import {
   tipOn,
   when,
 } from "./dom.js";
+import { cropsLine } from "./spec.js";
 import { api, banner, JSON_HEADERS, load, newKey, S } from "./api.js";
 import { pagedTable, pageOf } from "./table.js";
 import { cropsOf, markdown } from "./markdown.js";
@@ -258,9 +259,11 @@ function notes(subject, entries, run, actions, redraw) {
 }
 
 // ---- the version shown and its datasets
-// the folder of a version's staged pyramids (jobspec.levels_key), or null when its config does not say
+// the folder of a version's staged pyramids (jobspec.levels_key), or null when its config does not say: a version
+// with a size keeps a folder per crop size, and each dataset's row links its own
 const levelsKeyOf = version => {
   const cfg = version?.config || {};
+  if (Object.keys(cfg.size || {}).length) return null;
   return cfg.patch && cfg.levels?.length ? `p${cfg.patch}-l${cfg.levels.join("-")}` : null;
 };
 const boardOf = async version =>
@@ -641,9 +644,11 @@ function prepareStep(pane, subject, redraw, wanted) {
   const seen = page => {
     const m = page.out?.summary;
     if (m) {
+      const crops = cropsLine(page.out);
       counts.replaceChildren(
         el("b", {}, `${num(m.prepared || 0)} of ${num(m.fitting || 0)}`),
         ` datasets that fit are prepared; ${num(m.in_progress || 0)} are being prepared now.`,
+        crops ? ` Crops: ${crops}.` : "",
       );
       bar.style.width = `${m.fitting ? (100 * (m.prepared || 0)) / m.fitting : 0}%`;
       checkAll.textContent = `Check all ${num(m.unprepared || 0)} unprepared`;

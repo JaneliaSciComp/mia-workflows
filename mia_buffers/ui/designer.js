@@ -1,6 +1,6 @@
 // Step 1 of a buffer: its definition as controls and as YAML, the plan of that definition as numbers,
 // charts and a table, and the check that takes a dataset out.
-import { DIMS, fromSpec, levelsOf, LIC, SRC, specDiff, toSpecYaml } from "./spec.js";
+import { cropsLine, DIMS, fromSpec, levelsOf, LIC, SRC, specDiff, toSpecYaml } from "./spec.js";
 import {
   $,
   assetPill,
@@ -511,9 +511,11 @@ function renderPlanMessages() {
 }
 function renderDesigner() {
   // the numbers over the whole plan, as the server summed them (`summary`)
-  const F = C.patch * C.level;
+  const F = C.patch * C.level,
+    deep = C.patchZ > 1 && (C.dims.has("3D") || C.dims.has("3D+t"));
   $("footprint").textContent =
-    `footprint ${num(F)} px = ${C.patch} × ${C.level} · levels ${levelsOf(C.level).join(", ")}`;
+    `footprint ${num(F)} px = ${C.patch} × ${C.level} · levels ${levelsOf(C.level).join(", ")}` +
+    (deep ? ` · 3D crops ${C.patchZ} planes deep, ${num(C.patchZ * C.level)} at the coarsest level` : "");
   $("tVal").textContent = C.T.toFixed(2);
   renderPlanMessages();
   const plan = S.plan,
@@ -541,7 +543,7 @@ function renderDesigner() {
     tile(
       "Dimensionalities",
       dims.length ? dims.join(" · ") : "none",
-      dims.length > 1 ? "one buffer serves one: narrow dims" : "one buffer, one model",
+      cropsLine(plan) || "one buffer, one model",
       "text",
     ),
     tile("Capacity", fmt(m.capacity || 0), "non-overlapping coarsest crops in the fitting datasets"),

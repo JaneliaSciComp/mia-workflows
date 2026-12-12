@@ -78,7 +78,7 @@ from .hosts import HostCheck, Needed, asked_for, upgrade_rows
 from .jobspec import levels_key
 from .ledger import BOARD_STATUSES, EVENT_KINDS, Ledger, head_of
 from .peek import Peeker, PeekFailed
-from .plan import bound_labels, bound_shapes, build_plan
+from .plan import bound_labels, bound_shapes, build_plan, crop_text
 from .repair import CATALOG, WORK_DIR
 from .sampler import Level, Volume, capacity, draw, draw_frozen, fits, misplaced, of_dims, servable
 from .spec import DIMS, SpecError, load_prep_text, load_spec_text, shape_errors, spec_text_hash
@@ -2928,7 +2928,9 @@ class BufferService:
         edge = int((spec.patch_for("2D") or {}).get("y") or 0)
         staged_as = {dims: levels_key(edge, spec.sampling.levels, spec.crop_size(dims)) for dims in DIMS}
         view = plan_view(plan, datasets, staged_as, page, spec.sampling.weighting, preparation=asked.preparation)
-        return 200, {**plan, **view}, {}
+        # the crop of each dimensionality that fits, as the page names it beside the buffer's axes
+        sizes = {dims: crop_text({"patch": edge, "size": spec.crop_size(dims)}) for dims in view["summary"]["dims"]}
+        return 200, {**plan, **view, "crop_sizes": sizes}, {}
 
     def _sync_datasets(self, *, query: dict[str, str], body: bytes) -> Response:
         root = self.storage_root

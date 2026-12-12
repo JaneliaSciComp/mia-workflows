@@ -439,6 +439,17 @@ def test_records_datasets_and_plan(tmp_path):
     assert fit_of_u937()["ok"]
     call(s, "PUT", f"/datasets/{U937}", payload={"raw_labels": [0]})
     assert fit_of_u937()["reason"] == NO_LABELS  # the dataset's labels changed: not the plan kept from before
+    # a page of the plan names each fitting dimensionality's crop and the buffer's axes, for the page to show
+    mixed = yaml.safe_load(text)
+    mixed["select"]["where"]["dims"] = {"in": ["2D", "3D"]}
+    mixed["sampling"]["patch"]["c"] = 1
+    paged_plan = call(s, "POST", "/plan", payload={"spec": yaml.safe_dump(mixed), "page": {"limit": 5}})[1]
+    assert paged_plan["crop_sizes"] == {"2D": "256 × 256", "3D": "32 × 256 × 256"} and paged_plan["axes"] == "zyx"
+    clash = yaml.safe_load(text)  # blocks that name two depths: refused where a definition is saved
+    clash["select"]["where"]["dims"] = "any"
+    clash["sampling"]["patch"]["3D+t"] = {"z": 16, "y": 256, "x": 256}
+    status, out, _ = act(s, "/specs", {"spec": yaml.safe_dump(clash)})
+    assert status == 422 and "one size per axis; z is 3D 32, 3D+t 16" in out["error"]
     status, out, _ = call(s, "POST", "/plan", payload={"spec": SPEC_2D_TEXT})  # the fixture's own ref is not synced
     assert status == 409 and "mia-buffers catalog sync --ref ab6a013d5da39c80651ddc845915d034b2eae82a" in out["error"]
     assert call(s, "POST", "/plan", payload={"spec": "schema_version: 2"})[0] == 422
