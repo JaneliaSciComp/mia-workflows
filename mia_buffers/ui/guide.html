@@ -204,7 +204,7 @@
 </p>
 <ul>
   <li><b>Selection</b> narrows the catalog by properties such as the number of image dimensions, the imaging method (modality), the licence and whether annotations are available. Individual records can be excluded.</li>
-  <li><b>Patch and levels.</b> The patch size sets the crop dimensions in pixels at each resolution. The levels set the resolutions to sample around the same centre.</li>
+  <li><b>Patch and levels.</b> The patch size sets the crop dimensions in pixels at each resolution, and the z patch how many planes deep a crop of a 3D dataset is (1 gives planes). The levels set the resolutions to sample around the same centre, along z too for a crop deeper than a plane. A buffer may hold datasets of several dimensionalities: each sample has all the buffer's axes, a plane being one voxel deep, and a trainer draws one dimensionality at a time.</li>
   <li><b>Weighting and crop count</b> determine how the pool is distributed across datasets. Weighting can balance modalities rather than simply favoring the largest datasets.</li>
   <li><b>Splits</b> are the portions of the data reserved for training, validation and testing. Normalization and channels describe how samples are presented.</li>
   <li><b>Filters</b>, when configured, test candidate crops for requested content or labels. A source can yield fewer crops than planned when suitable crops cannot be found.</li>
@@ -290,8 +290,10 @@ splits:
   <b>Weights answer a different question from splits.</b> A split reserves material for a purpose. A weight
   describes how often a source should contribute. With the grouping above, temperature zero gives modalities equal
   shares and divides each share equally among its datasets. At one, shares follow estimated capacity. The
-  intermediate setting tempers the influence of large sources. The ordinary fractional split assigns planes, not
-  whole datasets. Related planes from the same acquisition can therefore appear in different splits. To reserve an
+  intermediate setting tempers the influence of large sources. The ordinary fractional split cuts each volume
+  once, along the axis with the most room, into one range per split: a run of planes of a deep stack, a band of
+  rows of a single image or a thin volume. No two splits share a voxel, but the ranges of one volume lie side by
+  side. To reserve an
   entire dataset for an independent test, its record ID belongs in <code>splits.holdout_ids</code>.
 </p>
 <p>

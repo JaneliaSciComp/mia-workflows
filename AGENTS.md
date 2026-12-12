@@ -232,7 +232,8 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
 - **A staged artifact is saved by the worker's rename and never written again.** Stage jobs write
   `.building-<artifact>-<job key>`; a rebuild lands under the same id through the same rename.
 - **An artifact id is a recipe hash.** Binding, levels key, voxel size, the harness's staging version and plan
-  digest. The staging version is one value in the harness (`STAGE_VERSION` beside `stage.py`), which a round
+  digest. The levels key is a record's, and names its crop's size beyond y and x (`p256-z32-l1-2-4`). The staging
+  version is one value in the harness (`STAGE_VERSION` beside `stage.py`), which a round
   pins with the commit: a harness commit that leaves it alone restages nothing, and a volume's commit and env
   digest only record what wrote it. A harness change that makes `harness stage` write other arrays, levels or
   layout for the same inputs changes the staging version, and its guard test (`test_stage_version.py` in the
@@ -241,7 +242,20 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   re-registers a volume under a new artifact loses its frozen eval lists by design. The plan digest holds the
   record's crop count, its weight's share of `sampling.crops` rounded up to a power of two (`plan.crops_for`):
   change that rounding and every pool change restages every record. A definition's `sampling.filters` are in
-  the rule only when it has some: never write an empty `filters` key, or every buffer restages.
+  the rule only when it has some, and a crop's `size` only when it is deeper than a plane: never write an empty
+  `filters` or `size` key, or every buffer restages.
+- **A crop has a size per axis, a volume one cut, and a round's plan says the buffer's shape.** A record's crop
+  is the patch block of its dimensionality (`Spec.crop_size`), and the blocks a definition selects name one
+  number per axis (`spec.shape_errors`, asked where a definition is saved and planned, never by the loader). A
+  pool may hold several dimensionalities, and every sample has the buffer's axes (`Spec.axes`: they follow the
+  selection, never the records that fit). The plan names the axes, the sizes and the tensorizer at its top, and
+  `create_buffer`, the levels keys and the artifact ids read the plan, never the definition or the live
+  configuration. A volume is cut once into one range per split (`register._split_ranges`, byte for byte the
+  harness's `plan.split_ranges`: change one and the other, and the outputs both repositories pin), and
+  buffer-api refuses a candidate that reads outside its split's range at any level (`sampler.misplaced`). A
+  round pinned to a harness that stages plane crops only is a plane round at every step
+  (`jobspec.plane_round`): anything new that depends on what the harness can stage asks that function, never
+  the time of a restart. Levels scale z where a crop is deeper than a plane, and never time.
 - **The plan refuses what is already known; only the stage job knows what a filter keeps.** A dataset that its
   record or its registry row says cannot be staged under the definition is out of the plan with the reason
   (`plan.fit`: no array that holds the footprint, no voxel size, under a `labelled` filter no label on such an

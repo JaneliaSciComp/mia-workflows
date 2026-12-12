@@ -1,6 +1,7 @@
 # MIA: crops of every dimensionality — Spec
 
-**Status:** approved by the user 2026-12-12 · not built. Asked for by the user (2026-12-08) after a
+**Status:** approved by the user 2026-12-12 · step 1 (z) built, not merged or run live; step 2 (t) not
+built. Asked for by the user (2026-12-08) after a
 buffer defined with a 32-plane 3D patch staged single planes. The requirement, from the user (2026-12-12):
 
 > 3D has multiscale, the same way 2D does. Everything works the same way in all dimensional cases, each higher
@@ -464,7 +465,8 @@ dimensionality, the client, the page. The harness is merged first. The installat
 this repository's change then move in one stop of the workers: stop, pull the harness, merge, start. A worker
 admits a round, so the code of today admits none on the new harness; its registration deals planes where that
 harness cuts ranges. No serving version is touched; every record is staged again by the next round of a buffer
-that holds it (§6). A round goes on as its pin and its plan say (§5.3): one pinned to the harness of today is a
+that holds it (§6). Until step 2 a buffer's axes are y, x and z: a block that asks for several frames puts its
+records out of the plan (§5.2), so no sample has a time axis and none is counted among the axes. A round goes on as its pin and its plan say (§5.3): one pinned to the harness of today is a
 plane round, planned or not.
 
 Live check, on the development installation: a definition that selects 2D and 3D records, 32 planes,

@@ -840,7 +840,8 @@ the dataset's own approval. The Hosts tab and a host's page are described under 
    pool with that reason, and each pool row's voxel size travels to its stage job (1 nm for the plane axis a 2D
    stack keeps). The plan is posted to the timeline (pool table, cut at 60k characters); an
    invalid plan, or no `tensorizers/<name>` in the harness checkout, ends in `stopped`. The plan's hash
-   (sha256 of the `plan.json` text) goes to the buffer.
+   (sha256 of the `plan.json` text) goes to the buffer. The plan names, at its top, the buffer's axes, its size
+   along those beyond y and x and its tensorizer, and everything after it reads them there (Crop sizes, below).
 3. **The plan gate** (a `plan_first` round). The stage is `plan-review`. `approve` (the page's *Run*) starts
    sourcing; a new `go` with an edited spec plans again.
 4. **Sourcing.** The buffer is created in buffer-api (id = round id, `i<number>-e<action id>`). Per dataset, in
@@ -897,10 +898,38 @@ and `plan-review` precede registration.
 `BufferDataset(..., allow_recipe_mismatch=True)` warns instead and records the checkout's commit in each sample's
 `meta["harness_commit"]`.
 
-**The split policy.** Each pool row of the plan carries `split = {policy, fractions, seed}`: `holdout` (a record
-in `splits.holdout_ids`) puts every plane in test, `fractions` is a shuffle seeded by `splits.seed` and the volume
-id, cut by the largest-remainder rule. Registration applies the row; a row without a `split` gets the spec's
+**The split policy.** Each pool row of the plan carries `split = {policy, fractions, seed}`. A volume is cut
+once, along the axis that holds the most whole footprints of its record's crop (the box the coarsest level reads;
+of equal ones the first of t, z, y, x), into one range per split: runs of whole footprints shared by the
+fractions (largest remainder; a split left with none takes one from the largest), in an order shuffled by
+`splits.seed` and the volume id, with what is left after the last whole footprint in the last range. A volume
+with fewer footprints than splits along every axis goes whole to one split, picked by fraction, and `holdout` (a
+record in `splits.holdout_ids`) puts the whole volume in test. Splits are taken in the order of their names, so
+the order a definition writes its fractions in changes nothing. The stage job places every level of a crop
+inside its split's range, so no two splits share a voxel of the source. `register._split_ranges` is the
+harness's `plan.split_ranges`, byte for byte, and both repositories pin its output. Registration writes the cut
+into the volume (`cut`: the axis and each split's range) and buffer-api refuses a candidate that reads, at any
+level, outside the volume or its split's range (`sampler.misplaced`). A row without a `split` gets the spec's
 fractions and seed with a logged warning. A non-empty `splits.stratify_by` is a plan error.
+
+**Crop sizes.** A patch block names a crop's voxels along the axes of its dimensionality (`3D: {z: 32, y: 256,
+x: 256}`), and the blocks of the dimensionalities a definition selects name one number per axis
+(`spec.shape_errors`, asked where a definition is saved and where it is planned; the loader never asks, so a
+round's copy always loads). A record's crop is its dimensionality's block, one voxel along an axis the block
+leaves out; the buffer's axes are y and x, and z when a selected block is deeper than a plane, whatever records
+fit. A pool may hold several dimensionalities. A record's rule carries its crop's `size` (`{"z": 32}`; no key
+for a plane crop, so a plane rule keeps its digest), and its levels key names it (`p256-z32-l1-2-4`): a plane
+record of a buffer that also holds deeper crops shares its pyramid with a buffer of planes. A level scales z as
+it scales y and x where the crop is deeper than a plane, and never time; a record under the footprint along any
+axis is out of the plan (`footprint z 128 exceeds 96`), as is one whose block asks for several frames, since
+every reader presents one time point. Chunks are one plane, so a deep crop touches up to four chunks per plane,
+level and channel.
+
+**The pin says what a round can be asked.** A round pins its harness, and with it a staging version, when it is
+admitted. One pinned to a harness that stages plane crops only (`jobspec.plane_round`) is a plane round at every
+step: no rule has a size, the axes are y, x, the tensorizer is `muvit-2d`, and registration deals each volume's
+planes to the splits (`register._split_planes`) as that harness did. Any other round gets `sourcing.tensorizer`,
+which must take the buffer's axes (`axes` among its manifest's `params`) when the buffer has a size.
 
 **One ticker.** Lock and quota waits share one timer per round: it ticks every `poll_minutes`, doubling while no
 dataset changes status, to at most 30 minutes, and runs only while someone waits. mia-data keeps its own backoff.
@@ -1031,9 +1060,10 @@ count in a split is its weight's share of that, at least 1, rounded up to a powe
 `sampling.max_crops_per_dataset` (`plan.crops_for`; the count is the plan rule's `samples`). One artifact must stay
 under `limits.stage_bytes`: the round's plan warns of a dataset whose estimate (raw arrays only) is over it, and a
 stage job over it fails with `plan exceeds stage cap`. The stage job shares the record's count among its volumes
-in proportion to the planes each holds in the split, and places every crop at random: a plane of the split, then
-a position whose coarsest footprint lies inside the volume. Crops of a split may overlap, but a position drawn
-twice is one crop, so a small volume gives fewer crops than its share; two splits never share a plane. A volume
+in proportion to the room each holds in the split (the footprints of its range times those across the other
+axes), and places every crop at random: a position whose coarsest footprint lies inside the volume and, along
+the volume's cut axis, inside the split's range. Crops of a split may overlap, but a position drawn
+twice is one crop, so a small volume gives fewer crops than its share; two splits never share a voxel. A volume
 that drew no crop, or is smaller than the footprint, is not staged. The plan table shows each dataset's crops and
 its coverage (its crops over the crops it holds side by side: above 1× they overlap). Val and test crops are the
 candidates the frozen lists are drawn from: a list is as long as `sampling.crops` of its split, or holds every
@@ -1433,8 +1463,8 @@ The `MiaBuffer` workflow runs these steps for a round; each can also be run by h
    reads pixels.
 4. **Register.** `mia-buffers register plan.json <spec> --staged-root <staged root> --url http://host:8765
    --buffer <id> --config mia.yaml [--plan-hash <hash>]` creates the buffer and
-   registers every pooled, staged volume. Planes are split by each plan row's `split` policy (split key = volume
-   plus plane). The buffer pins its recipe (tensorizer, params, the harness commit and env digest read from the
+   registers every pooled, staged volume. Each volume is cut by its plan row's `split` policy and rule (The
+   split policy, above). The buffer pins its recipe (tensorizer, params, the harness commit and env digest read from the
    configuration's harness pin) and the plan's hash (default: sha256 of the plan file's text). Unstaged records
    are listed as skipped, volumes the coarsest crop does not fit as refused. It then writes the `serving`
    event, without which buffer-api refuses consumers.
@@ -1456,6 +1486,13 @@ The `MiaBuffer` workflow runs these steps for a round; each can also be run by h
    identical every epoch. Each DataLoader worker registers its own consumer. `GET /buffers/<id>/status` shows
    servable volumes per split, draws per volume and consumers.
 
+   Every sample of a buffer has the buffer's axes (`train_ds.ndim` of them): in a buffer whose axes are z, y, x
+   a 3D crop is `img (L, C, 32, P, P)` and a plane `img (L, C, 1, P, P)`, with `bbox` 0 to 0 and `pixel_size` 0
+   along z. The two do not stack, so a consumer names the dimensionalities it draws and a trainer that wants
+   both opens one dataset for each: `BufferDataset(URL, "<id>", "train", n_samples=4000, dims=["3D"])`. Train
+   then draws by weight among the volumes of those records, and a frozen list is read in its order with the
+   others left out (`?dims=2D,3D` on `next` and `split/<name>`). `collate` says so when it is handed two sizes.
+
 **Samples.** A volume's `samples` (from `stage.json`) register as candidates. Train draws a candidate by weight;
 val and test lists are drawn from the candidates without replacement, so a list can run out: the response says
 `exhausted` and `size` is capped by the candidates available.
@@ -1466,7 +1503,7 @@ registration, for `sampling.normalize.scope: volume`, each volume body carries `
 hi: [per channel]}` at the spec's percentile range from its own sample; for `scope: dataset` the samples of the
 record's volumes are pooled first; for `scope: patch` (the default) the field is `null`. Descriptors carry the
 volume's `normalize`, `BufferDataset` passes it to the tensorizer as `stats` (with `scope` from the buffer
-config), and `muvit-2d` then scales by those bounds instead of the patch's own percentiles
+config), and the tensorizer then scales by those bounds instead of the patch's own percentiles
 (`meta.normalize_scope` says which). A staged directory without a sample has its volumes refused at registration
 under a non-`patch` scope, with a reason that says to re-stage.
 
