@@ -1060,7 +1060,19 @@ class Sweep:
             issue = await gh.get_issue(step["issue"])
             if "snippets:needs-human" not in {label["name"] for label in issue.get("labels", [])}:
                 return "autodev has taken it"
-            step.setdefault("since", self.now)
+            since = step.setdefault("since", self.now)
+            # a round that began and stopped again between two passes has the label back: its comments say it ran
+            pull = await gh.find_pr(f"snippets/issue-{step['issue']}")
+            comments = await gh.issue_comments(step["issue"]) + (
+                await gh.issue_comments(pull["number"]) if pull else []
+            )
+            if any(
+                (comment.get("user") or {}).get("login") == self.activities.bot
+                and "<!-- mia" not in (comment.get("body") or "")
+                and _epoch(comment.get("created_at")) > since
+                for comment in comments
+            ):
+                return "autodev has taken it, and stopped again"
             if self.now - step["since"] > self.rules.quiet_minutes * 60:
                 raise Refused(f"autodev did not take it within {self.rules.quiet_minutes} min")
             return None

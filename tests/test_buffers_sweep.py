@@ -146,7 +146,7 @@ class Snippets:
             "user": {"login": "bot"},
         }
         self.comments[number] = [
-            {"body": text, "user": {"login": "bot"}, "created_at": f"2027-01-0{index + 1}"}
+            {"body": text, "user": {"login": "bot"}, "created_at": f"2020-01-0{index + 1}"}  # before any pass
             for index, text in enumerate(said)
         ]
 
@@ -576,6 +576,25 @@ def test_autodevs_failed_run_is_asked_for_again_and_the_dataset_follows_once_aut
     (case,) = world.cases()
     assert case["state"] == "waiting" and repair_actions(world, number) == ["resume"]
     assert len(world.snippets.comments[72]) == 2  # asked once
+
+
+def test_a_command_autodev_took_and_answered_between_two_passes_was_taken(world):
+    # zenodo-20547754, 2026-12-11: autodev's round ran four minutes and stopped again, and the case said
+    # "autodev did not take it within 30 min"
+    number = world.dataset(run=False)
+    world.stage(
+        "dataset", number, "blocked", "mia-snippets issue #72: autodev stopped before it opened a pull request."
+    )
+    world.snippets.issue(72, number, ["snippets:needs-human"], said=["agent job 1 ended EXIT (exit 1)"])
+    world.sweep(3.0)
+    later = datetime.fromtimestamp(time.time() + 3.05 * HOURS, UTC).isoformat()
+    world.snippets.issues[72]["labels"] = [{"name": "snippets:needs-human"}]  # taken, and stopped again
+    world.snippets.comments[72].append(
+        {"body": "Round 1 started: agent job `2`.", "user": {"login": "bot"}, "created_at": later}
+    )
+    world.sweep(3.2)
+    (case,) = world.cases()
+    assert case["state"] == "waiting" and repair_actions(world, number) == ["resume"]
 
 
 def test_a_dataset_is_not_run_again_when_autodev_does_not_take_the_command(world):
