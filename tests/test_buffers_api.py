@@ -4145,8 +4145,7 @@ def test_host_routes_read_the_transfers(tmp_path, monkeypatch):
         s.ledger.put_transfers(job, "buffers", [r for r in ROWS if r["job"] == job])
     s.ledger.put_transfers("j3", "buffers", [row(102, "j3", 60, 100, {"200": 1}, host="b.org")])
     hosts = s.handle("GET", "/hosts", {}, b"", {})[1]
-    assert [h["host"] for h in hosts["hosts"]] == ["a.org", "b.org"] and hosts["hosts"][0]["summary"]["bytes"] == 10800
-    assert hosts["days"] == 7.0
+    assert hosts == {"days": 7.0, "base_read": False, "hosts": []}  # a host that only carried something is not listed
     out = s.handle("GET", "/hosts/A.org", {}, b"", {})[1]
     assert out["host"] == "a.org" and [lv["level"] for lv in out["levels"]] == [0, 3, 4]
     minutes = s.handle("GET", "/hosts/a.org/minutes", {}, b"", {})[1]["minutes"]
@@ -4504,7 +4503,7 @@ def test_an_automatic_approval_that_cannot_write_the_policy_fails_nothing(tmp_pa
     assert _approvals(s) == []
 
 
-# --- GET /hosts and GET /hosts/<host>: every host the installation knows, how it is approved and what it carried ---
+# --- GET /hosts and GET /hosts/<host>: the hosts of the Hosts page, how each is approved and what it carried ---
 
 
 def _carried(s, host, bytes_moved, answers):
@@ -4544,11 +4543,11 @@ def test_the_hosts_list_says_how_each_host_is_approved_and_what_it_carried(tmp_p
     assert shape(RAW_GITHUB) == ("waiting", 0, 1, True)
     assert shape("gone.example.org") == (None, 0, 0, True)
     assert [(row["record"], row["state"]) for row in hosts["gone.example.org"]["withdrawn"]] == [("", "withdrawn")]
-    # a pattern adds up the hosts under its domain, and each of those is listed with what it carried itself
+    # a pattern adds up the hosts under its domain, and none of those is listed itself
     pattern = hosts["*.fam.example.org"]
     assert (pattern["scope"], pattern["summary"]["bytes"], pattern["summary"]["answers"]) == (
         "system", 150, {"200": 1, "503": 1})  # fmt: skip
-    assert hosts["a.fam.example.org"]["scope"] == "system" and hosts["a.fam.example.org"]["summary"]["bytes"] == 100
+    assert "a.fam.example.org" not in hosts
 
 
 def test_the_hosts_list_answers_when_the_base_policy_cannot_be_read(tmp_path, _home):

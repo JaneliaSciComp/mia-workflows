@@ -453,8 +453,8 @@ and `GET /buffers/<b>/status` names the `quarantined` volumes (those whose artif
 
 **Hosts.** `PUT /transfers/<job address>` (worker; `{service, rows}`) stores the rows of that job row by row (table
 `transfers`, key host, minute and job): a row put again replaces itself, and rows absent from a later put stay.
-`GET /hosts?days=7` lists every host the installation knows: one with an approval row, named exactly by the base policy,
-waited for by a dataset that was run, or with transfer rows in the window. Each says how it is approved for all datasets
+`GET /hosts?days=7` lists every host with an approval row, named exactly by the base policy or waited for by a dataset
+that was run; a host that only carried something is not listed. Each says how it is approved for all datasets
 (`scope`: `base`, `system`, `datasets`, `waiting` or null), the system row that approves it, its approved and withdrawn
 rows, how many datasets of the newest catalog need it, which datasets that were run wait for it and why, and its
 `summary` over the window (minutes with load, bytes, bytes per second, requests, the answers, the last minute seen; a

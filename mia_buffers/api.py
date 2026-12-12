@@ -1059,17 +1059,16 @@ class BufferService:
         }
 
     def _host_summaries(self, *, query: dict[str, str], body: bytes) -> Response:
-        """Every host the installation knows: one with an approval row, named exactly by the base policy, waited for
-        by a dataset that was run, or with transfer rows in the window, each as `_host_entry` reads it, most bytes
-        first. `base_read` is false when the base policy cannot be read, and the scopes are then read without it."""
+        """Every host the Hosts page lists: one with an approval row, named exactly by the base policy, or waited for
+        by a dataset that was run, each as `_host_entry` reads it, most bytes first. A host that only carried
+        something is not listed: a pattern's entry adds up the hosts under it, and `GET /hosts/<host>` answers for
+        any host. `base_read` is false when the base policy cannot be read, and the scopes are then read without it."""
         days, since, until = self._window(query)
         minutes: dict[str, list[dict]] = {}
         for minute in by_minute(self.ledger.transfers(since, until)):
             minutes.setdefault(minute["host"], []).append(minute)
         facts = self._host_facts()
-        names = (
-            {row["host"] for row in facts.rows} | set(minutes) | {name for name in facts.base or [] if "*" not in name}
-        )
+        names = {row["host"] for row in facts.rows} | {name for name in facts.base or [] if "*" not in name}
         names |= {host for host in facts.needed if self._waiting(host, facts)}
         hosts = [self._host_entry(host, facts, minutes) for host in names]
         hosts.sort(key=lambda entry: (-(entry["summary"] or {}).get("bytes", 0), entry["host"]))
