@@ -131,6 +131,8 @@ def _volume_from(data: dict) -> Volume:
     data["shape"] = tuple(data["shape"])
     data["split_planes"] = {split: tuple(planes) for split, planes in data["split_planes"].items()}
     data["samples"] = {split: tuple(candidates) for split, candidates in data.get("samples", {}).items()}
+    if data.get("cut"):
+        data["cut"] = {**data["cut"], "ranges": {split: tuple(found) for split, found in data["cut"]["ranges"].items()}}
     return Volume(**data)
 
 

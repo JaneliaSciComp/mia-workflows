@@ -22,21 +22,24 @@ from .spec import Spec
 log = logging.getLogger(__name__)
 
 
-def _tensorizer_params(spec: Spec) -> dict:
+def _tensorizer_params(spec: Spec, axes: str = "yx") -> dict:
+    """What every crop's tensorizer call is given: the normalisation, and the buffer's axes when it has more than
+    y and x (a tensorizer of plane crops takes no `axes`)."""
     normalize = spec.sampling.normalize
     return {
         "normalize": normalize.method,
         "range": list(normalize.range),
         "clip": normalize.clip,
         "scope": normalize.scope,
+        **({"axes": axes} if axes != "yx" else {}),
     }
 
 
-def recipe_for(spec: Spec, *, tensorizer: str, harness_commit: str, env_digest: str) -> dict:
+def recipe_for(spec: Spec, *, tensorizer: str, harness_commit: str, env_digest: str, axes: str = "yx") -> dict:
     """What a buffer's crops are made with: the tensorizer, its params and the harness that staged them."""
     return {
         "tensorizer": tensorizer,
-        "params": _tensorizer_params(spec),
+        "params": _tensorizer_params(spec, axes),
         "harness_commit": harness_commit,
         "env_digest": env_digest,
     }
@@ -50,7 +53,9 @@ def buffer_config(
     recipe: dict,
     plan_hash: str,
 ) -> dict:
-    """The `PUT buffers/<id>` body from a plan and its spec; a frozen list is as long as the spec's crops of its split."""
+    """The `PUT buffers/<id>` body from a plan and its spec; a frozen list is as long as the spec's crops of its
+    split. The buffer's axes and its size along those beyond y and x are the plan's: one that names none is a
+    buffer of plane crops."""
     patch = spec.patch_for("2D") or {}
     if patch.get("y") != patch.get("x"):
         raise ValueError(f"MuViT crops are square; the 2D patch is {patch}")
@@ -60,10 +65,11 @@ def buffer_config(
         "catalog_ref": plan.get("catalog_ref"),
         "levels": list(spec.sampling.levels),
         "patch": int(patch["y"]),
+        "size": dict(plan.get("size") or {}),
         "channels": spec.sampling.patch.c,
         "seed": spec.sampling.seed,
         "tensorizer": tensorizer,
-        "tensorizer_params": _tensorizer_params(spec),
+        "tensorizer_params": _tensorizer_params(spec, plan.get("axes") or "yx"),
         "splits": dict(spec.splits.fractions),
         "split_sizes": {split: total for split, total in spec.sampling.crops.items() if split != "train"},
         "recipe": recipe,
@@ -92,6 +98,56 @@ def _split_planes(volume_id: str, planes: int, split: dict) -> dict[str, list[in
     for name, count in split_counts(planes, fractions).items():
         out[name], order = sorted(order[:count]), order[count:]
     return out
+
+
+def _split_ranges(
+    volume_id: str, extents: dict[str, int], footprints: dict[str, int], split: dict
+) -> tuple[str, dict[str, tuple[int, int]]]:
+    """The one cut of a volume: the axis it is cut along and each split's half-open range of source voxels along
+    it; byte for byte the harness's `plan.split_ranges` (both repositories pin its output).
+
+    The axis is the one that holds the most whole footprints, of equal ones the first of t, z, y, x. Its footprints
+    are shared by largest remainder, a split left with none takes one from the largest, and what is left after the
+    last whole footprint joins the last range; the order of the ranges along the axis is shuffled by the volume's
+    seed. A volume with fewer footprints than splits goes whole to one split, picked by fraction; under `holdout`
+    it is test. Splits are taken in the order of their names wherever order decides, so the order a definition
+    writes its fractions in changes nothing. A volume that holds no footprint has empty ranges."""
+    names = sorted(split["fractions"])
+    fractions = {name: split["fractions"][name] for name in names}
+    axis = max((a for a in "tzyx" if a in extents), key=lambda a: extents[a] // footprints[a])
+    extent, held = extents[axis], extents[axis] // footprints[axis]
+    whole = {name: (0, 0) for name in names}
+    if not all(extents[a] >= footprints[a] for a in extents):
+        return axis, whole
+    if split["policy"] == "holdout":
+        return axis, {name: (0, extent) if name == "test" else (0, 0) for name in names}
+    rng = random.Random(f"{split['seed']}:{volume_id}")
+    live = [name for name in names if fractions[name] > 0]
+    if held < len(live):
+        return axis, whole | {rng.choices(names, weights=[fractions[name] for name in names])[0]: (0, extent)}
+    counts = split_counts(held, fractions)
+    for name in live:
+        if not counts[name]:
+            counts[max(counts, key=lambda other: counts[other])] -= 1
+            counts[name] = 1
+    order = [name for name in names if counts[name]]
+    rng.shuffle(order)
+    out, low = dict(whole), 0
+    for name in order:
+        high = extent if name == order[-1] else low + counts[name] * footprints[axis]
+        out[name], low = (low, high), high
+    return axis, out
+
+
+def _cut(volume_id: str, volume: dict, rule: dict, split: dict) -> dict:
+    """The `cut` of a volume's body: `_split_ranges` over its extents and the footprint of its rule's crop (the
+    size times the coarsest level along y and x, and along z where the crop is deeper than a plane)."""
+    extents = {axis: int(n) for axis, n in zip(volume["axes"], volume["shape"], strict=True) if axis != "c"}
+    size, coarsest = rule.get("size") or {}, max(rule["levels"])
+    footprints = {axis: size.get(axis, 1) * (coarsest if axis == "z" and axis in size else 1) for axis in extents}
+    footprints |= {axis: rule["patch"] * coarsest for axis in "yx"}
+    axis, ranges = _split_ranges(volume_id, extents, footprints, split)
+    return {"axis": axis, "ranges": {name: list(found) for name, found in ranges.items()}}
 
 
 VOLUME_PATH_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")  # a plain directory name under the record's staged dir
@@ -208,15 +264,18 @@ def check_volume(volume: object) -> str | None:
 
 
 def _is_candidate(candidate: object) -> bool:
-    """A planned sample as the harness writes it: a plane dict, a finite (y, x) centre in nm, int levels and patch,
-    and the per-level starts dict; served to consumers verbatim, so typed here."""
+    """A planned sample as the harness writes it: a plane dict, a size along the axes it is deeper than a voxel
+    along (none for a plane crop), a finite centre in nm along those axes and y and x, int levels and patch, and
+    the per-level starts dict; served to consumers verbatim, so typed here."""
     if not isinstance(candidate, dict):
         return False
-    centre, levels = candidate.get("centre_nm"), candidate.get("levels")
+    centre, levels, size = candidate.get("centre_nm"), candidate.get("levels"), candidate.get("size", {})
     return (
         isinstance(candidate.get("plane"), dict)
+        and isinstance(size, dict)
+        and all(axis in ("t", "z") and type(n) is int and n > 1 for axis, n in size.items())
         and isinstance(centre, list)
-        and len(centre) == 2
+        and len(centre) == 2 + len(size)
         and all(type(value) in (int, float) and math.isfinite(value) for value in centre)
         and isinstance(levels, list)
         and all(type(level) is int for level in levels)
@@ -239,9 +298,12 @@ def volume_bodies(
     refused: dict[str, str] | None = None,
     *,
     artifact: str | None = None,
+    planes: bool = False,
 ) -> list[tuple[str, dict]]:
     """(volume id, `PUT volumes/<vol>` body) for every well-formed raw volume in the record's stage.json (or in
-    `report`, the same JSON already read by the caller, e.g. through read_untrusted). Malformed entries go to
+    `report`, the same JSON already read by the caller, e.g. through read_untrusted). A body names the volume's
+    one cut (`_cut`, from the row's rule) and the size of that rule; with `planes` (a round whose harness deals
+    a volume's planes to the splits) it names the planes dealt instead. Malformed entries go to
     `refused` (volume id -> reason) when a dict is given, else raise ValueError. With `normalize.scope` volume
     or dataset, each body carries `normalize` bounds from the stage job's `intensity_sample` (a volume without a
     usable sample is refused: it must be staged again with a harness that records one). Each body names the staged
@@ -299,9 +361,18 @@ def volume_bodies(
     out = []
     for volume in volumes:
         volume_id = f"{row['id']}/{volume['path']}"
-        planes = _planes(volume)
+        depth = _planes(volume)
         if scope == "volume":
             bounds = normalize_bounds(volume["intensity_sample"], spec.sampling.normalize.range)
+        rule = row.get("plan_rule")
+        if planes or not rule:  # a row without a rule was planned before rules: its volumes hold the whole pyramid
+            placed: dict = {"split_planes": _split_planes(volume_id, depth, split)}
+        else:
+            placed = {
+                "split_planes": {name: [] for name in split["fractions"]},
+                "size": dict(rule.get("size") or {}),
+                "cut": _cut(volume_id, volume, rule, split),
+            }
         out.append(
             (
                 volume_id,
@@ -314,10 +385,11 @@ def volume_bodies(
                         {key: level[key] for key in ("factor", "shape", "scale_nm", "translation_nm")}
                         for level in volume["levels"]
                     ],
-                    "split_planes": _split_planes(volume_id, planes, split),
+                    **placed,
+                    "dims": row.get("dims") or "",
                     "labels": dict(volume.get("labels") or {}),
                     # a volume whose filters kept fewer crops than planned serves each about as often as any
-                    "weight": float(row["weight"]) * planes / total_planes * staged_share(volume),
+                    "weight": float(row["weight"]) * depth / total_planes * staged_share(volume),
                     "channels_stored": _channels(volume),
                     "recipe": row.get("channel_recipe"),
                     "voxel_size_nm": {k: v for k, v in (volume.get("voxel_size_nm") or {}).items() if v is not None},

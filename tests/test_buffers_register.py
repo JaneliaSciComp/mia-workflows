@@ -9,7 +9,9 @@ import pytest
 from mia_buffers.api import BufferService, make_server
 from mia_buffers.ledger import Ledger
 from mia_buffers.register import (
+    _cut,
     _split_planes,
+    _split_ranges,
     buffer_config,
     check_volume,
     normalize_bounds,
@@ -150,7 +152,7 @@ def test_malformed_samples_are_refused(tmp_path, spec_2d, samples):  # noqa: F81
 
 
 def test_split_planes_golden():
-    """The harness's `tests/test_plan.py::test_split_planes_golden` pins the same numbers for the same volume id."""
+    """The planes a volume staged under the staging version 1 was dealt, as that harness dealt them."""
     split = {"policy": "fractions", "fractions": {"train": 0.6, "val": 0.2, "test": 0.2}, "seed": 0}
     assert _split_planes("r/v0.zarr", 10, split) == {"train": [0, 1, 4, 5, 7, 8], "val": [3, 6], "test": [2, 9]}
 
@@ -502,3 +504,77 @@ def test_shortfall_is_bounded_whatever_the_report_says():
     crowd = [{"path": f"v{n}.zarr", "selection": {"train": selection(4, 1, content=9)}} for n in range(60)]
     text = shortfall({"volumes": crowd})
     assert text.count("train 1 of 4") == 20 and text.endswith("; and 40 more.") and len(text) < 2000
+
+
+SIXTY = {"policy": "fractions", "fractions": {"train": 0.6, "val": 0.2, "test": 0.2}, "seed": 0}
+EIGHTY = {"policy": "fractions", "fractions": {"train": 0.8, "val": 0.1, "test": 0.1}, "seed": 0}
+STACK = ({"z": 10, "y": 600, "x": 700}, {"z": 1, "y": 256, "x": 256})
+THIN = ({"z": 100, "y": 2048, "x": 2048}, {"z": 64, "y": 512, "x": 512})
+IMAGE = ({"y": 2100, "x": 2048}, {"y": 256, "x": 256})
+SMALL = ({"y": 600, "x": 600}, {"y": 256, "x": 256})
+
+
+def test_split_ranges_golden():
+    """The harness's `tests/test_plan.py` pins the same numbers for the same volume ids (`test_split_ranges_golden`
+    and the two tests after it): a stage job and a registration cut every volume alike."""
+    assert _split_ranges("r/v0.zarr", *STACK, SIXTY) == ("z", {"test": (6, 8), "train": (0, 6), "val": (8, 10)})
+    thin = _split_ranges("r/v0.zarr", *THIN, EIGHTY)
+    assert thin == ("y", {"test": (1024, 1536), "train": (0, 1024), "val": (1536, 2048)})  # 4 footprints: 2, 1, 1
+    image = _split_ranges("r/v0.zarr", *IMAGE, EIGHTY)
+    assert image == ("y", {"test": (1536, 1792), "train": (0, 1536), "val": (1792, 2100)})  # 8: 6, 1, 1, the tail
+    assert _split_ranges("r/v0.zarr", *SMALL, SIXTY) == ("y", {"test": (0, 0), "train": (0, 600), "val": (0, 0)})
+    assert _split_ranges("r/v1.zarr", *SMALL, SIXTY) == ("y", {"test": (0, 600), "train": (0, 0), "val": (0, 0)})
+    none = _split_ranges("r/v0.zarr", {"y": 200, "x": 200}, {"y": 256, "x": 256}, SIXTY)
+    assert none == ("y", {"test": (0, 0), "train": (0, 0), "val": (0, 0)})
+    held = _split_ranges("r/v0.zarr", *STACK, {**SIXTY, "policy": "holdout"})
+    assert held == ("z", {"test": (0, 10), "train": (0, 0), "val": (0, 0)})
+
+
+def test_the_order_a_definition_writes_its_fractions_in_changes_no_cut():
+    for shape in (STACK, THIN, IMAGE, SMALL):
+        for split in (SIXTY, EIGHTY):
+            first = _split_ranges("r/v0.zarr", *shape, split)
+            for order in (("val", "test", "train"), ("test", "train", "val")):
+                again = {**split, "fractions": {name: split["fractions"][name] for name in order}}
+                assert _split_ranges("r/v0.zarr", *shape, again) == first
+
+
+RULE = {"seed": 0, "patch": 256, "levels": [1, 2, 4], "samples": {"train": 8, "val": 1, "test": 1}, "split": EIGHTY}
+RULED = {**ROW, "dims": "2D", "plan_rule": RULE}
+
+
+def test_a_volume_names_its_cut_and_a_volume_of_a_plane_round_its_planes(tmp_path, spec_2d):  # noqa: F811
+    staged = write_stage_json(tmp_path / "u937")  # 25 planes of 2048²: 25 footprints along z, 2 along y and x
+    [(volume_id, cut)] = volume_bodies(RULED, staged, spec_2d)
+    assert cut["cut"]["axis"] == "z" and cut["size"] == {} and cut["dims"] == "2D"
+    ranges = sorted(cut["cut"]["ranges"].values())
+    assert sorted(high - low for low, high in ranges) == [2, 3, 20]  # runs of planes, by largest remainder
+    assert (
+        ranges[0][0] == 0
+        and ranges[-1][1] == 25
+        and all(a[1] == b[0] for a, b in zip(ranges, ranges[1:], strict=False))
+    )
+    assert cut["split_planes"] == {"train": [], "val": [], "test": []}  # the splits, with no plane dealt
+    [(_, dealt)] = volume_bodies(RULED, staged, spec_2d, planes=True)
+    assert "cut" not in dealt and dealt["split_planes"] == _split_planes(volume_id, 25, EIGHTY)
+
+
+def test_the_cut_of_a_deep_rule_counts_its_footprint_along_z():
+    volume = {"axes": "czyx", "shape": [1, 100, 2048, 2048]}
+    deep = {**RULE, "levels": [1, 2], "size": {"z": 32}}  # 64 planes by 512 by 512: one footprint deep, four across
+    assert _cut("r/v0.zarr", volume, deep, EIGHTY) == {
+        "axis": "y",
+        "ranges": {"test": [1024, 1536], "train": [0, 1024], "val": [1536, 2048]},
+    }
+    assert _cut("r/v0.zarr", volume, {**RULE, "levels": [1, 2]}, EIGHTY)["axis"] == "z"  # planes: 100 along z
+
+
+def test_buffer_config_takes_its_shape_from_the_plan(spec_2d):  # noqa: F811
+    plan = {"spec_name": "s", "spec_hash": "abc", "rows": [], "axes": "zyx", "size": {"z": 32}}
+    cfg = buffer_config(plan, spec_2d, tensorizer="muvit-nd", **PINNED)
+    assert cfg["size"] == {"z": 32} and cfg["tensorizer_params"]["axes"] == "zyx"
+    plain = buffer_config({**plan, "axes": "yx", "size": {}}, spec_2d, tensorizer="muvit-nd", **PINNED)
+    assert plain["size"] == {} and "axes" not in plain["tensorizer_params"]  # a plan of planes, and one that names none
+    assert (
+        recipe_for(spec_2d, tensorizer="t", harness_commit="c", env_digest="d", axes="zyx")["params"]["axes"] == "zyx"
+    )

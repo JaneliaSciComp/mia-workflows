@@ -99,12 +99,23 @@ class BufferClient:
         response.raise_for_status()
         return str(response.json()["consumer_id"])
 
-    def next(self, consumer: str, n: int) -> list[dict]:
-        return list(self._get("next", "train", consumer=consumer, n=n).json()["descriptors"])
+    def next(self, consumer: str, n: int, dims: list[str] | None = None) -> list[dict]:
+        """`n` fresh train crops, of records of the dimensionalities `dims` names (all without it)."""
+        return list(self._get("next", "train", consumer=consumer, n=n, **_named(dims)).json()["descriptors"])
 
-    def split(self, consumer: str, name: str, start: int, n: int) -> tuple[list[dict], int]:
-        out = self._get(f"split/{name}", name, consumer=consumer, **{"from": start, "n": n}).json()
+    def split(
+        self, consumer: str, name: str, start: int, n: int, dims: list[str] | None = None
+    ) -> tuple[list[dict], int]:
+        """A window of a split's frozen list and the list's length; with `dims`, of its rows of those
+        dimensionalities."""
+        window = {"from": start, "n": n, **_named(dims)}
+        out = self._get(f"split/{name}", name, consumer=consumer, **window).json()
         return list(out["descriptors"]), int(out["size"])
+
+
+def _named(dims: list[str] | None) -> dict[str, str]:
+    """The `dims` query of a draw: the named dimensionalities, or no parameter for all of them."""
+    return {"dims": ",".join(dims)} if dims else {}
 
 
 class _Base:
@@ -131,8 +142,11 @@ class _Base:
         img, bbox = sample["img"], sample["bbox"]
         if tuple(bbox.shape) != (self.n_levels, 2, self.ndim):
             raise ValueError(f"Expected bbox shape {(self.n_levels, 2, self.ndim)}, got {tuple(bbox.shape)}")
-        if img.ndim != 4 or img.shape[0] != self.n_levels or img.shape[1] != self.n_channels:
-            raise ValueError(f"Expected img (L={self.n_levels}, C={self.n_channels}, P, P), got {tuple(img.shape)}")
+        if img.ndim != 2 + self.ndim or img.shape[0] != self.n_levels or img.shape[1] != self.n_channels:
+            raise ValueError(
+                f"Expected img (L={self.n_levels}, C={self.n_channels}) and {self.ndim} more axes, "
+                f"got {tuple(img.shape)}"
+            )
 
 
 try:
@@ -155,7 +169,14 @@ def harness_commit(tensorizers: Path) -> str | None:
 def collate(batch: list[dict]) -> dict:
     """`DataLoader(..., collate_fn=BufferDataset.collate)`: a buffer mixes datasets whose label layers differ (and
     whose meta keys differ), which torch's default_collate rejects. Stacks every key all samples share; `meta`
-    stays a list of per-sample dicts; a label layer some dataset lacks is left out of the batch."""
+    stays a list of per-sample dicts; a label layer some dataset lacks is left out of the batch. Samples of
+    different sizes do not stack: a buffer of several dimensionalities is read by one dataset for each."""
+    shapes = sorted({tuple(sample["img"].shape) for sample in batch if hasattr(sample.get("img"), "shape")})
+    if len(shapes) > 1:
+        raise ValueError(
+            f"a batch holds crops of sizes {shapes}: the buffer serves several dimensionalities; "
+            'open one BufferDataset for each (dims=["3D"]) and batch them apart'
+        )
     keys = sorted(set.intersection(*(set(sample) for sample in batch)) - {"meta"})
     out: dict = {key: _stack([sample[key] for sample in batch]) for key in keys}
     out["meta"] = [sample["meta"] for sample in batch]
@@ -171,7 +192,9 @@ def _stack(values: list) -> Any:
 
 
 class BufferDataset(Base):
-    """Map-style dataset over one buffer and split; train streams fresh crops, val and test replay a frozen list."""
+    """Map-style dataset over one buffer and split; train streams fresh crops, val and test replay a frozen list.
+    Every sample has the buffer's axes (`ndim` of them); `dims` names the dimensionalities whose records it
+    draws, so that its samples have one size and stack."""
 
     ndim = 2
     collate = staticmethod(collate)  # DataLoader(..., collate_fn=BufferDataset.collate)
@@ -187,6 +210,7 @@ class BufferDataset(Base):
         prefetch: int = 64,
         timeout: float = 30.0,
         allow_recipe_mismatch: bool = False,
+        dims: list[str] | None = None,
     ):
         tensorizers = tensorizers or os.environ.get(TENSORIZERS_ENV)
         if tensorizers is None:
@@ -197,8 +221,10 @@ class BufferDataset(Base):
             )
         self.client = BufferClient(url, buffer, timeout=timeout)
         self.split, self.mode, self.prefetch = split, mode, max(1, prefetch)
+        self.dims = list(dims) if dims else None
         self.tensorizers = Path(tensorizers)
         self.config = self.client.status()["config"]
+        self.ndim = len((self.config.get("tensorizer_params") or {}).get("axes", "yx"))  # the buffer's axes
         self._pinned_mismatch: str | None = None  # this checkout's commit when it differs from the buffer's pin
         pinned = (self.config.get("recipe") or {}).get("harness_commit")
         actual = harness_commit(self.tensorizers)
@@ -219,7 +245,9 @@ class BufferDataset(Base):
         self._queue: deque[dict] = deque()
         self._page: dict[int, dict] = {}
         self._stored_channels: int | None = None
-        self._size = n_samples if split == "train" else self.client.split(self._consumer_id(), split, 0, 1)[1]
+        self._size = n_samples
+        if split != "train":
+            self._size = self.client.split(self._consumer_id(), split, 0, 1, self.dims)[1]
         if self._size is None:
             raise ValueError("n_samples is required for the train split (a virtual epoch)")
         super().__init__()
@@ -257,11 +285,11 @@ class BufferDataset(Base):
         try:
             if self.split == "train":
                 if not self._queue:
-                    self._queue.extend(self.client.next(consumer, self.prefetch))
+                    self._queue.extend(self.client.next(consumer, self.prefetch, self.dims))
                 return self._queue.popleft()
             if idx not in self._page:
                 start = idx - idx % self.prefetch
-                descriptors, _ = self.client.split(consumer, self.split, start, self.prefetch)
+                descriptors, _ = self.client.split(consumer, self.split, start, self.prefetch, self.dims)
                 self._page = {start + i: d for i, d in enumerate(descriptors)}
             return self._page[idx]
         except BufferEmpty as error:

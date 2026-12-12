@@ -371,13 +371,14 @@ def preparation_of(row: dict) -> str:
 def plan_view(
     plan: dict,
     datasets: Mapping[str, dict],
-    levels_key: str,
+    levels_keys: Mapping[str, str],
     page: Page,
     weighting: Weighting,
     *,
     preparation: str | None = None,
 ) -> dict:
-    """{rows, total, summary} of a plan (`Plan.to_dict` with states). `datasets` maps a record to its dataset_row.
+    """{rows, total, summary} of a plan (`Plan.to_dict` with states). `datasets` maps a record to its dataset_row,
+    `levels_keys` a dimensionality to the levels key its records are staged under.
     The rows are the datasets that fit the definition; the summary is over the whole plan. A row's `share`, and the
     summary's shares, are what the definition's `weighting` gives each dataset that fits if all of them were
     prepared (`estimated_shares`): the plan's own `weight` is over the prepared ones alone. `preparation` (one of
@@ -399,7 +400,7 @@ def plan_view(
             "previews": known.get("previews") or [],
             "buffers": known.get("buffers") or [],
             "quarantined": bool(known.get("quarantined")),
-            "staged_here": levels_key in (known.get("levels_keys") or []),
+            "staged_here": levels_keys.get(row.get("dims") or "") in (known.get("levels_keys") or []),
             "fits": _fits(row),
             "in_pool": bool(row["admitted"] and _fits(row)),
             "decision": decision_of(row),

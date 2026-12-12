@@ -11,7 +11,7 @@ from mia_buffers import client as client_module
 from mia_buffers.api import BufferService, make_server
 from mia_buffers.client import BufferClient, BufferDataset, BufferEmpty, BufferNotApproved
 from mia_buffers.ledger import Ledger
-from tests.test_buffers_api import CFG, body
+from tests.test_buffers_api import CFG, DEEP_CFG, body, deep_body, plane_body
 
 SNAP = Path("/snap")
 
@@ -220,3 +220,38 @@ def test_not_staged_propagates(buffer_server, monkeypatch):
     monkeypatch.setattr(client_module, "tensorize", refuse)  # after construction: its sanity check draws sample 0
     with pytest.raises(LookupError, match="c/0/0/0"):
         dataset[0]
+
+
+def deep_tensorize(pyramid_dir, descriptor, snapshot, name, params):
+    """What `muvit-nd` gives on the axes z, y, x: every sample has all three, a plane one voxel along z."""
+    assert name == "muvit-nd" and params["axes"] == "zyx"
+    patch, levels = descriptor["patch"], len(descriptor["levels"])
+    depth = (descriptor.get("size") or {}).get("z", 1)
+    return {"img": _Arr((levels, 1, depth, patch, patch)), "bbox": _Arr((levels, 2, 3)), "meta": {}}
+
+
+@pytest.fixture
+def deep_server(tmp_path, monkeypatch):
+    monkeypatch.setattr(client_module, "tensorize", deep_tensorize)
+    monkeypatch.setattr(client_module, "torch", None)
+    srv = make_server(BufferService(Ledger(tmp_path / "l.sqlite")), "127.0.0.1", 0)
+    threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+    assert httpx.put(f"{base}/buffers/b", json=DEEP_CFG).status_code == 200
+    assert httpx.post(f"{base}/buffers/b/events", json={"kind": "serving"}).status_code == 200
+    for name, volume in (("deep", deep_body()), ("flat", plane_body())):
+        assert httpx.put(f"{base}/buffers/b/volumes/{name}", json=volume).status_code == 200
+    yield base
+    srv.shutdown()
+
+
+def test_a_dataset_of_a_buffer_with_three_axes_draws_one_dimensionality(deep_server):
+    deep = BufferDataset(deep_server, "b", "train", n_samples=6, tensorizers=SNAP, dims=["3D"])
+    flat = BufferDataset(deep_server, "b", "train", n_samples=6, tensorizers=SNAP, dims=["2D"])
+    assert deep.ndim == flat.ndim == 3  # the buffer's axes, whatever the dataset draws; the sanity check passed
+    assert {deep[i]["img"].shape for i in range(6)} == {(3, 1, 32, 256, 256)}
+    assert {flat[i]["img"].shape for i in range(6)} == {(3, 1, 1, 256, 256)}
+    val = BufferDataset(deep_server, "b", "val", tensorizers=SNAP, dims=["3D"])
+    assert len(val) == 1 and val[0]["meta"] == {} and val[0]["img"].shape == (3, 1, 32, 256, 256)
+    with pytest.raises(ValueError, match=r'open one BufferDataset for each \(dims=\["3D"\]\)'):
+        BufferDataset.collate([deep[0], flat[0]])

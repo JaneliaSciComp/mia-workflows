@@ -80,8 +80,8 @@ from .ledger import BOARD_STATUSES, EVENT_KINDS, Ledger, head_of
 from .peek import Peeker, PeekFailed
 from .plan import bound_labels, bound_shapes, build_plan
 from .repair import CATALOG, WORK_DIR
-from .sampler import Level, Volume, capacity, draw, draw_frozen, fits, servable
-from .spec import SpecError, load_prep_text, load_spec_text, spec_text_hash
+from .sampler import Level, Volume, capacity, draw, draw_frozen, fits, misplaced, of_dims, servable
+from .spec import DIMS, SpecError, load_prep_text, load_spec_text, shape_errors, spec_text_hash
 from .specmap import facts
 from .stream import Changes
 from .sync import scan_assets, scan_storage
@@ -153,6 +153,7 @@ class BufferConfig(_Strict):
     catalog_ref: str | None = None
     levels: list[int]
     patch: int
+    size: dict[str, int] = {}  # voxels along the axes beyond y and x; none for a buffer of plane crops
     channels: int | Literal["all"]
     seed: int = 0
     tensorizer: str = "muvit-2d"
@@ -181,6 +182,13 @@ class LevelBody(_Strict):
         return self
 
 
+class CutBody(_Strict):
+    """The axis a volume is cut along and each split's range of source voxels along it, first and one past last."""
+
+    axis: Literal["t", "z", "y", "x"]
+    ranges: dict[str, tuple[int, int]]
+
+
 class VolumeBody(_Strict):
     path: str
     record: str
@@ -196,6 +204,9 @@ class VolumeBody(_Strict):
     normalize: dict | None = None  # {"lo": [per channel], "hi": [per channel]} for normalize.scope volume|dataset
     artifact: str | None = None  # the staged artifact's id; without one the volume references its directory
     samples: dict[str, list[dict]] = {}  # planned crops per split of a sparse (0.6) artifact; {} for a 0.5 one
+    dims: str = ""  # the record's dimensionality
+    size: dict[str, int] = {}  # the size of its row's rule in the round's plan; none for plane crops
+    cut: CutBody | None = None  # the volume's one cut; none for a volume whose planes were dealt
 
 
 class ConsumerBody(_Strict):
@@ -665,6 +676,14 @@ def _int(query: dict[str, str], key: str, default: int | None = None, *, low: in
     return parsed
 
 
+def _dims(query: dict[str, str]) -> list[str]:
+    """The dimensionalities a consumer draws (`dims=2D,3D`); none named is all of them."""
+    named = [dims for dims in query.get("dims", "").split(",") if dims]
+    if unknown := [dims for dims in named if dims not in DIMS]:
+        raise HttpError(422, f"query dims names {unknown}; a dimensionality is one of {list(DIMS)}")
+    return named
+
+
 # (method, pattern, handler, capability): consumer and read routes are open, worker routes need the bearer token
 ROUTES = [
     ("PUT", re.compile(r"^/buffers/([^/]+)$"), "put_buffer", "worker"),
@@ -899,10 +918,21 @@ class BufferService:
             normalize=parsed.normalize,
             artifact=parsed.artifact,
             samples={split: tuple(candidates) for split, candidates in parsed.samples.items()},
+            dims=parsed.dims,
+            size=parsed.size,
+            cut=parsed.cut.model_dump() if parsed.cut else None,
         )
         if len(volume.shape) != len(volume.axes):
             raise HttpError(422, f"shape {volume.shape} does not match axes {volume.axes!r}")
         reason = fits(volume, config.patch, config.levels)
+        if reason is None and config.size and (volume.cut is None or not any(volume.samples.values())):
+            # a uniform plane and centre has no size, and a dealt plane says nothing of a crop deeper than one
+            reason = "a buffer with a size takes only volumes with a cut and candidates"
+        if reason is None and volume.cut is not None:
+            try:
+                reason = misplaced(volume, config.patch, config.size)
+            except (KeyError, TypeError, ValueError) as error:  # a candidate that is not what the harness writes
+                reason = f"a candidate is malformed: {type(error).__name__}: {error}"
         if reason:
             raise HttpError(422, reason)
         staged = parsed.artifact or str(PurePosixPath(parsed.path).parent)  # the artifact, else its directory
@@ -1978,10 +2008,15 @@ class BufferService:
 
     @staticmethod
     def _spec_name(text: str) -> str:
+        """The name of a definition that is about to be saved; a 422 for a text that is none, or whose crop
+        sizes disagree."""
         try:
-            return load_spec_text(text).name
+            spec = load_spec_text(text)
         except SpecError as error:
             raise HttpError(422, f"not a buffer's definition: {error}") from None
+        if errors := shape_errors(spec):
+            raise HttpError(422, f"not a buffer's definition: {'; '.join(errors)}")
+        return spec.name
 
     def _new_spec(self, text: str) -> dict:
         """A new buffer subject holding this text. Its name is the spec's and need not be unique: the first
@@ -2890,7 +2925,8 @@ class BufferService:
         page = self._page_of(fields | ({"sort": asked.sort} if asked.sort else {}), PLAN_SORTS)
         assert page is not None
         datasets = {row["id"]: row for row in self._dataset_rows()[1]}
-        staged_as = levels_key(int((spec.patch_for("2D") or {}).get("y") or 0), spec.sampling.levels)
+        edge = int((spec.patch_for("2D") or {}).get("y") or 0)
+        staged_as = {dims: levels_key(edge, spec.sampling.levels, spec.crop_size(dims)) for dims in DIMS}
         view = plan_view(plan, datasets, staged_as, page, spec.sampling.weighting, preparation=asked.preparation)
         return 200, {**plan, **view}, {}
 
@@ -3045,7 +3081,8 @@ class BufferService:
         consumer_id = self._consumer(buffer, query)
         n = _int(query, "n", 1, low=1, high=MAX_N)
         split = self._split_of(buffer, consumer_id)
-        volumes = self.ledger.live_volumes(buffer)  # a quarantined (revoked) volume is never drawn
+        # a quarantined (revoked) volume is never drawn; a consumer that names dimensionalities draws among theirs
+        volumes = of_dims(self.ledger.live_volumes(buffer), _dims(query))
         with self._lock:
             if buffer not in self._rng:  # seed from what the ledger already served, so a restart draws fresh crops
                 self._rng[buffer] = random.Random(f"{config.seed}:{self.ledger.max_seq(buffer)}")
@@ -3064,9 +3101,13 @@ class BufferService:
         once. `exhausted` means the list is capped by the candidates, shorter than the configured size: it is set from
         the first read on (every drawable volume has samples and they number fewer than the size), with `size` the
         capped length, so a client sizes itself from any read. `size` never drops below the rows already frozen: a
-        volume flagged missing later takes its candidates out of the cap, never its listed rows out of reach."""
+        volume flagged missing later takes its candidates out of the cap, never its listed rows out of reach.
+        With `dims` the window is of the list's rows from volumes of those dimensionalities, in the list's order
+        (`_split_of_dims`)."""
         config = self._serving(buffer)
         self._consumer(buffer, query)
+        if dims := _dims(query):
+            return self._split_of_dims(buffer, split, dims, query)
         start, n = _int(query, "from", 0, low=0, high=10**9), _int(query, "n", 1, low=1, high=MAX_N)
         size = config.split_sizes.get(split, DEFAULT_SPLIT_SIZE)
         if start >= size:
@@ -3109,6 +3150,27 @@ class BufferService:
                 self.ledger.extend_frozen(buffer, split, fresh)
                 frozen += fresh
         return 200, {"descriptors": frozen[start:end], "size": size, "exhausted": exhausted}, {}
+
+    def _split_of_dims(self, buffer: str, split: str, dims: list[str], query: dict[str, str]) -> Response:
+        """A window of the split's frozen list with the rows of other dimensionalities left out: the whole list is
+        frozen first, page by page as any consumer reads it, so the rows a dimensionality has never depend on who
+        asked. `size` is how many rows the named dimensionalities have."""
+        whole: list[dict] = []
+        size, exhausted = 1, False
+        while len(whole) < size:
+            window = {**query, "dims": "", "from": str(len(whole)), "n": str(MAX_N)}
+            status, page, headers = self._split(buffer, split, query=window, body=b"")
+            if status != 200 or not isinstance(page, dict):
+                return status, page, headers
+            whole, size, exhausted = whole + page["descriptors"], page["size"], page["exhausted"]
+        named = {volume.id for volume in of_dims(self.ledger.live_volumes(buffer), dims)}
+        rows = [row for row in whole if row["volume"] in named]
+        if not rows:
+            return self._no_content(buffer)
+        start, n = _int(query, "from", 0, low=0, high=10**9), _int(query, "n", 1, low=1, high=MAX_N)
+        if start >= len(rows):
+            raise HttpError(416, f"from {start} is past the {split} list of {len(rows)} for {', '.join(dims)}")
+        return 200, {"descriptors": rows[start : start + n], "size": len(rows), "exhausted": exhausted}, {}
 
     def _peek(self, buffer: str, *, query: dict[str, str], body: bytes) -> Response:
         """One crop of a split as the tensorizer returns it, for the page to show: the descriptor a consumer would

@@ -179,3 +179,15 @@ def test_artifact_id_depends_on_every_input():
         changed[i] = other
         assert artifact_id(*changed) != artifact_id(*base)
     assert artifact_id("b" * 64, "k", None, "c" * 40, "e" * 64) != artifact_id(*base)
+
+
+def test_a_levels_key_names_the_sizes_above_one():
+    from mia_buffers.jobspec import levels_key, plane_round, rule_levels_key
+
+    assert levels_key(256, [1, 2, 4]) == levels_key(256, [1, 2, 4], {}) == "p256-l1-2-4"
+    assert levels_key(256, [1, 2, 4], {"z": 32}) == "p256-z32-l1-2-4"
+    assert levels_key(256, [1], {"z": 32, "t": 8}) == "p256-t8-z32-l1"
+    assert rule_levels_key({"patch": 256, "levels": [1, 2], "size": {"z": 32}}) == "p256-z32-l1-2"
+    assert rule_levels_key({"patch": 256, "levels": [1, 2]}) == "p256-l1-2"
+    # a round pinned to a harness that names no staging version, or the first, is a plane round
+    assert plane_round("") and plane_round("1") and not plane_round("2")

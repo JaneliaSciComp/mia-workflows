@@ -108,7 +108,8 @@ class Select(_Strict):
 
 
 class PatchSize(_Strict):
-    """Patch edge per axis in pixels; z and t only for the dimensionalities that have them."""
+    """A crop's size per axis in voxels; z and t only for the dimensionalities that have them, and a block may
+    leave either out: the crop is then one voxel along it."""
 
     y: PositiveInt
     x: PositiveInt
@@ -338,6 +339,59 @@ class Spec(_Strict):
         patch = self.sampling.patch
         block = {"2D": patch.two_d, "2D+t": patch.two_d_t, "3D": patch.three_d, "3D+t": patch.three_d_t}.get(dims)
         return None if block is None else block.model_dump(exclude_none=True)
+
+    def selected_blocks(self) -> dict[str, dict[str, int]]:
+        """Dimensionality -> its patch block, for those the definition selects: the ones `select.where.dims`
+        admits and the patch has a block for."""
+        blocks = {dims: self.patch_for(dims) for dims in DIMS if _admits(self.select.where.dims, dims)}
+        return {dims: block for dims, block in blocks.items() if block is not None}
+
+    def crop_size(self, dims: str) -> dict[str, int]:
+        """A record's crop beyond y and x: {axis: voxels} for the axes its dimensionality's block names with more
+        than one; empty for a plane crop."""
+        block = self.patch_for(dims) or {}
+        return {axis: block[axis] for axis in DEEP_AXES if block.get(axis, 1) > 1}
+
+    def size(self) -> dict[str, int]:
+        """The buffer's size along the axes beyond y and x: {axis: voxels} for each axis a selected block names
+        with more than one. A definition whose blocks disagree has `shape_errors`; this takes the largest."""
+        sizes = [self.crop_size(dims) for dims in self.selected_blocks()]
+        return {axis: max(found) for axis in DEEP_AXES if (found := [size[axis] for size in sizes if axis in size])}
+
+    def axes(self) -> str:
+        """The buffer's axes, of its tensor: y and x, with z and t before them where the buffer's size is above 1.
+        They follow the selection, never the records that fit."""
+        return "".join(axis for axis in DEEP_AXES if axis in self.size()) + "yx"
+
+
+DIMS = ("2D", "2D+t", "3D", "3D+t")
+# the axes a crop may be more than one voxel along beyond y and x, in tensor order
+# ponytail: z alone while no reader presents a time axis; "t" goes first here when the harness stages frames, and
+# until then a record whose block asks for several frames is out of the plan (`mia_buffers.plan.fit`)
+DEEP_AXES = ("z",)
+
+
+def _admits(filter_: Filter, dims: str) -> bool:
+    """Whether `select.where.dims` admits a dimensionality (`mia_buffers.select.matches` for one value)."""
+    if isinstance(filter_, InFilter):
+        return dims in filter_.in_
+    if isinstance(filter_, ContainsFilter):
+        return filter_.contains in dims
+    return filter_ == "any"
+
+
+def shape_errors(spec: Spec) -> list[str]:
+    """What is wrong with a definition's crop sizes, asked where a definition is saved and where it is planned and
+    never by the loader, so the copy a round keeps always loads: the selected blocks that name the same axis must
+    name the same number."""
+    errors = []
+    blocks = spec.selected_blocks()
+    for axis in ("t", "z", "y", "x"):
+        named = {dims: block[axis] for dims, block in blocks.items() if axis in block}
+        if len(set(named.values())) > 1:
+            said = ", ".join(f"{dims} {size}" for dims, size in named.items())
+            errors.append(f"sampling.patch: one size per axis; {axis} is {said}")
+    return errors
 
 
 def load_spec_text(text: str) -> Spec:

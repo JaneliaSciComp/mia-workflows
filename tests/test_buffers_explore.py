@@ -102,6 +102,7 @@ DATASETS = {
     },
     "b": {"title": "Beta", "licence": "MIT", "raw": {"state": "fetching", "bytes": None}, "levels_keys": []},
 }
+STAGED_AS = {"2D": "p256-l1-2"}  # the levels key a record of each dimensionality is staged under
 ALL = Page(50, 0, None, False, "")
 WEIGHTING = Weighting(scheme="proportional")  # a dataset's share is its positions' share of all that fit
 
@@ -117,7 +118,7 @@ def test_a_row_decision_is_its_first_reason_in_the_planners_words() -> None:
 
 
 def test_the_plan_summary_counts_over_every_row() -> None:
-    summary = plan_view(PLAN, DATASETS, "p256-l1-2", ALL, WEIGHTING)["summary"]
+    summary = plan_view(PLAN, DATASETS, STAGED_AS, ALL, WEIGHTING)["summary"]
     assert (summary["fitting"], summary["pool"], summary["prepared"], summary["in_progress"]) == (3, 2, 2, 0)
     assert (summary["unprepared"], summary["needs_human"], summary["not_prepared"]) == (1, 0, 1)
     assert (summary["bytes_fitting"], summary["bytes_pool"]) == (180, 150)  # the datasets' size upstream
@@ -138,7 +139,7 @@ def test_the_shares_of_a_plan_are_over_every_dataset_that_fits_as_if_all_were_pr
     """The plan weighs the prepared datasets alone ("a" 0.75, "b" 0.25). The page shows what the definition would
     give each dataset that fits once all are prepared: "c", which is not, has its share, and the prepared ones
     less than today. A dataset that does not fit has none."""
-    view = plan_view(PLAN, DATASETS, "p256-l1-2", ALL, WEIGHTING)
+    view = plan_view(PLAN, DATASETS, STAGED_AS, ALL, WEIGHTING)
     summary = view["summary"]
     assert {row["id"]: round(row["share"] * 22) for row in view["rows"]} == {"a": 10, "b": 5, "c": 7}
     assert summary["top_share"] == 10 / 22
@@ -151,23 +152,23 @@ def test_the_shares_of_a_plan_are_over_every_dataset_that_fits_as_if_all_were_pr
         ("c", "unprepared"),
         ("b", "prepared"),
     ]
-    by_share = plan_view(PLAN, DATASETS, "p256-l1-2", Page(50, 0, "share", True, ""), WEIGHTING)
+    by_share = plan_view(PLAN, DATASETS, STAGED_AS, Page(50, 0, "share", True, ""), WEIGHTING)
     assert [row["id"] for row in by_share["rows"]] == ["a", "c", "b"]
 
 
 def test_the_plan_rows_are_joined_sorted_and_cut() -> None:
-    view = plan_view(PLAN, DATASETS, "p256-l1-2", ALL, WEIGHTING)
+    view = plan_view(PLAN, DATASETS, STAGED_AS, ALL, WEIGHTING)
     assert [row["id"] for row in view["rows"]] == ["a", "b", "c"] and view["total"] == 3  # the plan's order
-    by_decision = plan_view(PLAN, DATASETS, "p256-l1-2", Page(50, 0, "decision", True, ""), WEIGHTING)
+    by_decision = plan_view(PLAN, DATASETS, STAGED_AS, Page(50, 0, "decision", True, ""), WEIGHTING)
     assert [row["id"] for row in by_decision["rows"]] == ["c", "a", "b"]  # what is not prepared, then the pool
     first = view["rows"][0]
     assert (first["title"], first["licence"], first["issue"], first["staged_here"]) == ("Alpha", "CC0-1.0", 7, True)
     assert first["fits"] and first["in_pool"] and first["decision"]["group"] == "pool"
     assert view["rows"][2]["title"] == "" and view["rows"][2]["raw"] is None  # a record the registry knows nothing of
-    page = plan_view(PLAN, DATASETS, "p256-l1-2", Page(2, 2, "dataset", False, ""), WEIGHTING)
+    page = plan_view(PLAN, DATASETS, STAGED_AS, Page(2, 2, "dataset", False, ""), WEIGHTING)
     assert [row["id"] for row in page["rows"]] == ["c"] and page["total"] == 3
     assert [
-        row["id"] for row in plan_view(PLAN, DATASETS, "p256-l1-2", Page(50, 0, None, False, "beta"), WEIGHTING)["rows"]
+        row["id"] for row in plan_view(PLAN, DATASETS, STAGED_AS, Page(50, 0, None, False, "beta"), WEIGHTING)["rows"]
     ] == ["b"]
     assert view["summary"]["fitting"] == 3
 
@@ -219,7 +220,7 @@ def test_a_dataset_whose_record_lacks_something_is_not_listed_in_a_buffers_plan(
     """Buffer creation lists the datasets a definition can use. One its patch does not fit is counted where
     datasets leave; one the planner could not place because of its record (no array shape, no voxel size,
     unreadable) is a matter for the Datasets list, and is counted for the link there as well."""
-    listed = plan_view(PLAN, DATASETS, "p256-l1-2", ALL, WEIGHTING)
+    listed = plan_view(PLAN, DATASETS, STAGED_AS, ALL, WEIGHTING)
     assert [row["id"] for row in listed["rows"]] == ["a", "b", "c"] and listed["total"] == 3
     assert listed["summary"]["record_lacks"] == 1  # "e", whose record is unreadable; "d" is too small
     for reason in ("no array shape", "voxel size unknown"):
@@ -229,16 +230,16 @@ def test_a_dataset_whose_record_lacks_something_is_not_listed_in_a_buffers_plan(
                 dict(row, fit={"ok": False, "reason": reason}) if row["id"] == "d" else row for row in PLAN["rows"]
             ],
         }
-        assert plan_view(plan, DATASETS, "p256-l1-2", ALL, WEIGHTING)["summary"]["record_lacks"] == 2, reason
+        assert plan_view(plan, DATASETS, STAGED_AS, ALL, WEIGHTING)["summary"]["record_lacks"] == 2, reason
 
 
 def test_a_plan_row_shows_the_status_of_its_dataset() -> None:
     """Who has to act is the status the list shows, never the plan's word for the row."""
     assert (
-        plan_view(PLAN, DATASETS, "p512-l1", ALL, WEIGHTING)["rows"][0]["staged_here"] is False
+        plan_view(PLAN, DATASETS, {"2D": "p512-l1"}, ALL, WEIGHTING)["rows"][0]["staged_here"] is False
     )  # staged at another geometry
     stopped = {**PLAN, "rows": [dict(row, prepared="stopped") if row["id"] == "c" else row for row in PLAN["rows"]]}
-    view = plan_view(stopped, {**DATASETS, "c": {"state": "needs human"}}, "p256-l1-2", ALL, WEIGHTING)
+    view = plan_view(stopped, {**DATASETS, "c": {"state": "needs human"}}, STAGED_AS, ALL, WEIGHTING)
     assert view["summary"]["needs_human"] == 1
     assert {row["id"]: row["state"] for row in view["rows"]}["c"] == "needs human"
 
@@ -262,13 +263,11 @@ def test_a_prepare_step_lists_the_datasets_at_one_point_of_their_preparation() -
     states = {"a": "prepared", "b": "in-progress", "c": "stopped", "d": "shelved"}
     plan = {**PLAN, "rows": [dict(row, prepared=states.get(row["id"], "unprepared")) for row in PLAN["rows"]]}
     listed = {
-        choice: [
-            row["id"] for row in plan_view(plan, DATASETS, "p256-l1-2", ALL, WEIGHTING, preparation=choice)["rows"]
-        ]
+        choice: [row["id"] for row in plan_view(plan, DATASETS, STAGED_AS, ALL, WEIGHTING, preparation=choice)["rows"]]
         for choice in PREPARATIONS
     }
     assert listed == {"unprepared": ["c"], "in-progress": ["b"], "prepared": ["a"]}  # "d" does not fit
-    narrowed = plan_view(plan, DATASETS, "p256-l1-2", ALL, WEIGHTING, preparation="unprepared")
+    narrowed = plan_view(plan, DATASETS, STAGED_AS, ALL, WEIGHTING, preparation="unprepared")
     assert [row["id"] for row in narrowed["rows"]] == ["c"] and narrowed["total"] == 1
     summary = narrowed["summary"]
     assert (summary["fitting"], summary["prepared"], summary["in_progress"], summary["unprepared"]) == (3, 1, 1, 1)
@@ -278,12 +277,12 @@ def test_the_plan_sorts_by_where_each_dataset_stands() -> None:
     """A buffer's Prepare step sorts by stage, to bring the datasets of one stage together; one never started is
     last. The search narrows the rows and leaves the numbers alone."""
     stages = {**DATASETS, "a": {"stage": "review"}, "b": {"stage": "blocked"}, "c": {}}
-    by_stage = plan_view(PLAN, stages, "p256-l1-2", Page(50, 0, "stage", False, ""), WEIGHTING)
+    by_stage = plan_view(PLAN, stages, STAGED_AS, Page(50, 0, "stage", False, ""), WEIGHTING)
     assert [(row["id"], row["stage"]) for row in by_stage["rows"]] == [("b", "blocked"), ("a", "review"), ("c", None)]
     # a row carries what the Datasets list shows of a dataset, under the names it has there
     last = by_stage["rows"][-1]
     assert (last["state"], last["modality"]) == (last["prepared"], last["modality_group"])
     assert {"reason", "staged", "lacks", "gaps", "updated_at"} <= set(last)
     for name in ("crops", "staged", "updated"):  # and sorts by each of its columns
-        assert plan_view(PLAN, stages, "p256-l1-2", Page(50, 0, name, False, ""), WEIGHTING)["total"] == 3
-    assert plan_view(PLAN, DATASETS, "p256-l1-2", Page(50, 0, None, False, "zzz"), WEIGHTING)["summary"]["fitting"] == 3
+        assert plan_view(PLAN, stages, STAGED_AS, Page(50, 0, name, False, ""), WEIGHTING)["total"] == 3
+    assert plan_view(PLAN, DATASETS, STAGED_AS, Page(50, 0, None, False, "zzz"), WEIGHTING)["summary"]["fitting"] == 3
