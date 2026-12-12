@@ -68,7 +68,9 @@ class Mocks:
         judge_gate=None,
         cut_offs=0,
         no_change="",
+        exit_reason="",
     ):
+        self.exit_reason = exit_reason  # LSF's own line when LSF ended the agent's job
         self.no_change = no_change  # the request id a first round with no commits answers "nothing to change" to
         self.cut_offs = cut_offs  # how many agent jobs lose their session before one runs to its end
         self.observe_failures, self.report_failures, self.reported = observe_failures, report_failures, 0
@@ -181,7 +183,7 @@ class Mocks:
             if self.cut_offs:  # Claude Code ended this agent's session
                 self.cut_offs -= 1
                 return JobOutcome(a.job_id, "EXIT", 1, "Not logged in · Please run /login")
-            return JobOutcome(a.job_id, self.job_state, self.exit_code)
+            return JobOutcome(a.job_id, self.job_state, self.exit_code, exit_reason=self.exit_reason)
 
         return [await_agent]
 
@@ -255,6 +257,14 @@ async def test_failed_job_reports_and_does_not_publish(env):
     f = m.of("report_failure")[0]
     assert "job-1" in f.error and "EXIT" in f.error and f.workspace.dir == "/w/round-1"
     assert "publish" not in m.names()
+
+
+async def test_a_job_lsf_ended_is_reported_with_lsfs_reason(env):
+    # zenodo-10652021, 2026-12-11: two agent jobs hit the run limit and the issue said only "exit 141"
+    killed = "TERM_RUNLIMIT: job killed after reaching LSF run time limit"
+    m = Mocks([snap()], job_state="EXIT", exit_code=141, exit_reason=killed)
+    assert await run(env, m) == "failed"
+    assert m.of("report_failure")[0].error == f"agent job job-1 ended EXIT (exit 141; LSF: {killed})"
 
 
 async def test_worker_death_mid_await_does_not_resubmit(env):

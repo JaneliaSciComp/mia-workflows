@@ -245,6 +245,10 @@ const RULE_HELP = {
     "Snippet agent's job failed",
     "The dataset waited for a reader on a snippets issue, and autodev's agent job there failed before it opened a pull request. The repair agent asks autodev to try once more, waits until it has started, then resumes the dataset's round. A second failure on the same issue is diagnosed.",
   ],
+  "no reader written": [
+    "Snippet agent wrote no reader",
+    "The dataset waited for a reader on a snippets issue, and autodev's agent ended its round without a commit and said why: a reader that fits may have been merged since the round began, or the files cannot be read. Asking again would bring the same answer, so the repair agent diagnoses it: it restarts the dataset where today's readers would change the outcome, and otherwise leaves it to a person.",
+  ],
   "merge conflict": [
     "Snippet pull request cannot merge",
     "The pull request the dataset waited for conflicts with main. The repair agent asks autodev to merge main into it and resumes the dataset's round. When autodev has no revision left it closes the pull request and restarts the dataset.",
