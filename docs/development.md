@@ -1631,7 +1631,8 @@ Each tab is one kind of thing, and each thing has one page:
   characters is shown as its lead (`leadOf` in `markdown.js`: the paragraph a round labels `**What it needs:**`,
   else its first) over the fold *the rest of the result*, and a round's line says the lead. What the repair
   agent wrote about one case (`repair <case> …`) is one row as well, where the newest of it stands: the
-  problem and the status as Overview words them (`caseRows`), what the agent did and what it takes, and the
+  problem and the status as Overview words them (`caseRows`), what its diagnosis found, what the agent did to
+  the subject and what it takes, and the
   case's full description (`caseDetail`) under the fold *the whole case*. The cases come with the timeline's
   answer; entries of a case that answer does not hold stay rows of their own. Which entries are one pass is read from their markers
   (`stage <round> <stage> [n]`, `result <round> <stage> <n>`, `resume <round> <action>`, `action <id>`) and the

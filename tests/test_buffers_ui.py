@@ -347,8 +347,14 @@ def test_the_banner_says_the_sweeps_findings_and_a_case_is_a_short_row() -> None
     # left, what a person must do (once: the `needs` step is not listed as done) and the diagnosis
     assert "Temporal has no open run" in stuck["meaning"] and stuck["found"] == "no open run"
     assert stuck["did"] == [
-        {"what": "cancel the round", "result": "action 1", "at": 4.5},
-        {"what": "report the defect", "result": "kept on the case", "title": "a defect", "evidence": "line 3"},
+        {"do": "cancel", "what": "cancel the round", "result": "action 1", "at": 4.5},
+        {
+            "do": "report_defect",
+            "what": "report the defect",
+            "result": "kept on the case",
+            "title": "a defect",
+            "evidence": "line 3",
+        },
     ]
     assert (stuck["next"], stuck["needs"]) == (["run it again"], "look")
     assert stuck["diagnosis"] == {"cause": "defect", "text": "the worker dropped it"}
@@ -375,8 +381,8 @@ def test_the_banner_says_the_sweeps_findings_and_a_case_is_a_short_row() -> None
     rows = run_js("print(caseRows(input));", {"operations.js": "caseRows"}, [diagnosed, undiagnosed])
     assert [row["problem"] for row in rows] == ["Diagnosed: the catalog record", "Cause not known"]
     assert [row["did"] for row in rows] == [
-        [{"what": "diagnose it"}],
-        [{"what": "diagnose it", "result": "refused: no budget"}],
+        [{"do": "diagnose", "what": "diagnose it"}],
+        [{"do": "diagnose", "what": "diagnose it", "result": "refused: no budget"}],
     ]
 
 
@@ -996,8 +1002,9 @@ def test_a_long_result_leads_with_what_it_comes_to() -> None:
 
 def test_a_repair_case_is_one_row_of_the_timeline() -> None:
     """Everything the repair agent wrote about one case is one row, where its newest entry stands: the problem,
-    how the case ended, what the agent did and what it takes, with the whole case under a fold. The case is the
-    subject's own, read by its id in the entries' markers; entries of a case the page was not given stay rows."""
+    how the case ended, what its diagnosis found, what the agent did to the subject and what it takes, with the whole
+    case under a fold. That it diagnosed says nothing, so the row says the finding instead. The case is the subject's
+    own, read by its id in the entries' markers; entries of a case the page was not given stay rows."""
     entries = timeline_entries(
         ("00", "stage r1 matching", "r1", "matching", "**Stage:** `data:matching`"),
         ("03", "result r1 matching 1", "r1", "blocked", "**Result:** `data:matching`\n\n**blocked**: dead link"),
@@ -1039,15 +1046,23 @@ def test_a_repair_case_is_one_row_of_the_timeline() -> None:
     script = (
         "const log = timelineCard(input[0], null, [], input[1]);\n"
         "const row = log.rows.get(7), fold = row.kids[2];\n"
-        "print([log.rows.get(3) === row, textOf(row.kids[0]), textOf(row.kids[1]), fold.attrs.class,\n"
+        "print([log.rows.get(3) === row, textOf(row.kids[0]), row.kids[1].kids.map(textOf), fold.attrs.class,\n"
         "  textOf(fold.kids[0]), textOf(fold), !!fold.open, textOf(log).includes('Doing: resume it')]);"
     )
     same, head, said, kind, label, whole, opened, repeated = run_js(
         script, {"subjects.js": "timelineCard"}, [entries, [case]]
     )
     assert same and " ".join(head.split()).endswith("· Repair agent · Catalog record is incomplete · gave up")
-    assert said == "Did: run it again, diagnose it. What it takes: correct the record"
+    assert said == [
+        "Cause: the catalog record. the link is dead",
+        "Did: run it again.",
+        "What it takes: correct the record",
+    ]
     assert [kind, label, opened, repeated] == ["whole", "the whole case", False, False]
+    # a diagnosis that found nothing says how it ended
+    refused = {**case, "data": {"steps": [{"do": "diagnose", "result": "refused: no budget"}]}}
+    script = "print(timelineCard(input[0], null, [], input[1]).rows.get(7).kids[1].kids.map(textOf));"
+    assert run_js(script, {"subjects.js": "timelineCard"}, [entries, [refused]]) == ["Diagnosis: refused: no budget"]
     assert "Cause: the catalog record." in whole and "diagnose-1" in whole  # the Overview's description of a case
     # the page asks for no case: the timeline's answer carries them, on a buffer's page too
     assert has("timelineCard(entries, null, timeline?.actions, timeline?.cases)")

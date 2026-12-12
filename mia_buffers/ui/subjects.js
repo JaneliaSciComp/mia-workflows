@@ -21,7 +21,7 @@ import { pagedTable, pageOf } from "./table.js";
 import { cropsOf, gist, leadOf, markdown, mdInline, underHeading } from "./markdown.js";
 import { actionBar, BUTTON_HELP, onScreen, undelivered } from "./actions.js";
 import { datasetCards } from "./datasets.js";
-import { caseDetail, caseRows } from "./operations.js";
+import { caseDetail, caseRows, foundOf } from "./operations.js";
 import { hostsCard } from "./hosts.js";
 
 // ---- a subject's page
@@ -502,8 +502,17 @@ export function timelineCard(entries, skips, actions, cases) {
     let node;
     if (row.case) {
       const [found] = caseRows([row.case]),
-        did = found.did.map(step => step.what).join(", "),
-        said = [did && `Did: ${did}.`, found.needs && `What it takes: ${found.needs}`].filter(Boolean).join(" ");
+        // what it did to the subject: that it diagnosed or reported a defect says nothing without what it found
+        did = found.did
+          .filter(step => step.do !== "diagnose" && step.do !== "report_defect")
+          .map(step => step.what)
+          .join(", "),
+        ended = found.did.find(step => step.do === "diagnose")?.result, // set when the diagnosis found nothing
+        said = [
+          foundOf(found) || (ended && `**Diagnosis:** ${ended}`),
+          did && `**Did:** ${did}.`,
+          found.needs && `**What it takes:** ${found.needs}`,
+        ];
       node = el(
         "div",
         { class: "entry" },
@@ -516,7 +525,7 @@ export function timelineCard(entries, skips, actions, cases) {
           ` · ${found.problem} · ${found.status}`,
           mirrored(shown),
         ),
-        el("div", { class: "md" }, said ? el("p", {}, ...mdInline(said)) : null),
+        el("div", { class: "md" }, ...said.filter(Boolean).map(words => el("p", {}, ...mdInline(words)))),
         el("details", { class: "whole" }, el("summary", {}, "the whole case"), caseDetail(found)),
       );
     } else if (!row.start)
