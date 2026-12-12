@@ -1710,7 +1710,11 @@ class BufferService:
     def _timeline(self, kind: str, number: str, *, query: dict[str, str], body: bytes) -> Response:
         subject = self._numbered(kind, number)
         entries, actions = self.ledger.timeline(kind, int(number)), self.ledger.actions(kind, int(number))
-        return 200, {"subject": self._subject_view(subject), "entries": entries, "actions": actions}, {}
+        cases = self.ledger.cases_of(kind, int(number))  # the page shows the repair agent's entries as their case
+        for case in cases:
+            case["jobs"] = self._case_jobs(case)
+        view = {"subject": self._subject_view(subject), "entries": entries, "actions": actions, "cases": cases}
+        return 200, view, {}
 
     # --- actions: a click on the page, recorded and sent to its workflow in one request (spec §5, §10) ---
 

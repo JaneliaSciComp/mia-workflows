@@ -1096,6 +1096,22 @@ def test_a_stopped_request_is_told_to_look_again(tmp_path):
     assert call(s, "GET", f"/subjects/prep/prep-{number}")[1]["stage"] == "stopped"  # nothing was written
 
 
+def test_a_timeline_carries_the_cases_of_its_subject(tmp_path):
+    """The page shows the repair agent's entries as their case: a subject's timeline answers with every case
+    about the subject, whatever its state, each with its job records, and with none about another subject."""
+    s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t")
+    worker(s, "PUT", "/subjects/dataset/224", {"key": "rec-a"})
+    mine = worker(s, "POST", "/cases", {"kind": "dataset", "number": 224, "key": "rec-a", "rule": "no run"})[1]
+    worker(s, "PUT", f"/cases/{mine['id']}", {"state": "resolved"})
+    newer = worker(s, "POST", "/cases", {"kind": "dataset", "number": 224, "key": "rec-a", "rule": "no run"})[1]
+    worker(s, "POST", "/cases", {"kind": "dataset", "number": 225, "key": "rec-b", "rule": "no run"})
+    cases = call(s, "GET", "/timeline/dataset/224")[1]["cases"]
+    assert [(case["id"], case["state"], case["jobs"]) for case in cases] == [
+        (newer["id"], "open", []),
+        (mine["id"], "resolved", []),
+    ]
+
+
 def test_case_routes(tmp_path):
     s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t")
     opened = {"kind": "dataset", "number": 224, "key": "rec-a", "rule": "no run", "data": {"seen": "no run"}}
