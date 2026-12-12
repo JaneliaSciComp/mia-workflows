@@ -84,8 +84,10 @@ const madeOn = row =>
     : null;
 const NO_BASE = "The csub base policy cannot be read.";
 
-// a table of plain rows under headers that each say what they hold, a number's header set as its cells are
-const table = (heads, rows) =>
+// a table of plain rows under headers that each say what they hold, a number's header set as its cells are. With
+// `sort` ({column, dir, onsort}) a header that has an order (its fourth entry) is clicked to sort by it, and the
+// header the table is sorted by says which way.
+const table = (heads, rows, sort) =>
   el(
     "div",
     { class: "tablewrap" },
@@ -98,7 +100,17 @@ const table = (heads, rows) =>
         el(
           "tr",
           {},
-          ...heads.map(([label, help, numeric]) => el("th", { title: help, class: numeric && "num" }, label)),
+          ...heads.map(([label, help, numeric, order], column) =>
+            el(
+              "th",
+              {
+                title: help,
+                class: [numeric && "num", sort && order && "sortable"].filter(Boolean).join(" ") || null,
+                onclick: sort && order ? () => sort.onsort(column) : null,
+              },
+              label + (sort?.column === column ? (sort.dir > 0 ? " ▲" : " ▼") : ""),
+            ),
+          ),
         ),
       ),
       el("tbody", {}, ...rows),
@@ -177,6 +189,22 @@ export function hostTables(answer) {
   };
 }
 
+// Hosts in domain order: every name of a top-level domain together, within it every name of a domain, and a
+// domain before the names under it (zenodo.org, then sandbox.zenodo.org, before any .uk).
+export function byDomain(left, right) {
+  const [first, second] = [left, right].map(host => host.toLowerCase().split(".").reverse());
+  for (let at = 0; at < Math.min(first.length, second.length); at++)
+    if (first[at] !== second[at]) return first[at] < second[at] ? -1 : 1;
+  return first.length - second.length;
+}
+// The order of two rows by a value of each, as a header's fourth entry: `dir` 1 puts the smaller first and -1 the
+// larger, and a row without the value comes last either way.
+const by = value => (one, other, dir) => {
+  const [left, right] = [value(one), value(other)];
+  if (left == null || right == null) return (left == null) - (right == null);
+  return dir * (left < right ? -1 : left > right ? 1 : 0);
+};
+
 // Bytes per second over the minutes in which something was downloaded; null without a minute.
 export const speed = summary => (summary?.minutes ? summary.bytes / (summary.minutes * 60) : null);
 // The share of answers that were neither a 2xx nor a 3xx status; null without an answer.
@@ -212,14 +240,20 @@ const carriedCells = summary => [
   el("td", {}, summary?.last_minute != null ? when(summary.last_minute * 60) : "—"),
 ];
 const CARRIED_HEADS = [
-  ["fetched", "What jobs downloaded from it in the window.", true],
-  ["speed", "Bytes per second over the minutes in which something was downloaded from it.", true],
+  ["fetched", "What jobs downloaded from it in the window.", true, by(entry => entry.summary?.bytes)],
+  [
+    "speed",
+    "Bytes per second over the minutes in which something was downloaded from it.",
+    true,
+    by(entry => speed(entry.summary)),
+  ],
   [
     "failed",
     "The share of its answers that were neither a 2xx nor a 3xx status, with the requests that were given up beside it.",
     true,
+    by(entry => failedShare(entry.summary)),
   ],
-  ["last used", "The last minute in which a job downloaded from it."],
+  ["last used", "The last minute in which a job downloaded from it.", false, by(entry => entry.summary?.last_minute)],
 ];
 const hostLink = host => el("a", { class: "mono", href: "#hosts/" + encodeURIComponent(host) }, host);
 
@@ -254,11 +288,24 @@ const againButton = (row, reload) =>
     reload,
   );
 
-const HOST_HEAD = ["host", "The host, or a pattern *.<domain> that stands for every host under that domain."];
-const DATASETS_HEAD = ["datasets", "How many datasets of the newest catalog need it.", true];
+const HOST_HEAD = [
+  "host",
+  "The host, or a pattern *.<domain> that stands for every host under that domain. Sorted by domain.",
+  false,
+  (one, other, dir) => dir * byDomain(one.host, other.host),
+];
+const DATASETS_HEAD = [
+  "datasets",
+  "How many datasets of the newest catalog need it.",
+  true,
+  by(entry => entry.datasets),
+];
+// how each table of the Hosts page is sorted, by its name, for the session: {column, dir}; none: as the server gave it
+const HOSTS_SORT = new Map();
 const ACT_HEAD = ["", "What can be done about it here."];
 
-// One table of the Hosts page by its name, or null when it has no row.
+// One table of the Hosts page by its name, or null when it has no row. A click on a header sorts it, a second one
+// the other way: a number's largest first, anything else smallest first.
 // ponytail: every row in one answer and one table, unpaged, which holds for some hundreds of hosts; page them by
 // the server (`GET /hosts` with a page, as the datasets table is) when an installation lists thousands.
 function hostsTable(name, items, reload) {
@@ -273,8 +320,8 @@ function hostsTable(name, items, reload) {
     waiting: [
       [
         HOST_HEAD,
-        ["datasets", "How many datasets that were run wait for it.", true],
-        ["why", "Why the datasets that wait for it need it."],
+        ["datasets", "How many datasets that were run wait for it.", true, by(entry => entry.waiting.length)],
+        ["why", "Why the datasets that wait for it need it.", false, by(entry => whyWords(entry.why))],
         ACT_HEAD,
       ],
       entry => [
@@ -286,7 +333,7 @@ function hostsTable(name, items, reload) {
     system: [
       [
         HOST_HEAD,
-        ["approval", "Who approved it for all datasets and when."],
+        ["approval", "Who approved it for all datasets and when.", false, by(entry => entry.approval?.at)],
         DATASETS_HEAD,
         ...CARRIED_HEADS,
         ACT_HEAD,
@@ -308,7 +355,7 @@ function hostsTable(name, items, reload) {
       [
         HOST_HEAD,
         DATASETS_HEAD,
-        ["approved by", "Who approved it, and for how many datasets."],
+        ["approved by", "Who approved it, and for how many datasets.", false, by(entry => entry.rows)],
         ...CARRIED_HEADS,
         ACT_HEAD,
       ],
@@ -327,8 +374,8 @@ function hostsTable(name, items, reload) {
     withdrawn: [
       [
         HOST_HEAD,
-        ["was for", "What the approval was for: one dataset, or all of them."],
-        ["withdrawn", "Who took it back and when."],
+        ["was for", "What the approval was for: one dataset, or all of them.", false, by(row => row.record)],
+        ["withdrawn", "Who took it back and when.", false, by(row => row.at)],
         ACT_HEAD,
       ],
       row => [
@@ -344,8 +391,22 @@ function hostsTable(name, items, reload) {
       waiting: entry => entryButtons(entry, reload, waitingButtons(entry)),
       withdrawn: row => [againButton(row, reload)],
     }[name] || (entry => entryButtons(entry, reload, scopeButtons(entry)));
-  const rows = items.map(item => el("tr", {}, ...cells(item), el("td", {}, ...buttons(item))));
-  return card(titles[name], HOSTS_SUB[name], table(heads, rows));
+  const sort = HOSTS_SORT.get(name) || {};
+  const box = el("div", {});
+  const draw = () => {
+    const order = heads[sort.column]?.[3];
+    const sorted = order ? [...items].sort((one, other) => order(one, other, sort.dir)) : items;
+    const rows = sorted.map(item => el("tr", {}, ...cells(item), el("td", {}, ...buttons(item))));
+    box.replaceChildren(table(heads, rows, { ...sort, onsort }));
+  };
+  const onsort = column => {
+    sort.dir = sort.column === column ? -sort.dir : heads[column][2] ? -1 : 1;
+    sort.column = column;
+    HOSTS_SORT.set(name, sort);
+    draw();
+  };
+  draw();
+  return card(titles[name], HOSTS_SUB[name], box);
 }
 
 // The Hosts page (no `host`) or a host's page.

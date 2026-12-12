@@ -2939,6 +2939,55 @@ def test_the_hosts_pages_buttons_post_what_each_row_is_for() -> None:
                        ["For its datasets"], ["For its datasets", "For all datasets"]]  # fmt: skip
 
 
+def test_a_hosts_table_is_sorted_by_a_click_on_a_header_and_hosts_in_domain_order() -> None:
+    """A click on a header of a table of the Hosts page sorts its rows, a second one the other way; hosts are in
+    domain order (a top-level domain's names together, a domain before the names under it) and a number's largest
+    comes first, a row without one last either way. The other tables stay as they were."""
+    names = ["b.zenodo.org", "figshare.com", "Zenodo.org", "ebi.ac.uk", "a-b.org", "*.zenodo.org", "dl.figshare.com"]
+    ordered = run_js("print([...input].sort(byDomain));", {"hosts.js": "byDomain"}, names)
+    assert ordered == [
+        "figshare.com", "dl.figshare.com", "a-b.org", "Zenodo.org", "*.zenodo.org", "b.zenodo.org", "ebi.ac.uk",
+    ]  # fmt: skip
+    carried = {"minutes": 1, "answers": {"200": 1}, "final": {}, "last_minute": 29000000}
+    hosts = [
+        _host_entry("zenodo.org", "datasets", rows=1, by=["page"], summary={**carried, "bytes": 5}),
+        _host_entry("dl.figshare.com", "datasets", rows=1, by=["page"]),
+        _host_entry("b.zenodo.org", "datasets", rows=1, by=["page"], summary={**carried, "bytes": 9}),
+        _host_entry("figshare.com", "base"),
+        _host_entry("ebi.ac.uk", "base"),
+    ]
+    out = run_js(
+        """
+        S.meta = { auto_approve: false };
+        globalThis.fetch = async () => ({ ok: true, status: 200, text: async () => JSON.stringify(input) });
+        await viewHosts("");
+        const root = document.getElementById("hostsBody");
+        const card = title => walk(root).find(n => n.attrs.class === "card" && textOf(n.kids[0]) === title);
+        const hostsOf = title => walk(card(title)).filter(n => n.tag === "td" && n.kids[0]?.tag === "a").map(textOf);
+        const press = word => walk(card("Approved for single datasets"))
+            .find(n => n.tag === "th" && textOf(n).startsWith(word)).fire("click");
+        const seen = [hostsOf("Approved for single datasets")];
+        for (const word of ["host", "host", "fetched", "fetched"]) {
+            press(word);
+            seen.push(hostsOf("Approved for single datasets"));
+        }
+        const heads = walk(card("Approved for single datasets")).filter(n => n.tag === "th").map(textOf);
+        print({ seen, heads, other: hostsOf("Approved for all datasets") });
+        """,
+        {"api.js": "S", "hosts.js": "viewHosts"},
+        {"days": 7.0, "base_read": True, "hosts": hosts},
+    )
+    assert out["seen"] == [
+        ["zenodo.org", "dl.figshare.com", "b.zenodo.org"],  # as the server gave them
+        ["dl.figshare.com", "zenodo.org", "b.zenodo.org"],
+        ["b.zenodo.org", "zenodo.org", "dl.figshare.com"],
+        ["b.zenodo.org", "zenodo.org", "dl.figshare.com"],  # the most fetched first, the host that carried nothing last
+        ["zenodo.org", "b.zenodo.org", "dl.figshare.com"],
+    ]
+    assert "fetched ▲" in out["heads"] and "host" in out["heads"]
+    assert out["other"] == ["figshare.com", "ebi.ac.uk"]
+
+
 def test_a_hosts_page_shows_its_approval_its_window_and_its_datasets() -> None:
     answer = {
         "host": "objectstore.example.nl",
