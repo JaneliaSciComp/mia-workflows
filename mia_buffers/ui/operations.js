@@ -364,6 +364,7 @@ export function caseRows(cases) {
         .join(", "),
       found: data.seen || "",
       did: done.map(step => ({
+        do: step.do,
         what: stepWords(step),
         // the diagnosis has a part of its own: its step's result is the same words, cut short
         result: step.do === "diagnose" && found ? undefined : step.result,
@@ -383,17 +384,18 @@ export function caseRows(cases) {
 }
 // what a job or a record wrote, as inline markdown: text, never HTML
 const said = text => el("p", {}, ...mdInline(String(text)));
+// what a case's diagnosis found, led by its cause
+export const foundOf = row =>
+  row.diagnosis
+    ? (row.diagnosis.cause ? `**Cause: ${causeWords(row.diagnosis.cause)}.** ` : "") + row.diagnosis.text
+    : "";
 export function caseDetail(row) {
   const part = (title, ...kids) => (kids.some(Boolean) ? el("section", {}, el("h4", {}, title), ...kids) : null);
   return el(
     "div",
     { class: "casebody" },
     part("What it takes", row.needs && said(row.needs)),
-    part(
-      "Diagnosis",
-      row.diagnosis &&
-        said((row.diagnosis.cause ? `**Cause: ${causeWords(row.diagnosis.cause)}.** ` : "") + row.diagnosis.text),
-    ),
+    part("Diagnosis", row.diagnosis && said(foundOf(row))),
     part("What the repair agent found", row.found && said(row.found)),
     part(
       "What the repair agent did",
