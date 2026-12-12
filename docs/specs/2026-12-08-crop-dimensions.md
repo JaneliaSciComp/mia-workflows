@@ -135,8 +135,9 @@ along x, about the same centre. The same holds along every axis of space:
 - The levels of a crop share one centre along every such axis, and a crop is placed as it is in y and x: its
   coarsest level lies inside the volume and starts on a multiple of the coarsest factor.
 - **The footprint** of a crop along an axis is its size times the coarsest factor there (its size alone along
-  t, and where it is one voxel). A record whose array is smaller than the footprint along any axis is out of the plan with
-  the reason (`plan.fit`: `footprint z 128 exceeds 96`), and so is one none of whose bound arrays holds it.
+  t, and where it is one voxel). A record whose array is smaller than the footprint along any axis is out of
+  the plan with the reason (`plan.fit`: `footprint z 128 exceeds 96`), and so is one none of whose bound arrays
+  holds it.
 - A level scales z by the same factor as y and x whatever the voxel sizes are (no resampling, §3). Each
   level's voxel size per axis is in its metadata on disk and in the tensor's `pixel_size`.
 - **Levels do not scale time** (the user's, for now). A crop of 8 frames is the same 8 frames at every level,
