@@ -127,9 +127,9 @@ Today a level of factor `f` is a crop of `P × P` pixels that covers `f` times a
 along x, about the same centre. The same holds along every axis of space:
 
 - **A level of factor `f` has the crop's size in voxels and covers `f` times as much of the source along every
-  axis of space (z, y, x) the crop is more than one voxel along.** A `32 × 256 × 256` crop at level 2 is 32 by 256 by 256 voxels
-  that cover 64 planes and 512 by 512 pixels. Along an axis where the crop is one voxel a level changes
-  nothing, so the levels of a plane crop are today's, pixel for pixel.
+  axis of space (z, y, x) the crop is more than one voxel along.** A `32 × 256 × 256` crop at level 2 is 32 by
+  256 by 256 voxels that cover 64 planes and 512 by 512 pixels. Along an axis where the crop is one voxel a
+  level changes nothing, so the levels of a plane crop are today's, pixel for pixel.
 - A raw level's voxel is the mean of the source voxels it covers and a label level's is the nearest one, as
   along y and x.
 - The levels of a crop share one centre along every such axis, and a crop is placed as it is in y and x: its
