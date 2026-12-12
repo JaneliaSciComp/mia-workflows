@@ -309,8 +309,8 @@ registration instead (`_put_volume`), for every buffer:
   an axis the record does not have from a crop that is thin.
 - For the axes y, x `muvit-nd` gives what `muvit-2d` gives, value for value, and a test holds it to that. It
   is the tensorizer of every round pinned to a harness that holds it (`sourcing.tensorizer`, written into the
-  round's plan, §5.3); a buffer that exists keeps the one its config names. The harness refuses a descriptor with a size, or axes beyond y, x, to a tensorizer whose
-  `describe()` names neither `D` nor `T`.
+  round's plan, §5.3); a buffer that exists keeps the one its config names. The harness refuses a descriptor
+  with a size, or axes beyond y, x, to a tensorizer whose `describe()` names neither `D` nor `T`.
 - `bbox` keeps MuViT's convention on every axis: the centre of the first voxel and the centre of the last, in
   the source volume's coordinates, not the staged array's, whose box starts at the lowest planned plane. Space
   is in nm. *Call:* time is in frames; the harness holds no time unit.
