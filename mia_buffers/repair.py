@@ -404,8 +404,8 @@ def stop_rule(item: dict, said: str, since: float) -> str | None:
             return "revision limit"
         if not party.get("pr") and party.get("answered"):  # its agent chose to write none: asked again, the same
             return "no reader written"
-        if not party.get("pr") and RUN_FAILED_RE.search(words):
-            return "autodev's run failed"
+        if not party.get("pr") and RUN_FAILED_RE.search(words):  # ended at its time limit, it ends there again
+            return "time limit" if TIME_LIMIT_RE.search(words) else "autodev's run failed"
         return None
     if (hosts := stop_hosts(subject)) is not None:  # the round named the hosts it stopped on: its words do not count
         if waiting_hosts(hosts, subject):  # a click comes first: no round passes without the host
