@@ -137,10 +137,16 @@ along x, about the same centre. The same holds along every axis of space:
 - A raw level's voxel is the mean of the source voxels it covers and a label level's is the nearest one, as
   along y and x.
 - A crop is placed as it is in y and x: its coarsest level lies inside the volume and starts on a multiple of
-  the coarsest factor, and each finer level is placed by the function y and x have today (`start_index`), along
-  every axis it scales. Every level lies inside the coarsest one. A level's centre is the sample's to within one
-  of that level's voxels, and to within half of one when the factors are powers of two: a crop of 3 planes at
-  `[1, 2]` covers planes 0 to 5 at level 2 and planes 2 to 4 at level 1, half a plane off the middle.
+  the coarsest factor. Each finer level is placed by the function y and x have today (`start_index`) and then
+  moved, by as little as it takes, to lie inside the coarsest one, along every axis it scales. A draw with a
+  level whose grid has no place inside the coarsest gives no crop, and counts as a draw that gave none, as a
+  repeated position does.
+- **That is checked on the source voxels each level reads, not derived from the sizes.** `start_index` alone
+  puts level 4 of a 2-plane crop at `[1, 4, 5]` on planes 8 to 15 when its coarsest level is on planes 10 to
+  19: two planes outside it, and so possibly in another split. Moved, it is on planes 12 to 19.
+- With factors that are powers of two no level is moved and no draw is lost, at any size, and a level's centre
+  is the sample's to within half of one of its voxels: a crop of 3 planes at `[1, 2]` covers planes 0 to 5 at
+  level 2 and planes 2 to 4 at level 1. With other factors the centre is within one voxel of the level.
 - **The footprint** of a crop along an axis is its size times the coarsest factor there (its size alone along
   t, and where it is one voxel). A record whose array is smaller than the footprint along any axis is out of
   the plan with the reason (`plan.fit`: `footprint z 128 exceeds 96`), and so is one none of whose bound arrays
@@ -170,6 +176,10 @@ along x, about the same centre. The same holds along every axis of space:
   (`_split_planes`), the axes y, x, `muvit-2d`. One function reads the pin, and the planner, registration and
   `create_buffer` ask it. So no harness is handed a rule it cannot read (today's `PlanRule` refuses a key it
   does not know) or named a tensorizer it does not hold, whether the restart came before the plan or after.
+- **What a round is follows its pin and its saved plan, never the time of a restart.** The pin says how its
+  volumes are split and which rules its harness reads; the plan says each row's size, the axes and the
+  tensorizer. A round pinned to a harness that cuts ranges, whose plan has no top fields, has plane rows, the
+  axes y, x and `muvit-2d` from its plan and ranges from its pin.
 - **The levels key is a record's, not a buffer's**, and names the sizes above 1: `p256-l1-2-4` for a plane
   record, `p256-z32-l1-2-4` for a deep one, `p256-t8-z32-l1` with frames. A 2D record in a buffer of several
   dimensionalities has the key and the artifact it has in a 2D buffer of the same rule, and the two share it.
@@ -265,9 +275,9 @@ registration instead (`_put_volume`), for every buffer:
   its row's rule in the round's plan, and its record's dimensionality. Every candidate of the volume has
   exactly that size, and along each axis the size is the buffer's or 1. So a volume planned 32 planes deep
   whose candidates are planes is refused, also in a buffer that holds planes of other records.
-- A candidate's whole footprint lies inside the volume and, along the volume's cut axis, inside the range of
-  the split the candidate is listed under. That is enough for no two splits to share a voxel, with no pair of
-  crops compared.
+- Every level of a candidate, by the source voxels its start and size cover, lies inside the volume and,
+  along the volume's cut axis, inside the range of the split the candidate is listed under. That is enough for
+  no two splits to share a voxel, with no pair of crops compared.
 - A buffer with a size above 1 refuses a volume without candidates. The uniform plane and centre that such a
   volume is served by has no size.
 
@@ -400,8 +410,10 @@ crops at 32 planes and one level come to at most 31 GB and 0.43 M chunk files, t
   along y, and a small image goes whole to one split; each staged crop reads back equal to the source.
 - Filters on a deep rule: `labelled` keeps a crop whose only annotation is on the last plane of its footprint.
 - Crop boxes of a deep sample span what each level covers.
-- A size of 3 planes at `[1, 2]` and at `[1, 2, 3]`: every level lies inside the coarsest, and its centre is
-  within the stated distance of the sample's.
+- Placement: 3 planes at `[1, 2]` moves no level and keeps each centre within half a voxel; 2 planes at
+  `[1, 4, 5]` with a coarsest level on planes 10 to 19 has level 4 on planes 12 to 19; over a table of sizes
+  and factors, powers of two and not, no level of any sample reads a voxel outside its coarsest level or its
+  split's range, and a draw that cannot fit gives no crop.
 - A rule whose fractions are written in another order gives the same ranges and the same samples.
 - A rule with a size along t (step 2): every level of a sample holds the same frames.
 
@@ -432,8 +444,9 @@ crops at 32 planes and one level come to at most 31 GB and 0.43 M chunk files, t
 - The bytes estimate times the size and the levels; `create_buffer` puts the plan's sizes and axes in the
   buffer's config.
 - buffer-api refuses a volume: candidates of two sizes; a size the buffer does not have; a row planned 32
-  planes deep whose candidates are planes; a footprint whose last plane is outside the volume; one whose last
-  plane belongs to another split; a volume without candidates in a buffer with a size.
+  planes deep whose candidates are planes; a finer level that reads outside its split's range; a footprint
+  whose last plane is outside the volume; one whose last plane belongs to another split; a volume without
+  candidates in a buffer with a size.
 - buffer-api draws by dimensionality: only volumes of the named records, by their weights; a frozen list keeps
   its order.
 - `BufferDataset` without MuViT on a buffer with the axes z, y, x: `ndim` is 3 and the sanity check passes on
@@ -447,10 +460,12 @@ waits; the second changes the contract every reader is written against.
 
 **Step 1: z.** Everything above along z, written for a size per axis: the rule's `size`, the cut, levels along
 z, `muvit-nd`, a record's own levels key, pools of several dimensionalities, registration, the draw by
-dimensionality, the client, the page. The harness first: it is merged, taken to the installation's harness
-checkout, and a round pins it. Then this repository's change, merged with a restart. No serving version is
-touched; every record is staged again by the next round of a buffer that holds it (§6). A round that was
-admitted before the restart goes on as a plane round, planned or not (§5.3).
+dimensionality, the client, the page. The harness is merged first. The installation's harness checkout and
+this repository's change then move in one stop of the workers: stop, pull the harness, merge, start. A worker
+admits a round, so the code of today admits none on the new harness; its registration deals planes where that
+harness cuts ranges. No serving version is touched; every record is staged again by the next round of a buffer
+that holds it (§6). A round goes on as its pin and its plan say (§5.3): one pinned to the harness of today is a
+plane round, planned or not.
 
 Live check, on the development installation: a definition that selects 2D and 3D records, 32 planes,
 `levels: [1, 2]`, with at least one 3D dataset under 128 planes deep, so that its splits share every plane,
