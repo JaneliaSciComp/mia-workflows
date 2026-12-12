@@ -2744,7 +2744,7 @@ def test_the_card_and_the_dialog_call_the_hosts_action_route() -> None:
         {"hosts.js": "hostsCard"},
         CARD_ENTRIES[:5],
     )
-    assert "needed because" in out["text"] and "a job was refused it" in out["text"] and "record URL" in out["text"]
+    assert "needed because" in out["text"] and "refused by job" in out["text"] and "record URL" in out["text"]
     assert ["#find/29457523", "request 29457523"] in out["links"]
     assert out["posts"] == [
         [
@@ -3014,7 +3014,7 @@ def test_a_hosts_page_shows_its_approval_its_window_and_its_datasets() -> None:
     out = hosts_page("objectstore.example.nl", answer, False, [[None, "For its datasets"]])
     assert out["gets"][0] == "/hosts/objectstore.example.nl"
     assert "The csub base policy cannot be read." in out["text"]
-    for words in ("1.2 KB", "25.0%", "1 given up", "a job was refused it", "needs human", "for this dataset"):
+    for words in ("1.2 KB", "25.0%", "1 given up", "refused by job", "needs human", "for this dataset"):
         assert words in out["text"], words
     assert "#datasets/rec-a" in out["links"] and "#datasets/rec-z" in out["links"] and "#hosts" in out["links"]
     assert out["posts"] == [{"action": "approve", "hosts": ["objectstore.example.nl"], "records": ["rec-a", "rec-b"]}]
