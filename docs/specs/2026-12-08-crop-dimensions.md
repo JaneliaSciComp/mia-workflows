@@ -92,7 +92,7 @@ One stored definition names a size above 1 along z (`3d-pre-training`: `dims: {i
 | | **A size per axis** | Chosen. One rule for t and z, and 1 is today's behaviour through the same code. |
 | Several dimensionalities | One crop shape per buffer, the other records out of the plan | A definition that selects several would serve one; the requirement is one tensor for all. |
 | | Every crop padded to the buffer's full size | A plane would cost `T × D` times its bytes, and a consumer would need a mask to find it. |
-| | **One set of axes per buffer; a record is one voxel along an axis it lacks** | Chosen (*call* on what "empty" means). It is what the grammar's `missing_axes: singleton` already says. |
+| | **One set of axes per buffer; a record is one voxel along an axis it lacks** | Chosen, and confirmed by the user with the batches of §5.7. It is what the grammar's `missing_axes: singleton` already says. |
 | Splits | Planes dealt for a plane crop, another rule for a deep one | Two rules, and a single image stays in one split. |
 | | Blocks of the footprint along z, dealt as planes are | Many 3D volumes are thin: one that holds fewer than four crops along z would be all train. |
 | | Place every split anywhere and reject a draw that overlaps another split's | Evaluation crops scattered at random leave train no room (§5.4). |
@@ -280,7 +280,7 @@ registration instead (`_put_volume`), for every buffer:
   `img (L, C, D, P, P)` float32, `bbox (L, 2, 3)`, `pixel_size (L, 3)`, `label/* (L, D, P, P)` int32; for t, z,
   y, x one more axis before z. Normalisation and channel recipes as `muvit-2d`, the percentiles taken over the
   whole crop.
-- **A record without an axis is one voxel along it** (*call*, decision 2): a plane in a buffer whose axes are
+- **A record without an axis is one voxel along it**: a plane in a buffer whose axes are
   z, y, x is `img (L, C, 1, P, P)`. Its `bbox` there is 0 to 0 and its `pixel_size` 0, so a consumer can tell
   an axis the record does not have from a crop that is thin.
 - For the axes y, x `muvit-nd` gives what `muvit-2d` gives, value for value, and a test holds it to that. It
@@ -294,7 +294,7 @@ registration instead (`_put_volume`), for every buffer:
   number of axes. MuViT's base class checks a sample against it; the base used without MuViT
   (`_Base._sanity_check`) expects `img` of four dimensions and comes to expect `2 + ndim`.
 - **Batches.** The samples of one buffer have the same axes and, across dimensionalities, different sizes, so
-  they do not stack. *Call* (decision 7): a consumer may name the dimensionalities it draws
+  they do not stack. A consumer names the dimensionalities it draws
   (`BufferDataset(..., dims=["3D"])`). A registered volume names its record's dimensionality, buffer-api then
   draws by weight among the volumes of the named ones, and a frozen list is read in its order with the others
   left out. A trainer that wants all of them runs one dataset per dimensionality. `collate` says so when it is
@@ -449,9 +449,8 @@ dimensionalities; one tensor carries every axis in use.
 
 1. **How a definition asks.** **The patch block of a dimensionality is the size of its crops**, and blocks
    that name the same axis name the same number / a new key.
-2. **What "empty" means.** **A record without an axis is one voxel along it**, so the samples of a buffer have
-   the same axes and, across dimensionalities, different sizes / every sample padded to the buffer's full size
-   with a mask (one stackable shape, `T × D` times the bytes for a plane).
+2. **What "empty" means.** Settled by the user with decision 7: a record without an axis is one voxel along
+   it, and nothing is padded.
 3. **Levels and time.** **A level scales time like z, y and x, and time is counted in frames** / levels scale
    space only, and a crop of several frames has the same frames at every level.
 4. **Splits.** Given by the user: one rule for every dimensionality, splits may share planes and never a
@@ -463,8 +462,8 @@ dimensionalities; one tensor carries every axis in use.
    for a consumer, more planes read from the source, a writer that fills whole chunks).
 6. **The tensorizer.** **`muvit-nd` for every new round, held to `muvit-2d`'s values on planes by a test** /
    `muvit-2d` kept for definitions with plane crops only, `muvit-nd` for the rest.
-7. **Batches.** **A consumer names the dimensionalities it draws, and runs one dataset per size** / padding
-   (decision 2) / the consumer sorts samples by size itself.
+7. **Batches.** Settled by the user: a consumer names the dimensionalities it draws, and runs one dataset per
+   size.
 8. **Sizing.** **Keep `limits.stage_bytes` and choose the definition's `max_crops_per_dataset` against the
    whole artifact** (all splits, levels, channels and labels: at 32 planes, 128 keeps three full splits of one
    unlabelled 16-bit channel at 6.4 GB with one level, and 32 at 4.8 GB with three) / raise the limit.
