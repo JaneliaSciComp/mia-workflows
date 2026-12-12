@@ -242,10 +242,12 @@ def stopped(
     error="",
     host_stop=None,
     waits_for="",
+    fix_pr=0,
 ):
     evidence = item(phase="stopped", stage="failed" if error else "blocked", minutes=minutes, party=party)
-    # the class of the activity error that ended the round, and what outside a round its stop waits for
-    evidence["subject"]["data"] = {"error": error, "waits_for": waits_for}
+    # the class of the activity error that ended the round, what outside a round its stop waits for, and the
+    # catalog pull request that proposes the record's fix
+    evidence["subject"]["data"] = {"error": error, "waits_for": waits_for, "fix_pr": fix_pr}
     if host_stop is not None:  # the hosts the round stopped on; a stop written before rounds said so has no key
         evidence["subject"]["data"]["host_stop"] = list(host_stop)
     evidence["subject"]["hosts"] = list(hosts)  # the hosts its jobs were refused that no one approved yet
@@ -488,6 +490,18 @@ def test_a_stop_on_hosts_and_its_record_waits_for_the_click_first():
     assert stopped(said, approved=["a.example.org"], **both) == RESUMED
     before = [{"rule": "host approved since", "data": {"round": "i224-e9", "hosts": ["a.example.org"]}}]
     assert stopped(said, approved=["a.example.org"], earlier=before, **both)[0] == "record gap"
+
+
+def test_a_stop_on_hosts_whose_record_fix_is_filed_waits_for_the_catalog_once_they_are_approved():
+    """A round resumed before the catalog took the fix would stop on the record again: once the hosts are
+    approved the stop is the record gap that waits for the catalog, with no early look; a waiting host still
+    comes first."""
+    said = "**Debugger:** the record's link is wrong, and a.example.org refused the job"
+    both = {"host_stop": ["a.example.org"], "waits_for": "record", "fix_pr": 12}
+    assert stopped(said, hosts=["a.example.org"], **both)[0] == "host not approved"
+    rule, plan = stopped(said, approved=["a.example.org"], **both)
+    assert rule == "record gap" and [step["do"] for step in plan] == ["await_fix", "await_download", "go"]
+    assert stopped(said, minutes=1.0, approved=["a.example.org"], **both) is None
 
 
 def test_a_round_its_budget_refused_is_left_to_a_person_and_not_diagnosed():
@@ -809,3 +823,15 @@ def test_the_stage_question_tells_the_agent_what_it_cannot_know():
 
     assert "stage/stage.json" in STAGE_QUESTION and "`definition`" in STAGE_QUESTION
     assert "remedy it suggests is a claim" in STAGE_QUESTION
+
+
+def test_a_record_stop_with_a_pull_request_waits_for_the_catalog_then_runs_again():
+    rule, plan = stopped("the link serves a stub", waits_for="record", fix_pr=12)
+    assert rule == "record gap"
+    assert plan == [{"do": "await_fix", "pr": 12}, {"do": "await_download", "pr": 12}, {"do": "go"}]
+    assert plan_words(plan) == (
+        "wait until the catalog has merged the fix, then wait until the dataset's download holds the fix, "
+        "then run it again from the beginning"
+    )
+    assert stopped("no class is named", waits_for="record")[1][0]["do"] == "needs"
+    assert stopped("no class is named", waits_for="record", fix_pr="12")[1][0]["do"] == "needs"  # no number

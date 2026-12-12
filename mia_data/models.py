@@ -169,6 +169,7 @@ class DatasetState:
     result_binding: bool = False  # whether its result entry shows the round's binding
     error: str = ""  # the class of the activity error the stage being written ends the round on, if one does
     waits_for: str = ""  # what outside a round the stop being written waits for (`WAITS_FOR`), if the round knows
+    fix_pr: int = 0  # the catalog pull request that proposes the record's fix, when that stop waits for one
     waiting_since: str | None = None  # when the round last heard from autodev while it waits for it (ISO time)
     # when a reviewer's comments went to the snippet PR as a revision request (ISO time); None once a head or
     # autodev's answer came back for it
@@ -294,6 +295,20 @@ class DebugResult:
     advice: str = ""
     hosts: list[str] = field(default_factory=list)  # blocked: the hosts it says the dataset's jobs were refused
     waits_for: str = ""  # blocked: what outside a round has to change first, when it is one of `WAITS_FOR`
+    fix: bool = False  # it left a fix for the dataset's catalog record: record.fixed.yaml and a `record_fix` list
+
+
+@dataclass
+class FixResult:
+    """What became of a fix the debugger left for the dataset's catalog record: filed as a pull request
+    (`filed`, with `pr` and `url`), written and not filed where the installation files none, or `refused`
+    with the reason. `fields` are the dotted paths of the record it changes."""
+
+    fields: list[str] = field(default_factory=list)
+    pr: int = 0
+    url: str = ""
+    filed: bool = False
+    refused: str = ""
 
 
 @dataclass

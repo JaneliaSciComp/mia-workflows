@@ -46,6 +46,8 @@ ACTIVE = ("open", "working", "waiting")  # the states of a case that is not over
 CASE_DAYS = 30  # how far back a subject's earlier cases are read
 RUNS = ("go", "resume")  # the two that run a subject again: from scratch, or what is left of its round
 STARTS_WORK = (*RUNS, "snippets_go", "revise")  # steps the weekly limit counts
+OUTSIDE_STEPS = ("await_fix", "await_download")  # steps that wait for the catalog: nobody in MIA has to act
+CATALOG = "catalog"  # what a case's `awaits` says while its next step is one of them
 SEEN_CHARS = 600  # how much of a stop's own words a case quotes
 # what a stop says, by the remedy it calls for (spec §4.5); the first that matches decides
 BUDGET_RE = re.compile(r"root budget: (.*?max_\w+ \S+)")  # the refusal of `Ledger.reserve`, to its cap
@@ -77,6 +79,8 @@ STEP_WORDS = {
     "snippets_go": "ask autodev to try again",
     "revise": "ask autodev to merge main into the pull request",
     "await_autodev": "wait until autodev has taken it",
+    "await_fix": "wait until the catalog has merged the fix",
+    "await_download": "wait until the dataset's download holds the fix",
     "close": "close the snippet pull request and issue",
     "wait": "wait",
     "diagnose": "diagnose it",
@@ -333,8 +337,12 @@ def all_approved(hosts: Sequence[str], subject: dict) -> bool:
 
 
 def approved_stop(subject: dict) -> list[str]:
-    """The hosts the dataset stopped on when it names some and each of them is approved for it; else none."""
-    hosts = stop_hosts(subject) or []
+    """The hosts the dataset stopped on when it names some and each of them is approved for it; else none. None
+    either for a stop whose round filed a fix of its record (`fix_pr`): the catalog's answer is what it waits for
+    then (`record gap`), and a round resumed before it would stop on the record again."""
+    hosts, pull = stop_hosts(subject) or [], (subject.get("data") or {}).get("fix_pr")
+    if type(pull) is int and pull > 0:
+        return []
     return hosts if all_approved(hosts, subject) else []
 
 
@@ -505,6 +513,9 @@ def plan_for(found: dict, item: dict) -> list[dict]:
         text = f"approve the hosts its jobs need ({named}) on its page, under Hosts"
         return [{"do": "needs", "text": text}]
     if rule == "record gap":
+        pull = (item["subject"].get("data") or {}).get("fix_pr")
+        if type(pull) is int and pull > 0:  # the round's debugger proposed the fix: the catalog decides, no person
+            return [{"do": "await_fix", "pr": pull}, {"do": "await_download", "pr": pull}, {"do": "go"}]
         text = "its catalog record needs a decision or a correction; the dataset is restarted once the record changes"
         return [{"do": "needs", "text": text}]
     if rule == "input changed":

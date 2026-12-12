@@ -57,7 +57,9 @@ directory belongs to a group, keep what a timer runs on the host's own disk.
 `snippets:go` label on `github.snippets_repo`, the mirror finds a subject's issue by `<deployment>: subject` in
 `github.data_repo` and `buffers_repo`, and this repository's own `autodev` service polls its issues. Two
 installations on one repo would both answer. Dev points at repos of its own for all of these (a fork of mia-snippets,
-a dev datasets repo, a dev buffers repo); `catalog_repo` is only read and stays shared; the `autodev` service for this
+a dev datasets repo, a dev buffers repo); `catalog_repo` stays shared, and is only read unless the installation
+sets `github.catalog_fixes: true`, which lets it open pull requests there with fixes of records (it needs the App
+installed on the catalog repository: `docs/github-app.md`); the `autodev` service for this
 repository runs in one installation only. An installation whose snippets repo is a fork also sets
 `github.snippet_org`: its new snippets are named `<what-it-reads>-<org>-<issue>`, so one taken into the repository
 the fork came from meets no name there. A worker's git mirror of a repository follows the URL its config names, so
@@ -168,8 +170,8 @@ the approval was made on, directly or through a request or buffer that holds it,
 subject or a registry row). The row is for the narrower name, the one the dataset's jobs were given, and a name under a
 pattern the dataset needs becomes its row only when its record or its refused hosts name it.
 `raw.githubusercontent.com` becomes a row only for the datasets `dataset_hosts` lists, and a package host becomes none.
-No row is for all datasets. The file and the entry stay where they are and are not read again, so an earlier release still finds them
-after a rollback. Until buffer-api has taken them in, `mia up` generates the policy from the file.
+No row is for all datasets. The file and the entry stay where they are and are not read again, so an earlier release
+still finds them after a rollback. Until buffer-api has taken them in, `mia up` generates the policy from the file.
 
 The release that brings the table restarts the whole installation once with buffer-api first, as `mia release` does: the
 new workers ask buffer-api which hosts each dataset may use, which an earlier buffer-api does not answer. Afterwards the

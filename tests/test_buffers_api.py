@@ -1828,6 +1828,44 @@ def test_who_moves_a_subject_next(phase, shelved, state, acting, status):
     assert status_of(phase, shelved, repair, acting, judging=True) == judged
 
 
+@pytest.mark.parametrize(
+    "phase, shelved, repair, acting, status",
+    [
+        ("stopped", False, {"state": "working", "awaits": "catalog"}, True, "needs catalog"),
+        ("waiting", False, {"state": "open", "awaits": "catalog"}, True, "needs catalog"),
+        ("stopped", False, {"state": "working", "awaits": "catalog"}, False, "needs human"),  # the agent only reports
+        ("stopped", False, {"state": "gave-up", "awaits": None}, True, "needs human"),
+        ("stopped", True, {"state": "working", "awaits": "catalog"}, True, "shelved"),
+        ("stopped", False, {"state": "working", "awaits": None}, True, "in repair"),
+        ("stopped", False, {"state": "waiting", "awaits": "catalog"}, True, "in repair"),  # its go was sent
+    ],
+)
+def test_a_subject_whose_fix_waits_at_the_catalog_needs_nobody_here(phase, shelved, repair, acting, status):
+    """The human who has to act is outside the system: the status says so, and it is not `needs human`."""
+    from mia_buffers.api import status_of
+
+    assert status_of(phase, shelved, {"id": 1, "rule": "record gap", "needs": "merge it", **repair}, acting) == status
+
+
+def test_a_dataset_that_waits_for_the_catalog_is_listed_under_its_own_status(tmp_path):
+    s, _ = _acting(tmp_path)
+    worker(s, "PUT", "/subjects/dataset/7", {"key": "rec-a", "stage": "blocked"})
+    data = {"seen": "it stopped", "awaits": "catalog", "needs": "the catalog has to merge pull request #12"}
+    opened = {"kind": "dataset", "number": 7, "key": "rec-a", "rule": "record gap", "data": data}
+    case = worker(s, "POST", "/cases", opened)[1]
+    worker(s, "PUT", f"/cases/{case['id']}", {"state": "working", "data": data})
+    worker(s, "PUT", "/repair", {"mode": "act"})
+    view = call(s, "GET", "/subjects/dataset/rec-a")[1]
+    assert (view["status"], view["repair"]["awaits"]) == ("needs catalog", "catalog")
+    assert view["repair"]["needs"] == "the catalog has to merge pull request #12"
+    listed = call(s, "GET", "/subjects", {"status": "needs catalog"})[1]
+    assert [row["key"] for row in listed["subjects"]] == ["rec-a"] and listed["counts"]["dataset"] == {
+        "needs catalog": 1
+    }
+    assert call(s, "GET", "/subjects", {"status": "needs human"})[1]["subjects"] == []
+    assert call(s, "GET", "/subjects", {"status": "in repair"})[1]["subjects"] == []
+
+
 def test_a_subjects_status_merges_its_stage_with_the_repair_agents_case(tmp_path):
     """Only the status says a human is needed (spec overview §3.2, §4): a case in work makes the subject `in
     repair` while the agent acts, and a case the agent gave up on is on the view until the subject moves."""

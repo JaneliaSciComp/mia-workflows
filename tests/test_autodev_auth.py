@@ -8,7 +8,7 @@ from autodev_helpers import API, make_cfg
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
-from autodev.auth import AppTokens, app_jwt, bot_login, noreply_email, token_fn
+from autodev.auth import AppTokens, app_jwt, bot_login, noreply_email, repo_token_fn, token_fn
 
 
 def _unb64(s: str) -> bytes:
@@ -85,3 +85,38 @@ async def test_noreply_email_uses_the_bot_user_id(tmp_path):
     assert email == "123+autodev-bot[bot]@users.noreply.github.com"
     # with the token: an anonymous request is refused once the host's shared address has used its 60 an hour
     assert route.calls.last.request.headers["Authorization"] == "Bearer tok"
+
+
+def _app_cfg(tmp_path, key):
+    key_path = tmp_path / "app.pem"
+    key_path.write_bytes(_pem(key))
+    github = {"auth": "app", "app_id": 42, "installation_id": 7, "private_key_path": str(key_path)}
+    return make_cfg(tmp_path, github=github)
+
+
+@respx.mock
+def test_tokens_for_another_organisations_repository_come_from_its_installation(tmp_path, key):
+    """An App has one installation per organisation: the catalog's is not the one the config names."""
+    found = respx.get(f"{API}/repos/other-org/catalog/installation").mock(
+        return_value=httpx.Response(200, json={"id": 77})
+    )
+    minted = respx.post(f"{API}/app/installations/77/access_tokens").mock(
+        return_value=httpx.Response(201, json={"token": "token-77", "expires_at": "2999-01-01T00:00:00Z"})
+    )
+    tokens = repo_token_fn(_app_cfg(tmp_path, key), "other-org/catalog")
+    assert found.call_count == 0  # nothing is asked until a token is wanted
+    assert tokens() == "token-77" and tokens() == "token-77"
+    assert found.call_count == 1 and minted.call_count == 1  # looked up once
+    assert found.calls[0].request.headers["authorization"].startswith("Bearer ey")
+
+
+@respx.mock
+def test_an_app_that_is_not_installed_on_the_repository_says_so(tmp_path, key):
+    respx.get(f"{API}/repos/other-org/catalog/installation").mock(return_value=httpx.Response(404, json={}))
+    with pytest.raises(RuntimeError, match="not installed on other-org/catalog"):
+        repo_token_fn(_app_cfg(tmp_path, key), "other-org/catalog")()
+
+
+def test_a_personal_token_is_the_same_for_every_repository(tmp_path, monkeypatch):
+    monkeypatch.setenv("GITHUB_TOKEN", "pat")
+    assert repo_token_fn(make_cfg(tmp_path), "other-org/catalog")() == "pat"

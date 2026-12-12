@@ -174,10 +174,23 @@ def test_overview_is_the_landing_page_and_names_six_folding_sections() -> None:
     assert has("overview: viewOverview") and has('VIEWS[name] ? name : "overview"')
     assert not has("viewNeeds") and not has("viewCleaner")
     assert run_js("print(SECTIONS);", {"overview.js": "SECTIONS"}) == [
-        "system", "needs", "repair", "working", "repairs", "shelved",
+        "system", "needs", "catalog", "repair", "working", "repairs", "shelved",
     ]  # fmt: skip
-    for title in ("System", "Needs human", "In repair", "Working", "Repairs in the last week", "Shelved"):
+    titles = ("System", "Needs human", "Waits for the catalog", "In repair", "Working", "Repairs in the last week")
+    for title in (*titles, "Shelved"):
         assert has(f'"{title}"', squeezed(FILES["overview.js"])), title
+
+
+def test_what_waits_for_the_catalog_has_its_own_section_and_word() -> None:
+    """The person who has to act is the catalog's maintainer, so the dataset is not under Needs human."""
+    view, operations = squeezed(FILES["overview.js"]), squeezed(FILES["operations.js"])
+    assert has('pageOf("/subjects", "subjects", () => ({ status: "needs catalog" }))', view)
+    assert has('cell: x => x.repair?.needs || ""', view)  # what the catalog has to do, as the case says it
+    assert has('"needs catalog": "catalog"', view) and has('shown.folds.catalog.count(total("needs catalog"))', view)
+    order = run_js("print(STATUS_ORDER);", {"overview.js": "STATUS_ORDER"})
+    assert order[:3] == ["needs human", "needs catalog", "in repair"]
+    assert "Nothing here waits for a person." in run_js('print(PILL_HELP["needs catalog"]);', {"dom.js": "PILL_HELP"})
+    assert has('["needs catalog",', operations)
 
 
 def test_a_section_folds_and_stays_as_it_was_left() -> None:

@@ -79,7 +79,7 @@ from .jobspec import levels_key
 from .ledger import BOARD_STATUSES, EVENT_KINDS, Ledger, head_of
 from .peek import Peeker, PeekFailed
 from .plan import bound_labels, bound_shapes, build_plan
-from .repair import WORK_DIR
+from .repair import CATALOG, WORK_DIR
 from .sampler import Level, Volume, capacity, draw, draw_frozen, fits, servable
 from .spec import SpecError, load_prep_text, load_spec_text, spec_text_hash
 from .specmap import facts
@@ -392,7 +392,8 @@ CASES_OPEN = ("open", "working", "waiting", "gave-up")
 CaseState = Literal["open", "working", "waiting", "resolved", "gave-up", "dropped"]
 
 
-STATUSES = ("shelved", "in repair", "needs human", "done", "not started", "working")  # what `status_of` gives
+# what `status_of` gives
+STATUSES = ("shelved", "needs catalog", "in repair", "needs human", "done", "not started", "working")
 
 
 def judge_looks(row: dict) -> bool:
@@ -412,15 +413,20 @@ def with_status(row: dict, statuses: dict[str, str]) -> dict:
 
 def status_of(phase: str, shelved: bool, repair: dict | None, acting: bool, judging: bool = False) -> str:
     """Who moves the subject next, the one word a person reads and the only one that says a human is needed
-    (spec overview §3.2): `shelved`, `in repair`, `needs human`, `done`, `not started` or `working`. `repair` is
-    the repair agent's case about the subject as it stands (`BufferService._repair_of`), `acting` whether the
-    agent carries its cases out. A case with steps left makes the subject `in repair` at any phase: a stage its
-    own step produced (`cancelled` before its resume) is part of the repair. One it gave up on needs a human
-    wherever it left the subject. `judging` (`judge_looks`): the subject waits for the crop judge, not for a
-    person, so it is `working`."""
+    (spec overview §3.2): `shelved`, `needs catalog`, `in repair`, `needs human`, `done`, `not started` or
+    `working`. `repair` is the repair agent's case about the subject as it stands (`BufferService._repair_of`),
+    `acting` whether the agent carries its cases out. A case with steps left makes the subject `in repair` at
+    any phase: a stage its own step produced (`cancelled` before its resume) is part of the repair. A case that
+    waits for the catalog to take a fix of the subject's record (`awaits`) makes it `needs catalog`: the person
+    who has to act is outside this system. One the agent gave up on needs a human wherever it left the
+    subject. `judging` (`judge_looks`): the subject waits for the crop judge, not for a person, so it is
+    `working`."""
     if shelved:
         return "shelved"
     state = repair["state"] if repair else None
+    awaits = repair.get("awaits") if repair else None
+    if acting and state in ("open", "working") and awaits == CATALOG and phase in ("stopped", "waiting"):
+        return "needs catalog"
     if acting and (
         state == "working"
         or (state == "open" and phase in ("working", "waiting", "stopped"))
@@ -1469,7 +1475,8 @@ class BufferService:
             holds = ended == row["revision"] if ended is not None else case["updated"] >= (row.get("updated") or 0)
             if not holds:
                 return None
-        return {"id": case["id"], "rule": case["rule"], "state": case["state"], "needs": case["data"].get("needs")}
+        said = {"needs": case["data"].get("needs"), "awaits": case["data"].get("awaits")}
+        return {"id": case["id"], "rule": case["rule"], "state": case["state"], **said}
 
     def _status_of(self, row: dict, holds: dict[tuple[str, int], dict], repairs: Repairs) -> str:
         """A subject's status (`status_of`) from its row alone, for a caller with many rows."""
