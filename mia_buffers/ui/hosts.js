@@ -7,7 +7,7 @@ import { failedAnswer } from "./job.js";
 
 const RAW_GITHUB = "raw.githubusercontent.com"; // approved for one dataset at a time, never for all
 // why a dataset needs a host, by the words of `needs`
-const WHY_WORDS = { record: "record URL", refused: "a job was refused it" };
+const WHY_WORDS = { record: "record URL", refused: "refused by job" };
 const whyWords = why => (why || []).map(word => WHY_WORDS[word] || word).join(", ");
 // what each button of the card does, said on hover
 const HOST_HELP = {
