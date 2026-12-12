@@ -1,10 +1,10 @@
 // Overview, the landing page: the whole system in sections that fold (spec overview §5).
-import { $, ago, el, KIND_WORDS, kv, link, num, PILL_HELP, stageHelp, stagePill, SUBJECT_HASH, when } from "./dom.js";
+import { $, ago, el, KIND_WORDS, kv, link, num, PILL_HELP, stagePill, SUBJECT_HASH, when } from "./dom.js";
 import { downLines, load, newKey, S } from "./api.js";
 import { pagedTable, pageOf, TABLE_STATE } from "./table.js";
 import { actionBar, BUTTON_HELP, onScreen, sendAction, undelivered } from "./actions.js";
 import { caseDetail, caseList, caseRows } from "./operations.js";
-import { keepTyping } from "./subjects.js";
+import { keepTyping, whyOf } from "./subjects.js";
 
 export const SECTIONS = ["system", "needs", "catalog", "repair", "working", "repairs", "shelved"];
 const TITLES = {
@@ -70,9 +70,6 @@ export function overviewCases(cases, repairing, acting, now) {
     ended: cases.filter(c => !IN_WORK.includes(c.state) && !system.includes(c) && c.updated >= now - WEEK_S),
   };
 }
-// why a subject needs a human: what it takes, when the repair agent gave up on it, else its stage's sentence
-export const whyOf = subject =>
-  subject.repair?.state === "gave-up" && subject.repair.needs ? subject.repair.needs : stageHelp(subject.stage);
 
 // ---- the view
 const NEEDS_KINDS = [

@@ -63,6 +63,9 @@ export function mdInline(text) {
 // A stage's or a result's heading is left out (the lifecycle shows the stage) unless nothing else is there; any
 // other heading (an action, a judge's verdict) leads the line. `cut`: there is more of it to read in the entry.
 const LABELLED = /^\*\*[^*]+:\*\*/;
+// A stage's or a result's entry without its heading (`**Stage:** …`, `**Result:** …`), for a row that names the
+// stage itself. Any other entry is left as it is.
+export const underHeading = body => (body || "").replace(/^\s*\*\*(Stage|Result):\*\*[^\n]*\n?/, "");
 export function gist(body, limit = 220) {
   const paras = (body || "")
     .replace(/<!--[\s\S]*?-->/g, "")

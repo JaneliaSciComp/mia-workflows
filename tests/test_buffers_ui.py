@@ -281,7 +281,7 @@ def test_what_needs_a_human_says_why() -> None:
         {"stage": "review", "repair": None},
         {"stage": "blocked", "repair": {"id": 4, "state": "open", "needs": None}},
     ]
-    gave_up, review, blocked = run_js("print(input.map(whyOf));", {"overview.js": "whyOf"}, subjects)
+    gave_up, review, blocked = run_js("print(input.map(whyOf));", {"subjects.js": "whyOf"}, subjects)
     assert gave_up == "approve the host"
     assert "verdict" in review and "decides or changes something" in blocked  # the stage's sentence
 
@@ -782,8 +782,8 @@ def test_a_judges_findings_show_the_crops_they_name_behind_a_fold() -> None:
     # a finding about something that is no crop has no picture, and a timeline with no crops table adds no column
     assert '<tr><td></td><td>binding</td><td><span class="sev-suspect">suspect</span></td>' in pictured
     assert "<img" not in plain and "<details><summary>3 findings</summary>" in plain and "<th>overlay</th>" not in plain
-    assert has("markdown(e.body, cropsOf(e.body, crops), skips?.(e))") and has("log.append(...shown.reverse())")
-    assert has('log.querySelectorAll("details").forEach((fold, n) => { fold.open = n === 0; });')
+    assert has("markdown(text, cropsOf(entry.body, crops), skips?.(entry))")
+    assert has('own.filter(fold => !fold.getAttribute("class")).forEach((fold, n) => { fold.open = n === 0; });')
 
 
 def test_a_github_issue_is_the_mark_with_a_tooltip() -> None:
@@ -821,6 +821,168 @@ def test_the_gist_of_an_entry_is_its_sentence_cut_between_words() -> None:
     assert whole == {"text": "autodev is writing the snippet in issue #84", "cut": False}
     # the subject's page shows it under the lifecycle, with a link down to the timeline
     assert has("parts.push(latestLine(entries, () => log))") and has("timeline().scrollIntoView(")
+
+
+def timeline_entries(*rows: tuple[str, str, str | None, str | None, str]) -> list[dict]:
+    """Timeline entries as buffer-api serves them, from (minute, marker words, round, stage, body), oldest first."""
+    return [
+        {
+            "seq": seq,
+            "at": f"2026-12-11T16:{minute}:00+00:00",
+            "marker": f"<!-- {'mia' if words.split()[0] in ('action', 'repair') else 'mia-data'}: {words} -->",
+            "round": round_id,
+            "stage": stage,
+            "body": body,
+            "mirrored_at": "2026-12-11T17:00:00+00:00",
+        }
+        for seq, (minute, words, round_id, stage, body) in enumerate(rows, start=1)
+    ]
+
+
+# a round that stopped, was resumed by the repair agent and stopped again, then a round a person started
+MARBURG = timeline_entries(
+    ("00", "action 1", None, None, "**Action:** `go` by `page`"),
+    ("01", "stage r1 matching", "r1", "matching", "**Stage:** `data:matching`\n\nAn agent looks for a reader."),
+    ("03", "result r1 matching 1", "r1", "blocked", "**Result:** `data:matching`\n\n**blocked**: the link is dead"),
+    ("10", "repair 7 start", None, None, "**Repair agent:** stopped at `blocked`. Doing: resume it."),
+    ("10", "action 2", None, None, "**Action:** `resume` by `repair`"),
+    ("10", "resume r1 2", None, None, "Resumed by repair: the pins are kept; the match runs again."),
+    ("10", "stage r1 matching 2", "r1", "matching", "**Stage:** `data:matching`\n\nAn agent looks for a reader."),
+    ("12", "result r1 matching 2", "r1", None, "**Result:** `data:matching`\n\n**blocked**: still dead"),
+    ("12", "stage r1 debugging", "r1", "debugging", "**Stage:** `data:debugging`\n\nA new round starts."),
+    ("17", "result r1 debugging 1", "r1", None, "**Result:** `data:debugging`\n\nA new round follows."),
+    ("17", "action 3", None, None, "**Action:** `go` by `debugger`"),
+    ("18", "stage r2 matching", "r2", "matching", "**Stage:** `data:matching`\n\nAn agent looks for a reader."),
+    ("20", "result r2 matching 1", "r2", "blocked", "**Result:** `data:matching`\n\n**blocked**: a fix was written"),
+    ("30", "repair 9 needs", None, None, "**Repair agent:** could not repair this: correct the record"),
+    ("40", "action 4", None, None, "**Action:** `shelve` by `page`"),
+)
+MARBURG_ACTIONS = [
+    {"id": 1, "action": "go", "actor": "page", "payload": {}},
+    {"id": 2, "action": "resume", "actor": "repair", "payload": {}},
+    {"id": 3, "action": "go", "actor": "debugger", "payload": {"note": "look at the link"}},
+    {"id": 4, "action": "shelve", "actor": "page", "payload": {}},
+]
+
+
+def test_a_stage_pass_is_one_row_of_the_timeline() -> None:
+    """The action that starts a pass, the note of its resume, the pass's start and its result are one row, which
+    stands where its newest entry does. Every other entry is a row of its own, and so is an action no pass
+    follows. Which entries belong together is read from their markers and the subject's actions, never from a
+    body."""
+    rows = run_js(
+        "print(rowsOf(input[0], input[1]).map(row => row.start ? [row.round, row.stage, row.asked?.action ?? null,"
+        " row.before.map(e => e.seq), row.start.seq, row.result?.seq ?? null, row.next ?? null] : row.entries[0].seq));",
+        {"subjects.js": "rowsOf"},
+        [MARBURG, MARBURG_ACTIONS],
+    )
+    assert rows == [
+        ["r1", "matching", "go", [1], 2, 3, None],  # it rests at the stage its result names
+        4,
+        ["r1", "matching", "resume", [5, 6], 7, 8, "debugging"],  # the result names no stage: the pass that follows
+        ["r1", "debugging", None, [], 9, 10, None],
+        ["r2", "matching", "go", [11], 12, 13, None],
+        14,
+        15,  # an action that starts no pass
+    ]
+    # a pass with entries written while it ran stands above them once it has its result, and an action that ends
+    # a pass at rest starts none
+    long = timeline_entries(
+        ("00", "stage r1 testing", "r1", "testing", "**Stage:** `data:testing`"),
+        ("05", "test r1 abc", None, None, "Crops at `abc`: **passed**"),
+        ("06", "action 5", None, None, "**Action:** `cancel` by `page`"),
+        ("07", "result r1 testing 1", "r1", "cancelled", "**Result:** `data:testing`\n\n**cancelled**"),
+    )
+    cancel = [{"id": 5, "action": "cancel", "actor": "page", "payload": {}}]
+    order = run_js(
+        "print(rowsOf(input[0], input[1]).map(row => row.start ? [row.start.seq, row.result.seq, row.asked] : row.entries[0].seq));",
+        {"subjects.js": "rowsOf"},
+        [long, cancel],
+    )
+    assert order == [2, 3, [1, 4, None]]
+    # an action the subject's list does not hold is never guessed from its entry: it stays a row
+    assert run_js("print(rowsOf(input).length);", {"subjects.js": "rowsOf"}, MARBURG[:2]) == 2
+    # a request's stage entries say `prep` before their words
+    prep = [{**MARBURG[1], "marker": "<!-- mia-buffers: prep stage p1 requested -->"}]
+    assert run_js("print(rowsOf(input)[0].stage);", {"subjects.js": "rowsOf"}, prep) == "requested"
+
+
+def test_a_round_is_a_fold_and_only_the_newest_is_open() -> None:
+    """The timeline shows each round under one line that says where it left the subject and what that entry
+    says; the newest round is open, an earlier one opens on a click and stays as a person left it. A pass's row
+    names its stage, who started it, where it went and how long it took, shows its result without the heading,
+    and keeps its start under a fold."""
+    script = (
+        "const log = timelineCard(input[0], null, input[1]);\n"
+        "const rounds = walk(log).filter(node => node.attrs.class === 'round');\n"
+        "const heads = rounds.map(fold => textOf(fold.kids[0]));\n"
+        "const firsts = rounds.map(fold => fold.kids.slice(1).map(row => textOf(row.kids[0])));\n"
+        "const newest = rounds[0].kids[3], resumed = rounds[1].kids[2];\n"
+        "const went = [];\n"
+        "log.rows.get(7).scrollIntoView = () => went.push(rounds[1].open);\n"
+        "const before = rounds.map(fold => fold.open);\n"
+        "showEntry(log, input[0][6]);\n"
+        "rounds[1].open = false; rounds[1].kids[0].listeners.click[0]();\n"  # a person opens the older round
+        "const again = walk(timelineCard(input[0], null, input[1])).filter(node => node.attrs.class === 'round');\n"
+        "print({ heads, firsts, before, went, again: again.map(fold => fold.open), same: log.rows.get(5) === log.rows.get(8),\n"
+        "  newest: newest.kids.map(textOf), resumed: resumed.kids.map(html) });"
+    )
+    out = run_js(script, {"subjects.js": "timelineCard, showEntry"}, [MARBURG, MARBURG_ACTIONS])
+    words = lambda text: " ".join(text.split())  # noqa: E731
+    assert [words(head).split(" · ", 1)[1] for head in out["heads"]] == [
+        "r2 · blocked · a fix was written",  # the stage's word is said once
+        "r1 · debugging · A new round follows.",  # what its newest pass said
+    ]
+    # newest first, in a round too; times are told as the page tells them, so only what follows them is compared
+    rows = [[words(first).split(" · ", 1)[-1] for first in firsts] for firsts in out["firsts"]]
+    assert rows[0][2] == "matching (go by debugger) → blocked after 2 min"
+    assert rows[1][0] == "debugging → after 5 min"
+    assert rows[1][1] == "matching (resume by repair) → debugging after 2 min"
+    assert rows[1][3] == "matching (go by page) → blocked after 2 min"
+    assert out["before"] == [True, False] and out["went"] == [True]  # going to an entry opens its round
+    assert out["again"] == [True, True] and out["same"]  # the opened round stays open over a redraw
+    # the result without its heading, then the fold of how it started: the action's note, then the start
+    assert out["newest"][1] == "blocked: a fix was written"
+    assert words(out["newest"][2]).startswith("how it startedAction: go by debugger")
+    assert "Result:" not in "".join(out["newest"]) and "Stage:" not in "".join(out["newest"])
+    start = out["resumed"][2]
+    assert start.startswith('<details class="started"><summary>how it started</summary>')
+    assert "Resumed by repair: the pins are kept" in start and "An agent looks for a reader." in start
+    assert "<strong>Action:</strong>" not in start  # the row's first line said who asked
+    # an entry before any round is not folded, and a timeline's own folds are left to the entries'
+    assert has("if (!round) return nodes;") and has("folds.get(fold.round) ?? n === 0")
+
+
+def test_what_a_subject_needs_stands_first_and_links_to_its_entry() -> None:
+    """While somebody has to act, the first line under the lifecycle says what it takes: from a person what the
+    repair agent wrote when it gave up, from the catalog the pull request that fixes the record. Its link goes to
+    the entry of the timeline that says it."""
+    blocked = {"stage": "blocked", "data": {"fix_pr": 0}}
+    subjects = [
+        {**blocked, "status": "needs human", "repair": {"id": 9, "state": "gave-up", "needs": "correct the `record`"}},
+        {**blocked, "status": "needs catalog", "repair": {"id": 9, "state": "open"}, "data": {"fix_pr": 12}},
+        {**blocked, "status": "working", "repair": None},
+        {"stage": "review", "status": "needs human", "repair": None, "data": {}},
+    ]
+    script = (
+        "globalThis.location = { hash: '#datasets/d' };\n"
+        "S.meta = { catalog_repo: 'o/catalog' };\n"
+        "print(input[0].map(subject => { const went = [], line = needsLine(subject, input[1], entry => went.push(entry.seq));\n"
+        "  if (!line) return null;\n"
+        "  const links = walk(line).filter(node => node.tag === 'a');\n"
+        "  links.at(-1).listeners.click[0]({ preventDefault() {} });\n"
+        "  return [textOf(line), links.map(a => a.attrs.href), went, line.entry.seq, line.attrs.class]; }));"
+    )
+    human, catalog, working, review = run_js(script, {"api.js": "S", "subjects.js": "needsLine"}, [subjects, MARBURG])
+    assert human[0] == "Needs human: correct the record in the timeline" and human[2:] == [[14], 14, "notice"]
+    said = " ".join(catalog[0].split())  # a link out carries a mark and a space
+    assert said.startswith("Waits for the catalog. A fix of its record is pull request #12 there. ")
+    assert catalog[1][0] == "https://github.com/o/catalog/pull/12" and catalog[2] == [13]  # the stop names the fix
+    assert working is None
+    assert "verdict" in review[0] and review[2] == [15]  # no entry says it: the newest one
+    # the page leads with it, and the line about the newest entry follows unless it is the same entry
+    assert has("const needs = needsLine(subject, entries, entry => showEntry(log, entry)); parts.push(needs);")
+    assert has("if (!needs || needs.entry !== entries.at(-1)) parts.push(latestLine(entries, () => log));")
 
 
 def test_the_line_at_the_top_of_a_page_links_to_an_entry_its_timeline_shows() -> None:
@@ -1617,7 +1779,7 @@ def test_a_buffer_is_one_page_and_the_tabs_name_no_spec_and_no_preparation() -> 
         "actionBar(subject, redraw, ", flow
     )
     assert has("bar.prepend(", flow) and has('document.querySelectorAll("details.more[open]")')  # Clone first; closes
-    assert has("bufferTimeline(entries)", flow) and has("shelvedNotice(subject.shelved)", flow)
+    assert has("bufferTimeline(entries, actions)", flow) and has("shelvedNotice(subject.shelved)", flow)
     # the stream redraws the buffer's page, not a subject's
     assert has("if (onScreen.redraw) onScreen.redraw();") and has("onScreen.redraw = null;")
 
