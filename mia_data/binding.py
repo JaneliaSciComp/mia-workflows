@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 
 from autodev.config import RAW_GITHUB, is_github_host
 from mia_core.hosts import missing_hosts as missing_hosts  # re-exported: importers use it from here
+from mia_core.hosts import pattern_domain
 
 if TYPE_CHECKING:
     from .config import Config, NetworkCfg
@@ -105,20 +106,17 @@ def hosts(urls: list[str], cfg: Config) -> list[str]:
     return network_hosts(urls, cfg.network)
 
 
-def granted_hosts(noted: dict, patterns: list[str]) -> list[str]:
-    """What a dataset's jobs may reach beside its URLs' hosts, of what buffer-api holds for it (`noted`): the
-    hosts its jobs were refused (`hosts`) that the csub policy allows by now, since a person approved them, and
-    `raw.githubusercontent.com` when a person approved it for this dataset (`approved`) and the policy allows
-    it. No other GitHub host, ever."""
-    wanted = [host for host in noted.get("hosts") or [] if not is_github_host(host)]
-    wanted += [host for host in noted.get("approved") or [] if host == RAW_GITHUB]
-    return [host for host in wanted if not missing_hosts([host], patterns)]
+def usable_hosts(noted: dict) -> list[str]:
+    """What a dataset's jobs may reach of what buffer-api holds for it (`noted`, its answer about the dataset's
+    hosts): the hosts approved for this dataset (`usable`, a pattern `*.<domain>` as it is), and no GitHub host
+    but `raw.githubusercontent.com`, which buffer-api approves for one dataset alone."""
+    return [host for host in noted["usable"] if host == RAW_GITHUB or not is_github_host(pattern_domain(host) or host)]
 
 
 def network_hosts(urls: list[str], network: NetworkCfg, raw_github: bool = False) -> list[str]:
     """`hosts` over a network block alone. A URL's GitHub host is left out: no job reaches GitHub. The one
     exception is `raw.githubusercontent.com` (file contents, read only), kept with `raw_github`: buffer-api asks
-    that way which hosts a person could approve, and a job gets it through `granted_hosts` alone."""
+    that way which hosts a person could approve, and a job gets it through `usable_hosts` alone."""
     url_hosts = {host for url in urls if (host := _host(url))}
     url_hosts = {host for host in url_hosts if not is_github_host(host) or (raw_github and host == RAW_GITHUB)}
     packages = {host.lower() for host in network.package_hosts}

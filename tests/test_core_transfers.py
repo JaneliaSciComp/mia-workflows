@@ -66,6 +66,12 @@ def test_a_line_that_is_not_a_row_is_dropped_and_counted(tmp_path):
     assert out == {"transfers": [OK], "transfers_dropped": len(bad)}
 
 
+def test_rows_of_a_host_under_an_allowed_domain_are_kept(tmp_path):
+    under, beside = {**OK, "host": "uc1.dl.a.org"}, {**OK, "host": "evildl.a.org"}
+    write(tmp_path, "5-1.jsonl", under, beside)
+    assert collect(tmp_path, ["dl.a.org"], NOW) == {"transfers": [under], "transfers_dropped": 1}
+
+
 def test_a_job_over_its_bounds_keeps_no_rows(tmp_path, monkeypatch):
     many, big, rows = tmp_path / "many", tmp_path / "big", tmp_path / "rows"
     for i in range(257):

@@ -63,6 +63,9 @@ export function mdInline(text) {
 // A stage's or a result's heading is left out (the lifecycle shows the stage) unless nothing else is there; any
 // other heading (an action, a judge's verdict) leads the line. `cut`: there is more of it to read in the entry.
 const LABELLED = /^\*\*[^*]+:\*\*/;
+// A stage's or a result's entry without its heading (`**Stage:** …`, `**Result:** …`), for a row that names the
+// stage itself. Any other entry is left as it is.
+export const underHeading = body => (body || "").replace(/^\s*\*\*(Stage|Result):\*\*[^\n]*\n?/, "");
 export function gist(body, limit = 220) {
   const paras = (body || "")
     .replace(/<!--[\s\S]*?-->/g, "")
@@ -82,6 +85,22 @@ export function gist(body, limit = 220) {
     end = m.index + m[0].length;
   }
   return { text: whole.slice(0, Math.max(whole.lastIndexOf(" ", limit), end) || limit).trimEnd() + "…", cut: true };
+}
+// A result in two parts, for a row that folds the second: `lead`, the paragraph that says what the result comes
+// to (the one a round labels `**What it needs:**`, else the first), and `rest`, the body without it. A body of at
+// most `limit` characters is all lead, and so is one that begins with a fold, a table or code. A paragraph inside
+// a fold or after one is never the lead.
+export function leadOf(body, limit = 700) {
+  const text = (body || "").replace(/<!--[\s\S]*?-->/g, "").trim(),
+    paras = text.split(/\n\s*\n/),
+    block = paras.findIndex(para => /^(<details|`{3,}|~{3,}|\|)/.test(para)),
+    above = paras.slice(0, block < 0 ? paras.length : block);
+  if (text.length <= limit || !above.length) return { lead: text, rest: "" };
+  const at = Math.max(
+    above.findIndex(para => para.startsWith("**What it needs:**")),
+    0,
+  );
+  return { lead: paras[at], rest: paras.filter((_, n) => n !== at).join("\n\n") };
 }
 // paragraphs, headings, fenced code, pipe tables, lists, quotes and a <details> fold; comments (markers) are dropped.
 // A fold is built closed: whoever shows the nodes says which one is open. `crops` (see cropsOf) is optional.

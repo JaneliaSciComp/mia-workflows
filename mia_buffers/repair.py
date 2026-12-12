@@ -8,7 +8,8 @@ import re
 from collections.abc import Sequence
 from datetime import datetime
 
-from mia_data.models import RERUNNERS
+from mia_core.hosts import covered
+from mia_data.models import RECORD, RERUNNERS
 
 from .config import RepairCfg
 
@@ -45,11 +46,13 @@ ACTIVE = ("open", "working", "waiting")  # the states of a case that is not over
 CASE_DAYS = 30  # how far back a subject's earlier cases are read
 RUNS = ("go", "resume")  # the two that run a subject again: from scratch, or what is left of its round
 STARTS_WORK = (*RUNS, "snippets_go", "revise")  # steps the weekly limit counts
+OUTSIDE_STEPS = ("await_fix", "await_download")  # steps that wait for the catalog: nobody in MIA has to act
+CATALOG = "catalog"  # what a case's `awaits` says while its next step is one of them
 SEEN_CHARS = 600  # how much of a stop's own words a case quotes
 # what a stop says, by the remedy it calls for (spec §4.5); the first that matches decides
 BUDGET_RE = re.compile(r"root budget: (.*?max_\w+ \S+)")  # the refusal of `Ledger.reserve`, to its cap
-HOSTS_RE = re.compile(r"host not allowed: ([^)\n]+)")
-RECORD_GAP_RE = re.compile(r"match blocked:")
+HOSTS_RE = re.compile(r"host not allowed: ([^)\n]+)")  # read only in a stop with no `host_stop` (`stop_rule`)
+APPROVED_SINCE = "host approved since"  # the rule that resumes a dataset once the hosts it stopped on are approved
 REVISION_LIMIT_RE = re.compile(r"revision limit", re.IGNORECASE)
 CONFLICT_RE = re.compile(r"conflict|not mergeable", re.IGNORECASE)
 RUN_FAILED_RE = re.compile(r"agent job \S+ ended|snippets: (stopped|failed)|made no commits", re.IGNORECASE)
@@ -59,7 +62,6 @@ PASSING_RE = re.compile(
     r"temporarily unavailable|rate limit|job (was )?lost|\b(403|429|500|502|503|504)\b",
     re.IGNORECASE,
 )
-WORKER_ERROR_RE = re.compile(r"\b[A-Z][A-Za-z]*(Error|Exception)\b")
 NEEDS_HUMAN = "snippets:needs-human"  # how a round that stopped on autodev's label says so
 SECOND_RETRY = 6  # the second run after a passing cause waits this many times as long as the first
 REVISE_TEXT = "/revise Merge `main` into this branch and resolve the conflicts. Change nothing else."
@@ -77,6 +79,8 @@ STEP_WORDS = {
     "snippets_go": "ask autodev to try again",
     "revise": "ask autodev to merge main into the pull request",
     "await_autodev": "wait until autodev has taken it",
+    "await_fix": "wait until the catalog has merged the fix",
+    "await_download": "wait until the dataset's download holds the fix",
     "close": "close the snippet pull request and issue",
     "wait": "wait",
     "diagnose": "diagnose it",
@@ -286,9 +290,15 @@ def sighting(item: dict, cfg: RepairCfg, now: float) -> dict | None:
     if status == "stopped":
         stop = stop_entry(entries, stage)
         since = _at(stop) if stop else subject.get("updated") or now
+        said = entry_text(stop) if stop else ""
+        seen = f"stopped at `{stage}` {_age(now - since)} ago" + (f": {said}" if said else "")
+        # a stop entry that names no round: the case is about the newest round of the timeline
+        hosts, round_id = approved_stop(subject), (stop or {}).get("round") or item.get("round")
+        if hosts and not _resumed(item, round_id, hosts):  # the approval is the reason to go on: no wait
+            seen = f"{seen}. Every host it stopped on is approved for it by now ({', '.join(hosts)})"
+            return {"what": "stopped", "rule": APPROVED_SINCE, "seen": seen, "round": round_id, "hosts": hosts}
         if now - since < cfg.stopped_minutes * 60:
             return None
-        said = entry_text(stop) if stop else ""
         if subject["kind"] == "prep":
             # it rests until its datasets are prepared or shelved, and is told when one is: each of them is a
             # subject with a status and cases of its own, and nothing done to the request would move one
@@ -296,9 +306,55 @@ def sighting(item: dict, cfg: RepairCfg, now: float) -> dict | None:
                 return None
             seen = f"at `{stage}` for {_age(now - since)} though each of its datasets is prepared or shelved"
             return {"what": "stopped", "rule": "request behind", "seen": seen}
-        seen = f"stopped at `{stage}` {_age(now - since)} ago" + (f": {said}" if said else "")
-        return {"what": "stopped", "rule": stop_rule(item, said, since), "seen": seen}
+        found: dict = {"what": "stopped", "rule": stop_rule(item, said, since), "seen": seen}
+        if found["rule"] == "host not approved" and (named := stop_hosts(subject)):
+            found |= {"round": round_id, "hosts": named}  # what `_hosts_approved` looks at again
+        return found
     return None  # a person's turn, done, not started, shelved
+
+
+def stop_hosts(subject: dict) -> list[str] | None:
+    """The hosts a dataset's round says it stopped on (its data's `host_stop`; empty when it stopped on none), or
+    None for a stop whose data has no `host_stop`, which only its text tells about."""
+    data = subject.get("data") or {}
+    return list(data.get("host_stop") or []) if subject["kind"] == "dataset" and "host_stop" in data else None
+
+
+def _listed(hosts: Sequence[str], names: Sequence[str]) -> list[str]:
+    """Those of `hosts` that are in `names` or under a pattern there."""
+    return [host for host in hosts if host in names or any(covered(host, pattern) for pattern in names)]
+
+
+def waiting_hosts(hosts: Sequence[str], subject: dict) -> list[str]:
+    """Those of `hosts` that wait for an approval for the dataset: named in its `hosts`, or under a pattern there."""
+    return _listed(hosts, subject.get("hosts") or [])
+
+
+def all_approved(hosts: Sequence[str], subject: dict) -> bool:
+    """Whether each of `hosts` is approved for the dataset on the evidence of its `hosts_approved` (named there, or
+    under a pattern there). A host it lists in neither its `hosts` nor there was never recorded: not approved."""
+    return bool(hosts) and len(_listed(hosts, subject.get("hosts_approved") or [])) == len(hosts)
+
+
+def approved_stop(subject: dict) -> list[str]:
+    """The hosts the dataset stopped on when it names some and each of them is approved for it; else none. None
+    either for a stop whose round filed a fix of its record (`fix_pr`): the catalog's answer is what it waits for
+    then (`record gap`), and a round resumed before it would stop on the record again."""
+    hosts, pull = stop_hosts(subject) or [], (subject.get("data") or {}).get("fix_pr")
+    if type(pull) is int and pull > 0:
+        return []
+    return hosts if all_approved(hosts, subject) else []
+
+
+def _resumed(item: dict, round_id: str | None, hosts: list[str]) -> bool:
+    """Whether an earlier case resumed the round over these hosts: once it stops on them again, the diagnosis
+    looks at why."""
+    return any(
+        case["rule"] == APPROVED_SINCE
+        and case["data"].get("round") == round_id
+        and sorted(case["data"].get("hosts") or ()) == sorted(hosts)
+        for case in item.get("earlier") or ()
+    )
 
 
 def _quiet(item: dict, where: str) -> dict | None:
@@ -330,11 +386,13 @@ def _quiet(item: dict, where: str) -> dict | None:
 
 
 def stop_rule(item: dict, said: str, since: float) -> str | None:
-    """Which remedy a stop calls for, from what it said, the hosts its jobs were refused (the subject's `hosts`),
-    the snippets issue it waited on (`party`) and when the worker of its rounds started on its present commit
-    (`worker`); None when no rule covers it."""
-    party, worker = item.get("party") or {}, item.get("worker") or {}
-    if item["subject"]["kind"] != "dataset":
+    """Which remedy a stop calls for, from what it said, the hosts its round says it stopped on (`stop_hosts`; for
+    a stop with no such field, the hosts its jobs were refused that its words name), what else its round said of
+    it in the subject's data (`waits_for`: what outside a round it waits for; `error`: the class of the activity
+    error that ended the round), the snippets issue it waited on (`party`) and when the worker of its rounds
+    started on its present commit (`worker`); None when no rule covers it."""
+    party, worker, subject = item.get("party") or {}, item.get("worker") or {}, item["subject"]
+    if subject["kind"] != "dataset":
         return None
     if party.get("merged") and NEEDS_HUMAN in said:  # the round gave up on a pull request that merged afterwards
         return "merged since"
@@ -344,24 +402,32 @@ def stop_rule(item: dict, said: str, since: float) -> str | None:
             return "merge conflict"
         if REVISION_LIMIT_RE.search(words):
             return "revision limit"
-        if not party.get("pr") and RUN_FAILED_RE.search(words):
-            return "autodev's run failed"
+        if not party.get("pr") and party.get("answered"):  # its agent chose to write none: asked again, the same
+            return "no reader written"
+        if not party.get("pr") and RUN_FAILED_RE.search(words):  # ended at its time limit, it ends there again
+            return "time limit" if TIME_LIMIT_RE.search(words) else "autodev's run failed"
         return None
-    if any(host in said for host in item["subject"].get("hosts") or ()):  # a host its jobs were refused, unapproved
+    if (hosts := stop_hosts(subject)) is not None:  # the round named the hosts it stopped on: its words do not count
+        if waiting_hosts(hosts, subject):  # a click comes first: no round passes without the host
+            return "host not approved"
+    elif any(host in said for host in subject.get("hosts") or ()):  # a host its jobs were refused, unapproved
         return "host not approved"
-    if any(host in said for host in item["subject"].get("hosts_approved") or ()):  # ... and approved by now
-        return "host approved since"
+    if (subject.get("data") or {}).get("waits_for") == RECORD:  # the round said so: its words say nothing of it
+        return "record gap"
+    if hosts:  # all approved: `sighting` resumed it once already (APPROVED_SINCE), so the diagnosis looks
+        return None
     for rule, pattern in (
         ("budget used up", BUDGET_RE),  # first: its numbers read like a passing cause's
         ("host not approved", HOSTS_RE),
-        ("record gap", RECORD_GAP_RE),
         ("revision limit", REVISION_LIMIT_RE),
         ("time limit", TIME_LIMIT_RE),
         ("passing cause", PASSING_RE),
     ):
-        if pattern.search(said):
+        if pattern.search(said) and not (pattern is HOSTS_RE and hosts is not None):
             return rule
-    if WORKER_ERROR_RE.search(said) and (worker.get("since") or 0) > since:
+    # the round failed on an error of an activity (the stop's `error`), not on what a job or an agent found
+    failed = subject["stage"] == "failed" and (subject.get("data") or {}).get("error")
+    if failed and (worker.get("since") or 0) > since:
         return "fixed since"
     return None
 
@@ -430,8 +496,6 @@ def plan_for(found: dict, item: dict) -> list[dict]:
         if any(case["data"].get("commit") == commit for case in earlier):  # once per commit
             return [{"do": "diagnose"}]
         return [again]
-    if rule == "host approved since":
-        return [{"do": "diagnose"}] if earlier else [again]  # once: its next job reaches what the last was refused
     if rule == "budget used up":
         refusal = BUDGET_RE.search(found["seen"])
         named = refusal.group(1) if refusal else "see its page"
@@ -439,13 +503,21 @@ def plan_for(found: dict, item: dict) -> list[dict]:
             f"its budget is used up ({named}): raise that cap (`autonomy.root`) and restart the workers, then resume it"
         )
         return [{"do": "needs", "text": text}]
+    if rule == APPROVED_SINCE:
+        return [again]
+    if rule == "host not approved" and found.get("hosts"):
+        waiting = ", ".join(waiting_hosts(found["hosts"], item["subject"]))
+        return [{"do": "needs", "text": f"approve the hosts its jobs need ({waiting}) on its page, under Hosts"}]
     if rule == "host not approved":
         hosts = HOSTS_RE.search(found["seen"])
-        waiting = ", ".join(item["subject"].get("hosts") or ())  # what Resume lists to check
+        waiting = ", ".join(item["subject"].get("hosts") or ())  # the refused hosts not approved for the dataset
         named = hosts.group(1).strip() if hosts else waiting or "see its page"
-        text = f"approve the hosts its jobs need ({named}): press Resume on its page and check them"
+        text = f"approve the hosts its jobs need ({named}) on its page, under Hosts"
         return [{"do": "needs", "text": text}]
     if rule == "record gap":
+        pull = (item["subject"].get("data") or {}).get("fix_pr")
+        if type(pull) is int and pull > 0:  # the round's debugger proposed the fix: the catalog decides, no person
+            return [{"do": "await_fix", "pr": pull}, {"do": "await_download", "pr": pull}, {"do": "go"}]
         text = "its catalog record needs a decision or a correction; the dataset is restarted once the record changes"
         return [{"do": "needs", "text": text}]
     if rule == "input changed":

@@ -19,7 +19,7 @@ from mia_buffers.repair import (
     stage_sighting,
     standing,
 )
-from mia_data.jobspec import NoReachableFiles
+from mia_data.jobspec import HostsNotAllowed, NoReachableFiles
 
 NOW = 1_800_000_000.0
 CFG = RepairCfg()
@@ -231,25 +231,42 @@ def test_entry_text_and_the_last_person():
 # --- stopped rounds: which remedy a stop calls for (spec §4.5, the incidents of §2 B) ---
 
 
-def stopped(said, party=None, worker=None, earlier=(), minutes=120.0, hosts=(), approved=()):
-    evidence = item(phase="stopped", stage="blocked", minutes=minutes, party=party)
+def stopped(
+    said,
+    party=None,
+    worker=None,
+    earlier=(),
+    minutes=120.0,
+    hosts=(),
+    approved=(),
+    error="",
+    host_stop=None,
+    waits_for="",
+    fix_pr=0,
+):
+    evidence = item(phase="stopped", stage="failed" if error else "blocked", minutes=minutes, party=party)
+    # the class of the activity error that ended the round, what outside a round its stop waits for, and the
+    # catalog pull request that proposes the record's fix
+    evidence["subject"]["data"] = {"error": error, "waits_for": waits_for, "fix_pr": fix_pr}
+    if host_stop is not None:  # the hosts the round stopped on; a stop written before rounds said so has no key
+        evidence["subject"]["data"]["host_stop"] = list(host_stop)
     evidence["subject"]["hosts"] = list(hosts)  # the hosts its jobs were refused that no one approved yet
     evidence["subject"]["hosts_approved"] = list(approved)  # ... and those the policy allows by now
     evidence["entries"][0]["body"] = f"**Result:** `data:developing`\n\n**blocked**: {said}"
     evidence |= {"worker": worker, "earlier": list(earlier), "retry_hours": CFG.retry_hours}
     found = sighting(evidence, CFG, NOW)
-    return found["rule"], plan_for(found, evidence)
+    return found and (found["rule"], plan_for(found, evidence))
 
 
 AUTODEV_STOPPED = {"issue": 72, "state": "open", "stopped": True, "pr": None, "mergeable": None, "last_word": ""}
 
 
 def test_autodevs_failed_run_is_asked_for_again_once_per_issue():
-    # air-ug-…: "Refusing to create empty bundle"; empiar-10554: agent job ended EXIT (exit 140)
+    # air-ug-…: "Refusing to create empty bundle"
     said = "mia-snippets issue #72: autodev stopped before it opened a pull request."
     party = {
         **AUTODEV_STOPPED,
-        "last_word": "### snippets: stopped **Error:** agent job 155317003 ended EXIT (exit 140)",
+        "last_word": "### snippets: stopped **Error:** agent job 155317003 ended EXIT (exit 1)",
     }
     rule, plan = stopped(said, party)
     assert rule == "autodev's run failed"
@@ -258,6 +275,30 @@ def test_autodevs_failed_run_is_asked_for_again_once_per_issue():
     assert stopped(said, party, earlier=before)[1] == [{"do": "diagnose"}]
     other = [{"rule": rule, "data": {"steps": [{"do": "snippets_go", "issue": 49}]}}]
     assert stopped(said, party, earlier=other)[1][0]["do"] == "snippets_go"  # another issue's try does not count
+
+
+def test_a_reader_whose_agent_job_ended_at_its_time_limit_is_diagnosed_not_asked_for_again():
+    # zenodo-10652021, 2026-12-11: the reader's agent was ended at its one-hour limit, asked for again, and ended
+    # there again; empiar-10554: agent job ended EXIT (exit 140)
+    said = "mia-snippets issue #72: autodev stopped before it opened a pull request."
+    by_lsf = "(exit 141; LSF: TERM_RUNLIMIT: job killed after reaching LSF run time limit)"
+    for ended in (by_lsf, "(exit 140)"):
+        party = {
+            **AUTODEV_STOPPED,
+            "last_word": f"### snippets: stopped **Error:** agent job 156507085 ended EXIT {ended}",
+        }
+        assert stopped(said, party) == ("time limit", [{"do": "diagnose"}])
+
+
+def test_a_reader_autodevs_agent_did_not_write_is_diagnosed_not_asked_for_again():
+    # zenodo-20547754, 2026-12-11: a reader that fits was merged after the round's pin; autodev's agent said so
+    # and made no commits, was asked again, said the same, and the dataset rested for a person
+    said = "mia-snippets issue #214: autodev stopped before it opened a pull request."
+    last = "### snippets: stopped **Error:** the agent made no commits; its summary is above"
+    assert stopped(said, {**AUTODEV_STOPPED, "issue": 214, "answered": True, "last_word": last}) == (
+        "no reader written",
+        [{"do": "diagnose"}],
+    )
 
 
 def test_a_merge_refused_for_conflicts_asks_autodev_to_merge_main():
@@ -312,17 +353,25 @@ def test_a_passing_cause_is_run_again_later_and_at_most_twice():
 
 def test_a_stop_of_the_workers_own_is_run_again_once_the_worker_runs_a_new_commit():
     # a 310 KB binding in a comment: GitHubError 422, fixed and restarted the same day
-    said = "GitHubError: 422 body is too long (maximum is 65536 characters)"
-    assert stopped(said, worker={"commit": "new", "since": NOW - 3600}) == ("fixed since", [{"do": "resume"}])
-    assert stopped(said, worker={"commit": "old", "since": NOW - 3 * 3600})[0] is None  # no new commit since the stop
+    said, new, old = "422 body is too long (maximum is 65536 characters)", NOW - 3600, NOW - 3 * 3600
+    error = "ApplicationError"
+    assert stopped(said, worker={"commit": "new", "since": new}, error=error) == ("fixed since", [{"do": "resume"}])
+    assert stopped(said, worker={"commit": "old", "since": old}, error=error)[0] is None  # no new commit since
     tried = [{"rule": "fixed since", "data": {"commit": "new"}}]
-    assert stopped(said, worker={"commit": "new", "since": NOW - 3600}, earlier=tried)[1] == [{"do": "diagnose"}]
+    assert stopped(said, worker={"commit": "new", "since": new}, earlier=tried, error=error)[1] == [{"do": "diagnose"}]
+
+
+def test_a_stop_that_quotes_an_error_name_is_not_the_workers_own():
+    """Incident 2026-12-11, marburg-macrophage-cells: the debugger's stop quoted the harness's `ReadError`, and
+    the restart on a new commit resumed a dataset that waited for a person to fix its record."""
+    said = "**Debugger:** the URL answers with a 1110-byte stub (smoke: 'ReadError: unexpected end of data')."
+    assert stopped(said, worker={"commit": "new", "since": NOW - 3600}) == (None, [{"do": "diagnose"}])
 
 
 def test_what_only_a_person_can_settle_says_so():
     rule, (step,) = stopped("smoke failed (host not allowed: ftp.example.org, s3.example.org)")
     assert rule == "host not approved" and "ftp.example.org, s3.example.org" in step["text"] and step["do"] == "needs"
-    rule, (step,) = stopped("match blocked: Someone has to decide what class the two label arrays mark")
+    rule, (step,) = stopped("Someone has to decide what class the two label arrays mark", waits_for="record")
     assert rule == "record gap" and step["do"] == "needs"
     assert stopped("crops job 9 ended EXIT (exit 140)") == ("time limit", [{"do": "diagnose"}])
     assert stopped("the crops do not match the annotation") == (None, [{"do": "diagnose"}])
@@ -337,19 +386,30 @@ def test_a_match_that_was_refused_a_host_waits_for_the_host_not_for_its_record()
     )
     rule, (step,) = stopped(said, hosts=["cdn.example.org", "s3.example.org"])
     assert rule == "host not approved" and step["do"] == "needs" and "cdn.example.org, s3.example.org" in step["text"]
-    assert stopped(said)[0] == "record gap"  # no host of its jobs waits: what is left is the record's
-    assert stopped("match blocked: no class is named", hosts=["s3.example.org"])[0] == "record gap"
+    assert stopped(said) == (None, [{"do": "diagnose"}])  # no host waits, and the round named no record
+    assert stopped("no class is named", hosts=["s3.example.org"], waits_for="record")[0] == "record gap"
 
 
-def test_a_stop_on_a_host_that_is_approved_by_now_is_resumed_once():
-    """Incident 2026-12-07: five datasets stopped on a redirect target the policy allowed already. No host of
-    theirs waited, so the repair agent read `match blocked:` as a gap in the record and asked for a correction."""
-    said = "match blocked: Approve the host `s3.example.org` for this job: the record's only URL redirects there."
-    assert stopped(said, approved=["s3.example.org"]) == ("host approved since", [{"do": "resume"}])
-    assert stopped(said, hosts=["s3.example.org"], approved=["cdn.example.org"])[0] == "host not approved"
-    assert stopped("match blocked: no class is named", approved=["s3.example.org"])[0] == "record gap"
-    tried = [{"rule": "host approved since", "data": {}}]  # it stopped there again: not for another resume
-    assert stopped(said, approved=["s3.example.org"], earlier=tried)[1] == [{"do": "diagnose"}]
+def test_a_stop_waits_for_its_record_when_the_round_says_so_whatever_its_text_says():
+    """Incident 2026-12-08, marburg-macrophage-cells: the match stopped for a download link only the record
+    could correct, behind a debugger's paragraph longer than the part of a stop the rules read. No rule named
+    it, so an agent was paid to say what the round had said, and the dataset would not have run again when its
+    record changed. The round says what its stop waits for; its words say nothing."""
+    said = "**Debugger:** " + "Two earlier match jobs, both blocked. " * 40 + "**blocked**: match blocked: change it"
+    rule, (step,) = stopped(said, waits_for="record")
+    assert rule == "record gap" and step["do"] == "needs"
+    assert stopped("match blocked: Someone has to decide the label classes") == (None, [{"do": "diagnose"}])
+
+
+def test_a_stop_that_names_an_approved_host_is_not_resumed_for_that():
+    """Incident 2026-12-08, dryad-3xsj3txht: its debugger said no byte could be fetched and named the record's
+    host, which its jobs had been refused once and a person had approved since. The repair agent took the name
+    for the cause and resumed the dataset into the same stop. What a stop says never tells that an approval
+    lifted it: the pass that finds a waiting dataset's hosts approved resumes it (`MiaRepair._hosts_approved`)."""
+    said = "**Debugger:** No byte of this dataset can be fetched: `data.example.org` answers 401 without a token."
+    assert stopped(said, approved=["data.example.org"]) == (None, [{"do": "diagnose"}])
+    assert stopped("no class is named", approved=["data.example.org"], waits_for="record")[0] == "record gap"
+    assert stopped(said, hosts=["data.example.org"])[0] == "host not approved"  # it still waits for a click
 
 
 def test_a_reader_whose_job_could_reach_no_file_waits_for_the_host():
@@ -358,6 +418,114 @@ def test_a_reader_whose_job_could_reach_no_file_waits_for_the_host():
     rule, (step,) = stopped(str(NoReachableFiles(["raw.githubusercontent.com"])))
     assert rule == "host not approved" and step["do"] == "needs" and "(raw.githubusercontent.com)" in step["text"]
     assert stopped(str(NoReachableFiles([]))) == (None, [{"do": "diagnose"}])  # nothing a click could approve
+
+
+RESUMED = ("host approved since", [{"do": "resume"}])
+
+
+def test_a_debugger_refused_a_host_that_is_approved_is_resumed():
+    """Incident 2026-12-08, dryad-3xsj3txht: its debugger named the record's host, which a person had approved
+    since. The round says which hosts it stopped on, so their approval is what resumes it, not the stop's words."""
+    said = "**Debugger:** No byte of this dataset can be fetched: `data.example.org` refused this job."
+    assert stopped(said, approved=["data.example.org"], host_stop=["data.example.org"]) == RESUMED
+
+
+def test_a_match_refused_a_third_time_is_resumed_once_its_hosts_are_approved():
+    """2026-12-07: a match refused a redirect target three times in its round stopped `blocked`; a person
+    approved the host and nothing resumed it."""
+    said = "match blocked: Add the host `s3.example.org` to the hosts this job may reach: all three zips redirect"
+    assert stopped(said, approved=["s3.example.org"], host_stop=["s3.example.org"]) == RESUMED
+    # once per round and hosts: a round that stops on them again after its resume goes to the diagnosis
+    before = [{"rule": "host approved since", "data": {"round": "i224-e9", "hosts": ["s3.example.org"]}}]
+    assert stopped(said, approved=["s3.example.org"], host_stop=["s3.example.org"], earlier=before) == (
+        None,
+        [{"do": "diagnose"}],
+    )
+    other = [{"rule": "host approved since", "data": {"round": "i224-e8", "hosts": ["s3.example.org"]}}]
+    assert stopped(said, approved=["s3.example.org"], host_stop=["s3.example.org"], earlier=other) == RESUMED
+
+
+def test_hosts_not_allowed_is_resumed_after_an_approval_on_the_card():
+    said = str(HostsNotAllowed(["a.example.org"]))
+    assert stopped(said, approved=["a.example.org"], host_stop=["a.example.org"]) == RESUMED
+
+
+def test_no_reachable_files_is_resumed_after_an_approval_on_the_card():
+    said = str(NoReachableFiles(["raw.githubusercontent.com"]))
+    assert stopped(said, approved=["raw.githubusercontent.com"], host_stop=["raw.githubusercontent.com"]) == RESUMED
+
+
+def test_a_run_started_a_minute_ago_is_resumed_without_the_wait():
+    """With `network.auto_approve` a refused host may be approved for the dataset as the job reports it: what
+    the round stopped on is approved when the stop is written, and nothing is gained by waiting."""
+    assert 1.0 < CFG.stopped_minutes
+    said = "match blocked: refused s3.example.org"
+    assert stopped(said, minutes=1.0, approved=["s3.example.org"], host_stop=["s3.example.org"]) == RESUMED
+
+
+def test_a_stop_with_a_waiting_host_names_it_and_the_card():
+    hosts = ["*.example.org", "other.example.net"]  # what waits for the dataset: a pattern covers the stop's host
+    rule, (step,) = stopped("match blocked: refused", hosts=hosts, host_stop=["cdn.example.net", "s3.example.org"])
+    assert rule == "host not approved" and step["do"] == "needs"
+    assert step["text"] == "approve the hosts its jobs need (s3.example.org) on its page, under Hosts"
+
+
+def test_a_stop_whose_text_names_an_approved_host_and_lists_none_is_not_resumed():
+    said = "smoke failed (host not allowed: a.org)"
+    for waits in ({"approved": ["a.org"]}, {"hosts": ["a.org"]}):  # the field decides, the words never do
+        assert stopped(said, host_stop=[], **waits)[0] not in ("host not approved", "host approved since")
+
+
+def test_a_stop_on_a_host_nobody_recorded_is_not_resumed():
+    """buffer-api keeps no pattern its jobs were not refused a name under, and a note of the hosts may fail: a
+    stop host in neither list was never approved, so only positive evidence resumes the round."""
+    said = "**Debugger:** every file is on a server of its own under cdn.example.org"
+    assert stopped(said, host_stop=["*.cdn.example.org"]) == (None, [{"do": "diagnose"}])
+    assert stopped(said, minutes=1.0, host_stop=["*.cdn.example.org"]) is None  # and no early look either
+    # a name under an approved pattern is approved; a host of the stop that is not keeps the round where it is
+    assert stopped(said, approved=["*.example.org"], host_stop=["a.example.org"]) == RESUMED
+    assert stopped(said, approved=["a.example.org"], host_stop=["a.example.org", "b.example.net"])[0] is None
+
+
+def test_a_case_over_hosts_names_the_round_when_its_stop_entry_names_none():
+    """With no round on the stop entry the case's round falls back to the newest round of the timeline, so that
+    a later look at its jobs is about that round and not about none."""
+    evidence = item(phase="stopped", stage="blocked", minutes=1.0)
+    evidence["subject"]["data"] = {"host_stop": ["s3.example.org"]}
+    evidence["subject"]["hosts_approved"] = ["s3.example.org"]
+    evidence["entries"][0]["round"] = None
+    evidence |= {"round": "i224-e9", "earlier": []}
+    found = sighting(evidence, CFG, NOW)
+    assert (found["rule"], found["round"]) == ("host approved since", "i224-e9")
+
+
+def test_a_stop_from_before_is_read_by_its_text():
+    rule, (step,) = stopped("smoke failed (host not allowed: a.example.org)")
+    assert rule == "host not approved" and "(a.example.org)" in step["text"] and "under Hosts" in step["text"]
+
+
+def test_a_stop_on_hosts_and_its_record_waits_for_the_click_first():
+    """A debugger may name the hosts it was refused and say the stop waits for the record: no round passes
+    without the hosts, so the click comes first; once they are approved and the round was resumed over them, the
+    record is what it waits for, not a diagnosis."""
+    said = "**Debugger:** the record's link is wrong, and a.example.org refused the job"
+    both = {"host_stop": ["a.example.org"], "waits_for": "record"}
+    assert stopped(said, hosts=["a.example.org"], **both)[0] == "host not approved"
+    assert stopped(said, approved=["a.example.org"], **both) == RESUMED
+    before = [{"rule": "host approved since", "data": {"round": "i224-e9", "hosts": ["a.example.org"]}}]
+    assert stopped(said, approved=["a.example.org"], earlier=before, **both)[0] == "record gap"
+
+
+def test_a_stop_on_hosts_whose_record_fix_is_filed_waits_for_the_catalog_once_they_are_approved():
+    """A round resumed before the catalog took the fix would stop on the record again: once the hosts are
+    approved the stop is the record gap that waits for the catalog, with no early look; a waiting host still
+    comes first."""
+    said = "**Debugger:** the record's link is wrong, and a.example.org refused the job"
+    both = {"host_stop": ["a.example.org"], "waits_for": "record", "fix_pr": 12}
+    assert stopped(said, hosts=["a.example.org"], **both)[0] == "host not approved"
+    rule, plan = stopped(said, approved=["a.example.org"], **both)
+    assert rule == "record gap" and [step["do"] for step in plan] == ["await_fix", "await_download", "go"]
+    assert stopped(said, minutes=1.0, approved=["a.example.org"], **both) is None
 
 
 def test_a_round_its_budget_refused_is_left_to_a_person_and_not_diagnosed():
@@ -679,3 +847,15 @@ def test_the_stage_question_tells_the_agent_what_it_cannot_know():
 
     assert "stage/stage.json" in STAGE_QUESTION and "`definition`" in STAGE_QUESTION
     assert "remedy it suggests is a claim" in STAGE_QUESTION
+
+
+def test_a_record_stop_with_a_pull_request_waits_for_the_catalog_then_runs_again():
+    rule, plan = stopped("the link serves a stub", waits_for="record", fix_pr=12)
+    assert rule == "record gap"
+    assert plan == [{"do": "await_fix", "pr": 12}, {"do": "await_download", "pr": 12}, {"do": "go"}]
+    assert plan_words(plan) == (
+        "wait until the catalog has merged the fix, then wait until the dataset's download holds the fix, "
+        "then run it again from the beginning"
+    )
+    assert stopped("no class is named", waits_for="record")[1][0]["do"] == "needs"
+    assert stopped("no class is named", waits_for="record", fix_pr="12")[1][0]["do"] == "needs"  # no number

@@ -16,7 +16,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from mia_core.hosts import HOST_RE, is_ip_literal, missing_hosts
+from mia_core.hosts import csub_hosts, is_host_or_pattern, is_ip_literal, missing_hosts, pattern_domain
 from mia_core.jobrecord import STREAM_FLAGS, TRANSCRIPT_FILE
 from mia_core.judge.evidence import EVIDENCE_DIR, QUESTION_FILE
 from mia_core.judge.evidence import command as judge_command
@@ -263,17 +263,17 @@ def agent_hosts(configured: list[str], named: Sequence[str], policy: list[str]) 
     allows (`policy`: its allowed_hosts patterns). The policy is the ceiling, never the list: a host no issue
     names is not granted. Never a name csub refuses as a job host, an IP address or a GitHub host other than
     `raw.githubusercontent.com` (which a dataset round names once a person approved it for that dataset); without
-    repeats. More than MAX_JOB_HOSTS is a TooManyHostsError: none is dropped to fit."""
+    repeats. A named pattern `*.<domain>` is kept as it is, and reaches csub as its domain (`csub_hosts`). More than MAX_JOB_HOSTS is a TooManyHostsError: none is dropped to fit."""
     usable = [
         host
         for host in named
-        if HOST_RE.fullmatch(host)
-        and not is_ip_literal(host)
-        and (not is_github_host(host) or host == RAW_GITHUB)
+        if is_host_or_pattern(host)
+        and not is_ip_literal(pattern_domain(host) or host)
+        and (not is_github_host(pattern_domain(host) or host) or host == RAW_GITHUB)
         and not missing_hosts([host], policy)
     ]
     hosts = list(dict.fromkeys([*configured, *usable]))
-    if len(hosts) > MAX_JOB_HOSTS:
+    if len(csub_hosts(hosts)) > MAX_JOB_HOSTS:
         raise TooManyHostsError(
             f"the agent's job needs {len(hosts)} hosts ({len(configured)} configured, the rest named by its issue) "
             f"and one job takes at most {MAX_JOB_HOSTS}"

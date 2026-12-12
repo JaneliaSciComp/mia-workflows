@@ -127,6 +127,9 @@ pre.snippet{white-space:pre-wrap;overflow-wrap:anywhere;font-family:var(--mono);
 .btn.danger:disabled{border-color:var(--axis);color:var(--muted)}
 dialog.ask{width:min(560px,calc(100vw - 32px));border:1px solid var(--ring);border-radius:8px;background:var(--surface);color:var(--fg);padding:16px 16px 6px}
 dialog.ask.hosts{width:min(720px,calc(100vw - 32px))}
+dialog.ask .approvefor{margin:8px 0}
+dialog.ask .approvefor label{display:inline;margin:0 0 0 12px}
+table.hosts td .btn{margin-right:4px}
 dialog.ask::backdrop{background:rgba(11,11,11,.4)}
 dialog.ask h2{margin:0 0 4px;font-size:16px;font-weight:600}
 dialog.ask label{display:block;margin:4px 0}
@@ -156,6 +159,13 @@ dialog.ask textarea{display:block;width:100%;box-sizing:border-box;margin:10px 0
 .flow li.apart::before,.flow li.apart::after{content:none}
 .entry{border-top:1px solid var(--grid);padding:8px 0}
 .entry .at{font-size:12px;color:var(--muted);margin-bottom:2px}
+/* a round of the timeline: a fold under the line that says how it ended, which an open round does not repeat */
+.round{border-top:1px solid var(--grid)}
+.round>summary{cursor:pointer;padding:8px 0;font-size:13px;color:var(--fg2);overflow-wrap:anywhere}
+.round[open]>summary .said{display:none}
+.round>.entry{margin-left:14px}
+.started>summary,.rest>summary,.whole>summary{cursor:pointer;font-size:12px;color:var(--muted)}
+.whole .casebody{padding-left:14px;border-bottom:0}
 .latest{font-size:13px;color:var(--fg2);margin:-4px 0 12px;max-width:110ch}
 .md{font-size:13.5px;overflow-wrap:anywhere}
 .md>*{margin:0 0 6px}

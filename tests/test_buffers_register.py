@@ -189,9 +189,10 @@ class SentActions:
 
 
 class ServerUrl(str):
-    """The service's URL, carrying the stand-in for its Temporal gateway (`.gateway.sent`)."""
+    """The service's URL, carrying the stand-in for its Temporal gateway (`.gateway.sent`) and the service."""
 
     gateway: SentActions
+    service: BufferService
 
 
 @pytest.fixture
@@ -199,10 +200,11 @@ def token_server(tmp_path):
     """A buffer-api that wants the worker token `t` on its worker routes; what it sends to Temporal is recorded
     on the URL it yields (`token_server.gateway.sent`)."""
     stand_in = SentActions()
-    srv = make_server(BufferService(Ledger(tmp_path / "l.sqlite"), token="t", dispatcher=stand_in), "127.0.0.1", 0)
+    service = BufferService(Ledger(tmp_path / "l.sqlite"), token="t", dispatcher=stand_in)
+    srv = make_server(service, "127.0.0.1", 0)
     threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     url = ServerUrl(f"http://127.0.0.1:{srv.server_address[1]}")
-    url.gateway = stand_in
+    url.gateway, url.service = stand_in, service
     yield url
     srv.shutdown()
 

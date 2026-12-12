@@ -141,6 +141,9 @@ class GitHubCfg(BaseModel):
     data_repo: str
     snippets_repo: str
     catalog_repo: str
+    # whether a fix the debugger leaves for a dataset's record is filed as a pull request against the catalog;
+    # off, the round says what it would have proposed. On needs the App installed on the catalog repository.
+    catalog_fixes: bool = False
     snippets_git_url: str | None = None  # clone URL override for the snippet mirror (default: GitHub https)
     # the org a new snippet's name carries, `<what-it-reads>-<org>-<K>`, where the snippets repo is a fork whose
     # snippets may reach another repo's main; unset, the name ends in `-i<K>`
@@ -223,6 +226,8 @@ class HarnessCfg(BaseModel):
 
 class NetworkCfg(BaseModel):
     package_hosts: list[str] = ["pypi.org", "files.pythonhosted.org", "conda.anaconda.org", "repo.prefix.dev"]
+    # buffer-api approves the exact host names a dataset needs, for that dataset, without waiting for a person
+    auto_approve: bool = False
 
 
 class EvaluateCfg(BaseModel):

@@ -1,3 +1,4 @@
+import inspect
 import json
 import shutil
 from pathlib import Path
@@ -9,9 +10,11 @@ import respx
 from autodev_helpers import API, K, R, agent_commit, make_cfg, make_origin, run_git
 from temporalio.common import WorkflowIDConflictPolicy
 from temporalio.exceptions import ApplicationError, ApplicationErrorCategory
+from test_autodev_agent import FakeCsub
 from test_buffers_register import token_server  # noqa: F401  (fixture)
 
 from autodev.activities import Activities, neutralize
+from autodev.agent import AgentJobs
 from autodev.github import GitHub
 from autodev.gitops import GitError, Mirror
 from autodev.models import (
@@ -683,6 +686,30 @@ async def test_submit_judge_uses_the_judge_dir_and_key(tmp_path, gh):
     a.jobs = Jobs()
     assert (await a.submit_judge(SubmitInput(7, K, 1, ws))).job_id == "j-1"
     assert seen == {"issue": 7, "key": K, "round": 1, "judge_dir": str(d.parent / "judge-r1")}
+
+
+async def test_a_job_writes_only_to_its_workspace_and_its_datasets_directories(tmp_path):
+    """An autodev agent job, the reader's included, and its judge write to their workspace alone; the operator's
+    `agent.extra_mounts` are read-only (spec host-ledger §4)."""
+
+    class Builds:
+        """A job runner that keeps the spec each submit builds."""
+
+        def __init__(self):
+            self.client, self.specs = FakeCsub(), []
+
+        async def submit(self, key, build):
+            spec = build()
+            self.specs.append(await spec if inspect.isawaitable(spec) else spec)
+            return "j-1"
+
+    agent = AgentJobs(make_cfg(tmp_path, agent={"extra_mounts": ["/tools:ro"]}))
+    agent.jobs = Builds()
+    workspace = Workspace(str(tmp_path / "work" / "r1"), "abc123", "autodev/issue-7")
+    await agent.submit(7, K, 1, workspace, ["data.example.org"])
+    await agent.submit_judge(7, K, 1, str(tmp_path / "work" / "judge-r1"))
+    assert [spec.rw_mounts for spec in agent.jobs.specs] == [[], []]
+    assert agent.jobs.specs[0].ro_mounts == ["/tools"] and agent.jobs.specs[0].workspace == workspace.dir
 
 
 async def test_no_job_is_submitted_while_the_operator_has_paused(tmp_path, monkeypatch):

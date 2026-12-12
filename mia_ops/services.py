@@ -16,6 +16,7 @@ import socket
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -24,7 +25,7 @@ from urllib.parse import urlparse
 from autodev.config import PROJECT_DIR
 from mia_core.config import CsubCfg
 from mia_core.fs import require_local_dir, require_secret_file
-from mia_core.hosts import PolicyError, generate_policy, placement_problem
+from mia_core.hosts import PolicyError, approved_hosts, generate_policy, ledger_hosts, placement_problem
 
 from .manifest import Manifest
 
@@ -415,8 +416,31 @@ def ensure_policy(stack: Stack) -> Path:
     writable = writable_mounts(stack)
     if problem := placement_problem(csub.base_policy, csub.policy_dir, writable):
         sys.exit(f"mia: csub.policy_dir: {problem} (the base policy is csub.base_policy)")
+    buffers = next((svc for svc in stack.services.values() if svc.app.package == "mia_buffers"), None)
+    local_root = buffers.cfg.paths.local_root if buffers else None
+    if buffers is None or local_root is None:
+        return _generate(csub, writable, None)
+    ledger_dir = local_root / "service"
+    for mount in writable:
+        if ledger_dir.resolve().is_relative_to(mount.resolve()) or mount.resolve().is_relative_to(ledger_dir.resolve()):
+            sys.exit(f"mia: paths.local_root: {ledger_dir} overlaps {mount}, which a worker sandbox binds read-write")
+    package_hosts = list(buffers.cfg.network.package_hosts)
+    ledger_file = ledger_dir / "buffers.sqlite"
+
+    def approved() -> list[str]:
+        try:
+            hosts = ledger_hosts(ledger_file)
+        except PolicyError as error:  # the ledger is at fault, not the base policy `_generate` would name
+            sys.exit(f"mia: paths.local_root: {error}")
+        return [*(approved_hosts(csub.policy_dir) if hosts is None else hosts), *package_hosts]
+
+    return _generate(csub, writable, approved)
+
+
+def _generate(csub: CsubCfg, writable: list[Path], approved: Callable[[], list[str]] | None) -> Path:
+    """Generate the policy, exiting naming `csub.base_policy` when it is refused."""
     try:
-        return generate_policy(csub.base_policy, csub.policy_dir, writable)
+        return generate_policy(csub.base_policy, csub.policy_dir, writable, approved)
     except PolicyError as error:
         sys.exit(f"mia: csub.base_policy: {error}")
 

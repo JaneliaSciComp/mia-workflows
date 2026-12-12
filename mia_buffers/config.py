@@ -192,6 +192,8 @@ class RepairCfg(BaseModel):
     stopped_minutes: int = Field(default=30, ge=0)  # a stopped subject is looked at after this long
     retry_hours: float = Field(default=2, gt=0)  # before a stop with a passing cause is run again
     leftover_days: float = Field(default=3, gt=0)  # a resting dataset's open snippet work is closed after this
+    # how long a record's fix may wait for the catalog: for an answer on its pull request, then for the download
+    fix_days: float = Field(default=14, gt=0)
     pend_hours: float = Field(default=6, gt=0)  # a job pending in the cluster queue this long is a finding
     hands_off_hours: float = Field(default=2, ge=0)  # after a person acted on a subject
     max_remedies: int = Field(default=3, ge=0)  # remedies that start work, per subject in seven days

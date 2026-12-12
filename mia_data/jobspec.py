@@ -77,14 +77,13 @@ class PinMoved(RuntimeError):
 
 class NoReachableFiles(RuntimeError):
     """A new reader is needed, and the job that would write it may reach none of the hosts the record's files are
-    on, so it could test nothing. Not retryable: the fix is approving `approvable` on the page when the run is
-    started again, or, with none to approve, file URLs in the catalog record on a host a job may reach."""
+    on, so it could test nothing. Not retryable: the fix is approving `approvable` (`hosts`) for the dataset on its
+    page, or, with none to approve, file URLs in the catalog record on a host a job may reach."""
 
     def __init__(self, approvable: list[str]):
-        self.approvable = approvable
+        self.approvable = self.hosts = approvable
         fix = (
-            f"(host not allowed: {', '.join(approvable)}). Approve it for this dataset on the page when the run "
-            "is started again"
+            f"(host not allowed: {', '.join(approvable)}); approve them on the dataset's page, under Hosts"
             if approvable
             else "(its URLs are on GitHub hosts no job reaches). Its catalog record needs file URLs on "
             "`raw.githubusercontent.com`, which a person can approve for one dataset, or on another host"
@@ -95,14 +94,15 @@ class NoReachableFiles(RuntimeError):
 
 
 class HostsNotAllowed(RuntimeError):
-    """A job needs hosts the csub policy doesn't allow. Not retryable: the fix is approving them on the page when
-    the run is started again, or adding them to the operator's base policy."""
+    """A job needs hosts that are not approved for its dataset, or that the csub policy does not allow. Not
+    retryable: the fix is approving them (`hosts`) on the dataset's page, or adding them to the operator's base
+    policy."""
 
     def __init__(self, missing: list[str]):
-        self.missing = missing
+        self.missing = self.hosts = missing
         super().__init__(
-            f"hosts not allowed by the csub policy: {', '.join(missing)} "
-            "(approve them on the page when the run is started, or add them to the base policy)"
+            f"hosts not approved for this dataset or not allowed by the csub policy: {', '.join(missing)} "
+            "(approve them on the dataset's page, under Hosts, or add them to the base policy)"
         )
 
 
@@ -272,12 +272,19 @@ def assert_pin(cfg: Config, pins: HarnessPinned) -> None:
 
 
 def with_hosts(spec: JobSpec, more: list[str]) -> JobSpec:
-    """The job with `more` hosts it may reach (those its dataset's jobs were refused and a person approved since);
+    """The job with `more` hosts it may reach (those approved for its dataset, `usable_hosts`);
     a job that reaches no host stays offline."""
     if not (spec.allow_hosts and more):
         return spec
     allow = sorted({*spec.allow_hosts, *more})
     return dataclasses.replace(spec, allow_hosts=allow, env={**spec.env, "MIA_HARNESS_ALLOWED_HOSTS": ",".join(allow)})
+
+
+def check_usable(spec: JobSpec, usable: list[str], package_hosts: list[str]) -> None:
+    """Refuse a job before submission if any of its hosts is neither approved for its dataset (`usable`, as
+    buffer-api answered) nor a package host."""
+    if missing := missing_hosts(spec.allow_hosts, [*usable, *package_hosts]):
+        raise HostsNotAllowed(missing)
 
 
 def check_hosts_allowed(spec: JobSpec, patterns: list[str]) -> None:

@@ -210,6 +210,7 @@ const STEP_WORDS = {
   stop: "force-stop the run",
   kill_jobs: "end the round's cluster jobs",
   go: "run it again",
+  resume: "resume it",
   leave: "leave the dataset as it is",
   recheck: "tell the request to look at its datasets again",
   terminate: "terminate the run",
@@ -245,6 +246,10 @@ const RULE_HELP = {
     "Snippet agent's job failed",
     "The dataset waited for a reader on a snippets issue, and autodev's agent job there failed before it opened a pull request. The repair agent asks autodev to try once more, waits until it has started, then resumes the dataset's round. A second failure on the same issue is diagnosed.",
   ],
+  "no reader written": [
+    "Snippet agent wrote no reader",
+    "The dataset waited for a reader on a snippets issue, and autodev's agent ended its round without a commit and said why: a reader that fits may have been merged since the round began, or the files cannot be read. Asking again would bring the same answer, so the repair agent diagnoses it: it restarts the dataset where today's readers would change the outcome, and otherwise leaves it to a person.",
+  ],
   "merge conflict": [
     "Snippet pull request cannot merge",
     "The pull request the dataset waited for conflicts with main. The repair agent asks autodev to merge main into it and resumes the dataset's round. When autodev has no revision left it closes the pull request and restarts the dataset.",
@@ -275,11 +280,11 @@ const RULE_HELP = {
   ],
   "host not approved": [
     "Host not approved",
-    "A job needs a host nobody has approved. Only a person approves hosts: Resume on the subject's page, and check them.",
+    "A job needs a host nobody has approved: approve it on the dataset's page, under Hosts, or on the Hosts page.",
   ],
   "host approved since": [
     "Host approved since",
-    "The round stopped because a job was refused a host, and a person has approved that host since, for this dataset or another. The repair agent resumes the dataset, once: its next job reaches the host.",
+    "The dataset waited for a person to approve a host its jobs were refused, and every such host is approved by now, for this dataset or another. The repair agent resumes the dataset, once: its next job reaches the host.",
   ],
   "record gap": [
     "Catalog record is incomplete",
@@ -359,6 +364,7 @@ export function caseRows(cases) {
         .join(", "),
       found: data.seen || "",
       did: done.map(step => ({
+        do: step.do,
         what: stepWords(step),
         // the diagnosis has a part of its own: its step's result is the same words, cut short
         result: step.do === "diagnose" && found ? undefined : step.result,
@@ -378,17 +384,18 @@ export function caseRows(cases) {
 }
 // what a job or a record wrote, as inline markdown: text, never HTML
 const said = text => el("p", {}, ...mdInline(String(text)));
+// what a case's diagnosis found, led by its cause
+export const foundOf = row =>
+  row.diagnosis
+    ? (row.diagnosis.cause ? `**Cause: ${causeWords(row.diagnosis.cause)}.** ` : "") + row.diagnosis.text
+    : "";
 export function caseDetail(row) {
   const part = (title, ...kids) => (kids.some(Boolean) ? el("section", {}, el("h4", {}, title), ...kids) : null);
   return el(
     "div",
     { class: "casebody" },
     part("What it takes", row.needs && said(row.needs)),
-    part(
-      "Diagnosis",
-      row.diagnosis &&
-        said((row.diagnosis.cause ? `**Cause: ${causeWords(row.diagnosis.cause)}.** ` : "") + row.diagnosis.text),
-    ),
+    part("Diagnosis", row.diagnosis && said(foundOf(row))),
     part("What the repair agent found", row.found && said(row.found)),
     part(
       "What the repair agent did",
@@ -503,6 +510,7 @@ export async function viewPreparation() {
     ...[
       ["working", "working"],
       ["in repair", "in repair"],
+      ["needs catalog", states["needs catalog"] === 1 ? "waits for the catalog" : "wait for the catalog"],
       ["needs human", states["needs human"] === 1 ? "needs a human" : "need a human"],
       ["prepared", "prepared"],
       ["revoked", "revoked"],

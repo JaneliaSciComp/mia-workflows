@@ -169,15 +169,28 @@ def test_overview_is_the_landing_page_and_names_six_folding_sections() -> None:
     """spec overview §5: one page for the whole system; the tabs Needs you and Cleaner are gone."""
     index = FILES["index.html"]
     tabs = re.findall(r'data-tab="(\w+)"', index)
-    assert tabs == ["overview", "datasets", "buffers", "cache", "decisions", "docs"]
+    assert tabs == ["overview", "datasets", "buffers", "cache", "hosts", "decisions", "docs"]
     assert 'data-view="overview"' in index and 'data-view="needs"' not in index and 'data-view="cleaner"' not in index
     assert has("overview: viewOverview") and has('VIEWS[name] ? name : "overview"')
     assert not has("viewNeeds") and not has("viewCleaner")
     assert run_js("print(SECTIONS);", {"overview.js": "SECTIONS"}) == [
-        "system", "needs", "repair", "working", "repairs", "shelved",
+        "system", "needs", "catalog", "repair", "working", "repairs", "shelved",
     ]  # fmt: skip
-    for title in ("System", "Needs human", "In repair", "Working", "Repairs in the last week", "Shelved"):
+    titles = ("System", "Needs human", "Waits for the catalog", "In repair", "Working", "Repairs in the last week")
+    for title in (*titles, "Shelved"):
         assert has(f'"{title}"', squeezed(FILES["overview.js"])), title
+
+
+def test_what_waits_for_the_catalog_has_its_own_section_and_word() -> None:
+    """The person who has to act is the catalog's maintainer, so the dataset is not under Needs human."""
+    view, operations = squeezed(FILES["overview.js"]), squeezed(FILES["operations.js"])
+    assert has('pageOf("/subjects", "subjects", () => ({ status: "needs catalog" }))', view)
+    assert has('cell: x => x.repair?.needs || ""', view)  # what the catalog has to do, as the case says it
+    assert has('"needs catalog": "catalog"', view) and has('shown.folds.catalog.count(total("needs catalog"))', view)
+    order = run_js("print(STATUS_ORDER);", {"overview.js": "STATUS_ORDER"})
+    assert order[:3] == ["needs human", "needs catalog", "in repair"]
+    assert "Nothing here waits for a person." in run_js('print(PILL_HELP["needs catalog"]);', {"dom.js": "PILL_HELP"})
+    assert has('["needs catalog",', operations)
 
 
 def test_a_section_folds_and_stays_as_it_was_left() -> None:
@@ -268,7 +281,7 @@ def test_what_needs_a_human_says_why() -> None:
         {"stage": "review", "repair": None},
         {"stage": "blocked", "repair": {"id": 4, "state": "open", "needs": None}},
     ]
-    gave_up, review, blocked = run_js("print(input.map(whyOf));", {"overview.js": "whyOf"}, subjects)
+    gave_up, review, blocked = run_js("print(input.map(whyOf));", {"subjects.js": "whyOf"}, subjects)
     assert gave_up == "approve the host"
     assert "verdict" in review and "decides or changes something" in blocked  # the stage's sentence
 
@@ -334,8 +347,14 @@ def test_the_banner_says_the_sweeps_findings_and_a_case_is_a_short_row() -> None
     # left, what a person must do (once: the `needs` step is not listed as done) and the diagnosis
     assert "Temporal has no open run" in stuck["meaning"] and stuck["found"] == "no open run"
     assert stuck["did"] == [
-        {"what": "cancel the round", "result": "action 1", "at": 4.5},
-        {"what": "report the defect", "result": "kept on the case", "title": "a defect", "evidence": "line 3"},
+        {"do": "cancel", "what": "cancel the round", "result": "action 1", "at": 4.5},
+        {
+            "do": "report_defect",
+            "what": "report the defect",
+            "result": "kept on the case",
+            "title": "a defect",
+            "evidence": "line 3",
+        },
     ]
     assert (stuck["next"], stuck["needs"]) == (["run it again"], "look")
     assert stuck["diagnosis"] == {"cause": "defect", "text": "the worker dropped it"}
@@ -362,8 +381,8 @@ def test_the_banner_says_the_sweeps_findings_and_a_case_is_a_short_row() -> None
     rows = run_js("print(caseRows(input));", {"operations.js": "caseRows"}, [diagnosed, undiagnosed])
     assert [row["problem"] for row in rows] == ["Diagnosed: the catalog record", "Cause not known"]
     assert [row["did"] for row in rows] == [
-        [{"what": "diagnose it"}],
-        [{"what": "diagnose it", "result": "refused: no budget"}],
+        [{"do": "diagnose", "what": "diagnose it"}],
+        [{"do": "diagnose", "what": "diagnose it", "result": "refused: no budget"}],
     ]
 
 
@@ -769,8 +788,8 @@ def test_a_judges_findings_show_the_crops_they_name_behind_a_fold() -> None:
     # a finding about something that is no crop has no picture, and a timeline with no crops table adds no column
     assert '<tr><td></td><td>binding</td><td><span class="sev-suspect">suspect</span></td>' in pictured
     assert "<img" not in plain and "<details><summary>3 findings</summary>" in plain and "<th>overlay</th>" not in plain
-    assert has("markdown(e.body, cropsOf(e.body, crops), skips?.(e))") and has("log.append(...shown.reverse())")
-    assert has('log.querySelectorAll("details").forEach((fold, n) => { fold.open = n === 0; });')
+    assert has("markdown(text, cropsOf(entry.body, crops), skips?.(entry))")
+    assert has('own.filter(fold => !fold.getAttribute("class")).forEach((fold, n) => { fold.open = n === 0; });')
 
 
 def test_a_github_issue_is_the_mark_with_a_tooltip() -> None:
@@ -808,6 +827,278 @@ def test_the_gist_of_an_entry_is_its_sentence_cut_between_words() -> None:
     assert whole == {"text": "autodev is writing the snippet in issue #84", "cut": False}
     # the subject's page shows it under the lifecycle, with a link down to the timeline
     assert has("parts.push(latestLine(entries, () => log))") and has("timeline().scrollIntoView(")
+
+
+def timeline_entries(*rows: tuple[str, str, str | None, str | None, str]) -> list[dict]:
+    """Timeline entries as buffer-api serves them, from (minute, marker words, round, stage, body), oldest first."""
+    return [
+        {
+            "seq": seq,
+            "at": f"2026-12-11T16:{minute}:00+00:00",
+            "marker": f"<!-- {'mia' if words.split()[0] in ('action', 'repair') else 'mia-data'}: {words} -->",
+            "round": round_id,
+            "stage": stage,
+            "body": body,
+            "mirrored_at": "2026-12-11T17:00:00+00:00",
+        }
+        for seq, (minute, words, round_id, stage, body) in enumerate(rows, start=1)
+    ]
+
+
+# a round that stopped, was resumed by the repair agent and stopped again, then a round a person started
+MARBURG = timeline_entries(
+    ("00", "action 1", None, None, "**Action:** `go` by `page`"),
+    ("01", "stage r1 matching", "r1", "matching", "**Stage:** `data:matching`\n\nAn agent looks for a reader."),
+    ("03", "result r1 matching 1", "r1", "blocked", "**Result:** `data:matching`\n\n**blocked**: the link is dead"),
+    ("10", "repair 7 start", None, None, "**Repair agent:** stopped at `blocked`. Doing: resume it."),
+    ("10", "action 2", None, None, "**Action:** `resume` by `repair`"),
+    ("10", "resume r1 2", None, None, "Resumed by repair: the pins are kept; the match runs again."),
+    ("10", "stage r1 matching 2", "r1", "matching", "**Stage:** `data:matching`\n\nAn agent looks for a reader."),
+    ("12", "result r1 matching 2", "r1", None, "**Result:** `data:matching`\n\n**blocked**: still dead"),
+    ("12", "stage r1 debugging", "r1", "debugging", "**Stage:** `data:debugging`\n\nA new round starts."),
+    ("17", "result r1 debugging 1", "r1", None, "**Result:** `data:debugging`\n\nA new round follows."),
+    ("17", "action 3", None, None, "**Action:** `go` by `debugger`"),
+    ("18", "stage r2 matching", "r2", "matching", "**Stage:** `data:matching`\n\nAn agent looks for a reader."),
+    ("20", "result r2 matching 1", "r2", "blocked", "**Result:** `data:matching`\n\n**blocked**: a fix was written"),
+    ("30", "repair 9 needs", None, None, "**Repair agent:** could not repair this: correct the record"),
+    ("40", "action 4", None, None, "**Action:** `shelve` by `page`"),
+)
+MARBURG_ACTIONS = [
+    {"id": 1, "action": "go", "actor": "page", "payload": {}},
+    {"id": 2, "action": "resume", "actor": "repair", "payload": {}},
+    {"id": 3, "action": "go", "actor": "debugger", "payload": {"note": "look at the link"}},
+    {"id": 4, "action": "shelve", "actor": "page", "payload": {}},
+]
+
+
+def test_a_stage_pass_is_one_row_of_the_timeline() -> None:
+    """The action that starts a pass, the note of its resume, the pass's start and its result are one row, which
+    stands where its newest entry does. Every other entry is a row of its own, and so is an action no pass
+    follows. Which entries belong together is read from their markers and the subject's actions, never from a
+    body."""
+    rows = run_js(
+        "print(rowsOf(input[0], input[1]).map(row => row.start ? [row.round, row.stage, row.asked?.action ?? null,"
+        " row.before.map(e => e.seq), row.start.seq, row.result?.seq ?? null, row.next ?? null] : row.entries[0].seq));",
+        {"subjects.js": "rowsOf"},
+        [MARBURG, MARBURG_ACTIONS],
+    )
+    assert rows == [
+        ["r1", "matching", "go", [1], 2, 3, None],  # it rests at the stage its result names
+        4,
+        ["r1", "matching", "resume", [5, 6], 7, 8, "debugging"],  # the result names no stage: the pass that follows
+        ["r1", "debugging", None, [], 9, 10, None],
+        ["r2", "matching", "go", [11], 12, 13, None],
+        14,
+        15,  # an action that starts no pass
+    ]
+    # a pass with entries written while it ran stands above them once it has its result, and an action that ends
+    # a pass at rest starts none
+    long = timeline_entries(
+        ("00", "stage r1 testing", "r1", "testing", "**Stage:** `data:testing`"),
+        ("05", "test r1 abc", None, None, "Crops at `abc`: **passed**"),
+        ("06", "action 5", None, None, "**Action:** `cancel` by `page`"),
+        ("07", "result r1 testing 1", "r1", "cancelled", "**Result:** `data:testing`\n\n**cancelled**"),
+    )
+    cancel = [{"id": 5, "action": "cancel", "actor": "page", "payload": {}}]
+    order = run_js(
+        "print(rowsOf(input[0], input[1]).map(row => row.start ? [row.start.seq, row.result.seq, row.asked] : row.entries[0].seq));",
+        {"subjects.js": "rowsOf"},
+        [long, cancel],
+    )
+    assert order == [2, 3, [1, 4, None]]
+    # an action the subject's list does not hold is never guessed from its entry: it stays a row
+    assert run_js("print(rowsOf(input).length);", {"subjects.js": "rowsOf"}, MARBURG[:2]) == 2
+    # a request's stage entries say `prep` before their words
+    prep = [{**MARBURG[1], "marker": "<!-- mia-buffers: prep stage p1 requested -->"}]
+    assert run_js("print(rowsOf(input)[0].stage);", {"subjects.js": "rowsOf"}, prep) == "requested"
+
+
+def test_a_round_is_a_fold_and_only_the_newest_is_open() -> None:
+    """The timeline shows each round under one line that says where it left the subject and what that entry
+    says; the newest round is open, an earlier one opens on a click and stays as a person left it. A pass's row
+    names its stage, who started it, where it went and how long it took, shows its result without the heading,
+    and keeps its start under a fold."""
+    script = (
+        "const log = timelineCard(input[0], null, input[1]);\n"
+        "const rounds = walk(log).filter(node => node.attrs.class === 'round');\n"
+        "const heads = rounds.map(fold => textOf(fold.kids[0]));\n"
+        "const firsts = rounds.map(fold => fold.kids.slice(1).map(row => textOf(row.kids[0])));\n"
+        "const newest = rounds[0].kids[3], resumed = rounds[1].kids[2];\n"
+        "const went = [];\n"
+        "log.rows.get(7).scrollIntoView = () => went.push(rounds[1].open);\n"
+        "const before = rounds.map(fold => fold.open);\n"
+        "showEntry(log, input[0][6]);\n"
+        "rounds[1].open = false; rounds[1].kids[0].listeners.click[0]();\n"  # a person opens the older round
+        "const again = walk(timelineCard(input[0], null, input[1])).filter(node => node.attrs.class === 'round');\n"
+        "print({ heads, firsts, before, went, again: again.map(fold => fold.open), same: log.rows.get(5) === log.rows.get(8),\n"
+        "  newest: newest.kids.map(textOf), resumed: resumed.kids.map(html) });"
+    )
+    out = run_js(script, {"subjects.js": "timelineCard, showEntry"}, [MARBURG, MARBURG_ACTIONS])
+    words = lambda text: " ".join(text.split())  # noqa: E731
+    assert [words(head).split(" · ", 1)[1] for head in out["heads"]] == [
+        "r2 · blocked · a fix was written",  # the stage's word is said once
+        "r1 · debugging · A new round follows.",  # what its newest pass said
+    ]
+    # newest first, in a round too; times are told as the page tells them, so only what follows them is compared
+    rows = [[words(first).split(" · ", 1)[-1] for first in firsts] for firsts in out["firsts"]]
+    assert rows[0][2] == "matching (go by debugger) → blocked after 2 min"
+    assert rows[1][0] == "debugging → after 5 min"
+    assert rows[1][1] == "matching (resume by repair) → debugging after 2 min"
+    assert rows[1][3] == "matching (go by page) → blocked after 2 min"
+    assert out["before"] == [True, False] and out["went"] == [True]  # going to an entry opens its round
+    assert out["again"] == [True, True] and out["same"]  # the opened round stays open over a redraw
+    # the result without its heading, then the fold of how it started: the action's note, then the start
+    assert out["newest"][1] == "blocked: a fix was written"
+    assert words(out["newest"][2]).startswith("how it startedAction: go by debugger")
+    assert "Result:" not in "".join(out["newest"]) and "Stage:" not in "".join(out["newest"])
+    start = out["resumed"][2]
+    assert start.startswith('<details class="started"><summary>how it started</summary>')
+    assert "Resumed by repair: the pins are kept" in start and "An agent looks for a reader." in start
+    assert "<strong>Action:</strong>" not in start  # the row's first line said who asked
+    # an entry before any round is not folded, and a timeline's own folds are left to the entries'
+    assert has("if (!round) return nodes;") and has("folds.get(fold.round) ?? n === 0")
+
+
+def test_a_long_result_leads_with_what_it_comes_to() -> None:
+    """A result too long to read at a glance is shown as the paragraph that says what it comes to: the one a
+    round labels `What it needs`, else its first. The rest, the evidence and the history, is under a fold of the
+    row. A short result is shown whole, and so is one that begins with a fold or a table."""
+    history = ("**blocked**: **Debugger:** " + "the same story again. " * 40).strip()
+    needs = "**What it needs:** put the working link into the record."
+    bullets = "- first read\n- second read"
+    jobs = "**Jobs:** [advise-1](https://page.example/#job/a)"
+    fold = "<details><summary>2 crops</summary>\n\n**What it needs:** nothing, this is a caption\n\n</details>"
+    bodies = [
+        "\n\n".join((history, needs, bullets, jobs)),
+        "\n\n".join(("**blocked**: match blocked: the link is dead.", "- " + "evidence " * 100, jobs)),
+        "**blocked**: the link is dead\n\n" + jobs,
+        "\n\n".join((fold, history)),
+        "\n\n".join(("**failed**: the crop job failed.", fold, history)),
+    ]
+    told, match, short, folded, later = run_js(
+        "print(input.map(body => leadOf(body)));", {"markdown.js": "leadOf"}, bodies
+    )
+    assert told == {"lead": needs, "rest": "\n\n".join((history, bullets, jobs))}
+    assert match["lead"] == "**blocked**: match blocked: the link is dead." and match["rest"].endswith(jobs)
+    assert short == {"lead": bodies[2], "rest": ""} and folded == {"lead": bodies[3], "rest": ""}
+    assert later["lead"] == "**failed**: the crop job failed."  # a label inside a fold is no paragraph of the result
+    # the row: the lead, then the rest under a fold that no redraw opens, then how the pass started
+    entries = timeline_entries(
+        ("00", "stage r1 matching", "r1", "matching", "**Stage:** `data:matching`\n\nAn agent looks for a reader."),
+        ("03", "result r1 matching 1", "r1", "blocked", "**Result:** `data:matching`\n\n" + bodies[0]),
+    )
+    script = (
+        "const log = timelineCard(input), round = walk(log).find(node => node.attrs.class === 'round');\n"
+        "const row = round.kids[1], rest = row.kids[2];\n"
+        "print([textOf(round.kids[0]), textOf(row.kids[1]), rest.attrs.class, textOf(rest.kids[0]),\n"
+        "  textOf(rest).includes('the same story again') && textOf(rest).includes('advise-1'), !!rest.open,\n"
+        "  row.kids[3].attrs.class]);"
+    )
+    summary, shown, kind, label, holds, opened, after = run_js(script, {"subjects.js": "timelineCard"}, entries)
+    assert summary.endswith("r1 · blocked · What it needs: put the working link into the record.")
+    assert shown == "What it needs: put the working link into the record."
+    assert [kind, label, holds, opened, after] == ["rest", "the rest of the result", True, False, "started"]
+
+
+def test_a_repair_case_is_one_row_of_the_timeline() -> None:
+    """Everything the repair agent wrote about one case is one row, where its newest entry stands: the problem,
+    how the case ended, what its diagnosis found, what the agent did to the subject and what it takes, with the whole
+    case under a fold. That it diagnosed says nothing, so the row says the finding instead. The case is the subject's
+    own, read by its id in the entries' markers; entries of a case the page was not given stay rows."""
+    entries = timeline_entries(
+        ("00", "stage r1 matching", "r1", "matching", "**Stage:** `data:matching`"),
+        ("03", "result r1 matching 1", "r1", "blocked", "**Result:** `data:matching`\n\n**blocked**: dead link"),
+        ("10", "repair 7 start", None, None, "**Repair agent:** stopped at `blocked`. Doing: resume it."),
+        ("10", "stage r1 matching 2", "r1", "matching", "**Stage:** `data:matching`"),
+        ("12", "result r1 matching 2", "r1", "blocked", "**Result:** `data:matching`\n\n**blocked**: still dead"),
+        ("30", "repair 7 diagnosis 1", None, None, "**Repair agent:** Diagnosis (record): the link is dead."),
+        ("31", "repair 7 needs", None, None, "**Repair agent:** could not repair this: correct the record"),
+        ("40", "repair 8 start", None, None, "**Repair agent:** a case the page was not given"),
+    )
+    case = {
+        "id": 7,
+        "kind": "dataset",
+        "number": 1,
+        "key": "rec-a",
+        "rule": "record gap",
+        "state": "gave-up",
+        "opened": 1797000000,
+        "updated": 1797000600,
+        "jobs": ["repair/7/diagnose-1"],
+        "data": {
+            "seen": "stopped at blocked",
+            "needs": "correct the `record`",
+            "diagnosis": {"cause": "record", "diagnosis": "the link is dead"},
+            "steps": [
+                {"do": "go", "result": "action 5", "at": 1797000100},
+                {"do": "diagnose", "result": "record: the link is dead", "at": 1797000200},
+                {"do": "needs", "text": "correct the record", "result": "left to a person"},
+            ],
+        },
+    }
+    rows = run_js(
+        "print(rowsOf(input[0], [], input[1]).map(row => row.case ? ['case', row.case.id, row.entries.map(e => e.seq)]"
+        " : row.start ? row.start.seq : row.entries[0].seq));",
+        {"subjects.js": "rowsOf"},
+        [entries, [case]],
+    )
+    assert rows == [1, 4, ["case", 7, [3, 6, 7]], 8]  # it stands above the pass it resumed, and case 8 is no row of it
+    script = (
+        "const log = timelineCard(input[0], null, [], input[1]);\n"
+        "const row = log.rows.get(7), fold = row.kids[2];\n"
+        "print([log.rows.get(3) === row, textOf(row.kids[0]), row.kids[1].kids.map(textOf), fold.attrs.class,\n"
+        "  textOf(fold.kids[0]), textOf(fold), !!fold.open, textOf(log).includes('Doing: resume it')]);"
+    )
+    same, head, said, kind, label, whole, opened, repeated = run_js(
+        script, {"subjects.js": "timelineCard"}, [entries, [case]]
+    )
+    assert same and " ".join(head.split()).endswith("· Repair agent · Catalog record is incomplete · gave up")
+    assert said == [
+        "Cause: the catalog record. the link is dead",
+        "Did: run it again.",
+        "What it takes: correct the record",
+    ]
+    assert [kind, label, opened, repeated] == ["whole", "the whole case", False, False]
+    # a diagnosis that found nothing says how it ended
+    refused = {**case, "data": {"steps": [{"do": "diagnose", "result": "refused: no budget"}]}}
+    script = "print(timelineCard(input[0], null, [], input[1]).rows.get(7).kids[1].kids.map(textOf));"
+    assert run_js(script, {"subjects.js": "timelineCard"}, [entries, [refused]]) == ["Diagnosis: refused: no budget"]
+    assert "Cause: the catalog record." in whole and "diagnose-1" in whole  # the Overview's description of a case
+    # the page asks for no case: the timeline's answer carries them, on a buffer's page too
+    assert has("timelineCard(entries, null, timeline?.actions, timeline?.cases)")
+    assert has("bufferTimeline(entries, actions, cases)", squeezed(FILES["flow.js"]))
+
+
+def test_what_a_subject_needs_stands_first_and_links_to_its_entry() -> None:
+    """While somebody has to act, the first line under the lifecycle says what it takes: from a person what the
+    repair agent wrote when it gave up, from the catalog the pull request that fixes the record. Its link goes to
+    the entry of the timeline that says it."""
+    blocked = {"stage": "blocked", "data": {"fix_pr": 0}}
+    subjects = [
+        {**blocked, "status": "needs human", "repair": {"id": 9, "state": "gave-up", "needs": "correct the `record`"}},
+        {**blocked, "status": "needs catalog", "repair": {"id": 9, "state": "open"}, "data": {"fix_pr": 12}},
+        {**blocked, "status": "working", "repair": None},
+        {"stage": "review", "status": "needs human", "repair": None, "data": {}},
+    ]
+    script = (
+        "globalThis.location = { hash: '#datasets/d' };\n"
+        "S.meta = { catalog_repo: 'o/catalog' };\n"
+        "print(input[0].map(subject => { const went = [], line = needsLine(subject, input[1], entry => went.push(entry.seq));\n"
+        "  if (!line) return null;\n"
+        "  const links = walk(line).filter(node => node.tag === 'a');\n"
+        "  links.at(-1).listeners.click[0]({ preventDefault() {} });\n"
+        "  return [textOf(line), links.map(a => a.attrs.href), went, line.entry.seq, line.attrs.class]; }));"
+    )
+    human, catalog, working, review = run_js(script, {"api.js": "S", "subjects.js": "needsLine"}, [subjects, MARBURG])
+    assert human[0] == "Needs human: correct the record in the timeline" and human[2:] == [[14], 14, "notice"]
+    said = " ".join(catalog[0].split())  # a link out carries a mark and a space
+    assert said.startswith("Waits for the catalog. A fix of its record is pull request #12 there. ")
+    assert catalog[1][0] == "https://github.com/o/catalog/pull/12" and catalog[2] == [13]  # the stop names the fix
+    assert working is None
+    assert "verdict" in review[0] and review[2] == [15]  # no entry says it: the newest one
+    # the page leads with it, and the line about the newest entry follows unless it is the same entry
+    assert has("const needs = needsLine(subject, entries, entry => showEntry(log, entry)); parts.push(needs);")
+    assert has("if (!needs || needs.entry !== entries.at(-1)) parts.push(latestLine(entries, () => log));")
 
 
 def test_the_line_at_the_top_of_a_page_links_to_an_entry_its_timeline_shows() -> None:
@@ -969,9 +1260,53 @@ def test_a_subjects_page_whose_requests_failed_never_says_that_the_subject_is_mi
     assert back == ["d", "No dataset with this id in the newest catalog or the registry."]
 
 
+def test_a_prepared_dataset_nothing_was_asked_of_stands_at_done_and_says_where_its_history_is() -> None:
+    """Incident 2026-12-11: zenodo-4034976 was prepared before the page kept timelines, and read `new` with no
+    word about its history. A dataset with no subject whose crops are saved stands at `done` and says that its
+    round's timeline is not kept; one never prepared stands at `new` and says nothing."""
+    saved, never = run_js(
+        """
+        const root = document.getElementById("subjectBody");
+        S.meta = { lines: { dataset: ["new", "matching", "done"] } };
+        globalThis.location = { hash: "#datasets/d" };
+        const shown = [];
+        for (const detail of input) {
+            globalThis.fetch = async path => String(path).includes("/subjects/")
+                ? { ok: false, status: 404, statusText: "Not Found", text: async () => "" }
+                : { ok: true, status: 200, json: async () => detail, text: async () => JSON.stringify(detail) };
+            await viewSubject("dataset", "d");
+            const now = walk(root).filter(n => n.attrs?.["aria-current"] === "step").map(textOf);
+            const notes = root.kids.filter(kid => kid.attrs.class === "empty").map(textOf);
+            shown.push([now, notes, walk(root).filter(n => n.tag === "button").map(textOf)]);
+        }
+        print(shown);
+        """,
+        {"dom.js": "el", "api.js": "S", "subjects.js": "viewSubject"},
+        [
+            {
+                "row": {"id": "d", "state": "prepared", "stage": None, "gaps": []},
+                "record": {"title": "d"},
+                "dataset": {"state": "prepared", "published_at": "2026-10-25T21:06:11+00:00"},
+                "path": None,
+                "requests": [],
+            },
+            {
+                "row": {"id": "d", "state": "unprepared", "stage": None, "gaps": []},
+                "record": {"title": "d"},
+                "path": None,
+                "requests": [],
+            },
+        ],
+    )
+    assert saved[0] == ["done"] and len(saved[1]) == 1 and "whose timeline is not kept here" in saved[1][0]
+    assert saved[2] == ["Start again"]
+    assert never == [["new"], [], ["Start"]]
+
+
 def test_the_page_asks_which_hosts_a_run_lacks_before_it_starts() -> None:
     """A start action first asks the service which hosts the run needs that the policy lacks."""
     assert ("POST", "/hosts/missing") in requested_paths() and resolve("POST", "/hosts/missing") == "read"
+    assert resolve("POST", "/hosts/actions") == "action"
     assert count("askHosts(") >= 3
     for body in (
         "{ records: [subject.key] }",
@@ -1019,8 +1354,9 @@ def hosts_dialog(scenarios: list[dict]) -> list[dict]:
         const body = document.body, banner = document.getElementById("banner"), out = [];
         for (fake of input) {
             banner.kids = []; body.kids = [];
-            const sent = []; let settled = false;
-            const done = askHosts({ records: [] }, hosts => sent.push(hosts)).then(() => { settled = true; });
+            const sent = [], fors = []; let settled = false;
+            const done = askHosts({ records: [] }, (hosts, approveFor) => { sent.push(hosts); fors.push(approveFor); })
+                .then(() => { settled = true; });
             await new Promise(r => setImmediate(r));
             const box = body.kids[0], seen = { shown: !!box };
             if (box) {
@@ -1029,12 +1365,13 @@ def hosts_dialog(scenarios: list[dict]) -> list[dict]:
                 for (const step of fake.steps) {
                     if (step === "all") { ticks[0].checked = true; ticks[0].fire("change"); }
                     else if (typeof step === "number") { ticks[step + 1].checked = true; ticks[step + 1].fire("change"); }
+                    else if (step === "everyone") walk(box).find(n => n.attrs.type === "radio" && n.attrs.value === "all").checked = true;
                     else box.close(step);
                 }
                 seen.enabledAfterTicks = !approve.disabled; seen.allChecked = ticks[0].checked; seen.text = textOf(box);
             }
             await done;
-            out.push({ ...seen, sent, banners: banner.kids.map(line => textOf(line.kids[0])), settled, removed: body.kids.length === 0 });
+            out.push({ ...seen, sent, fors, banners: banner.kids.map(line => textOf(line.kids[0])), settled, removed: body.kids.length === 0 });
         }
         print(out);
         """,
@@ -1045,7 +1382,7 @@ def hosts_dialog(scenarios: list[dict]) -> list[dict]:
 
 def test_the_hosts_dialog_works_as_it_runs() -> None:
     both = [{"host": "a.example.org", "records": ["rec-a"]}, {"host": "b.example.org", "records": ["rec-b", "rec-c"]}]
-    nothing, approved, one, anyway, cancelled, escaped, failed = hosts_dialog(
+    nothing, approved, one, anyway, cancelled, escaped, failed, everyone = hosts_dialog(
         [
             {"hosts": []},
             {"hosts": both, "steps": ["all", "approve"]},
@@ -1054,6 +1391,7 @@ def test_the_hosts_dialog_works_as_it_runs() -> None:
             {"hosts": both, "steps": ["cancel"]},
             {"hosts": both, "steps": [""]},
             {"fail": [503, "no broker"]},
+            {"hosts": both, "steps": [0, "everyone", "approve"]},
         ]
     )
     assert nothing["sent"] == [[]] and not nothing["shown"] and nothing["settled"]
@@ -1069,6 +1407,10 @@ def test_the_hosts_dialog_works_as_it_runs() -> None:
         assert closed["sent"] == [] and closed["removed"] and closed["settled"]
     assert failed["sent"] == [] and failed["settled"] and not failed["shown"]
     assert failed["banners"] == ["Hosts not checked (503): no broker. Nothing was started."]
+    # the checked hosts are approved for the datasets that need them, unless the person chose all datasets
+    choice = " ".join(approved["text"].split())
+    assert approved["fors"] == ["datasets"] and "Approve for the datasets that need them all datasets" in choice
+    assert everyone["sent"] == [["a.example.org"]] and everyone["fors"] == ["all"]
 
 
 def test_a_second_click_during_the_host_check_starts_nothing() -> None:
@@ -1263,7 +1605,7 @@ def test_a_dataset_whose_record_has_a_gap_offers_no_start_and_says_why() -> None
     Start, a notice says what the record lacks, and the Datasets list marks it."""
     assert has("const gaps = (subject || detail?.row)?.gaps || [];")
     assert has('actions: kind === "dataset" && !gaps.length ? ["go"] : []')
-    assert has('gaps.length ? "blocked" : detail?.row.stage || "new", ["new"]')
+    assert has('gaps.length ? "blocked" : detail?.row.stage || (saved ? "done" : "new"),')
     assert count("gapsNotice(gaps)") == 2 and has('"cannot start":')
     assert has('pill("cannot start", "warn", x.gaps.map(t => ({ t })))')
 
@@ -1553,7 +1895,7 @@ def test_a_buffer_is_one_page_and_the_tabs_name_no_spec_and_no_preparation() -> 
         "actionBar(subject, redraw, ", flow
     )
     assert has("bar.prepend(", flow) and has('document.querySelectorAll("details.more[open]")')  # Clone first; closes
-    assert has("bufferTimeline(entries)", flow) and has("shelvedNotice(subject.shelved)", flow)
+    assert has("bufferTimeline(entries, actions, cases)", flow) and has("shelvedNotice(subject.shelved)", flow)
     # the stream redraws the buffer's page, not a subject's
     assert has("if (onScreen.redraw) onScreen.redraw();") and has("onScreen.redraw = null;")
 
@@ -1610,8 +1952,8 @@ def test_steps_four_to_six_are_the_rounds_own_buttons_and_back_is_a_cancel() -> 
     """Plan, Source and Serve are the round's stages. Forward is the approve of that stage (the first after the
     host check); back from Plan and Source asks, then cancels the round; Serve names the version by its id."""
     flow = squeezed(FILES["flow.js"])
-    assert has("askHosts({ spec: subject.key }, hosts =>", flow)
-    assert has("...(hosts.length ? { approve_hosts: hosts } : {})", flow)
+    assert has("askHosts({ spec: subject.key }, (hosts, approveFor) =>", flow)
+    assert has("...(hosts.length ? { approve_hosts: hosts, approve_for: approveFor } : {})", flow)
     assert has('{ action: "approve", revision: subject.revision, key: newKey() }', flow)
     assert has('disabled: subject.stage !== "staged" || !!subject.asked', flow)  # Approve and serve
     assert has('sendAction(subject, { action: "cancel", key: newKey() }, redraw)', flow) and has("if (!confirm(", flow)
@@ -1980,7 +2322,9 @@ def test_the_page_has_one_list_of_states_for_a_buffer_and_its_versions() -> None
     assert has('export const stateOf = version => version?.latest_event?.kind || "";') and "STAGE_OF" not in scripts
     old = "|".join(word for word in OLD_WORDS if word != "needs-human")
     named = re.findall(
-        rf"""["'`]({old})["'`]|\b({old}):""", "\n".join(line for line in scripts.splitlines() if "asset" not in line)
+        rf"""["'`]({old})["'`]|(?:^\s*|[{{,]\s*)({old}):""",  # a quoted word, or a key (not prose: "has approved:")
+        "\n".join(line for line in scripts.splitlines() if "asset" not in line),
+        re.M,
     )
     assert named == [] and not re.search(r"""\bkeep:|["']keep["']""", scripts)
     helps, steps = run_js(
@@ -2539,3 +2883,421 @@ def test_the_bar_at_the_windows_lower_edge_brings_up_no_tooltip() -> None:
         }""",
         squeezed(re.sub(r"//[^\n]*", "", FILES["flow.js"])),  # the code without its comments
     )
+
+
+# The five hosts of the Hosts card's example (spec host-ledger §6.5), and two more ways a host can stand.
+CARD_ENTRIES = [
+    {
+        "host": "borealisdata.example",
+        "why": ["record"],
+        "state": "system",
+        "approval": {
+            "host": "borealisdata.example",
+            "record": "",
+            "state": "approved",
+            "at": "2026-12-07T10:00:00+00:00",
+            "by": "page",
+            "kind": "prep",
+            "number": 29457523,
+            "round": "",
+        },
+    },
+    {"host": "pkg.example.org", "why": ["record"], "state": "base", "approval": None},
+    {
+        "host": "olrc2.storage.example",
+        "why": ["refused"],
+        "state": "dataset",
+        "approval": {
+            "host": "olrc2.storage.example",
+            "record": "rec-a",
+            "state": "approved",
+            "at": "2026-12-11T08:00:00+00:00",
+            "by": "auto",
+            "kind": "dataset",
+            "number": 41,
+            "round": "r1",
+        },
+    },
+    {"host": "*.dl.files.example", "why": ["refused"], "state": "waiting", "approval": None},
+    {"host": "raw.githubusercontent.com", "why": ["record"], "state": "waiting", "approval": None},
+    {
+        "host": "gone.example.org",
+        "why": ["record", "refused"],
+        "state": "waiting",
+        "approval": {
+            "host": "gone.example.org",
+            "record": "rec-a",
+            "state": "withdrawn",
+            "at": "2026-12-10T08:00:00+00:00",
+            "by": "page",
+            "kind": "dataset",
+            "number": 41,
+            "round": "",
+        },
+    },
+    {
+        "host": "raw.githubusercontent.com",
+        "why": ["record"],
+        "state": "dataset",
+        "approval": {
+            "host": "raw.githubusercontent.com",
+            "record": "rec-a",
+            "state": "approved",
+            "at": "2026-12-09T08:00:00+00:00",
+            "by": "page",
+            "kind": "dataset",
+            "number": 41,
+            "round": "",
+        },
+    },
+]
+
+
+def test_the_hosts_card_says_how_each_host_stands_and_offers_what_fits() -> None:
+    """Each host a dataset needs says how it stands, and offers the buttons that change that: a host waiting for
+    approval for this dataset or for all, one approved for this dataset for all or to withdraw; raw GitHub is never
+    offered for all datasets, and a system approval is withdrawn on the Hosts page."""
+    out = run_js(
+        "print(input.map(entry => [standingWords(entry), cardButtons(entry)]));",
+        {"hosts.js": "standingWords, cardButtons"},
+        CARD_ENTRIES,
+    )
+    assert out == [
+        ["approved for all datasets 2026-12-07 by page", []],
+        ["allowed by the base policy", []],
+        ["approved for this dataset 2026-12-11 automatically", ["For all datasets", "Withdraw"]],
+        ["not approved", ["For this dataset", "For all datasets"]],
+        ["not approved", ["For this dataset"]],
+        ["withdrawn 2026-12-10 by page", ["For this dataset", "For all datasets"]],
+        ["approved for this dataset 2026-12-09 by page", ["Withdraw"]],
+    ]
+
+
+def test_a_row_with_no_date_reads_without_one() -> None:
+    """A row the upgrade took from an approvals line that had no date carries an empty one."""
+    approval = CARD_ENTRIES[-1]["approval"]
+    entries = [{**CARD_ENTRIES[-1], "approval": {**approval, "at": at}} for at in ("", None)]
+    out = run_js("print(input.map(standingWords));", {"hosts.js": "standingWords"}, entries)
+    assert out == ["approved for this dataset by page"] * 2
+
+
+def test_the_start_dialog_says_what_approving_does() -> None:
+    """The default approves a host for the datasets that need it, not for every job of the deployment."""
+    assert not has("Jobs of this deployment may download from an approved host from then on.")
+    assert has("Each host is approved for the datasets of this run that need it")
+
+
+def test_the_card_and_the_dialog_call_the_hosts_action_route() -> None:
+    """A button of the card posts its host to `/hosts/actions` for this dataset or for all, and the card is reloaded
+    when it is done; a refusal goes to the banner. With no base policy the card says so; with no host, there is none."""
+    assert ("POST", "/hosts/actions") in requested_paths() and resolve("POST", "/hosts/actions") == "action"
+    assert has("approve_for") and has("the datasets that need them")
+    out = run_js(
+        """
+        const posts = [];
+        let refuse = false, reloads = 0;
+        globalThis.fetch = async (path, options) => {
+            posts.push([path, options.headers["Content-Type"], JSON.parse(options.body)]);
+            return refuse
+                ? { ok: false, status: 422, statusText: "", text: async () => JSON.stringify({ error: "no, not that" }) }
+                : { ok: true, status: 200, text: async () => "{}" };
+        };
+        const card = hostsCard("rec-a", { needs: input }, () => { reloads += 1; });
+        const text = textOf(card), links = walk(card).filter(n => n.tag === "a").map(a => [a.attrs.href, textOf(a)]);
+        const press = async (host, word) => {
+            const row = walk(card).find(n => n.tag === "tr" && textOf(n).startsWith(host));
+            byText(row, word).fire("click");
+            await new Promise(done => setTimeout(done, 10));
+        };
+        await press("*.dl.files.example", "For this dataset");
+        await press("*.dl.files.example", "For all datasets");
+        await press("olrc2.storage.example", "Withdraw");
+        refuse = true;
+        await press("*.dl.files.example", "For all datasets");
+        const banner = document.getElementById("banner").kids.map(line => textOf(line.kids[0]));
+        const unread = hostsCard("rec-a", { needs: null }, () => {});
+        print({ text, links, posts, reloads, banner, unread: textOf(unread), none: hostsCard("rec-a", { needs: [] }, () => {}),
+                failed: hostsCard("rec-a", undefined, () => {}) ?? null });
+        """,
+        {"hosts.js": "hostsCard"},
+        CARD_ENTRIES[:5],
+    )
+    assert "needed because" in out["text"] and "refused by job" in out["text"] and "record URL" in out["text"]
+    assert ["#find/29457523", "request 29457523"] in out["links"]
+    assert out["posts"] == [
+        [
+            "/hosts/actions",
+            "application/json",
+            {"action": "approve", "hosts": ["*.dl.files.example"], "records": ["rec-a"]},
+        ],
+        ["/hosts/actions", "application/json", {"action": "approve", "hosts": ["*.dl.files.example"], "all": True}],
+        [
+            "/hosts/actions",
+            "application/json",
+            {"action": "withdraw", "hosts": ["olrc2.storage.example"], "records": ["rec-a"]},
+        ],
+        ["/hosts/actions", "application/json", {"action": "approve", "hosts": ["*.dl.files.example"], "all": True}],
+    ]
+    assert out["reloads"] == 3 and out["banner"] == ["Hosts not changed (422): no, not that"]
+    assert "The csub base policy cannot be read." in out["unread"]
+    assert out["none"] is None and out["failed"] is None
+
+
+def test_no_text_sends_a_person_to_resume_for_a_host() -> None:
+    """A host is approved on the dataset's Hosts card or on the Hosts page; no text says to press Resume for it."""
+    assert not has("press Resume and check") and not has("Resume on the subject's page, and check them")
+    assert has("A host is not approved. ") and has('"Approve it below, "')
+
+
+def _host_row(host: str, record: str, state: str, by: str = "page") -> dict:
+    """An approval row as the ledger holds it."""
+    return {"host": host, "record": record, "state": state, "at": "2026-12-07T10:00:00+00:00", "by": by,
+            "kind": "prep", "number": 29457523, "round": ""}  # fmt: skip
+
+
+def _host_entry(host: str, scope: str | None, **fields: Any) -> dict:
+    """An entry of `GET /hosts`, nothing in it but what `fields` says."""
+    empty = {"approval": None, "rows": 0, "by": [], "withdrawn": [], "datasets": 0, "waiting": [], "why": []}
+    return {"host": host, "scope": scope, **empty, "summary": None, **fields}
+
+
+RAW_GITHUB = "raw.githubusercontent.com"
+# The hosts of the Hosts page's example (spec host-ledger §6.6), a host that only carried, raw GitHub waiting, and a
+# host approved for one dataset that two more wait for.
+HOSTS_ANSWER = {
+    "days": 7.0,
+    "base_read": True,
+    "hosts": [
+        _host_entry(
+            "zenodo.org",
+            "base",
+            datasets=212,
+            summary={
+                "minutes": 10,
+                "bytes": 6e9,
+                "answers": {"200": 999, "503": 1},
+                "final": {},
+                "last_minute": 29000000,
+            },
+        ),  # fmt: skip
+        _host_entry(
+            "borealisdata.example", "system", datasets=3, approval=_host_row("borealisdata.example", "", "approved")
+        ),  # fmt: skip
+        _host_entry("olrc2.storage.example", "datasets", datasets=1, rows=1, by=["auto"]),
+        _host_entry("objectstore.example.nl", "waiting", datasets=2, waiting=["rec-a", "rec-b"], why=["refused"]),
+        _host_entry(RAW_GITHUB, "waiting", datasets=1, waiting=["rec-g"], why=["record"]),
+        _host_entry(
+            "files.example.net",
+            None,
+            withdrawn=[
+                _host_row("files.example.net", "", "withdrawn"),
+                _host_row("files.example.net", "rec-c", "withdrawn"),
+            ],
+        ),  # fmt: skip
+        _host_entry("carried.example.org", None, summary={"minutes": 1, "bytes": 60, "answers": {}, "final": {}}),
+        _host_entry(
+            "mixed.example.org", "datasets", datasets=3, rows=1, by=["page"], waiting=["rec-d", "rec-e"], why=["record"]
+        ),  # fmt: skip
+    ],
+}
+
+
+def test_the_hosts_page_sorts_hosts_into_four_tables() -> None:
+    """Waiting (every host that datasets which were run wait for, whatever else it is approved for), approved for all
+    (the base policy's and the system's), approved for single datasets, and one line per withdrawn row; a host that
+    only carried is in none."""
+    out = run_js(
+        "const tables = hostTables(input);"
+        "print(Object.fromEntries(Object.entries(tables).map(([name, rows]) =>"
+        " [name, rows.map(row => [row.host, row.record ?? null])])));",
+        {"hosts.js": "hostTables"},
+        HOSTS_ANSWER,
+    )
+    assert out == {
+        "waiting": [["objectstore.example.nl", None], [RAW_GITHUB, None], ["mixed.example.org", None]],
+        "system": [["zenodo.org", None], ["borealisdata.example", None]],
+        "single": [["olrc2.storage.example", None], ["mixed.example.org", None]],
+        "withdrawn": [["files.example.net", ""], ["files.example.net", "rec-c"]],
+    }
+
+
+def test_speed_and_failures_are_computed_from_the_counts() -> None:
+    out = run_js(
+        "print([speed({ bytes: 6e9, minutes: 10 }), failedShare({ answers: { 200: 98, 503: 1, timeout: 1 } }),"
+        " speed(null), failedShare(null), failedShare({ answers: {} })]);",
+        {"hosts.js": "speed, failedShare"},
+    )
+    assert out == [1e7, 0.02, None, None, None]
+
+
+def test_the_page_has_a_hosts_tab() -> None:
+    assert 'data-tab="hosts"' in FILES["index.html"] and 'data-view="hosts"' in FILES["index.html"]
+    index = FILES["index.html"]
+    assert index.index('data-tab="cache"') < index.index('data-tab="hosts"') < index.index('data-tab="decisions"')
+    assert has("hosts: viewHosts")
+    requested = requested_paths()
+    for path in ("/hosts", "/hosts/x"):
+        assert ("GET", path) in requested and resolve("GET", path) == "read", path
+
+
+def hosts_page(arg: str, answer: dict, auto: bool, presses: list[list[str]], typed: str = "") -> dict:
+    """Show the Hosts page (`arg` empty) or a host's page over a fake service answering `answer`, then press each
+    [row's first text, button word] (a row of None: the button anywhere on the page, the field filled with `typed`
+    first when there is one)."""
+    return run_js(
+        """
+        S.meta = { auto_approve: input.auto };
+        const posts = [], gets = [];
+        globalThis.fetch = async (path, options) => {
+            if (options?.method === "POST") posts.push(JSON.parse(options.body));
+            else gets.push(path);
+            return { ok: true, status: 200, text: async () => JSON.stringify(options?.method ? {} : input.answer) };
+        };
+        await viewHosts(input.arg);
+        const root = document.getElementById("hostsBody");
+        const text = textOf(root), links = walk(root).filter(n => n.tag === "a").map(a => a.attrs.href);
+        for (const [first, word] of input.presses) {
+            const at = first === null ? root : walk(root).find(n => n.tag === "tr" && textOf(n.kids[0]) === first);
+            if (first === null && input.typed) walk(root).find(n => n.tag === "input").value = input.typed;
+            byText(at, word).fire("click");
+            await new Promise(done => setTimeout(done, 10));
+        }
+        print({ text, links, posts, gets, rows: walk(root).filter(n => n.tag === "tr").map(textOf) });
+        """,
+        {"api.js": "S", "hosts.js": "viewHosts"},
+        {"arg": arg, "answer": answer, "auto": auto, "presses": presses, "typed": typed},
+    )
+
+
+def test_the_hosts_pages_buttons_post_what_each_row_is_for() -> None:
+    """Each button of the Hosts page posts the host for the datasets that wait for it, for all datasets, takes a
+    system approval back, or approves a withdrawn row again for what it was for; the field approves for all. Raw
+    GitHub is never offered for all datasets, and the base policy's hosts cannot be withdrawn."""
+    out = hosts_page(
+        "",
+        HOSTS_ANSWER,
+        True,
+        [
+            ["objectstore.example.nl", "For its datasets"],
+            ["objectstore.example.nl", "For all datasets"],
+            ["borealisdata.example", "Withdraw"],
+            ["olrc2.storage.example", "For all datasets"],
+            ["mixed.example.org", "For its datasets"],
+            [None, "Approve"],
+        ],
+        typed=" new.example.org ",
+    )
+    assert "Hosts a dataset needs are approved automatically for that dataset." in out["text"]
+    for words in ("Waiting for approval", "Approved for all datasets", "Approved for single datasets", "Withdrawn",
+                  "Approve a host for all datasets", "base policy", "6.0 GB", "10.0 MB/s", "0.1%"):  # fmt: skip
+        assert words in out["text"], words
+    assert "#hosts/objectstore.example.nl" in out["links"] and "#datasets/rec-c" in out["links"]
+    assert out["posts"] == [
+        {"action": "approve", "hosts": ["objectstore.example.nl"], "records": ["rec-a", "rec-b"]},
+        {"action": "approve", "hosts": ["objectstore.example.nl"], "all": True},
+        {"action": "withdraw", "hosts": ["borealisdata.example"], "all": True},
+        {"action": "approve", "hosts": ["olrc2.storage.example"], "all": True},
+        {"action": "approve", "hosts": ["mixed.example.org"], "records": ["rec-d", "rec-e"]},
+        {"action": "approve", "hosts": ["new.example.org"], "all": True},
+    ]
+    assert out["gets"] == ["/hosts"] * 7  # shown, and shown again after each post
+    # a host approved for one dataset that two more wait for: in Waiting with the two, and in single datasets
+    mixed = [row for row in out["rows"] if row.startswith("mixed.example.org")]
+    assert mixed[0] == "mixed.example.org2record URLFor its datasetsFor all datasets"
+    assert mixed[1].startswith("mixed.example.org3for 1 dataset by page") and mixed[1].endswith("For all datasets")
+    again = hosts_page("", HOSTS_ANSWER, False, [["files.example.net", "Approve again"]])
+    assert again["posts"] == [{"action": "approve", "hosts": ["files.example.net"], "all": True}]
+    assert "approved automatically" not in again["text"].replace("not approved automatically", "")
+    offered = run_js(
+        "print(input.map(entry => hostButtons(entry)));",
+        {"hosts.js": "hostButtons"},
+        [*HOSTS_ANSWER["hosts"][:5], HOSTS_ANSWER["hosts"][-1]],
+    )
+    assert offered == [[], ["Withdraw"], ["For all datasets"], ["For its datasets", "For all datasets"],
+                       ["For its datasets"], ["For its datasets", "For all datasets"]]  # fmt: skip
+
+
+def test_a_hosts_table_is_sorted_by_a_click_on_a_header_and_hosts_in_domain_order() -> None:
+    """A click on a header of a table of the Hosts page sorts its rows, a second one the other way; hosts are in
+    domain order (a top-level domain's names together, a domain before the names under it) and a number's largest
+    comes first, a row without one last either way. The other tables stay as they were."""
+    names = ["b.zenodo.org", "figshare.com", "Zenodo.org", "ebi.ac.uk", "a-b.org", "*.zenodo.org", "dl.figshare.com"]
+    ordered = run_js("print([...input].sort(byDomain));", {"hosts.js": "byDomain"}, names)
+    assert ordered == [
+        "figshare.com", "dl.figshare.com", "a-b.org", "Zenodo.org", "*.zenodo.org", "b.zenodo.org", "ebi.ac.uk",
+    ]  # fmt: skip
+    carried = {"minutes": 1, "answers": {"200": 1}, "final": {}, "last_minute": 29000000}
+    hosts = [
+        _host_entry("zenodo.org", "datasets", rows=1, by=["page"], summary={**carried, "bytes": 5}),
+        _host_entry("dl.figshare.com", "datasets", rows=1, by=["page"]),
+        _host_entry("b.zenodo.org", "datasets", rows=1, by=["page"], summary={**carried, "bytes": 9}),
+        _host_entry("figshare.com", "base"),
+        _host_entry("ebi.ac.uk", "base"),
+    ]
+    out = run_js(
+        """
+        S.meta = { auto_approve: false };
+        globalThis.fetch = async () => ({ ok: true, status: 200, text: async () => JSON.stringify(input) });
+        await viewHosts("");
+        const root = document.getElementById("hostsBody");
+        const card = title => walk(root).find(n => n.attrs.class === "card" && textOf(n.kids[0]) === title);
+        const hostsOf = title => walk(card(title)).filter(n => n.tag === "td" && n.kids[0]?.tag === "a").map(textOf);
+        const press = word => walk(card("Approved for single datasets"))
+            .find(n => n.tag === "th" && textOf(n).startsWith(word)).fire("click");
+        const seen = [hostsOf("Approved for single datasets")];
+        for (const word of ["host", "host", "fetched", "fetched"]) {
+            press(word);
+            seen.push(hostsOf("Approved for single datasets"));
+        }
+        const heads = walk(card("Approved for single datasets")).filter(n => n.tag === "th").map(textOf);
+        print({ seen, heads, other: hostsOf("Approved for all datasets") });
+        """,
+        {"api.js": "S", "hosts.js": "viewHosts"},
+        {"days": 7.0, "base_read": True, "hosts": hosts},
+    )
+    assert out["seen"] == [
+        ["zenodo.org", "dl.figshare.com", "b.zenodo.org"],  # as the server gave them
+        ["dl.figshare.com", "zenodo.org", "b.zenodo.org"],
+        ["b.zenodo.org", "zenodo.org", "dl.figshare.com"],
+        ["b.zenodo.org", "zenodo.org", "dl.figshare.com"],  # the most fetched first, the host that carried nothing last
+        ["zenodo.org", "b.zenodo.org", "dl.figshare.com"],
+    ]
+    assert "fetched ▲" in out["heads"] and "host" in out["heads"]
+    assert out["other"] == ["figshare.com", "ebi.ac.uk"]
+
+
+def test_a_hosts_page_shows_its_approval_its_window_and_its_datasets() -> None:
+    answer = {
+        "host": "objectstore.example.nl",
+        "days": 7.0,
+        "base_read": False,
+        "levels": [
+            {
+                "level": 1,
+                "minutes": 2,
+                "bytes": 1200,
+                "bytes_per_second": 10.0,
+                "answers": {"200": 3, "503": 1},
+                "final": {"503": 1},
+                "jobs_per_minute": 1.0,
+                "failed_share": 0.25,
+            },  # fmt: skip
+        ],
+        "approval": {k: v for k, v in HOSTS_ANSWER["hosts"][3].items() if k != "summary"},
+        "datasets": [
+            {"record": "rec-a", "why": ["refused"], "state": "waiting", "status": "needs human"},
+            {"record": "rec-z", "why": [], "state": "dataset", "status": None},
+        ],
+    }
+    out = hosts_page("objectstore.example.nl", answer, False, [[None, "For its datasets"]])
+    assert out["gets"][0] == "/hosts/objectstore.example.nl"
+    assert "The csub base policy cannot be read." in out["text"]
+    for words in ("1.2 KB", "25.0%", "1 given up", "refused by job", "needs human", "for this dataset"):
+        assert words in out["text"], words
+    assert "#datasets/rec-a" in out["links"] and "#datasets/rec-z" in out["links"] and "#hosts" in out["links"]
+    assert out["posts"] == [{"action": "approve", "hosts": ["objectstore.example.nl"], "records": ["rec-a", "rec-b"]}]
+    # a host approved for one dataset offers its waiting datasets the approval on its own page too
+    mixed = {k: v for k, v in HOSTS_ANSWER["hosts"][-1].items() if k != "summary"}
+    out = hosts_page("mixed.example.org", {**answer, "host": "mixed.example.org", "approval": mixed}, False,
+                     [[None, "For its datasets"]])  # fmt: skip
+    assert out["posts"] == [{"action": "approve", "hosts": ["mixed.example.org"], "records": ["rec-d", "rec-e"]}]

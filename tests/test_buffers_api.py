@@ -1,5 +1,6 @@
 """buffer-api: spec v0.5 §5 routes over the ledger, through handle() and once over a real socket."""
 
+import dataclasses
 import gzip
 import json
 import re
@@ -12,13 +13,16 @@ import httpx
 import pytest
 import yaml
 
+from autodev.config import RAW_GITHUB
 from mia_buffers import api as api_module
 from mia_buffers.api import BufferService, ledger_path, make_server, open_ledger, prune_backups
+from mia_buffers.config import RepairCfg
 from mia_buffers.dispatch import DispatchError
 from mia_buffers.hosts import HostCheck
 from mia_buffers.ledger import Ledger
 from mia_buffers.plan import NO_LABELS, load_records
-from mia_core.hosts import generate_policy
+from mia_buffers.repair import APPROVED_SINCE, sighting
+from mia_core.hosts import IMPORTED_KEY, allowed_patterns, covered, generate_policy, missing_hosts, pattern_domain
 from mia_core.jobrecord import record_path
 from mia_core.locks import LockDir
 from mia_data.config import NetworkCfg
@@ -960,6 +964,7 @@ def test_meta_route(tmp_path):
         "quota": {},
         "keeper": {},
         "sourcing": {},
+        "auto_approve": False,
         "lines": {
             "dataset": ["new", "matching", "developing", "testing", "review", "merging", "done"],
             "buffer": ["new", "planning", "plan-review", "sourcing", "staged", "serving", "retired"],
@@ -1089,6 +1094,22 @@ def test_a_stopped_request_is_told_to_look_again(tmp_path):
     status, out, _ = act(s, f"/prep/{number}/actions", {"action": "recheck"})
     assert status == 503 and "no workflow is running" in out["error"]
     assert call(s, "GET", f"/subjects/prep/prep-{number}")[1]["stage"] == "stopped"  # nothing was written
+
+
+def test_a_timeline_carries_the_cases_of_its_subject(tmp_path):
+    """The page shows the repair agent's entries as their case: a subject's timeline answers with every case
+    about the subject, whatever its state, each with its job records, and with none about another subject."""
+    s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t")
+    worker(s, "PUT", "/subjects/dataset/224", {"key": "rec-a"})
+    mine = worker(s, "POST", "/cases", {"kind": "dataset", "number": 224, "key": "rec-a", "rule": "no run"})[1]
+    worker(s, "PUT", f"/cases/{mine['id']}", {"state": "resolved"})
+    newer = worker(s, "POST", "/cases", {"kind": "dataset", "number": 224, "key": "rec-a", "rule": "no run"})[1]
+    worker(s, "POST", "/cases", {"kind": "dataset", "number": 225, "key": "rec-b", "rule": "no run"})
+    cases = call(s, "GET", "/timeline/dataset/224")[1]["cases"]
+    assert [(case["id"], case["state"], case["jobs"]) for case in cases] == [
+        (newer["id"], "open", []),
+        (mine["id"], "resolved", []),
+    ]
 
 
 def test_case_routes(tmp_path):
@@ -1821,6 +1842,44 @@ def test_who_moves_a_subject_next(phase, shelved, state, acting, status):
     # a set the crop judge still looks at makes a subject that would need a human `working`, and nothing else
     judged = "working" if status == "needs human" and state != "gave-up" else status
     assert status_of(phase, shelved, repair, acting, judging=True) == judged
+
+
+@pytest.mark.parametrize(
+    "phase, shelved, repair, acting, status",
+    [
+        ("stopped", False, {"state": "working", "awaits": "catalog"}, True, "needs catalog"),
+        ("waiting", False, {"state": "open", "awaits": "catalog"}, True, "needs catalog"),
+        ("stopped", False, {"state": "working", "awaits": "catalog"}, False, "needs human"),  # the agent only reports
+        ("stopped", False, {"state": "gave-up", "awaits": None}, True, "needs human"),
+        ("stopped", True, {"state": "working", "awaits": "catalog"}, True, "shelved"),
+        ("stopped", False, {"state": "working", "awaits": None}, True, "in repair"),
+        ("stopped", False, {"state": "waiting", "awaits": "catalog"}, True, "in repair"),  # its go was sent
+    ],
+)
+def test_a_subject_whose_fix_waits_at_the_catalog_needs_nobody_here(phase, shelved, repair, acting, status):
+    """The human who has to act is outside the system: the status says so, and it is not `needs human`."""
+    from mia_buffers.api import status_of
+
+    assert status_of(phase, shelved, {"id": 1, "rule": "record gap", "needs": "merge it", **repair}, acting) == status
+
+
+def test_a_dataset_that_waits_for_the_catalog_is_listed_under_its_own_status(tmp_path):
+    s, _ = _acting(tmp_path)
+    worker(s, "PUT", "/subjects/dataset/7", {"key": "rec-a", "stage": "blocked"})
+    data = {"seen": "it stopped", "awaits": "catalog", "needs": "the catalog has to merge pull request #12"}
+    opened = {"kind": "dataset", "number": 7, "key": "rec-a", "rule": "record gap", "data": data}
+    case = worker(s, "POST", "/cases", opened)[1]
+    worker(s, "PUT", f"/cases/{case['id']}", {"state": "working", "data": data})
+    worker(s, "PUT", "/repair", {"mode": "act"})
+    view = call(s, "GET", "/subjects/dataset/rec-a")[1]
+    assert (view["status"], view["repair"]["awaits"]) == ("needs catalog", "catalog")
+    assert view["repair"]["needs"] == "the catalog has to merge pull request #12"
+    listed = call(s, "GET", "/subjects", {"status": "needs catalog"})[1]
+    assert [row["key"] for row in listed["subjects"]] == ["rec-a"] and listed["counts"]["dataset"] == {
+        "needs catalog": 1
+    }
+    assert call(s, "GET", "/subjects", {"status": "needs human"})[1]["subjects"] == []
+    assert call(s, "GET", "/subjects", {"status": "in repair"})[1]["subjects"] == []
 
 
 def test_a_subjects_status_merges_its_stage_with_the_repair_agents_case(tmp_path):
@@ -3250,8 +3309,9 @@ def _home(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
 
 
-def _checking(tmp_path):
-    """A service whose policy allows zenodo.org, with a catalog holding rec-a (data.example.org) and rec-b."""
+def _checking(tmp_path, auto=False):
+    """A service whose policy allows zenodo.org, with a catalog holding rec-a (data.example.org) and rec-b;
+    `auto` turns on automatic approval."""
     base = tmp_path / "base" / "broker.toml"
     base.parent.mkdir()
     base.write_text('[broker]\nallowed_hosts = ["zenodo.org"]\n')
@@ -3260,7 +3320,7 @@ def _checking(tmp_path):
     check = HostCheck(
         base_policy=base,
         policy_dir=policy_dir,
-        network=NetworkCfg(package_hosts=[]),
+        network=NetworkCfg(package_hosts=[], auto_approve=auto),
         storage_root=tmp_path / "storage",
         rounds_dir=tmp_path / "rounds",
         own_hosts=("buffer-api.internal.example", "temporal.internal.example"),
@@ -3346,14 +3406,14 @@ def test_hosts_missing_for_a_buffer_reads_the_newest_plan_review_round(tmp_path,
 
 
 @pytest.mark.parametrize("policy", [None, "not = = toml"])
-def test_hosts_missing_with_an_unreadable_generated_policy_is_503(tmp_path, _home, policy):
+def test_hosts_missing_with_an_unreadable_base_policy_is_503(tmp_path, _home, policy):
     s = _checking(tmp_path)
-    generated = s.hosts.policy_dir / "broker.toml"
-    generated.unlink()
+    base = s.hosts.base_policy
+    base.unlink()
     if policy is not None:
-        generated.write_text(policy)
+        base.write_text(policy)
     status, out, _ = _missing(s, {"records": ["rec-a"]})
-    assert status == 503 and "mia up" in out["error"] and str(s.hosts.policy_dir) not in out["error"]
+    assert status == 503 and "base policy" in out["error"] and str(base.parent) not in out["error"]
 
 
 def test_hosts_missing_without_a_policy_is_503(tmp_path):
@@ -3364,7 +3424,7 @@ def test_hosts_missing_without_a_policy_is_503(tmp_path):
 def test_hosts_missing_writes_nothing(tmp_path, _home):
     s = _checking(tmp_path)
     _missing(s, {"records": ["rec-a"]})
-    assert not (s.hosts.policy_dir / "approved-hosts.jsonl").exists()
+    assert _approvals(s) == [] and not (s.hosts.policy_dir / "approved-hosts.jsonl").exists()
 
 
 def test_serve_refuses_a_policy_dir_it_must_not_write(tmp_path, monkeypatch):
@@ -3382,17 +3442,16 @@ def test_serve_refuses_a_policy_dir_it_must_not_write(tmp_path, monkeypatch):
 # --- approve_hosts: the hosts a person ticked on an action that starts jobs ---
 
 
-def _starting(tmp_path):
+def _starting(tmp_path, auto=False):
     """`_checking`'s service with a gateway stand-in to send to."""
-    s = _checking(tmp_path)
+    s = _checking(tmp_path, auto)
     gateway = Gateway()
     s.dispatcher = gateway
     return s, gateway
 
 
 def _approvals(s):
-    path = s.hosts.policy_dir / "approved-hosts.jsonl"
-    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+    return s.ledger.host_approvals()
 
 
 def _bodies(s, kind, number):
@@ -3405,11 +3464,12 @@ def test_a_go_with_approve_hosts_approves_them_then_starts_the_round(tmp_path, _
     assert status == 202
     number = action["number"]
     assert _bodies(s, "dataset", number) == [
-        "**Hosts approved:** `data.example.org` by `page`",
+        "**Hosts approved:** `data.example.org` for the datasets that need them by `page`",
         "**Action:** `go` by `page`",
     ]
     (line,) = _approvals(s)
-    assert (line["host"], line["by"], line["kind"], line["number"]) == ("data.example.org", "page", "dataset", number)
+    assert (line["host"], line["record"], line["by"], line["kind"], line["number"]) == (
+        "data.example.org", "rec-a", "page", "dataset", number)  # fmt: skip
     assert _missing(s, {"records": ["rec-a"]})[:2] == (200, {"hosts": []})
     assert len(gateway.sent) == 1
 
@@ -3421,7 +3481,9 @@ def test_a_resume_with_approve_hosts_approves_them_as_a_go_does(tmp_path, _home)
     worker(s, "PUT", "/datasets/rec-b/hosts", {"hosts": ["cdn.example.net"]})
     resume = {"action": "resume", "key": "click-2", "approve_hosts": ["cdn.example.net"]}
     assert act(s, "/datasets/rec-b/actions", resume)[0] == 202
-    assert "**Hosts approved:** `cdn.example.net` by `page`" in _bodies(s, "dataset", number)
+    assert "**Hosts approved:** `cdn.example.net` for the datasets that need them by `page`" in _bodies(
+        s, "dataset", number
+    )
     assert [sent[3].kind for sent in gateway.sent] == ["go", "resume"]
 
 
@@ -3430,8 +3492,9 @@ def test_a_host_a_datasets_job_was_refused_is_offered_at_its_next_start(tmp_path
     the record's host alone, so the dataset stopped `blocked` at the redirect on every run."""
     s, gateway = _starting(tmp_path)
     put = worker(s, "PUT", "/datasets/rec-b/hosts", {"hosts": ["cdn.example.net", "not a host", "10.0.0.1"]})
-    assert put[:2] == (200, {"hosts": ["cdn.example.net"]})
-    assert call(s, "GET", "/datasets/rec-b/hosts")[:2] == (200, {"hosts": ["cdn.example.net"], "approved": []})
+    assert put[:2] == (200, {"hosts": ["cdn.example.net"], "new": ["cdn.example.net"], "usable": []})
+    out = call(s, "GET", "/datasets/rec-b/hosts")[1]
+    assert (out["hosts"], out["approved"], out["usable"]) == (["cdn.example.net"], [], [])
     assert s.handle("PUT", "/datasets/rec-b/hosts", {}, b'{"hosts": ["x.example.net"]}', JSON)[0] == 401  # no token
     assert _missing(s, {"records": ["rec-b"]})[1] == {"hosts": [{"host": "cdn.example.net", "records": ["rec-b"]}]}
     assert act(s, "/datasets/rec-b/actions", {"action": "go", "approve_hosts": ["cdn.example.net"]})[0] == 202
@@ -3440,6 +3503,52 @@ def test_a_host_a_datasets_job_was_refused_is_offered_at_its_next_start(tmp_path
     view = call(s, "GET", "/subjects/dataset/rec-b")[1]
     assert view["hosts"] == ["files.example.net"]  # the page's notice
     assert view["hosts_approved"] == ["cdn.example.net"]  # refused once, allowed by now: its next job reaches it
+
+
+PATTERN = "*.dl.dropboxusercontent.com"
+UC1, UC2 = "uc1.dl.dropboxusercontent.com", "uc2.dl.dropboxusercontent.com"
+
+
+def _note(s, hosts, record="rec-b"):
+    return worker(s, "PUT", f"/datasets/{record}/hosts", {"hosts": hosts})[1]["hosts"]
+
+
+def test_a_pattern_is_kept_only_beside_a_name_the_dataset_was_refused_under_it(tmp_path, _home):
+    s, _ = _starting(tmp_path)
+    assert _note(s, [PATTERN]) == []  # no job of the dataset ran into the family
+    assert _note(s, [UC1, "*.dropboxusercontent.com"]) == [UC1]  # two labels above the refused name
+    assert _note(s, [PATTERN]) == [PATTERN, UC1]  # the name was refused in an earlier round
+    assert _note(s, [UC2, PATTERN], record="rec-a") == [PATTERN, UC2]  # and in the same answer
+    assert _note(s, [PATTERN], record="rec-c") == []  # another dataset's refusal is not this one's
+
+
+def test_a_pattern_over_one_label_a_github_host_or_an_own_host_is_dropped(tmp_path, _home):
+    s, _ = _starting(tmp_path)
+    asked = ["a.com", "*.com", "x.github.com", "*.github.com", "x.internal.example", "*.internal.example", "*a.com"]
+    assert _note(s, asked) == ["a.com", "x.github.com", "x.internal.example"]
+
+
+def test_a_host_family_is_asked_for_and_approved_once(tmp_path, _home):
+    """Incident 2026-12-08: Dropbox answers each download with a redirect to `uc<random>.dl.dropboxusercontent.com`,
+    another name every time. Approved by name, the dataset was refused the next name on every round."""
+    s, gateway = _starting(tmp_path)
+    number = act(s, "/datasets/rec-b/actions", {"action": "go", "key": "start"})[1]["number"]
+    _note(s, [UC1])
+    _note(s, [UC2, PATTERN])  # the debugger's `blocked` answer
+    worker(s, "POST", f"/timeline/dataset/{number}", {"stage": "blocked"})
+    assert _missing(s, {"records": ["rec-b"]})[1] == {"hosts": [{"host": PATTERN, "records": ["rec-b"]}]}
+    view = call(s, "GET", "/subjects/dataset/rec-b")[1]
+    assert (view["hosts"], view["hosts_approved"]) == ([PATTERN], [])  # the names wait with their pattern
+    wide = {"action": "go", "approve_hosts": ["*.dropboxusercontent.com"]}
+    assert act(s, "/datasets/rec-b/actions", wide)[0] == 422  # not what the dataset asked for
+    assert act(s, "/datasets/rec-a/actions", {"action": "go", "approve_hosts": [PATTERN]})[0] == 422  # not rec-a's
+    assert act(s, "/datasets/rec-b/actions", {"action": "go", "approve_hosts": [PATTERN]})[0] == 202
+    assert [line["host"] for line in _approvals(s)] == [PATTERN]
+    assert f"**Hosts approved:** `{PATTERN}` for the datasets that need them by `page`" in _bodies(s, "dataset", number)
+    assert allowed_patterns(s.hosts.policy_dir) == ["zenodo.org", PATTERN, "dl.dropboxusercontent.com"]
+    assert _missing(s, {"records": ["rec-b"]})[1] == {"hosts": []} and len(gateway.sent) == 2
+    view = call(s, "GET", "/subjects/dataset/rec-b")[1]
+    assert (view["hosts"], view["hosts_approved"]) == ([], [PATTERN, UC1, UC2])
 
 
 def test_raw_github_is_approved_for_one_dataset_at_a_time(tmp_path, _home):
@@ -3456,12 +3565,20 @@ def test_raw_github_is_approved_for_one_dataset_at_a_time(tmp_path, _home):
     assert _missing(s, {"records": ["rec-g", "rec-h"]})[1] == {"hosts": [row]}
     assert act(s, "/datasets/rec-h/actions", {"action": "go", "approve_hosts": ["github.com"]})[0] == 422
     status, action, _ = act(s, "/datasets/rec-g/actions", {"action": "go", "approve_hosts": [raw]})
-    assert status == 202 and _bodies(s, "dataset", action["number"])[0] == f"**Hosts approved:** `{raw}` by `page`"
+    assert (
+        status == 202
+        and _bodies(s, "dataset", action["number"])[0]
+        == f"**Hosts approved:** `{raw}` for the datasets that need them by `page`"
+    )
     assert _missing(s, {"records": ["rec-g", "rec-h"]})[1] == {"hosts": [{**row, "records": ["rec-h"]}]}
     assert call(s, "GET", "/datasets/rec-g/hosts")[1]["approved"] == [raw]
     assert call(s, "GET", "/datasets/rec-h/hosts")[1]["approved"] == []
     status, action, _ = act(s, "/datasets/rec-h/actions", {"action": "go", "approve_hosts": [raw]})
-    assert status == 202 and _bodies(s, "dataset", action["number"])[0] == f"**Hosts approved:** `{raw}` by `page`"
+    assert (
+        status == 202
+        and _bodies(s, "dataset", action["number"])[0]
+        == f"**Hosts approved:** `{raw}` for the datasets that need them by `page`"
+    )
     assert _missing(s, {"records": ["rec-g", "rec-h"]})[1] == {"hosts": []}
 
 
@@ -3515,7 +3632,10 @@ def test_filing_a_request_approves_its_hosts(tmp_path, _home):
     s, gateway = _starting(tmp_path)
     status, action, _ = act(s, "/prep", {"spec": PREP_TEXT, "approve_hosts": ["data.example.org"]})
     assert status == 202
-    assert _bodies(s, "prep", action["number"])[0] == "**Hosts approved:** `data.example.org` by `page`"
+    assert (
+        _bodies(s, "prep", action["number"])[0]
+        == "**Hosts approved:** `data.example.org` for the datasets that need them by `page`"
+    )
     assert _approvals(s)[0]["kind"] == "prep" and len(gateway.sent) == 1
     status, out, _ = act(s, "/prep", {"spec": PREP_TEXT, "approve_hosts": ["other.example.org"]})
     assert status == 422 and "other.example.org" in out["error"]
@@ -3543,7 +3663,10 @@ def test_running_a_buffers_plan_approves_its_hosts(tmp_path, _home):
     body = {"action": "approve", "revision": revision, "approve_hosts": ["data.example.org"]}
     assert act(s, SPEC_ACTIONS, {**body, "approve_hosts": ["other.example.org"]})[0] == 422
     assert act(s, SPEC_ACTIONS, body)[0] == 202
-    assert _bodies(s, "buffer", number)[1] == "**Hosts approved:** `data.example.org` by `page`"
+    assert (
+        _bodies(s, "buffer", number)[1]
+        == "**Hosts approved:** `data.example.org` for the datasets that need them by `page`"
+    )
     assert _approvals(s)[0]["kind"] == "buffer" and len(gateway.sent) == 1
 
 
@@ -3623,7 +3746,10 @@ def test_a_requests_go_approves_its_hosts(tmp_path, _home):
     number = s.ledger.create_subject("prep", None, data={"spec": PREP_TEXT})["number"]
     status, _, _ = act(s, f"/prep/{number}/actions", {"action": "go", "approve_hosts": ["data.example.org"]})
     assert status == 202
-    assert _bodies(s, "prep", number)[0] == "**Hosts approved:** `data.example.org` by `page`"
+    assert (
+        _bodies(s, "prep", number)[0]
+        == "**Hosts approved:** `data.example.org` for the datasets that need them by `page`"
+    )
     assert _approvals(s)[0]["kind"] == "prep" and len(gateway.sent) == 1
 
 
@@ -3722,6 +3848,280 @@ def test_two_approvals_at_once_both_land(tmp_path, _home):
     assert "rec-c.example.org" in policy and "rec-d.example.org" in policy
 
 
+def _sharing(tmp_path):
+    """`_starting`'s service with a newer catalog in which rec-a and rec-b both name data.example.org, and rec-g
+    names raw.githubusercontent.com and g.example.org."""
+    s, gateway = _starting(tmp_path)
+    urls = {
+        "rec-a": "https://data.example.org/a.zip",
+        "rec-b": "https://data.example.org/b.zip",
+        "rec-g": f"https://{RAW_GITHUB}/o/r/main/g.tif",
+    }
+    records = [
+        {"path": f"{n}.yaml", "record": {"id": n, "data": {"download_url": u}, **SHAPE}} for n, u in urls.items()
+    ]
+    records[2]["record"]["technical"] = {**SHAPE["technical"], "sample": {"urls": ["https://g.example.org/g.zip"]}}
+    assert worker(s, "PUT", f"/records/{'b' * 40}", {"records": records})[0] == 200
+    return s, gateway
+
+
+def _pairs(s):
+    return [(row["host"], row["record"]) for row in _approvals(s)]
+
+
+def test_a_host_approved_at_a_start_is_approved_for_the_runs_datasets(tmp_path, _home):
+    s, _ = _sharing(tmp_path)
+    status, action, _ = act(s, "/datasets/rec-a/actions", {"action": "go", "approve_hosts": ["data.example.org"]})
+    assert status == 202 and _pairs(s) == [("data.example.org", "rec-a")]
+    assert _missing(s, {"records": ["rec-b"]})[1] == {"hosts": [{"host": "data.example.org", "records": ["rec-b"]}]}
+    assert "data.example.org" in allowed_patterns(s.hosts.policy_dir)
+    s.ledger.create_subject("dataset", "rec-b")
+    worker(s, "PUT", "/datasets/rec-b/hosts", {"hosts": ["data.example.org"]})
+    view = call(s, "GET", "/subjects/dataset/rec-b")[1]
+    assert (view["hosts"], view["hosts_approved"]) == (["data.example.org"], [])  # rec-a's approval is not rec-b's
+
+
+def test_a_start_can_approve_for_all_datasets(tmp_path, _home):
+    s, _ = _sharing(tmp_path)
+    go = {"action": "go", "approve_hosts": ["data.example.org"], "approve_for": "all"}
+    status, action, _ = act(s, "/datasets/rec-a/actions", go)
+    assert status == 202 and _pairs(s) == [("data.example.org", "")]
+    assert (
+        _bodies(s, "dataset", action["number"])[0]
+        == "**Hosts approved:** `data.example.org` for all datasets by `page`"
+    )
+    assert _missing(s, {"records": ["rec-b"]})[1] == {"hosts": []}
+    go = {"action": "go", "approve_hosts": [RAW_GITHUB, "g.example.org"], "approve_for": "all"}
+    status, action, _ = act(s, "/datasets/rec-g/actions", go)
+    assert status == 202
+    assert _pairs(s) == [("data.example.org", ""), ("g.example.org", ""), (RAW_GITHUB, "rec-g")]
+    assert _bodies(s, "dataset", action["number"])[0] == (
+        f"**Hosts approved:** `g.example.org` for all datasets, and `{RAW_GITHUB}` for the datasets that need them,"
+        " by `page`"
+    )
+    assert act(s, "/datasets/rec-a/actions", {**go, "approve_for": "some"})[0] == 422
+
+
+def test_raw_github_alone_for_all_datasets_is_approved_and_told_for_its_datasets(tmp_path, _home):
+    s, _ = _sharing(tmp_path)
+    go = {"action": "go", "approve_hosts": [RAW_GITHUB], "approve_for": "all"}
+    status, action, _ = act(s, "/datasets/rec-g/actions", go)
+    assert status == 202 and _pairs(s) == [(RAW_GITHUB, "rec-g")]
+    assert _bodies(s, "dataset", action["number"])[0] == (
+        f"**Hosts approved:** `{RAW_GITHUB}` for the datasets that need them by `page`"
+    )
+
+
+def test_a_start_that_approves_two_hosts_while_generation_fails_leaves_no_row(tmp_path, _home, monkeypatch):
+    s, gateway = _sharing(tmp_path)
+    calls, failing = [], [True]
+    real = api_module.generate_policy
+
+    def counted(*args, **kwargs):
+        calls.append(1)
+        if failing:
+            raise api_module.PolicyError("cannot write the policy")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(api_module, "generate_policy", counted)
+    go = {"action": "go", "approve_hosts": [RAW_GITHUB, "g.example.org"]}
+    assert act(s, "/datasets/rec-g/actions", go)[0] == 503
+    assert _approvals(s) == [] and len(calls) == 1 and gateway.sent == []
+    failing.clear()
+    assert act(s, "/datasets/rec-g/actions", go)[0] == 202
+    assert _pairs(s) == [("g.example.org", "rec-g"), (RAW_GITHUB, "rec-g")] and len(calls) == 2  # one generation
+
+
+@pytest.mark.parametrize("hosts, records", [([RAW_GITHUB], None), (["github.com"], ["rec-a"]), (["10.1.2.3"], None)])
+def test_approve_refuses_what_is_never_approved_and_writes_nothing(tmp_path, _home, hosts, records):
+    s, _ = _sharing(tmp_path)
+    with pytest.raises(ValueError, match="never|one dataset at a time"):
+        s._approve(["ok.example.org", *hosts], records, by="page", kind="dataset", number=None)
+    assert _approvals(s) == []
+
+
+def test_a_datasets_hosts_say_what_is_usable_and_how_each_stands(tmp_path, _home):
+    s, _ = _sharing(tmp_path)
+    worker(s, "PUT", "/datasets/rec-a/hosts", {"hosts": ["cdn.example.net"]})
+    ask = {"ask": "data.example.org,zenodo.org"}
+    out = call(s, "GET", "/datasets/rec-a/hosts", ask)[1]
+    assert (out["hosts"], out["approved"], out["usable"]) == (["cdn.example.net"], [], ["zenodo.org"])
+    s._approve(["data.example.org"], ["rec-b"], by="page", kind="dataset", number=None)
+    assert call(s, "GET", "/datasets/rec-a/hosts", ask)[1]["usable"] == ["zenodo.org"]
+    s._approve(["data.example.org"], ["rec-a"], by="page", kind="dataset", number=None)
+    out = call(s, "GET", "/datasets/rec-a/hosts", ask)[1]
+    assert (out["approved"], out["usable"]) == (["data.example.org"], ["data.example.org", "zenodo.org"])
+    assert [(n["host"], n["why"], n["state"]) for n in out["needs"]] == [
+        ("cdn.example.net", ["refused"], "waiting"), ("data.example.org", ["record"], "dataset")]  # fmt: skip
+    assert out["needs"][1]["approval"]["record"] == "rec-a" and out["needs"][0]["approval"] is None
+    assert call(s, "GET", "/datasets/rec-nowhere/hosts")[1] == {
+        "hosts": [],
+        "approved": [],
+        "usable": [],
+        "needs": None,
+    }
+    s.hosts.base_policy.write_text("not = = toml")
+    out = call(s, "GET", "/datasets/rec-a/hosts", ask)[1]
+    assert (out["hosts"], out["usable"], out["needs"]) == (["cdn.example.net"], None, None)
+
+
+def test_ask_drops_junk_and_refuses_more_than_64_names(tmp_path, _home):
+    s, _ = _sharing(tmp_path)
+    s._approve(["ok.org"], ["rec-a"], by="page", kind="dataset", number=None)
+    out = call(s, "GET", "/datasets/rec-a/hosts", {"ask": "NOT A HOST,a.org:443,OK.org"})[1]
+    assert out["usable"] == ["ok.org"]
+    names = ",".join(f"h{index}.example.org" for index in range(65))
+    assert call(s, "GET", "/datasets/rec-a/hosts", {"ask": names})[0] == 422
+
+
+def test_a_refusal_report_says_what_is_new_and_usable(tmp_path, _home):
+    s, _ = _sharing(tmp_path)
+    s._approve(["data.example.org"], ["rec-a"], by="page", kind="dataset", number=None)
+    report = {"hosts": ["data.example.org", "zenodo.org", "cdn.example.net"], "round": "i3-e7"}
+    assert worker(s, "PUT", "/datasets/rec-a/hosts", report)[1] == {
+        "hosts": ["cdn.example.net", "data.example.org", "zenodo.org"],
+        "new": ["cdn.example.net", "data.example.org", "zenodo.org"],
+        "usable": ["data.example.org", "zenodo.org"],  # its own approval and the base policy's
+    }
+    again = worker(s, "PUT", "/datasets/rec-b/hosts", {"hosts": ["data.example.org"]})[1]
+    assert (again["new"], again["usable"]) == (["data.example.org"], [])  # approved for another dataset alone
+    assert worker(s, "PUT", "/datasets/rec-a/hosts", {"hosts": ["zenodo.org"]})[1]["new"] == []
+    s.hosts.base_policy.write_text("not = = toml")
+    assert worker(s, "PUT", "/datasets/rec-a/hosts", {"hosts": ["x.example.net"]})[1]["usable"] is None
+
+
+def test_a_failed_generation_leaves_no_row(tmp_path, _home):
+    s, gateway = _sharing(tmp_path)
+    withdrawn = {"host": "data.example.org", "record": "rec-a", "state": "withdrawn", "at": "t0", "by": "page",
+                 "kind": "dataset", "number": 1, "round": ""}  # fmt: skip
+    s.ledger.put_host_approvals([withdrawn])
+    s.hosts.policy_dir.chmod(0o500)
+    try:
+        status, out, _ = act(s, "/datasets/rec-a/actions", {"action": "go", "approve_hosts": ["data.example.org"]})
+    finally:
+        s.hosts.policy_dir.chmod(0o700)
+    assert status == 503 and out["error"]
+    assert _approvals(s) == [withdrawn] and gateway.sent == []
+
+
+def _old_approvals(s, *lines):
+    path = s.hosts.policy_dir / "approved-hosts.jsonl"
+    path.write_text("".join(f"{line}\n" for line in lines))
+    return path
+
+
+def test_the_upgrade_runs_once_and_keeps_the_old_file(tmp_path, _home):
+    s, _ = _sharing(tmp_path)
+    number = s.ledger.create_subject("dataset", "rec-a")["number"]
+    line = {"host": "data.example.org", "at": "t1", "by": "kr", "kind": "dataset", "number": number}
+    path = _old_approvals(s, json.dumps(line))
+    s.ledger.put_kv("dataset_hosts", {"rec-a": [RAW_GITHUB]})
+    api_module.prepare_hosts(s.ledger, s.hosts, s)
+    assert _pairs(s) == [("data.example.org", "rec-a"), (RAW_GITHUB, "rec-a")]  # rec-b was not run, nor asked
+    assert s.ledger.kv(IMPORTED_KEY)["rows"] == 2
+    assert path.read_text() == json.dumps(line) + "\n"
+    assert s.ledger.kv("dataset_hosts") == {"rec-a": [RAW_GITHUB]}
+    assert {"data.example.org", RAW_GITHUB} <= set(allowed_patterns(s.hosts.policy_dir))
+    s.ledger.put_host_approvals([], drop=[(RAW_GITHUB, "rec-a")])
+    api_module.prepare_hosts(s.ledger, s.hosts, s)
+    assert _pairs(s) == [("data.example.org", "rec-a")]
+    assert RAW_GITHUB not in allowed_patterns(s.hosts.policy_dir)
+
+
+def _catalog(s, ref, urls):
+    """Sync a catalog `ref` whose records name these URLs (record id -> URL)."""
+    records = [
+        {"path": f"{record}.yaml", "record": {"id": record, "data": {"download_url": url}, **SHAPE}}
+        for record, url in urls.items()
+    ]
+    assert worker(s, "PUT", f"/records/{ref}", {"records": records})[0] == 200
+
+
+def _given_before(s, record, lines):
+    """The hosts the approvals file gave the dataset's jobs before the upgrade: those of its record's URLs and those
+    its jobs were refused that a line's host or pattern matched (raw GitHub went by `dataset_hosts` alone)."""
+    old = [line["host"] for line in lines if line["host"] != RAW_GITHUB]
+    old += [domain for host in old if (domain := pattern_domain(host))]  # the policy held a pattern's domain too
+    catalog = s._catalog_record(record)
+    named = list(s.hosts.for_records({record: catalog})) if catalog else []
+    refused = (s.ledger.kv("refused_hosts") or {}).get(record, [])
+    return sorted(host for host in {*named, *refused} if host in old or any(covered(host, line) for line in old))
+
+
+@pytest.mark.parametrize(
+    "case", ["pattern-over-a-name", "name-under-a-pattern", "domain-of-a-pattern", "older-catalog", "registry-row"]
+)
+def test_every_dataset_run_before_keeps_the_hosts_the_old_approvals_gave_it(tmp_path, _home, case):
+    """Spec host-ledger §8: every job that got a host before the upgrade gets it after. The upgrade runs once, and
+    a host it drops could only be given back by a person's clicks, dataset by dataset."""
+    s, _ = _starting(tmp_path)
+    s.ledger.create_subject("dataset", "rec-a")  # where every line was approved
+    _catalog(s, "c" * 40, {"rec-old": "https://old.example.org/f.zip"})
+    _catalog(s, "d" * 40, {"rec-a": "https://data.example.org/a.zip", "rec-c": "https://c.example.org/c.zip",
+                           "rec-reg": "https://reg.example.org/r.zip"})  # fmt: skip
+    line = {"at": "t1", "by": "kr", "kind": "dataset", "number": 1}
+    if case == "pattern-over-a-name":  # approved as a pattern; rec-c was refused a name under it
+        lines, record, refused = [{**line, "host": "*.dl.example.org"}], "rec-c", ["x.dl.example.org"]
+    elif case == "name-under-a-pattern":  # approved as a name; rec-c's needs fold it into a pattern
+        lines, record = [{**line, "host": "y.dl.example.org"}], "rec-c"
+        refused = ["y.dl.example.org", "*.dl.example.org"]
+    elif case == "domain-of-a-pattern":  # approved as a pattern; rec-c was refused its bare domain alone
+        lines, record, refused = [{**line, "host": "*.dl.example.org"}], "rec-c", ["dl.example.org"]
+    elif case == "older-catalog":  # rec-old's record is in an older catalog alone
+        lines, record, refused = [{**line, "host": "old.example.org"}], "rec-old", []
+    else:  # rec-reg has a registry row and no subject
+        lines, record, refused = [{**line, "host": "reg.example.org"}], "rec-reg", []
+    if case == "registry-row":
+        s.ledger.put_dataset("rec-reg", {"state": "prepared", "folder": "rec-reg"})
+    else:
+        s.ledger.create_subject("dataset", record)
+    s.ledger.put_kv("refused_hosts", {record: refused} if refused else {})
+    _old_approvals(s, *(json.dumps(one) for one in lines))
+    given = _given_before(s, record, lines)
+    assert given, "the case gives the dataset a host"
+    api_module.prepare_hosts(s.ledger, s.hosts, s)
+    usable = call(s, "GET", f"/datasets/{record}/hosts", {"ask": ",".join(given)})[1]["usable"]
+    assert not missing_hosts(given, usable), (given, usable)
+    assert all(row["record"] for row in _approvals(s))  # never a row for all datasets
+    if case == "pattern-over-a-name":
+        assert _pairs(s) == [("x.dl.example.org", "rec-c")]  # the name its jobs got, not the whole family
+    if case == "name-under-a-pattern":
+        assert _pairs(s) == [("y.dl.example.org", "rec-c")]  # the name, not the pattern nobody approved
+    if case == "domain-of-a-pattern":
+        assert _pairs(s) == [("dl.example.org", "rec-c")]  # the domain, not the family
+
+
+def test_the_upgrade_writes_no_row_for_a_package_host_and_a_row_always_has_a_date(tmp_path, _home):
+    """A package host is open to every dataset through the base scope; a row for it would only add noise."""
+    s, _ = _starting(tmp_path)
+    s.hosts = dataclasses.replace(s.hosts, network=NetworkCfg(package_hosts=["pypi.org"]))
+    number = s.ledger.create_subject("dataset", "rec-a")["number"]
+    lines = [{"host": host, "at": None, "by": None, "kind": "dataset", "number": number}
+             for host in ("pypi.org", "data.example.org")]  # fmt: skip
+    _old_approvals(s, *(json.dumps(line) for line in lines))
+    api_module.prepare_hosts(s.ledger, s.hosts, s)
+    assert [(row["host"], row["at"], row["by"]) for row in _approvals(s)] == [("data.example.org", "", "")]
+    assert "pypi.org" in call(s, "GET", "/datasets/rec-a/hosts", {"ask": "pypi.org"})[1]["usable"]
+
+
+def test_a_broken_approvals_line_stops_the_upgrade(tmp_path, _home):
+    s, _ = _sharing(tmp_path)
+    _old_approvals(s, json.dumps({"host": "data.example.org"}), "{")
+    with pytest.raises(SystemExit, match=r"approved-hosts\.jsonl line 2"):
+        api_module.prepare_hosts(s.ledger, s.hosts, s)
+    assert s.ledger.kv(IMPORTED_KEY) is None and _approvals(s) == []
+
+
+def test_the_upgrade_reads_no_approvals_file_from_a_policy_dir_a_job_can_write(tmp_path, _home):
+    s, _ = _sharing(tmp_path)
+    _old_approvals(s, json.dumps({"host": "data.example.org", "kind": "dataset", "number": 1}))
+    s.ledger.create_subject("dataset", "rec-a")
+    check = dataclasses.replace(s.hosts, writable=(s.hosts.policy_dir.parent,))
+    with pytest.raises(SystemExit, match="read-write"):
+        api_module.prepare_hosts(s.ledger, check, s)
+    assert s.ledger.kv(IMPORTED_KEY) is None and _approvals(s) == []
+
+
 ROW = {
     "minute": 100,
     "host": "a.org",
@@ -3761,13 +4161,13 @@ def test_host_routes_read_the_transfers(tmp_path, monkeypatch):
         s.ledger.put_transfers(job, "buffers", [r for r in ROWS if r["job"] == job])
     s.ledger.put_transfers("j3", "buffers", [row(102, "j3", 60, 100, {"200": 1}, host="b.org")])
     hosts = s.handle("GET", "/hosts", {}, b"", {})[1]
-    assert [h["host"] for h in hosts["hosts"]] == ["a.org", "b.org"] and hosts["hosts"][0]["bytes"] == 10800
-    assert hosts["days"] == 7.0
+    assert hosts == {"days": 7.0, "base_read": False, "hosts": []}  # a host that only carried something is not listed
     out = s.handle("GET", "/hosts/A.org", {}, b"", {})[1]
     assert out["host"] == "a.org" and [lv["level"] for lv in out["levels"]] == [0, 3, 4]
     minutes = s.handle("GET", "/hosts/a.org/minutes", {}, b"", {})[1]["minutes"]
     assert len(minutes) == 3 and minutes[0]["jobs"] == 2
-    assert s.handle("GET", "/hosts/none.org", {}, b"", {}) == (200, {"host": "none.org", "days": 7.0, "levels": []}, {})
+    none = s.handle("GET", "/hosts/none.org", {}, b"", {})[1]
+    assert (none["host"], none["days"], none["levels"], none["approval"]["scope"]) == ("none.org", 7.0, [], None)
     for bad in ({"days": "x"}, {"days": "0"}, {"days": "367"}):
         assert s.handle("GET", "/hosts", bad, b"", {})[0] == 422
     assert s.handle("GET", "/hosts/a.org/minutes", {"from": "0", "to": str(8 * 86400)}, b"", {})[0] == 422
@@ -3777,3 +4177,439 @@ def test_host_routes_read_the_transfers(tmp_path, monkeypatch):
     one = {"from": str(101 * 60), "to": str(101 * 60 + 59)}
     only = s.handle("GET", "/hosts/a.org/minutes", one, b"", {})[1]["minutes"]
     assert [minute["minute"] for minute in only] == [101]
+
+
+def _hosts_action(s, payload):
+    return act(s, "/hosts/actions", payload)
+
+
+def test_a_host_is_approved_for_a_dataset_without_starting_anything(tmp_path, _home):
+    s, gateway = _sharing(tmp_path)
+    subject = s.ledger.create_subject("dataset", "rec-a")
+    status, out, _ = _hosts_action(s, {"action": "approve", "hosts": ["data.example.org"], "records": ["rec-a"]})
+    assert status == 200 and [(r["host"], r["record"]) for r in out["approved"]] == [("data.example.org", "rec-a")]
+    (row,) = _approvals(s)
+    assert (row["state"], row["by"], row["kind"], row["number"]) == ("approved", "page", "dataset", subject["number"])
+    assert _bodies(s, "dataset", subject["number"]) == [
+        "**Hosts approved:** `data.example.org` for this dataset by `page`"
+    ]
+    assert s.ledger.actions("dataset", subject["number"]) == [] and gateway.sent == []
+
+
+def test_any_host_can_be_approved_for_all_datasets(tmp_path, _home):
+    s, _ = _sharing(tmp_path)
+    hosts = ["nobody-needs.example.org", "*.fam.example.org"]
+    status, out, _ = _hosts_action(s, {"action": "approve", "hosts": hosts, "all": True})
+    assert status == 200 and sorted(r["host"] for r in out["approved"]) == sorted(hosts)
+    assert [r["record"] for r in _approvals(s)] == ["", ""]
+    usable = call(s, "GET", "/datasets/rec-a/hosts", {"ask": "x.fam.example.org"})[1]["usable"]
+    assert usable == ["*.fam.example.org"]
+
+
+def test_a_system_approval_is_told_on_the_datasets_that_waited_for_it(tmp_path, _home):
+    s, _ = _sharing(tmp_path)
+    waiting = s.ledger.create_subject("dataset", "rec-a")
+    other = s.ledger.create_subject("dataset", "rec-g")
+    assert _hosts_action(s, {"action": "approve", "hosts": ["data.example.org"], "all": True})[0] == 200
+    assert _bodies(s, "dataset", waiting["number"]) == [
+        "**Hosts approved:** `data.example.org` for all datasets by `page`"
+    ]
+    assert _bodies(s, "dataset", other["number"]) == []
+
+
+def test_a_datasets_approval_is_widened_and_survives_the_system_withdrawal(tmp_path, _home):
+    s, _ = _sharing(tmp_path)
+    host = "data.example.org"
+    assert _hosts_action(s, {"action": "approve", "hosts": [host], "records": ["rec-a"]})[0] == 200
+    assert _hosts_action(s, {"action": "approve", "hosts": [host], "all": True})[0] == 200
+    status, out, _ = _hosts_action(s, {"action": "withdraw", "hosts": [host], "all": True})
+    assert status == 200 and [(r["host"], r["record"]) for r in out["withdrawn"]] == [(host, "")]
+    states = {row["record"]: row["state"] for row in _approvals(s)}
+    assert states == {"": "withdrawn", "rec-a": "approved"}
+    assert host in allowed_patterns(s.hosts.policy_dir)
+    assert host in call(s, "GET", "/datasets/rec-a/hosts", {"ask": host})[1]["usable"]
+    assert host not in call(s, "GET", "/datasets/rec-b/hosts", {"ask": host})[1]["usable"]
+
+
+@pytest.mark.parametrize(
+    ("hosts", "scope"),
+    [
+        (["github.com"], {"all": True}),
+        (["10.0.0.1"], {"all": True}),
+        (["buffer-api.internal.example"], {"all": True}),
+        (["internal.example"], {"all": True}),  # a parent of the own host: a job given it reaches buffer-api
+        ([RAW_GITHUB], {"all": True}),
+        (["github.com"], {"records": ["rec-a"]}),
+        (["other.example.org"], {"records": ["rec-a"]}),
+    ],
+)
+def test_what_is_never_approved_is_refused(tmp_path, _home, hosts, scope):
+    s, _ = _sharing(tmp_path)
+    assert _hosts_action(s, {"action": "approve", "hosts": hosts, **scope})[0] == 422
+    assert _approvals(s) == []
+
+
+@pytest.mark.parametrize("host", ["Zenodo.ORG", "a.org.", "a.org:443"])
+def test_a_host_written_differently_is_refused(tmp_path, _home, host):
+    s, _ = _sharing(tmp_path)
+    assert _hosts_action(s, {"action": "approve", "hosts": [host], "all": True})[0] == 422
+    assert s.ledger.host_approvals() == []
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"action": "approve", "hosts": [], "all": True},
+        {"action": "approve", "hosts": ["a.example.org"], "records": ["rec-a"], "all": True},
+        {"action": "approve", "hosts": ["a.example.org"]},
+        {"action": "approve", "hosts": ["a.example.org"], "records": []},
+        {"action": "approve", "hosts": [f"h{n}.example.org" for n in range(21)], "all": True},
+        {"action": "withdraw", "hosts": ["a.example.org"]},
+        {"action": "withdraw", "hosts": ["a.example.org"], "records": [""]},  # an empty id is no second `all`
+        {"action": "approve", "hosts": ["a.example.org"], "all": True, "actor": "x"},
+    ],
+)
+def test_a_malformed_hosts_action_is_refused(tmp_path, _home, payload):
+    s, _ = _sharing(tmp_path)
+    assert _hosts_action(s, payload)[0] == 422
+    assert s.ledger.host_approvals() == []
+
+
+def test_a_withdrawal_keeps_who_and_when_and_can_be_approved_again(tmp_path, _home):
+    s, _ = _sharing(tmp_path)
+    subject = s.ledger.create_subject("dataset", "rec-a")
+    host = "data.example.org"
+    approve_a = {"action": "approve", "hosts": [host], "records": ["rec-a"]}
+    assert _hosts_action(s, approve_a)[0] == 200
+    status, out, _ = _hosts_action(s, {"action": "withdraw", "hosts": [host], "records": ["rec-a"]})
+    assert status == 200 and [(r["host"], r["record"]) for r in out["withdrawn"]] == [(host, "rec-a")]
+    (row,) = _approvals(s)
+    assert (row["state"], row["by"]) == ("withdrawn", "page") and row["at"]
+    assert host not in allowed_patterns(s.hosts.policy_dir)
+    assert _bodies(s, "dataset", subject["number"])[-1] == f"**Hosts withdrawn:** `{host}` by `page`"
+    assert _hosts_action(s, approve_a)[1]["approved"] != []
+    assert [row["state"] for row in _approvals(s)] == ["approved"]
+    assert _hosts_action(s, {"action": "withdraw", "hosts": ["zenodo.org"], "all": True})[1] == {"withdrawn": []}
+
+
+def test_a_withdrawal_that_cannot_write_the_policy_puts_the_rows_back(tmp_path, _home, monkeypatch):
+    s, _ = _sharing(tmp_path)
+    assert _hosts_action(s, {"action": "approve", "hosts": ["data.example.org"], "all": True})[0] == 200
+
+    def failing(*args, **kwargs):
+        raise api_module.PolicyError("no room")
+
+    monkeypatch.setattr(api_module, "generate_policy", failing)
+    out = _hosts_action(s, {"action": "withdraw", "hosts": ["data.example.org"], "all": True})
+    assert out[0] == 503 and [row["state"] for row in _approvals(s)] == ["approved"]
+
+
+def test_approving_what_is_approved_changes_nothing(tmp_path, _home):
+    s, _ = _sharing(tmp_path)
+    subject = s.ledger.create_subject("dataset", "rec-a")
+    payload = {"action": "approve", "hosts": ["data.example.org"], "records": ["rec-a"]}
+    assert _hosts_action(s, payload)[0] == 200
+    assert _hosts_action(s, payload)[:2] == (200, {"approved": []})
+    assert len(_bodies(s, "dataset", subject["number"])) == 1
+
+
+# --- network.auto_approve: buffer-api approves the hosts a dataset needs, for that dataset ---
+
+
+def _auto_rows(s, record):
+    return {row["host"]: row for row in _approvals(s) if row["record"] == record and row["by"] == "auto"}
+
+
+def _refuse(s, record, hosts, round_id=""):
+    return worker(s, "PUT", f"/datasets/{record}/hosts", {"hosts": hosts, "round": round_id})
+
+
+def test_a_redirect_target_is_approved_for_its_dataset_at_the_refusal(tmp_path, _home):
+    """Run of 2026-12-07: datasets on hosts never read before stopped `blocked` at a redirect to a host no record
+    names, and each waited for a person to approve it."""
+    s, _ = _starting(tmp_path, auto=True)
+    number = s.ledger.create_subject("dataset", "rec-a")["number"]
+    status, out, _ = _refuse(s, "rec-a", ["store7.example.net"], "i1-e1")
+    assert status == 200 and out["usable"] == ["store7.example.net"]
+    row = _auto_rows(s, "rec-a")["store7.example.net"]
+    assert (row["record"], row["round"], row["state"]) == ("rec-a", "i1-e1", "approved")
+    assert call(s, "GET", "/datasets/rec-b/hosts", {"ask": "store7.example.net"})[1]["usable"] == []
+    (entry,) = [e for e in s.ledger.timeline("dataset", number) if "Hosts approved" in e["body"]]
+    assert entry["body"] == (
+        "**Hosts approved:** `data.example.org`, `store7.example.net` for this dataset, automatically"
+    )
+    assert entry["round"] == "i1-e1"
+
+
+def test_a_stop_on_a_host_that_is_never_approved_is_not_read_as_approved(tmp_path, _home):
+    """A refusal report keeps a GitHub name; it waits for nobody, since nobody may approve it, and it is not
+    approved either: the repair agent must not resume the stop as if it were."""
+    s, _ = _starting(tmp_path)
+    number = s.ledger.create_subject("dataset", "rec-b")["number"]
+    host = "objects.githubusercontent.com"
+    _refuse(s, "rec-b", [host])
+    stop = {"stage": "blocked", "body": "blocked on a host", "marker": "<!-- m -->", "round": "i1-e1"}
+    assert worker(s, "POST", f"/timeline/dataset/{number}", {**stop, "data": {"host_stop": [host]}})[0] == 200
+    view = call(s, "GET", "/subjects/dataset/rec-b")[1]
+    assert host not in view["hosts_approved"]
+    evidence = {"subject": view, "entries": s.ledger.timeline("dataset", number), "actions": [], "earlier": []}
+    found = sighting(evidence, RepairCfg(), time.time() + 3600)
+    assert found is not None and found["rule"] != APPROVED_SINCE
+
+
+def test_a_parent_of_the_deployments_own_host_is_never_approved_automatically(tmp_path, _home):
+    """A job that reports a parent domain of buffer-api's host would reach buffer-api's token-less action routes
+    once it is approved: csub opens every name under an approved one."""
+    s, _ = _starting(tmp_path, auto=True)
+    s.ledger.create_subject("dataset", "rec-a")
+    status, out, _ = _refuse(s, "rec-a", ["internal.example"], "i1-e1")
+    assert status == 200 and out["usable"] == []
+    assert "internal.example" not in {row["host"] for row in _approvals(s)}
+    assert "internal.example" not in allowed_patterns(s.hosts.policy_dir)
+
+
+def _left_to_a_person(s, case):
+    """Set up the case on rec-b and return the host that must still wait."""
+    if case == "pattern":
+        _refuse(s, "rec-b", [UC1, PATTERN])  # a name and the pattern over it, in one report
+        return PATTERN
+    if case == "raw-github":
+        _refuse(s, "rec-b", [RAW_GITHUB])
+        return RAW_GITHUB
+    if case in ("withdrawn-here", "withdrawn-for-all"):
+        record = "rec-b" if case == "withdrawn-here" else ""
+        row = {"host": "w.example.net", "record": record, "state": "withdrawn", "at": "t", "by": "page"}
+        s.ledger.put_host_approvals([{**row, "kind": None, "number": None, "round": ""}])
+        _refuse(s, "rec-b", ["w.example.net"])
+        return "w.example.net"
+    first = [f"h{index}.example.net" for index in range(1, 6)]
+    assert _refuse(s, "rec-b", first)[1]["usable"] == first
+    _refuse(s, "rec-b", ["h6.example.net"])
+    return "h6.example.net"
+
+
+@pytest.mark.parametrize("case", ["pattern", "raw-github", "withdrawn-here", "withdrawn-for-all", "sixth"])
+def test_what_is_left_to_a_person_waits(tmp_path, _home, case):
+    s, _ = _starting(tmp_path, auto=True)
+    s.ledger.create_subject("dataset", "rec-b")
+    host = _left_to_a_person(s, case)
+    assert host not in _auto_rows(s, "rec-b")
+    assert host not in call(s, "GET", "/datasets/rec-b/hosts", {"ask": host})[1]["usable"]
+    assert host in call(s, "GET", "/subjects/dataset/rec-b")[1]["hosts"]
+    if case == "pattern":
+        assert UC1 not in _auto_rows(s, "rec-b")  # the name under the pattern waits with it
+        assert UC1 not in call(s, "GET", "/datasets/rec-b/hosts")[1]["usable"]
+
+
+@pytest.mark.parametrize("record", ["rec-b", ""], ids=["withdrawn-here", "withdrawn-for-all"])
+def test_a_parent_of_a_withdrawn_host_waits_for_a_person(tmp_path, _home, record):
+    """csub lets a job given a name reach every name under it: approving `example.net` automatically would open
+    `evil.example.net` again after a person withdrew it."""
+    s, _ = _starting(tmp_path, auto=True)
+    s.ledger.create_subject("dataset", "rec-b")
+    row = {"host": "evil.example.net", "record": record, "state": "withdrawn", "at": "t", "by": "page"}
+    s.ledger.put_host_approvals([{**row, "kind": None, "number": None, "round": ""}])
+    assert _refuse(s, "rec-b", ["example.net"])[1]["usable"] == []
+    assert "example.net" not in _auto_rows(s, "rec-b")
+    assert "example.net" in call(s, "GET", "/subjects/dataset/rec-b")[1]["hosts"]
+
+
+def test_a_withdrawal_frees_no_place_among_the_five(tmp_path, _home):
+    """A withdrawn row of the dataset for a host its record does not name keeps its place: a person's withdrawal
+    never makes room for another automatic approval."""
+    s, _ = _starting(tmp_path, auto=True)
+    first = [f"h{index}.example.net" for index in range(1, 6)]
+    assert _refuse(s, "rec-b", first)[1]["usable"] == first
+    assert _hosts_action(s, {"action": "withdraw", "hosts": ["h1.example.net"], "records": ["rec-b"]})[0] == 200
+    assert _refuse(s, "rec-b", ["h6.example.net"])[1]["usable"] == []
+    assert "h6.example.net" not in _auto_rows(s, "rec-b")
+
+
+def test_an_automatic_approval_leaves_a_row_withdrawn_after_it_was_chosen(tmp_path, _home):
+    """A person's withdrawal that lands between automatic approval's choice and its write stands."""
+    s, _ = _starting(tmp_path, auto=True)
+    row = {"host": "w.example.net", "record": "rec-b", "state": "withdrawn", "at": "t", "by": "page"}
+    s.ledger.put_host_approvals([{**row, "kind": None, "number": None, "round": ""}])
+    assert s._approve_pairs([("w.example.net", "rec-b")], by="auto", kind="dataset", number=None) == []
+    assert [r["state"] for r in _approvals(s)] == ["withdrawn"]
+
+
+def test_a_start_over_three_datasets_approves_their_hosts_with_one_policy(tmp_path, _home, monkeypatch):
+    s, gateway = _starting(tmp_path, auto=True)
+    records = {f"rec-{index}": f"https://h{index}.example.net/f.zip" for index in (1, 2, 3)}
+    _catalog(s, "e" * 40, records)
+    catalog = {"repo": "o/catalog", "ref": "e" * 40}
+    spec = yaml.safe_dump({"schema_version": 1, "kind": "preparation", "catalog": catalog, "records": list(records)})
+    numbers = {record: s.ledger.create_subject("dataset", record)["number"] for record in records}
+    prep = s.ledger.create_subject("prep", None, data={"spec": spec})["number"]
+    generated = []
+    real = api_module.generate_policy
+    monkeypatch.setattr(
+        api_module, "generate_policy", lambda *args, **kwargs: (generated.append(1), real(*args, **kwargs))
+    )
+    assert act(s, f"/prep/{prep}/actions", {"action": "go"})[0] == 202 and len(gateway.sent) == 1
+    assert len(generated) == 1
+    assert _pairs(s) == [(f"h{index}.example.net", f"rec-{index}") for index in (1, 2, 3)]
+    for index, (record, number) in enumerate(numbers.items(), 1):
+        row = _auto_rows(s, record)[f"h{index}.example.net"]
+        assert (row["kind"], row["number"]) == ("dataset", number)
+        assert f"**Hosts approved:** `h{index}.example.net` for this dataset, automatically" in _bodies(
+            s, "dataset", number
+        )
+
+
+def test_a_records_own_hosts_do_not_count_towards_the_five(tmp_path, _home):
+    s, _ = _starting(tmp_path, auto=True)
+    assert _refuse(s, "rec-a", ["h1.example.net"])[1]["usable"] == ["h1.example.net"]
+    assert "data.example.org" in _auto_rows(s, "rec-a")  # the record's host, approved beside it
+    more = [f"h{index}.example.net" for index in range(2, 6)]
+    assert _refuse(s, "rec-a", more)[1]["usable"] == more
+    assert _refuse(s, "rec-a", ["h6.example.net"])[1]["usable"] == []
+    assert len(_auto_rows(s, "rec-a")) == 6
+
+
+@pytest.mark.parametrize(
+    "body, headers, stage",
+    [
+        ({"action": "go"}, None, None),
+        ({"action": "go", "actor": "prep:9", "root": "o/buffers#9"}, AUTH, None),
+        ({"action": "resume", "actor": "repair"}, AUTH, "blocked"),
+    ],
+    ids=["page-go", "request-go", "repair-resume"],
+)
+def test_a_start_approves_the_datasets_hosts_whoever_sends_it(tmp_path, _home, body, headers, stage):
+    s, gateway = _starting(tmp_path, auto=True)
+    number = s.ledger.create_subject("dataset", "rec-a")["number"]
+    if stage:
+        worker(s, "POST", f"/timeline/dataset/{number}", {"stage": stage})
+    assert _missing(s, {"records": ["rec-a"]})[:2] == (200, {"hosts": []})  # what the start approves is not asked
+    assert _approvals(s) == []
+    assert act(s, "/datasets/rec-a/actions", body, headers)[0] == 202
+    row = _auto_rows(s, "rec-a")["data.example.org"]
+    assert (row["kind"], row["number"]) == ("dataset", number) and len(gateway.sent) == 1
+    assert "**Hosts approved:** `data.example.org` for this dataset, automatically" in _bodies(s, "dataset", number)
+
+
+def test_nothing_is_approved_with_the_setting_off(tmp_path, _home):
+    s, gateway = _starting(tmp_path)
+    assert _refuse(s, "rec-a", ["store7.example.net"], "i1-e1")[1]["usable"] == []
+    assert act(s, "/datasets/rec-a/actions", {"action": "go"})[0] == 202 and len(gateway.sent) == 1
+    assert _approvals(s) == []
+    hosts = _missing(s, {"records": ["rec-a"]})[1]["hosts"]
+    assert [row["host"] for row in hosts] == ["data.example.org", "store7.example.net"]
+
+
+def test_a_refusal_for_a_dataset_without_a_catalog_record_approves_nothing(tmp_path, _home):
+    s, _ = _starting(tmp_path, auto=True)
+    status, out, _ = _refuse(s, "rec-z", ["x.example.net"])
+    assert status == 200 and out["hosts"] == ["x.example.net"] and out["usable"] == []
+    assert _approvals(s) == []
+
+
+def test_an_automatic_approval_that_cannot_write_the_policy_fails_nothing(tmp_path, _home, monkeypatch):
+    s, gateway = _starting(tmp_path, auto=True)
+
+    def failing(*args, **kwargs):
+        raise api_module.PolicyError("no room")
+
+    monkeypatch.setattr(api_module, "generate_policy", failing)
+    status, out, _ = _refuse(s, "rec-a", ["store7.example.net"])
+    assert status == 200 and out["hosts"] == ["store7.example.net"] and out["usable"] == []
+    assert act(s, "/datasets/rec-a/actions", {"action": "go"})[0] == 202 and len(gateway.sent) == 1
+    assert _approvals(s) == []
+
+
+# --- GET /hosts and GET /hosts/<host>: the hosts of the Hosts page, how each is approved and what it carried ---
+
+
+def _carried(s, host, bytes_moved, answers):
+    """One job's transfer row for the host in the minute before this one."""
+    minute = int(time.time() // 60) - 1
+    s.ledger.put_transfers(f"j-{host}", "buffers", [{**ROW, "host": host, "minute": minute, "bytes": bytes_moved,
+                                                      "answers": answers}])  # fmt: skip
+
+
+def test_the_hosts_list_says_how_each_host_is_approved_and_what_it_carried(tmp_path, _home):
+    s, _ = _sharing(tmp_path)
+    s.ledger.create_subject("dataset", "rec-g")  # run: it waits for g.example.org and raw GitHub
+    _carried(s, "zenodo.org", 6000, {"200": 3})
+    _carried(s, "a.fam.example.org", 100, {"200": 1})
+    _carried(s, "b.fam.example.org", 50, {"503": 1})
+    for payload in (
+        {"action": "approve", "hosts": ["sys.example.org", "*.fam.example.org", "gone.example.org"], "all": True},
+        {"action": "approve", "hosts": ["data.example.org"], "records": ["rec-a", "rec-b"]},
+        {"action": "withdraw", "hosts": ["gone.example.org"], "all": True},
+    ):
+        assert _hosts_action(s, payload)[0] == 200
+    status, out, _ = call(s, "GET", "/hosts", {"days": "7"})
+    assert status == 200 and (out["days"], out["base_read"]) == (7.0, True) and "auto_approve" not in out
+    hosts = {entry["host"]: entry for entry in out["hosts"]}
+
+    def shape(host):
+        entry = hosts[host]
+        return entry["scope"], entry["rows"], entry["datasets"], entry["summary"] is None
+
+    assert shape("zenodo.org") == ("base", 0, 0, False) and hosts["zenodo.org"]["summary"]["bytes"] == 6000
+    assert shape("sys.example.org") == ("system", 0, 0, True)
+    assert hosts["sys.example.org"]["approval"]["record"] == ""
+    assert shape("data.example.org") == ("datasets", 2, 2, True) and hosts["data.example.org"]["by"] == ["page"]
+    assert hosts["data.example.org"]["approval"] is None
+    assert shape("g.example.org") == ("waiting", 0, 1, True)
+    assert (hosts["g.example.org"]["waiting"], hosts["g.example.org"]["why"]) == (["rec-g"], ["record"])
+    assert shape(RAW_GITHUB) == ("waiting", 0, 1, True)
+    assert shape("gone.example.org") == (None, 0, 0, True)
+    assert [(row["record"], row["state"]) for row in hosts["gone.example.org"]["withdrawn"]] == [("", "withdrawn")]
+    # a pattern adds up the hosts under its domain, and none of those is listed itself
+    pattern = hosts["*.fam.example.org"]
+    assert (pattern["scope"], pattern["summary"]["bytes"], pattern["summary"]["answers"]) == (
+        "system", 150, {"200": 1, "503": 1})  # fmt: skip
+    assert "a.fam.example.org" not in hosts
+
+
+def test_the_hosts_list_answers_when_the_base_policy_cannot_be_read(tmp_path, _home):
+    """Nothing is said to wait when the base policy cannot be read: a host it allows is never `not approved`."""
+    s, _ = _sharing(tmp_path)
+    s.ledger.create_subject("dataset", "rec-a")
+    assert _refuse(s, "rec-a", ["zenodo.org"])[0] == 200  # a base host the run dataset needs
+    assert _hosts_action(s, {"action": "approve", "hosts": ["sys.example.org"], "all": True})[0] == 200
+    s.hosts.base_policy.unlink()
+    status, out, _ = call(s, "GET", "/hosts")
+    assert status == 200 and out["base_read"] is False
+    scopes = {entry["host"]: entry["scope"] for entry in out["hosts"]}
+    assert scopes["sys.example.org"] == "system" and "waiting" not in scopes.values()
+    assert all(entry["waiting"] == [] for entry in out["hosts"])
+    status, page, _ = call(s, "GET", "/hosts/sys.example.org")
+    assert status == 200 and page["base_read"] is False
+    page = call(s, "GET", "/hosts/zenodo.org")[1]
+    assert page["approval"]["waiting"] == [] and page["datasets"] == [
+        {"record": "rec-a", "why": ["refused"], "state": None, "status": "not started"}
+    ]
+
+
+def test_a_hosts_page_lists_the_datasets_that_need_it(tmp_path, _home):
+    s, _ = _sharing(tmp_path)
+    s.ledger.create_subject("dataset", "rec-b")
+    host = "data.example.org"
+    assert _hosts_action(s, {"action": "approve", "hosts": [host], "records": ["rec-a"]})[0] == 200
+    assert _refuse(s, "rec-a", [host])[0] == 200
+    gone = {"host": host, "record": "rec-z", "state": "withdrawn", "at": "t", "by": "page", "kind": None,
+            "number": None, "round": ""}  # fmt: skip
+    s.ledger.put_host_approvals([gone])  # a dataset that holds a row and needs the host no more
+    _carried(s, host, 500, {"206": 2})
+    status, out, _ = call(s, "GET", f"/hosts/{host}")
+    assert status == 200 and out["host"] == host and [level["level"] for level in out["levels"]] == [0]
+    assert (out["approval"]["scope"], out["approval"]["rows"], out["approval"]["waiting"]) == ("datasets", 1, ["rec-b"])
+    assert "summary" not in out["approval"] and out["base_read"] is True
+    assert out["datasets"] == [
+        {"record": "rec-a", "why": ["record", "refused"], "state": "dataset", "status": None},
+        {"record": "rec-b", "why": ["record"], "state": "waiting", "status": "not started"},
+        {"record": "rec-z", "why": [], "state": "waiting", "status": None},
+    ]
+
+
+def test_meta_says_whether_hosts_are_approved_automatically(tmp_path):
+    from mia_buffers.api import page_meta
+
+    assert call(svc(tmp_path), "GET", "/meta")[1]["auto_approve"] is False
+    assert page_meta(make_cfg(tmp_path))["auto_approve"] is False
+    assert page_meta(make_cfg(tmp_path, network={"auto_approve": True}))["auto_approve"] is True

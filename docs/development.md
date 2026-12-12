@@ -360,13 +360,15 @@ fork counts its own issues, and a snippet taken from it into the repository it w
 there. The snippets issue asks for the name, `adopt_pr_binding` fails an open pull request's head whose snippet
 is named otherwise, and a merged snippet keeps the name it has. Nothing reads a name for more than identity.
 
-**The debugger starts every round on a dataset run before** (spec `docs/specs/2026-12-04-advice-step.md`;
-`_advise` in `mia_data/workflows.py`, `prompts/advise.md`). It reads the dataset's timeline and its last rounds'
-job files, looks at the data and writes the match agent's one briefing, whoever started the round; a note on a go
-is history it reads. A round that failed, or whose match stopped `blocked` on a question, is run again once by
-itself (`limits.debug_cycles`), and the new round's debugger reads the stop: no agent runs where a round stopped,
-and nothing asks a person for advice. Anything new that should tell the next round something writes it to the
-timeline; a new stop an agent could lift passes `question` to `_finish`. The walk-through is
+**The debugger starts every round on a dataset run before** (spec `docs/specs/2026-12-04-advice-step.md`; `_advise` in
+`mia_data/workflows.py`, `prompts/advise.md`). It reads the dataset's timeline and its last rounds' job files, looks at
+the data and writes the match agent's one briefing, whoever started the round; a note on a go is history it reads. A
+round that failed, or whose match stopped `blocked` on a question, is run again once by itself (`limits.debug_cycles`),
+and the new round's debugger reads the stop: no agent runs where a round stopped, and nothing asks a person for advice.
+The match agent says with its `blocked` whether one more look could lift it (`answerable` in its outcome,
+`MatchResult.answerable`): a stop it calls unanswerable (a record that names no URL to read, files that are not there)
+rests at once and is not run again. Anything new that should tell the next round something writes it to the timeline; a
+new stop an agent could lift passes `question` to `_finish`. The walk-through is
 [`mia-data-workflow.md`](mia-data-workflow.md), The debugger.
 
 ## Style
@@ -424,6 +426,8 @@ buffer-api's ledger (`<local_root>/service/buffers.sqlite`) is the registry both
 - the **assets** (raw caches and staged artifacts), the **buffers** with their volumes, events, boards, consumers
   and draws;
 - the **subjects**, their **timelines** and the **actions** sent to them;
+- the **host approvals** (`host_approvals`: one row per host and dataset, or for all datasets) and, per dataset,
+  the hosts its jobs were refused (the `kv` entry `refused_hosts`), described under A buffer round, Hosts;
 - **assessments** and **budgets**.
 
 **Capability levels**, enforced per route (`ROUTES` in `mia_buffers/api.py`). Consumer routes (register a
@@ -449,18 +453,24 @@ and `GET /buffers/<b>/status` names the `quarantined` volumes (those whose artif
 
 **Hosts.** `PUT /transfers/<job address>` (worker; `{service, rows}`) stores the rows of that job row by row (table
 `transfers`, key host, minute and job): a row put again replaces itself, and rows absent from a later put stay.
-`GET /hosts?days=7` lists each host over the window (minutes with load, bytes, bytes per second, requests, the answers,
-the last minute seen), `GET /hosts/<host>?days=7` the same host by load level, and `GET /hosts/<host>/minutes?from=&to=`
-its minutes added over jobs (`from` and `to` in unix seconds, `to` by default now and `from` a day before `to`, a span
-of at most 7 days; all read; the arithmetic is in `mia_buffers/throughput.py`). The routes compute and label nothing. A
-minute's level is its mean connections open (`connection_seconds / 60`, rounded), so three connections open for twenty
-seconds and one open for the whole minute are both level 1, and `peak` added over jobs is only an upper bound. The
-levels are the loads that rounds ran at; a host's limit is found by raising `sourcing.per_source` for a while. A job the
-installation kills itself (a cancelled round, the repair agent's kill, a lost raw-cache lock) leaves no rows, and
-neither does a job whose record kept none (`transfers_refused`), one that ran on a harness without the files, or one
-under an autodev with no `service` block. A job whose delivery to the ledger failed is missing until its worker next
-starts. Rows can be missing without a sign in the routes: the minutes such jobs shared with others show less load than
-there was, and the job records say which jobs these are.
+`GET /hosts?days=7` lists every host with an approval row, named exactly by the base policy or waited for by a dataset
+that was run; a host that only carried something is not listed. Each says how it is approved for all datasets
+(`scope`: `base`, `system`, `datasets`, `waiting` or null), the system row that approves it, its approved and withdrawn
+rows, how many datasets of the newest catalog need it, which datasets that were run wait for it and why, and its
+`summary` over the window (minutes with load, bytes, bytes per second, requests, the answers, the last minute seen; a
+pattern's adds up the hosts under its domain); `base_read` is false when the base policy cannot be read.
+`GET /hosts/<host>?days=7` gives the same host by load level, that entry as `approval`, and each dataset that needs it
+or holds a row for it with why, how it is approved for that dataset and the dataset's status;
+`GET /hosts/<host>/minutes?from=&to=` its minutes added over jobs (`from` and `to` in unix seconds, `to` by default now
+and `from` a day before `to`, a span of at most 7 days; all read; the arithmetic is in `mia_buffers/throughput.py`). The
+routes compute and label nothing. A minute's level is its mean connections open (`connection_seconds / 60`, rounded), so
+three connections open for twenty seconds and one open for the whole minute are both level 1, and `peak` added over jobs
+is only an upper bound. The levels are the loads that rounds ran at; a host's limit is found by raising
+`sourcing.per_source` for a while. A job the installation kills itself (a cancelled round, the repair agent's kill, a
+lost raw-cache lock) leaves no rows, and neither does a job whose record kept none (`transfers_refused`), one that ran
+on a harness without the files, or one under an autodev with no `service` block. A job whose delivery to the ledger
+failed is missing until its worker next starts. Rows can be missing without a sign in the routes: the minutes such jobs
+shared with others show less load than there was, and the job records say which jobs these are.
 
 **Sync commands**, for a service with an empty ledger or one that missed writes:
 
@@ -477,10 +487,12 @@ from one table per kind (`STAGE_ACTIONS` in `mia_data/config.py`, `STAGE_ACTIONS
 `mia_buffers/config.py`); every worker decision reads the phase and the hold (`mia_buffers.repair.standing`),
 but for a preparation request, which stops following a dataset whose status says a human is needed. Its
 **status** is who moves it next, the one word a person reads and the only thing that says a human is needed:
-`shelved`, `in repair`, `needs human`, `done`, `not started` or `working`. buffer-api computes it for each view
-(`status_of`) from the phase, the hold and `repair`, the repair agent's case about the subject as it stands: a case
-in work while the agent acts (its last sweep reported in `act` mode, and that report is not overdue by three of
-its periods) makes it `in repair`, one the agent gave up on makes it `needs human` until the
+`shelved`, `needs catalog`, `in repair`, `needs human`, `done`, `not started` or `working`. buffer-api computes
+it for each view (`status_of`) from the phase, the hold and `repair`, the repair agent's case about the subject
+as it stands: a case in work while the agent acts (its last sweep reported in `act` mode, and that report is
+not overdue by three of its periods) makes it `in repair`, or `needs catalog` while the case waits for the
+catalog to take a fix of the subject's record (the case's `awaits`): the person who has to act is outside this
+system. One the agent gave up on makes it `needs human` until the
 subject's revision moves, and a phase of `waiting` or `stopped` with neither is `needs human`. One subject that
 waits is not waiting for a person: a dataset at `review` whose set an active crop judge is still looking at reads
 `working` (`judge_looks`). Its round names that set in the subject's data, `sets.judging`, with the stage write
@@ -500,7 +512,8 @@ epoch), so a ledger restored from a backup issues no id twice.
 worker; body `{body, marker, round, stage, data}`): an entry is appended once per marker, a stage always becomes
 the subject's and raises its `revision`, and each key of `data` replaces that key of the subject's data. Data may
 be written alone (`write_sets`): that moves nothing, so the revision stays and an action that was asked is still
-unanswered. `GET /timeline/<kind>/<number>` (read) answers `{subject, entries}`.
+unanswered. `GET /timeline/<kind>/<number>` (read) answers `{subject, entries, actions, cases}`: the subject's actions, and
+every repair case about it, whatever its state, with its job records.
 
 Every write kicks the subject's **mirror**: buffer-api starts the `MiaMirror` workflow (id
 `mirror/<kind>/<number>`), or signals it when it runs. The mirror opens the subject's GitHub issue when it has
@@ -651,54 +664,158 @@ proxy serves the page under another address (https on 443), `service.public_url`
 listens on `service.url` and the workers call it there. By hand:
 `mia-buffers init-labels`, `mia-buffers serve`, `mia-buffers worker`, `mia-buffers schedule apply`.
 
-**Hosts.** Every broker `mia up` starts runs `csub-broker --policy <csub.policy_dir>/broker.toml`, a file
-`mia_core.hosts` generates from the operator's `csub.base_policy` plus `<policy_dir>/approved-hosts.jsonl` (one line per
-host: `host`, `at`, `by`, `kind`, `number`). With `csub.broker: relay` (a host that cannot `bsub`; see
-[`deployment.md`](deployment.md)) the broker window runs `csub relay` on the same socket and the broker is this
-checkout's `csub-broker` on `csub.ssh_host`, reading the same generated policy through the shared home directory; the
-sockets live under `csub.run_dir`, host-local disk. Before a run starts, the page posts to `/hosts/missing` and lists the hosts
-the run needs that the policy lacks: the hosts of the URLs its catalog records name (a dataset round, a request) or its
-saved bindings name that its catalog records also name (a buffer at `plan-review`, over its round's `plan.json`
-pool), the package hosts, and for a dataset the hosts its jobs were refused
-(below). Checked hosts travel as `approve_hosts` on a
-dataset's `go`, filing a request (`POST /prep`), a request's `go` and a buffer's `approve` at `plan-review`; any other
-action carrying a non-empty `approve_hosts` (a buffer's `go` too) is refused with 422. buffer-api, the only appender,
-accepts only hosts that run needs (never a GitHub host but `raw.githubusercontent.com`, an IP literal or the host of `service.url` or
-`temporal.address`), appends, regenerates (503 if it cannot) and posts a timeline entry. A broker loads its policy file
-on every request, so an approved host needs no restart: the next job sees it. Every generation checks that `policy_dir`
-is under home, apart from every read-write sandbox mount, and that its `broker.toml` is not the base policy file.
-Withdrawing an approval is a hand edit: remove the host's lines, then `mia up` (or the next approval) regenerates. A
-pattern or a host wanted before any run is added to the base policy by hand.
+**Hosts.** Every broker `mia up` starts runs `csub-broker --policy <csub.policy_dir>/broker.toml`. With
+`csub.broker: relay` (a host that cannot `bsub`; see [`deployment.md`](deployment.md)) the broker window runs
+`csub relay` on the same socket and the broker is this checkout's `csub-broker` on `csub.ssh_host`, reading the same
+generated policy through the shared home directory; the sockets live under `csub.run_dir`, host-local disk. The broker
+checks every job against that one file, so it cannot keep a host to one dataset: the file holds every host that is
+approved for any dataset, and the worker decides which of them a job gets.
 
-A host nobody could name before the run, a redirect target mostly, is learned from the refusal. A dataset job that the
-harness refuses a host (`host_not_allowed` in `smoke.json` or the crop job's `report.json`, or `hosts` in a match or
-debug agent's `outcome.json`) has it noted for its dataset (`PUT /datasets/<record>/hosts`, worker token; the `kv` row
-`refused_hosts`). From then on it is one of the hosts the dataset's runs need: the dataset's page says so, and its next
-start (or a request's that names it) lists the host to check. A noted host the policy allows is granted to every job of
-that dataset that reaches any host (`with_hosts` in `submit`; a buffer's stage jobs through `read_binding`),
-and to no other dataset's. Nothing names a redirect target ahead of the first refusal: a match that is refused
-hosts the policy allows is run again in its round with them (`MATCH_AGAIN` in `mia_data/workflows.py`).
+**An approval** is a row of buffer-api's ledger (table `host_approvals`, one row per host and dataset): the host (an
+exact name or a pattern `*.<domain>`), the record it is for (empty for all datasets), its state (`approved` or
+`withdrawn`), when it last changed and who changed it (`page`, `auto`, or the actor of a start), the dataset, request or
+buffer it was made on (`kind`, `number`) and the round that was refused the host, where there is one. Only buffer-api
+writes the table. A host is approved for a dataset (`HostCheck.approved_as`) when the base policy or the package hosts
+(`network.package_hosts`) allow it, which needs no row (`base`); when a row for all datasets names it, a pattern it is
+under, or a pattern whose bare domain it is (`system`); or when a row of the dataset does (`dataset`). The policy holds
+an approved pattern's domain beside it, and a job given the pattern names the domain to csub, so a pattern's row
+approves its domain for the same datasets. `raw.githubusercontent.com` is approved by a row of the dataset alone.
+Nothing approves a GitHub host other than `raw.githubusercontent.com`, an IP address, or the deployment's own host, a
+domain above it or a pattern over it (`HostCheck.never_approved`: the hosts of `service.url`,
+`service.public_url`, Temporal's addresses and the machine's full name). csub lets a job that is given a name reach
+every name under it, so approving a domain above buffer-api's host would open its action routes, which take no token.
+
+**The policy file** is generated by `mia_core.hosts.generate_policy` from the operator's `csub.base_policy`, every host
+the table holds as `approved` (for a dataset or for all) and the package hosts; a pattern adds itself and its domain,
+which is what a job names to csub. buffer-api generates it when it starts and after every change to the table, and a
+change whose policy cannot be written keeps no row and is answered with 503. `mia up` generates it before buffer-api
+starts, reading the ledger file without writing it (`ledger_hosts`; a ledger that buffer-api has not upgraded yet is
+described in [`deployment.md`](deployment.md), Host approvals). Each generation reads the approvals again after it
+writes and writes again if they changed, so two generations at once leave the newest list. A broker loads its policy
+file on every request, so an approved host needs no restart: the next job sees it. Every generation checks that
+`policy_dir` is under home, apart from every read-write sandbox mount, and that its `broker.toml` is not the base policy
+file; `mia up` also refuses a ledger directory (`<local_root>/service`) that a worker sandbox binds read-write, since
+the ledger decides what the policy holds.
+
+**What a dataset needs** is the hosts its catalog record's URLs name and the hosts its jobs were refused, without the
+hosts that are never approved, and with a pattern in place of the names under it (`HostCheck.for_records`). A host
+nobody could name before the run, a redirect target mostly, is learned from the refusal. A dataset job that the harness
+refuses a host (`host_not_allowed` in `smoke.json` or the crop job's `report.json`, or `hosts` in a match or debug
+agent's `outcome.json`) has it noted for its dataset (`PUT /datasets/<record>/hosts`, worker token, with the round; the
+`kv` row `refused_hosts`), and the answer says which of the reported hosts are new to the dataset and which are approved
+for it now. `GET /datasets/<record>/hosts?ask=a.org,b.org` (read) answers `hosts` (the refused hosts), `approved` (the
+hosts of the dataset's own approved rows), `usable` (which of the refused hosts and of those asked about are approved
+for the dataset, a name under an approved pattern given as the pattern) and `needs`: one entry per host the dataset
+needs other than the package hosts, which every dataset reaches, with `why` (`record`, `refused` or both), `state`
+(`base`, `system`, `dataset` or `waiting`) and `approval`, the row that makes it so. `usable` and `needs` are null when
+the base policy cannot be read. A dataset's subject view carries `hosts` (refused and not approved for it) and
+`hosts_approved` (refused and approved for it, never a host that is never approved), which requests and the repair
+agent read.
+
+**Which hosts a job gets.** Before it submits a dataset's job, the worker asks buffer-api which of the job's hosts, and
+`raw.githubusercontent.com`, are usable for the job's dataset (`Registry.dataset_hosts`, asking about the hosts of the
+record or binding the job uses rather than buffer-api's copy of the catalog). A host of the job's own that is not usable
+stops the round with `HostsNotAllowed` (`check_usable`), after the host is noted as refused so the dataset's page lists
+it; every usable host joins the job (`with_hosts`, `usable_hosts`). A buffer round asks the same when it reads the
+dataset's binding (`read_binding`), and a binding with a host that is not usable is staged offline from files a person
+dropped. When buffer-api cannot say, the activity fails and is retried: the worker never falls back on the policy file,
+which holds every dataset's hosts, and never takes "could not ask" for "not approved". A fresh `csub probe` remains the
+last check (`check_hosts_allowed`). csub's sandbox lets a job that is given a name reach every name under it, so a
+dataset with `example.org` approved also reaches `data.example.org`, whichever dataset that name is approved for. A job
+that works on no dataset (a judge, the repair agent's diagnosis) keeps the hosts its configuration names.
+
+**Approving and withdrawing.** `POST /hosts/actions` (an action route) approves or withdraws hosts for the named
+datasets (`records`) or for all (`all: true`) and starts nothing:
+
+```
+{"action": "approve",  "hosts": ["storage.example.org"], "records": ["rec-a"]}
+{"action": "withdraw", "hosts": ["zenodo.example.org"], "all": true}
+```
+
+An approve writes a row for each host and dataset (or for all) that has no approved one yet and regenerates the policy.
+It is refused with 422 for a name that is neither an exact host nor a pattern, a host that is never approved,
+`raw.githubusercontent.com` for all datasets, and, with `records`, a host that one of them does not need. With `all` any
+other host or pattern is accepted, whether or not a dataset needs it, and the datasets' own rows stay, so withdrawing
+the approval for all later leaves them as they were. Approving what is approved changes nothing. Each named dataset that
+has a subject gets a timeline entry `**Hosts approved:** … for this dataset`; an approval for all writes one, ending
+`for all datasets`, to each dataset that waited for the host. A withdraw sets the approved rows to `withdrawn`, keeping
+when and by whom, regenerates the policy and writes `**Hosts withdrawn:**` to each named dataset; a withdrawal for all
+writes no entry, since one host can be needed by dozens of datasets. A host that the base policy or the package hosts
+allow has no row and cannot be withdrawn. A withdrawal reaches the jobs whose hosts are chosen after it: a stage job of
+a buffer round that read its binding before, and a reader's job whose issue was written before, keep the hosts they were
+given while another approval keeps the host in the policy.
+
+Before a run starts, the page posts to `/hosts/missing` (read) and lists, for each dataset of the run, the hosts it
+needs that are not approved for it and that automatic approval would not approve: the hosts of a dataset round's or a
+request's records and the hosts their jobs were refused, or for a buffer at `plan-review` the hosts its saved bindings
+name that its catalog records also name (over its round's `plan.json` pool); `raw.githubusercontent.com` comes marked
+`per_dataset`. Checked hosts travel as `approve_hosts`, with `approve_for` (`datasets`, the default: each dataset of the
+run that needs the host; or `all`), on the actions that start jobs: a dataset's `go`, `resume` and the `reject` of its
+saved crops, filing a request (`POST /prep`) and a request's `go` and `resume`, and a buffer's `approve` at
+`plan-review`. `raw.githubusercontent.com` is approved for its datasets whatever the choice. Any other action carrying a
+non-empty `approve_hosts` (a buffer's `go` too) is refused with 422.
+
+**Automatic approval.** With `network.auto_approve: true` (off by default; `/meta` says which), buffer-api approves
+hosts for a dataset by itself, recorded as by `auto` (`_auto_approve`), at two moments: when one of the actions above
+that start jobs is accepted, for each dataset of the run, whoever sent it (the page, a request or the repair agent); and
+when a worker reports a host that a job of the dataset was refused, in the same call, so the answer's `usable` already
+holds it. It approves the exact names the dataset waits for (`HostCheck.auto_hosts`) and leaves to a person a pattern
+and the names under a pattern the dataset needs, `raw.githubusercontent.com`, a host that a withdrawn row of the
+dataset or of all datasets names, and a domain above a withdrawn host, which would open it again. Of the hosts the
+dataset's jobs were refused that its record does not name, it approves at most five (`AUTO_LIMIT`, counting the
+dataset's rows of such hosts that are approved by `auto` or withdrawn, whoever approved the withdrawn one, so a person's
+withdrawal frees no place); the record's own hosts do not count, because the catalog is reviewed input. A start
+approves for all its datasets with one write and one policy generation. Each approval writes a timeline entry
+`**Hosts approved:** … for this dataset, automatically` in the round. When the policy cannot be written nothing is
+approved, and the hosts wait for a person. A job can write only to its workspace and its own dataset's directories (the
+tests named `test_a_job_writes_only_to_its_workspace_and_its_datasets_directories` keep it so), so a host approved this
+way can be sent that dataset's files and nothing else; an agent job that writes a reader also reads the directories of
+`agent.extra_mounts`, which the operator keeps free of anything that should not leave the installation.
+
+**After a refusal.** A match that is refused hosts which are usable for its dataset by the time its outcome is read, one
+of them new to the dataset, runs again in its round, at most twice (`MATCH_AGAIN` in `mia_data/workflows.py`). Any other
+stop over hosts ends the round `blocked`, and its stage write puts the hosts it stopped on into the dataset's data as
+`host_stop` (the hosts a blocked match or debugger listed, a refused host a test or crop job reported, the hosts of
+`HostsNotAllowed` and `NoReachableFiles`; an empty list for any other stop). The repair agent resumes such a dataset on
+its next pass once each of those hosts is approved for it (the rule `host approved since`), without its usual waits, and
+once per round and set of hosts; while one of them waits, the rule `host not approved` names them and the dataset's
+Hosts card. A stop whose data has no `host_stop` is read by its text (`HOSTS_RE` in `mia_buffers/repair.py`). A request
+sends no `go` to a stopped dataset that waits for a host.
+
+A host that names a server per download (`uc<random>.dl.example.org`, another name for each link) is approved as a
+family. The match agent, refused a host a redirect led to, runs the command once more, and when the second name differs
+from the first in its first label alone it lists the pattern `*.dl.example.org` in its `blocked` answer's `hosts`: the
+round that met the host asks for the family. A refusal no agent saw (a reader's test job, a stage job) is the next
+round's debugger's to read, which asks the same way. `PUT /datasets/<record>/hosts` keeps a pattern only when the
+dataset's noted names hold one directly under its domain (`asked_for`) and the pattern could be approved
+(`HostCheck.never_approved`). A kept pattern is one of the dataset's noted hosts: `/hosts/missing` and the Hosts card
+list it in place of the names it covers, an approval writes a row for it, and the generated policy gets the pattern and
+its domain. `usable` hands it to the dataset's jobs as it is: `MIA_HARNESS_ALLOWED_HOSTS` holds the pattern, which the
+harness matches by suffix, and the csub request holds the domain (`csub_hosts` in `CsubJobs.submit`), under which the
+sandbox proxy lets every host through. `missing_hosts` counts a pattern as allowed only when its domain is too.
 
 No job reaches GitHub: a GitHub host among a record's or a binding's URLs is left out of the job's hosts
-(`network_hosts`). The one exception is `raw.githubusercontent.com` (file contents, read only), approved for one
-dataset at a time. The start dialog lists it for each record that names it and has no approval of its own
-(`per_dataset` in `/hosts/missing`), whatever the policy allows; an approval is written for each of the run's records
-that need it (the `kv` row `dataset_hosts`, `_approve_for`), beside the policy line the broker needs. A worker grants
-the host to jobs of an approved dataset only (`granted_hosts`), and names it in that dataset's snippets issue, so the
-job that writes its reader gets it too and no other issue's does. No job gets another GitHub host.
+(`network_hosts`). The one exception is `raw.githubusercontent.com` (file contents, read only), approved for one dataset
+at a time by a row of that dataset; the start dialog and the Hosts card offer it for the dataset alone. The worker gives
+it to the jobs of a dataset it is approved for, and names it in that dataset's snippets issue, so the job that writes
+its reader gets it too and no other issue's does. No job gets another GitHub host.
 
-`mia exec <service> ...` goes through the service's broker when it is running. An autodev agent job
-names its `agent.allow_hosts` plus the hosts its issue names, where the policy allows them
-(`autodev.agent.agent_hosts`); a job that would need more than csub's 64 is not started and its round fails saying so. An issue names hosts with `<!-- autodev: hosts a.org b.org -->` in its body
-(`hosts_marker`), and only when a bot of `github.trusted_bots` opened it: a dataset round writes there the hosts
-of its record's URLs, and what a person has approved for the dataset since
-(`granted_hosts`: the hosts its own jobs were refused, where a download host hands the file to a storage host, and
-`raw.githubusercontent.com`), so a reader's job reaches its own dataset's files and no other approved host. An open
-issue of an earlier round gets that line written again when a round comes back to it (`open_snippet_issue`, and
-`ask_autodev` on a resume), so a host approved after the issue was opened reaches its next agent job. autodev grants
-no GitHub host but `raw.githubusercontent.com`, and that one only to an issue that names it. When the policy allows
-none of the hosts the line would name, the reader's job could read no file of the record: autodev is not asked, and
-the round ends `blocked` saying which host to approve (`NoReachableFiles`).
+`mia exec <service> ...` goes through the service's broker when it is running. An autodev agent job names its
+`agent.allow_hosts` plus the hosts its issue names, where the policy allows them (`autodev.agent.agent_hosts`); a job
+that would need more than csub's 64 is not started and its round fails saying so. An issue names hosts with
+`<!-- autodev: hosts a.org b.org -->` in its body (`hosts_marker`), and only when a bot of `github.trusted_bots` opened
+it: a dataset round writes there the hosts that are usable for its dataset, those of its record's files first
+(`_reach_line`), so a reader's job reaches its own dataset's files and no host approved for another dataset alone. An
+open issue of an earlier round gets that line written again when a round comes back to it (`open_snippet_issue`, and
+`ask_autodev` on a resume), so a host approved after the issue was opened reaches its next agent job. autodev grants no
+GitHub host but `raw.githubusercontent.com`, and that one only to an issue that names it. When no host is usable for the
+dataset, the reader's job could read no file of the record: the record's hosts are noted as refused, so the dataset's
+Hosts card lists them, autodev is not asked, and the round ends `blocked` naming the hosts to approve
+(`NoReachableFiles`).
+
+The page shows all of this in two places. A dataset's page has a Hosts card, filled from `needs`: each host the dataset
+needs, why, how it is approved and by which row, with buttons that approve it for this dataset or for all and withdraw
+the dataset's own approval. The Hosts tab and a host's page are described under The page.
 
 1. **The go.** A `go` action carries the spec text (the page's *Plan*). With `plan_first` the round waits at its
    plan; without it the round stages first and asks once, at `staged`.
@@ -800,11 +917,11 @@ terabytes whose planned crops touch a few hundred megabytes costs those megabyte
 no lock behind a slot.
 
 1. **Binding.** `read_binding` copies the prepared binding into the round and names the hosts its job gets: the
-   hosts of the binding's urls and what a person approved for the dataset. A pyramid already saved under the same
-   artifact id is registered as it is, with no job and nothing read from the source: it skips the quota wait,
-   takes a stage slot of no source, and is registered under the record's lock (step 4), which the keeper takes
-   before it evicts one. A pyramid the keeper evicted before the lock was taken is staged as any other. A record
-   whose files no job may reach waits here for a person to place them (below).
+   hosts of the binding's urls and every other host approved for the dataset, as buffer-api answers (`usable`). A
+   pyramid already saved under the same artifact id is registered as it is, with no job and nothing read from the
+   source: it skips the quota wait, takes a stage slot of no source, and is registered under the record's lock (step 4),
+   which the keeper takes before it evicts one. A pyramid the keeper evicted before the lock was taken is staged as any
+   other. A record whose files no job may reach waits here for a person to place them (below).
 2. **Quota wait.** While the raw cache is over `quota.raw_bytes` the dataset is `blocked`, with no stage slot and
    no lock held. The check is about what the cache holds now; the record is charged nothing.
 3. **Stage slot.** One of `sourcing.parallel` in all, and one of `sourcing.per_source` on each host the binding's
@@ -849,7 +966,7 @@ already holds whole is read from there and costs nothing.
 - **The round's budget: `max_fetch_bytes`** of its root, which counts what stage jobs reported as `bytes_fetched`
   (a failed stage's report too). A job that left no report counts as 0.
 
-**A record whose files a person dropped** (a `manual://` url, or a host the policy refuses to jobs) is staged
+**A record whose files a person dropped** (a `manual://` url, or a host that is not approved for the dataset) is staged
 offline: no hosts, the raw cache read-only, no quota wait, since it adds nothing to the cache. Its files exist
 nowhere else, so its drop is marked just used (`verify_drop`) and the keeper's hold rule spares it while the
 record waits for its slot.
@@ -1117,8 +1234,8 @@ whose crops wait for a review a `resume`, which keeps what its round has. A roun
 dataset a `go`, a prepared one and one at review too. A dataset that is sent something has its row set to
 `in-progress` at once, so the request follows the round instead of settling on what the last one left; one
 resumed at review keeps its row, a round open there. A stopped
-dataset whose jobs were refused a host that no one approved yet is sent nothing (its note names the hosts,
-which Resume on its page lists to check). Otherwise the dataset's subject says where it stands: one in a round
+dataset whose jobs were refused a host that is not approved for it yet is sent nothing (its note names the hosts,
+which its page's Hosts card offers to approve). Otherwise the dataset's subject says where it stands: one in a round
 is left to it (`in-progress`), one at `done` whose folder has no binding with a matching manifest is
 `done-unpublished`, and any other is sent its action through buffer-api with the worker token (`Registry.send_action`): actor
 `prep:<number>`, the request's root (who is charged), and the key `<round id>/<record>`, so a retried activity
@@ -1129,8 +1246,8 @@ followed. The workflow then polls `GET /datasets` on a backoff (`poll_minutes` d
 one word for each record (`_followed_state`): what its row says of the data (`prepared`, `shelved`, `revoked`,
 `unprepared`), else its status. A record settles when it is `prepared` or `shelved`, when its status is `needs
 human` (its crops wait for a person's verdict, or its round stopped and nobody is repairing it), or when its
-round was ended by a person (its row says `stopped` and its status asks for nobody). A dataset that is `working`
-or `in repair` is followed, and so is one whose set the crop judge is looking at. A row that says `in-progress`
+round was ended by a person (its row says `stopped` and its status asks for nobody). A dataset that is `working`,
+`in repair` or `needs catalog` is followed, and so is one whose set the crop judge is looking at. A row that says `in-progress`
 before its round wrote a stage is followed too: the go has not been answered yet. The request ends `done` when
 each record is prepared or shelved. Otherwise it ends `stopped`, but only once every record has settled or
 `timeout_days` have passed: a record that needs a human is reported then, not when it turns so. Before it ends
@@ -1169,17 +1286,54 @@ over the whole installation; the rules it applies are pure functions in `mia_buf
    run of a kind, a service refusing several rounds, jobs pending in the cluster queue) are added after step 2.
    They are the report's `findings`: the page's banner and Overview's System section show them.
 2. **Evidence.** For every subject that has been `working` for `quiet_minutes` or `stopped` for `stopped_minutes`
-   and has no case of its present revision: its timeline and actions, its run (`GET /run/<kind>/<number>?detail=1`:
-   run id, a workflow task that keeps failing, pending activities), the jobs of its round whose record has no end
-   (`mia_core.jobrecord.open_records`, each asked of the cluster by id), and the party it waits for (the snippets
-   issue of a dataset in the develop path, a request's datasets). A stopped subject whose last case gave up is
-   read once more when its worker runs a commit none of its cases was opened or looked at under (`_given_up`;
-   a case keeps the worker's commit as `commit`, a second look as `looked`): a new case is opened only where
-   the stop was the worker's own and the worker's code is newer than the stop (the rule `fixed since`), so a
-   fault the agent could not repair is run again once its fix is deployed.
-   A dataset that stopped on a host its jobs were refused is resumed once the policy allows every such host
-   (the rule `host approved since`): at its first sighting, or, when its case gave up for a person's click
-   (`host not approved`), in the pass that finds the hosts approved, for this dataset or another.
+   and has no case of its present revision: its timeline and actions, its run (`GET /run/<kind>/<number>?detail=1`: run
+   id, a workflow task that keeps failing, pending activities), the jobs of its round whose record has no end
+   (`mia_core.jobrecord.open_records`, each asked of the cluster by id), and the party it waits for (the snippets issue
+   of a dataset in the develop path, a request's datasets). A stopped subject whose last case gave up is read once more
+   when its worker runs a commit none of its cases was opened or looked at under (`_given_up`; a case keeps the worker's
+   commit as `commit`, a second look as `looked`): a new case is opened only where the stop was the worker's own and the
+   worker's code is newer than the stop (the rule `fixed since`), so a fault the agent could not repair is run again
+   once its fix is deployed. A stop is the worker's own when the dataset rests at `failed` and its round says so: a
+   round that an activity's error ended writes the error's class into the subject's data (`error`, `error_class` in
+   `mia_data/workflows.py`) with the stage it rests at, and every other stage write empties it. An error name that a
+   stop's text quotes says nothing. The same write says what outside a round the stop waits for (`waits_for`,
+   `WAITS_FOR` in `mia_data/models.py`), when the round knows: `record` for a match that stopped `blocked` and named no
+   host, and for a debugger that ended the round and said so in its `outcome.json`. A stop with `record` is the rule
+   `record gap`: no diagnosis, and the dataset is run again once its record changes (`_record_changed`).
+   **A record's fix.** The debugger may leave a fix of the record beside its outcome: `record.fixed.yaml`, an
+   edit of `record.catalog.yaml` (the record's text as the catalog holds it, line for line), and a
+   `record_fix` list in `outcome.json` with a reason and the evidence for each changed field. The round then
+   runs `propose_fix`, which checks the fix (`mia_data/fix.py`, `check_fix`: one mapping, a reason for every
+   changed field, the record's identity and its file's place untouched, no comment, anchor, alias or key
+   given twice, no name of this installation's directories, hosts or round, the record unchanged in the
+   catalog since the round read it) against the copy the round kept in its own directory, and files it:
+   one branch `mia/fix/<record>` and so one open pull request per record, the commit the debugger's bytes.
+   An installation with `github.catalog_fixes` off checks and says what it would have proposed. The stop
+   that waits for the record then names the pull request in the subject's data (`fix_pr`), and its `record
+   gap` case waits for the catalog instead of a person: `await_fix` until the pull request is merged, then
+   `await_download` until the copy a round reads holds the fix (a downloaded dataset is read at the commit it
+   was downloaded at), then a `go`. Each of the two looks at the catalog once a pass and ends the case for a
+   person when the catalog declined, a check failed, or `repair.fix_days` (14) passed in silence. A case
+   whose next step is one of them holds no place among the cases in work, and its dataset reads `needs
+   catalog`.
+   A stop whose round names a host that still waits for an approval is `host not approved` first: no round passes
+   without the host, whatever else it waits for. A dataset whose case gave up waiting for hosts (`host not approved`) is
+   resumed once, in the pass that finds each host its round stopped on (the case's `hosts`, from the round's
+   `host_stop`) approved for the dataset (the rule `host approved since`, `_hosts_approved`); a case from a stop with no
+   `host_stop`, read by its text, is resumed once none of the hosts its jobs were refused waits and at least one is
+   approved for it. What a later stop says never opens that case: a stop that names an approved host is read by the
+   other rules. A stop that names a pull request with the record's fix (`fix_pr`) is `host not approved` while one of
+   its hosts waits; one whose hosts are all approved when the repair agent looks at it is not resumed at once but is the
+   `record gap` that waits for the catalog (`approved_stop`): a round resumed before the catalog took the fix would stop
+   on the record again.
+   A stop on a snippets issue where autodev stopped before a pull request is one of three. `autodev's run failed`:
+   its agent job failed; autodev is asked once more (`snippets:go`), the case waits until autodev has taken it (the
+   `needs-human` label gone, or a comment of autodev's since the ask: a round may begin and stop again within one
+   pass) and resumes the dataset. `time limit`: its agent job was ended at its time limit, where the same job
+   ends again. `no reader written`: its agent ended a round with no commit, so its summary is an answer (a reader
+   merged after the round's pin fits, the files cannot be read) that asking again would only repeat (`answered`
+   in `_snippets`, read as `autodev_said` reads it). The last two are diagnosed, and a diagnosis's `go` starts a
+   round on today's readers.
 3. **Sightings and cases.** `sighting` says whether the subject is quiet or stopped and which rule covers it;
    `plan_for` turns the rule into steps. A request is sighted only for what is wrong with its own run (none, a
    frozen one, an activity that keeps failing) and, at `stopped`, for datasets that are all prepared or shelved
@@ -1356,9 +1510,10 @@ above it in this table, never in a circle:
 | `markdown.js` | a timeline entry's markdown as DOM nodes, and its gist as one line |
 | `actions.js` | what each button says and does, the dialogs before a send, a subject's action bar, the Prepare button |
 | `job.js` | a job's record, every value of it inserted as text |
+| `hosts.js` | the hosts a dataset needs, how each stands, and the buttons that approve or withdraw them; the Hosts view and a host's page; imports `dom.js`, `api.js` and `job.js` only |
 | `designer.js`, `buffers.js`, `datasets.js`, `operations.js`, `subjects.js` | the views; `designer.js` is step 1 of a buffer (its definition and that definition's plan) |
 | `peek.js` | the serve step's peek: one crop as the tensorizer returns it, its levels side by side; imports `dom.js` and `api.js` only |
-| `overview.js` | Overview, the landing page: the system, the counts by status, what needs a human, what is in repair, what is working, the week's repairs and what is shelved, each a section that folds |
+| `overview.js` | Overview, the landing page: the system, the counts by status, what needs a human, what waits for the catalog, what is in repair, what is working, the week's repairs and what is shelved, each a section that folds |
 | `flow.js` | a buffer's page: its heading with the menu of its versions, the strip of steps, the step shown with its way back and forward, the steps after the first, the timeline |
 | `app.js` | the Docs view, health, the stream, hash routing and boot |
 
@@ -1386,7 +1541,7 @@ Each tab is one kind of thing, and each thing has one page:
   a case list alone while a fold in it is open, and loads the cases again at most once a minute.
 - **Datasets** reads `/catalog/datasets`: every record of the newest catalog joined with its preparation row, raw
   download, staged artifacts and buffers. A row's `state` is `prepared`, `revoked`, `shelved` or `unprepared`, and
-  for any other dataset its status (`working`, `in repair`, `needs human`, `done`). It filters by state, modality, dims, licence and what the record lacks
+  for any other dataset its status (`working`, `in repair`, `needs catalog`, `needs human`, `done`). It filters by state, modality, dims, licence and what the record lacks
   (`lacks`: `data URL`, `array shape`, `voxel size`, `readable record`, `anything` or `nothing`; `record_row` names them,
   whatever buffer asks, and the row shows each as a pill). Every row has a check (the
   header's checks the page that is showing). While something is checked, a box says how many datasets are
@@ -1394,8 +1549,9 @@ Each tab is one kind of thing, and each thing has one page:
   `POST /prep` that says `again`, so a prepared dataset and one at review get a new round), or opened in New buffer as a definition that
   selects exactly them (`specFromDatasets`: one `*/<id>.yaml` glob per dataset in `select.paths`). `#datasets?state=<state>` opens the list with a filter set.
 - **A dataset's page** (`#datasets/<record>`) reads `/catalog/datasets/<record>`, `/subjects/dataset/<record>`,
-  its timeline, `/decisions?record=`, `/assets/staged?record=` and `/buffers?record=`: its record, preparation,
-  crops, decisions, cache, buffers, buttons and timeline.
+  its timeline, `/decisions?record=`, `/assets/staged?record=`, `/buffers?record=` and `/datasets/<record>/hosts`:
+  its record, preparation, crops, decisions, cache, buffers, hosts (the Hosts card, at every stage), buttons and
+  timeline.
 - **Preparation requests** (`#preparation`, a link on the Datasets view; it has no tab) reads `/subjects/prep`. A
   request's page lists its datasets (`/catalog/datasets?request=<number>`: the records its stored spec names).
 - **Buffers** reads `/subjects/buffer`: one row per buffer, with its step, what it is doing and the id it serves.
@@ -1460,7 +1616,28 @@ Each tab is one kind of thing, and each thing has one page:
   hang under the step the round stopped at. Under it one line says what the newest timeline entry says and
   when (`latestLine`; `gist` in `markdown.js`: the entry's sentence, at most 220 characters, cut between words),
   and ends in a link that scrolls to the timeline, where that entry is the first. A buffer's page has the same
-  line under its heading, about the newest entry its timeline shows.
+  line under its heading, about the newest entry its timeline shows. While somebody has to act on a dataset or
+  a request, a line before it says what it takes (`needsLine`): for the status `needs human` what the repair
+  agent wrote when it gave up, else the stage's sentence; for `needs catalog` the pull request that fixes the
+  record (`fix_pr`). Its link goes to the entry of the timeline that says so, and the line about the newest
+  entry is left out when that is the same entry.
+- **A timeline** (`timelineCard` in `subjects.js`, on every subject's page) shows rounds, newest first, each a
+  fold under one line: when it began, its id, the stage it left the subject at and what its newest pass said.
+  The newest round is open; another opens on a click and stays as a person left it while the page redraws. In
+  a round a stage pass is one row (`rowsOf`): its start, its result and the action that started it, with the
+  note of its resume, read as `<when> · <stage> (<action> by <actor>) → <where it went> after <how long>` over
+  the result, the start under the fold *how it started*. The row stands where its newest entry does and says
+  when that was written, so what was written while the pass ran is under it. A result of more than 700
+  characters is shown as its lead (`leadOf` in `markdown.js`: the paragraph a round labels `**What it needs:**`,
+  else its first) over the fold *the rest of the result*, and a round's line says the lead. What the repair
+  agent wrote about one case (`repair <case> …`) is one row as well, where the newest of it stands: the
+  problem and the status as Overview words them (`caseRows`), what its diagnosis found, what the agent did to
+  the subject and what it takes, and the
+  case's full description (`caseDetail`) under the fold *the whole case*. The cases come with the timeline's
+  answer; entries of a case that answer does not hold stay rows of their own. Which entries are one pass is read from their markers
+  (`stage <round> <stage> [n]`, `result <round> <stage> <n>`, `resume <round> <action>`, `action <id>`) and the
+  subject's actions, never from a body; an action that starts no pass, and every other entry, is a row of its
+  own.
 - **A job's record** (`#job/<address>`) reads `/jobs/<address>`. The address is the job's workspace relative to
   `paths.work_root`, slashes included, and buffer-api answers with the file `<work_root>/_jobs/<address>.json.gz`
   as it is on disk (`Content-Encoding: gzip`; the browser inflates it). Every segment of the address is a plain
@@ -1471,6 +1648,11 @@ Each tab is one kind of thing, and each thing has one page:
   what a job printed, so all of it is text: none is read as HTML or as markdown. A job without a record is a
   404, and the view says so; no tab lists jobs.
 - **Cache** reads `/assets/raw|staged`, `/locks`, `/keeper` and the quotas from `/meta`.
+- **Hosts** reads `/hosts`: a field that approves any host or pattern for all datasets, and four tables (waiting for
+  approval, approved for all datasets, approved for single datasets, withdrawn), each with its buttons on
+  `/hosts/actions`; its first line says whether hosts are approved automatically (`auto_approve` of `/meta`). A host's
+  page (`#hosts/<host>`) reads `/hosts/<host>`: its approval and buttons, the window in total and by load level, and
+  its datasets.
 - **Decisions** reads `/decisions` (newest first, by gate, with the judge/human agreement); a human approve that a
   later reject overrules is marked by the server.
 - **Docs** is static: the user guide (`#docs`) and the Developer guide (`#docs/architecture`). Chapter links
@@ -1479,7 +1661,8 @@ Each tab is one kind of thing, and each thing has one page:
 
 The page opens `GET /stream` and refetches what an event names.
 
-**Every table is paged by the server.** A list route called with `limit` answers one page: `limit` (1–200),
+**Every table is paged by the server**, except the tables of the Hosts page, which list every row of `GET /hosts`
+(a `ponytail:` in `hosts.js` names the ceiling). A list route called with `limit` answers one page: `limit` (1–200),
 `offset`, `sort` (a column the route names; an unknown one is a 422), `dir` (`asc`|`desc`), `q` (searched in the
 row's text), plus the route's own filters; the answer is the route's usual envelope with its list cut to the
 page, and `total`. Without `limit` the route answers its whole list, which is what the workers call: keep it so.

@@ -997,3 +997,27 @@ def test_a_transfer_row_put_again_replaces_itself(tmp_path):
         {**ROW, "job": "r1/stage-2", "service": "buffers"},
     ]
     assert len(ledger.transfers(0, 200)) == 3 and ledger.transfers(100, 101, "b.org") == []
+
+
+def test_host_approvals_are_one_row_per_host_and_record(tmp_path):
+    ledger = Ledger(tmp_path / "l.sqlite")
+    row = {
+        "host": "a.org",
+        "record": "rec-a",
+        "state": "approved",
+        "at": "2026-12-11T00:00:00Z",
+        "by": "page",
+        "kind": "dataset",
+        "number": 3,
+        "round": "",
+    }
+    ledger.put_host_approvals([row, {**row, "record": ""}])
+    ledger.put_host_approvals([{**row, "state": "withdrawn", "by": "kr"}])
+    assert [(r["record"], r["state"], r["by"]) for r in ledger.host_approvals()] == [
+        ("", "approved", "page"),
+        ("rec-a", "withdrawn", "kr"),
+    ]
+    assert ledger.host_approvals("rec-b") == [{**row, "record": ""}]
+    assert ledger.approved_hosts() == ["a.org"]
+    ledger.put_host_approvals([], drop=[("a.org", "")])
+    assert ledger.approved_hosts() == []

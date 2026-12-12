@@ -152,6 +152,34 @@
   is waiting.
 </p>
 
+<h3>Approve the hosts a dataset's jobs reach</h3>
+<p>
+  A job that reads a dataset may contact only the hosts approved for that dataset. A host is a server named in a URL,
+  such as the archive that holds the files or a storage server the archive redirects to. The dataset page's
+  <b>Hosts</b> card lists every host the dataset needs, why (its catalog record names the host, or one of its jobs was
+  refused it) and how the host is approved: by the installation's base policy, for all datasets, for this dataset
+  alone, or not yet. <b>For this dataset</b> approves a host for this dataset's jobs only. <b>For all datasets</b>
+  approves it for the jobs of every dataset, now and later. <b>Withdraw</b> takes this dataset's approval back.
+  Approving starts nothing: a round that stopped because of the host is resumed by the repair agent on its next pass,
+  about ten minutes later. Where the repair agent is set not to act, the user presses <b>Resume</b>.
+</p>
+<p>
+  The <a href="#hosts">Hosts</a> tab lists the hosts that wait for approval, those approved for all datasets, those
+  approved for single datasets and those withdrawn, with how much each served in the last week, how fast and how
+  often its requests failed. A host or a pattern such as <code>*.example.org</code> can be typed in and approved for
+  all datasets before any dataset needs it, and a host approved for single datasets can be approved for all of them
+  with one click. Clicking a host shows the datasets that need it. The first line says whether the installation
+  approves hosts automatically. When it does, a host a dataset needs is approved for that dataset alone as soon as it
+  is needed; a pattern, <code>raw.githubusercontent.com</code>, a withdrawn host and the domains above it, and the
+  refused hosts beyond five that the dataset's catalog record does not name still wait for a person. A withdrawn host
+  keeps its place among the five. No GitHub host other than <code>raw.githubusercontent.com</code> is ever approved,
+  and that one only for one dataset at a time.
+</p>
+<p>
+  Approval is a security decision. A host approved for all datasets can be reached by every dataset's jobs, so
+  approving for one dataset is the narrower choice.
+</p>
+
 <h3>What evidence merits approval?</h3>
 <p>
   A file that opens without error can still produce misleading data. The reviewer compares the gallery with the
@@ -300,8 +328,9 @@ splits:
   keeps its images out of training. No source data is staged during planning.
   At this point the user can check which datasets have the largest sampling weights and how many crops are planned
   for each split before choosing
-  <b>Run: stage</b>. The page also presents any hosts that require approval for the staging jobs. Approval is a
-  security decision about the hosts those jobs may contact.
+  <b>Run: stage</b>. The page also presents any hosts that require approval for the staging jobs, to approve for the
+  datasets that need them or for all datasets. Approval is a security decision about the hosts those jobs may
+  contact (chapter 2, Approve the hosts a dataset's jobs reach).
 </p>
 <p>
   To edit the buffer definition after reviewing the buffer plan, the user cancels the buffer round. A serving
@@ -438,8 +467,10 @@ print(batch["bbox"].shape)</pre>
 <h2 id="chapter-guide-7">7. Follow work and manage its lifetime</h2>
 <p>
   Each dataset, request and buffer has a stage and a timeline. The stage describes where the work is. The timeline
-  explains what happened and links to job records when available. Overview separates work in progress, work in
-  repair and work with the status <b>needs human</b>.
+  explains what happened and links to job records when available. It shows one fold per round, the newest open,
+  and one row per stage of a round: who started it, where it went and how long it took. A long result shows what
+  it comes to, with the rest under a fold, and each case of the repair agent is one row. Overview separates work in progress, work in
+  repair, work that waits for the catalog and work with the status <b>needs human</b>.
 </p>
 <p>
   <b>Shelve</b> sets aside a subject with a reason when no round is open. A shelved dataset is not selected for
@@ -447,7 +478,8 @@ print(batch["bbox"].shape)</pre>
   before it is shelved.
 </p>
 <p>
-  In <b>Needs human</b>, the most recent timeline entry explains the decision. <b>Cancel the round</b> asks a
+  When a dataset or a request <b>needs human</b>, the first line of its page says what it takes and links to the
+  timeline entry that explains it. <b>Cancel the round</b> asks a
   running workflow to stop. Force stop is a last resort for a workflow that does not answer cancellation. It
   terminates the workflow but does not itself kill a running cluster job. A version that no training job draws from keeps
   serving. By default it is retired after 72 hours and then 365 more days without use. The buffer definition sets

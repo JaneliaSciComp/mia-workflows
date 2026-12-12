@@ -765,9 +765,12 @@ function planStep(pane, subject, redraw, _wanted, entries) {
             onclick: e => {
               if (checking) return;
               checking = true;
-              askHosts({ spec: subject.key }, hosts => {
+              askHosts({ spec: subject.key }, (hosts, approveFor) => {
                 e.target.disabled = true;
-                const run = { ...approval(subject), ...(hosts.length ? { approve_hosts: hosts } : {}) };
+                const run = {
+                  ...approval(subject),
+                  ...(hosts.length ? { approve_hosts: hosts, approve_for: approveFor } : {}),
+                };
                 sendAction(subject, run, redraw);
               }).finally(() => {
                 checking = false;
@@ -1022,9 +1025,10 @@ const DATASET_ROWS = {
   result: new Set(["table", "fold", "list"]),
 };
 export const shownEntries = entries => entries.filter(entry => entryKind(entry) !== "dataset");
-export const bufferTimeline = entries => timelineCard(shownEntries(entries), entry => DATASET_ROWS[entryKind(entry)]);
+export const bufferTimeline = (entries, actions, cases) =>
+  timelineCard(shownEntries(entries), entry => DATASET_ROWS[entryKind(entry)], actions, cases);
 
-function draw(subject, step, entries, run, actions, redraw, versions = []) {
+function draw(subject, step, entries, run, actions, redraw, versions = [], cases = []) {
   head(subject, versions, redraw, ["go", "revoke", "approve"]); // each has its own button on a step
   strip(subject, step);
   if (subject) notes(subject, entries, run, actions, redraw);
@@ -1040,7 +1044,7 @@ function draw(subject, step, entries, run, actions, redraw, versions = []) {
     () => drawn === turn,
     entries,
   );
-  $("bufferTimeline").replaceChildren(...(subject ? [bufferTimeline(entries)] : [])); // under every step
+  $("bufferTimeline").replaceChildren(...(subject ? [bufferTimeline(entries, actions, cases)] : [])); // under every step
 }
 
 // `key`: the buffer's, or null for one that is not saved yet. `rest`: what the address says after it, a version's
@@ -1083,5 +1087,5 @@ export async function viewFlow(key, rest = [], refresh) {
   Object.assign(shown, versionShown(subject, versions, named, newestRound(entries)));
   // a buffer opens at the step of its stage; a version picked from the menu at the furthest step of its own
   const step = stepToShow(subject.stage, asked || (shown.named ? null : stepOf(subject.stage)), shown.far);
-  draw(subject, step, entries, run, timeline?.actions || [], redraw, versions);
+  draw(subject, step, entries, run, timeline?.actions || [], redraw, versions, timeline?.cases);
 }
