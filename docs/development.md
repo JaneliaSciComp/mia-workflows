@@ -196,7 +196,8 @@ to that requester, whose root travels in the `go` it sent. Before every job the 
 `reserve` (the job key is the reservation id, so a retry charges once) against the caps in `autonomy.root`; after
 the job, `settle` records what it cost and fetched (a job whose cost is unknown is charged its reservation). A
 refusal names the root, the cap and the usage and ends the round (mia-data) or fails that dataset alone
-(mia-buffers); the concurrency cap alone makes the job wait (`poll_minutes`, doubling to 30) and ask again. The
+(mia-buffers); the concurrency cap alone makes the job wait (`poll_minutes`, doubling to 30) and ask again, and
+the budget row notes the job in `waiting` with the time of the refusal until it is reserved. The
 caps bound an episode of work: a root with nothing running whose budget is older than `max_days` starts a fresh
 epoch at its next job, while one busy for `max_days` straight is stopped. `mia pause` stops every round at its
 next job with "paused by the operator"; a buffer round met mid-sourcing leaves its datasets `pending`, not failed.
@@ -1324,8 +1325,10 @@ over the whole installation; the rules it applies are pure functions in `mia_buf
 2. **Evidence.** For every subject that has been `working` for `quiet_minutes` or `stopped` for `stopped_minutes`
    and has no case of its present revision: its timeline and actions, its run (`GET /run/<kind>/<number>?detail=1`: run
    id, a workflow task that keeps failing, pending activities), the jobs of its round whose record has no end
-   (`mia_core.jobrecord.open_records`, each asked of the cluster by id), and the party it waits for (the snippets issue
-   of a dataset in the develop path, a request's datasets). A stopped subject whose last case gave up is read once more
+   (`mia_core.jobrecord.open_records`, each asked of the cluster by id), the party it waits for (the snippets issue
+   of a dataset in the develop path, a request's datasets), and for a dataset when its request's budget last told a
+   job of the round to wait for a slot (`waiting` in the budget rows): such a round has no job and no activity, and
+   its quiet time starts when its next ask was due. A stopped subject whose last case gave up is read once more
    when its worker runs a commit none of its cases was opened or looked at under (`_given_up`; a case keeps the worker's
    commit as `commit`, a second look as `looked`): a new case is opened only where the stop was the worker's own and the
    worker's code is newer than the stop (the rule `fixed since`), so a fault the agent could not repair is run again

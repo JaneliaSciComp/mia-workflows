@@ -603,6 +603,24 @@ def test_a_concurrency_refusal_asks_the_caller_to_wait(tmp_path):
     assert not full["ok"] and full["wait"] is False and "max_jobs" in full["reason"]
 
 
+def test_a_job_refused_a_slot_is_noted_as_waiting_until_it_gets_one(tmp_path):
+    """The repair agent reads the note: a round that waits for a slot has no job and no activity to show."""
+    led = Ledger(tmp_path / "l.sqlite")
+    caps = {"max_concurrent_jobs": 1, "max_jobs": 2}
+    assert led.reserve("r", "job-1", "match", 0.0, caps, now=1.0)["usage"]["waiting"] == {}
+    led.reserve("r", "job-2", "match", 0.0, caps, now=2.0)
+    led.reserve("r", "job-3", "match", 0.0, caps, now=3.0)
+    assert led.budget("r")["waiting"] == {"job-2": 2.0, "job-3": 3.0}
+    led.reserve("r", "job-2", "match", 0.0, caps, now=9.0)  # it asks again, and is refused again
+    assert led.budget("r")["waiting"] == {"job-2": 9.0, "job-3": 3.0}
+    led.settle("r", "job-1")
+    assert led.reserve("r", "job-2", "match", 0.0, caps, now=10.0)["ok"]
+    assert led.budget("r")["waiting"] == {"job-3": 3.0}
+    led.settle("r", "job-2")
+    assert not led.reserve("r", "job-3", "match", 0.0, caps, now=11.0)["wait"]  # max_jobs: the round ends, no wait
+    assert led.budget("r")["waiting"] == {}
+
+
 def test_an_idle_root_past_max_days_starts_a_new_epoch(tmp_path):
     led = Ledger(tmp_path / "l.sqlite")
     caps = {"max_days": 14, "max_jobs": 2}

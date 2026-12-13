@@ -4,6 +4,7 @@ import json
 from datetime import UTC, datetime
 
 from mia_buffers.config import RepairCfg
+from mia_buffers.models import MAX_POLL_MINUTES
 from mia_buffers.repair import (
     ALL_KINDS,
     SNIPPETS,
@@ -178,6 +179,17 @@ def test_a_subject_with_something_going_on_is_not_quiet():
     assert sighting(item(jobs=[{"address": "issue-224/i224-e9/crops-1", "live": True}]), CFG, NOW) is None
     assert sighting(item(activities=[{"type": "await_job", "attempt": 1, "failure": ""}]), CFG, NOW) is None
     assert sighting(item(party={"working": True}), CFG, NOW) is None  # autodev's agent round is running
+
+
+def test_a_round_refused_a_job_slot_waits_for_one_and_is_not_quiet():
+    # 2026-12-13: 178 datasets queued for their requests' 20 job slots read `in repair`; three were cancelled as hung
+    def waiting(minutes_ago):
+        return {**item(minutes=150), "slot": NOW - minutes_ago * 60}
+
+    assert sighting(waiting(20), CFG, NOW) is None  # it asks again within MAX_POLL_MINUTES of the refusal
+    assert sighting(waiting(MAX_POLL_MINUTES + CFG.quiet_minutes - 1), CFG, NOW) is None
+    late = sighting(waiting(MAX_POLL_MINUTES + CFG.quiet_minutes + 1), CFG, NOW)  # it never asked again
+    assert late["what"] == "quiet" and late["rule"] is None and "told to wait for a job slot 61 min ago" in late["seen"]
 
 
 def test_a_working_subject_with_nothing_going_on_goes_to_the_diagnosis():

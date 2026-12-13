@@ -362,6 +362,10 @@ class Registry:
     def budget(self, root: str) -> dict | None:
         return self._lookup(f"/budgets/{quote(root, safe='')}")
 
+    def budgets(self) -> list[dict]:
+        """Every root's budget row."""
+        return self.request("GET", "/budgets")["budgets"]
+
     def delete_volume(self, buffer: str, volume_id: str) -> None:
         self.request("DELETE", f"/buffers/{quote(buffer, safe='')}/volumes/{quote(volume_id, safe='')}")
 
