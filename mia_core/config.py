@@ -28,6 +28,8 @@ class TemporalCfg(BaseModel):
     ui_url: str | None = None  # the Temporal web UI; the buffers page links each dataset's workflow when set
     via_https_proxy: bool = False  # inside agentic-sandbox: reach Temporal through the allowlist proxy
     poll_minutes: int = 2
+    max_activities: int = Field(default=32, ge=1)  # activities a worker runs at once on its main queue
+    max_awaits: int = Field(default=100, ge=1)  # cluster jobs a worker waits for at once (its await queue)
 
 
 class ServiceCfg(BaseModel):

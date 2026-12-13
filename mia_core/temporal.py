@@ -1,12 +1,19 @@
-"""What Temporal knows of the workers on a task queue, and how a worker stops and says it is alive."""
+"""A service's workers, what Temporal knows of the workers on a task queue, and how a worker stops and says it
+is alive."""
 
 from __future__ import annotations
 
 import asyncio
 import functools
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from temporalio.client import Client
+    from temporalio.worker import Worker
+
+    from .config import TemporalCfg
 
 # What a worker that is told to stop (SIGTERM, `mia down`) gives its running activities to finish. One still
 # running then is cancelled and handed back to Temporal, which gives it to the next worker at once; a worker
@@ -16,6 +23,39 @@ BEAT_S = 20.0  # how often an activity under `heartbeats` says it is alive
 BEAT_TIMEOUT = timedelta(
     minutes=2
 )  # the `heartbeat_timeout` to give such an activity: a dead worker is noticed in this
+
+
+def job_workers(
+    client: Client,
+    settings: TemporalCfg,
+    task_queue: str,
+    await_queue: str,
+    *,
+    activities: list,
+    watch: Callable,
+    workflows: Sequence = (),
+) -> tuple[Worker, Worker]:
+    """A service's two workers: its workflows and activities on the main queue, and `watch`, the activity that
+    waits for one cluster job, on the await queue, so that jobs being waited for take no place from the rest.
+    Each runs as many activities at once as the settings say (`max_activities`, `max_awaits`)."""
+    from temporalio.worker import Worker
+
+    main = Worker(
+        client,
+        task_queue=task_queue,
+        workflows=list(workflows),
+        activities=activities,
+        max_concurrent_activities=settings.max_activities,
+        graceful_shutdown_timeout=DRAIN,
+    )
+    awaits = Worker(
+        client,
+        task_queue=await_queue,
+        activities=[watch],
+        max_concurrent_activities=settings.max_awaits,
+        graceful_shutdown_timeout=DRAIN,
+    )
+    return main, awaits
 
 
 async def until_stopped(*workers: Any) -> None:

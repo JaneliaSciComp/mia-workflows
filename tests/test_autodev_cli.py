@@ -178,4 +178,4 @@ def test_every_worker_entry_point_reports_its_code():
 
     for module in (autodev.cli, mia_data.cli, mia_buffers.cli):
         source = inspect.getsource(module)
-        assert "Worker(" in source and "report_worker(" in source, module.__name__
+        assert "job_workers(" in source and "report_worker(" in source, module.__name__

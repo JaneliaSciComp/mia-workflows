@@ -35,6 +35,11 @@ sets `MIA_SERVICE` for you.
   `max_concurrent_jobs`, `max_days`). `max_usd` is money paid: an agent job is reserved at its per-run cap and
   settled at the cost Claude Code reports for it (`JobDone.cost_usd`, list price), both times
   `autonomy.price_factor`; a job whose cost nobody read keeps its reservation as its cost.
+- **A worker's own limits are in `temporal`.** `max_activities` is how many activities a worker runs at once on
+  its main queue, and `max_awaits` how many cluster jobs it waits for at once on its await queue; a service's block
+  may set its own. A worker that waits for fewer jobs than its requests may run together (`max_concurrent_jobs` for
+  each request in work) leaves slots reserved and idle, and one with few places for activities lets a slow one (a
+  job submit, a gallery's commits) hold up every round's next step.
 
 ## The four checks
 
