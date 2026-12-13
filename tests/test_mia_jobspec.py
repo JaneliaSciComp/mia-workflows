@@ -1,7 +1,6 @@
 import stat
 import subprocess
 import threading
-import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -11,6 +10,7 @@ from autodev_helpers import GIT_ID, make_origin, run_git
 from mia_helpers import make_cfg
 
 from autodev.gitops import GitError
+from mia_core.locks import LockDir
 from mia_data import jobspec
 from mia_data.jobspec import (
     HostsNotAllowed,
@@ -110,16 +110,30 @@ def test_snapshot_extracts_once_read_only(tmp_path, monkeypatch):
     assert (snapshot(cfg, run_git("rev-parse", "HEAD", cwd=src)) / "snippets" / "npy" / "README.md").exists()
 
 
+def refused_takes(monkeypatch) -> threading.Event:
+    """Set once a caller was refused a lock: another holds it, and the caller waits for it."""
+    refused, take = threading.Event(), LockDir.take
+
+    def spying_take(self, *args, **kwargs):
+        taken = take(self, *args, **kwargs)
+        if not taken:
+            refused.set()
+        return taken
+
+    monkeypatch.setattr(LockDir, "take", spying_take)
+    return refused
+
+
 def test_snapshot_concurrent_calls_extract_once(tmp_path, monkeypatch):
     origin, src = _origin(tmp_path)
     cfg = make_cfg(tmp_path, github={"snippets_git_url": str(origin)})
     sha = run_git("rev-parse", "HEAD", cwd=src)
-    archives, real = [], subprocess.run
+    archives, real, refused = [], subprocess.run, refused_takes(monkeypatch)
 
     def run(a, **k):
         if "archive" in a:
             archives.append(a)
-            time.sleep(0.2)  # widen the race
+            assert refused.wait(10)  # the other call waits for the lock this one extracts under
         return real(a, **k)
 
     monkeypatch.setattr(jobspec.subprocess, "run", run)
@@ -173,21 +187,19 @@ def test_two_threads_share_one_harness_extraction_under_a_local_lock_file(tmp_pa
     commit = harness_pin(cfg)[0]
     lock_file = cfg.paths.local_root / "locks" / "snapshot" / commit
     real_run, extractions, lock_seen = subprocess.run, [], []
-    first_extracting, second_started = threading.Event(), threading.Event()
+    first_extracting, refused = threading.Event(), refused_takes(monkeypatch)
 
     def spying_run(cmd, *args, **kwargs):
         if cmd[0] == "tar":
             extractions.append(cmd)
             lock_seen.append(lock_file.exists())
             first_extracting.set()
-            second_started.wait(5)  # the other thread is by now waiting on the lock
-            time.sleep(0.3)  # it polls every 2 s; it cannot extract while we hold the lock
+            assert refused.wait(10)  # the other thread waits for the lock this one extracts under
         return real_run(cmd, *args, **kwargs)
 
     def call(index):
         if index:
-            first_extracting.wait(5)
-            second_started.set()
+            assert first_extracting.wait(10)
         return harness_snapshot(cfg, commit)
 
     monkeypatch.setattr(jobspec.subprocess, "run", spying_run)

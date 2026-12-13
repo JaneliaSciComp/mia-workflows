@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 from mia_helpers import FakeGH, make_cfg
+from temporal_helpers import Held, settled
 from temporalio import activity, workflow
 from temporalio.api.enums.v1 import EventType
 from temporalio.client import WorkflowHistory
@@ -87,7 +88,7 @@ def shift(iso, seconds):
     return (datetime.fromisoformat(iso) + timedelta(seconds=seconds)).isoformat()
 
 
-class Mocks:
+class Mocks(Held):
     def __init__(
         self,
         outcome="matched",
@@ -196,7 +197,7 @@ class Mocks:
         ) -> None:
             if stage in self.slow_stages:
                 rec("stage_waits", stage)
-                await self.stage_gate.wait()
+                await self.hold(self.stage_gate)
             if state and state.pass_stage:  # the write carries the open pass's result (spec job-records §3.6)
                 rec("result", state.pass_stage, state.result, stage, list(state.pass_jobs), state.result_binding)
             if stage == "review":  # the write carries the set the crop judge owes its verdict on, if any
@@ -282,7 +283,7 @@ class Mocks:
             if kind == "crop":
                 self.crop_jobs[a.workspace] = a
             if self.submit_gate:
-                await self.submit_gate.wait()
+                await self.hold(self.submit_gate)
             return f"job-{key}"
 
         @activity.defn(name="read_match")
@@ -505,7 +506,7 @@ class Mocks:
         async def await_job(job_id: str, ws: str, lock: list[str] | None = None) -> JobDone:
             self.calls.append(("await", (job_id, ws, lock)))
             if self.gate and self.gate_on in ws:
-                await self.gate.wait()
+                await self.hold(self.gate)
             if self.await_failures:
                 self.await_failures -= 1
                 raise ApplicationError("worker died mid-await")
@@ -1266,7 +1267,7 @@ async def test_a_resume_while_the_judge_looks_is_refused_and_the_judges_verdict_
     async with started(env, m) as h:
         await until(lambda: any("judge" in a[1] for a in m.of("await")))
         await h.signal(MiaDataDataset.restart, resumed())
-        await asyncio.sleep(0.2)
+        await settled(h, m)
         m.gate.set()
         await idle(h, m, "done")
         st = await h.query(MiaDataDataset.status)
@@ -2699,7 +2700,7 @@ async def test_cancel_while_a_job_is_being_submitted_kills_the_job_that_was_subm
     async with started(env, m) as h:
         await until(lambda: m.of("submit"))
         await h.signal(MiaDataDataset.cancel, ev("cancel", "12"))
-        await asyncio.sleep(0.5)
+        await settled(h, m)
         assert m.stages == ["matching"]  # not cancelled while the job's fate is unknown
         m.submit_gate.set()  # the cluster has the job now
         await idle(h, m, "cancelled")
@@ -3012,7 +3013,7 @@ async def test_a_cancel_while_the_crop_judges_job_is_being_submitted_kills_that_
         m.gate.set()
         await until(lambda: [a for a in m.of("submit") if a[1] == "judge"])
         await h.signal(MiaDataDataset.cancel, ev("cancel", "12"))
-        await asyncio.sleep(0.5)
+        await settled(h, m)
         assert m.stages[-1] == "review"  # not cancelled while the job's fate is unknown
         m.submit_gate.set()
         await idle(h, m, "cancelled")
