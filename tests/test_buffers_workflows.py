@@ -988,6 +988,9 @@ async def test_a_go_after_the_approve_is_refused_at_once_while_a_late_stage_job_
         assert dataset(state, "b").status == "staging" and m.of("refuse_label") == [("buffer:go", BUSY, "14")]
         m.gates["b"].set()
         await until(lambda: ("b", "servable") in m.board, m=m)
+        # `b` is sourcing until its lock is released, and a `keep` sent before that is refused as one of a round
+        await until(lambda: ("raw", "b", "mia-buffers i7-e11 b") in m.of("release_lock"), m=m)
+        await idle(h, m, "serving")
         await still_serves(h, m)
     assert m.stages[-1] == "serving" and len(m.of("admit")) == 1
 
