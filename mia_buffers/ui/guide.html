@@ -423,20 +423,24 @@ splits:
 
 <h2 id="chapter-guide-6">6. Use a buffer in training</h2>
 <p>
-  The training process needs access to buffer-api, the shared staged storage and the mia-snippets harness
-  environment. The example uses the buffer version ID shown on the Serve step. It assumes PyTorch and the harness are
-  installed and this repository is on the Python path.
+  Install the client into the environment the training runs in. It needs Python 3.12 or newer, and brings the
+  harness, which reads the staged data and holds the tensorizers:
+</p>
+<pre>pip install mia-buffers</pre>
+<p>
+  The training process needs access to buffer-api and to the shared staged storage, under the path this
+  installation has it at. The example uses the service URL and the buffer version ID shown on the Serve step, and
+  assumes PyTorch is installed.
 </p>
 <pre>from torch.utils.data import DataLoader
 from mia_buffers.client import BufferDataset
 
 train = BufferDataset(
     "&lt;service URL&gt;", "&lt;buffer version ID&gt;", "train",
-    n_samples=4000, tensorizers="&lt;mia-snippets checkout&gt;",
+    n_samples=4000,
 )
 validation = BufferDataset(
     "&lt;service URL&gt;", "&lt;buffer version ID&gt;", "val",
-    tensorizers="&lt;mia-snippets checkout&gt;",
 )
 loader = DataLoader(train, batch_size=32, num_workers=8,
                     collate_fn=BufferDataset.collate)

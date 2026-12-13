@@ -1,0 +1,21 @@
+name: publish
+# A GitHub release of this repository puts the buffer client on PyPI as mia-buffers, under the release's tag.
+on:
+  release:
+    types: [published]
+jobs:
+  pypi:
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write  # PyPI trusted publishing: the repository stores no token
+    steps:
+      - uses: actions/checkout@v4
+      - name: Add the license and name the version after the tag
+        run: |
+          cp LICENSE client/
+          sed -i "s/^version = .*/version = \"${GITHUB_REF_NAME#v}\"/" client/pyproject.toml
+      - run: pipx run build --wheel client
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: client/dist

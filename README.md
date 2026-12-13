@@ -103,7 +103,8 @@ splits from the planned samples (train with replacement, val and test from froze
 run can be replayed, and keeps the registry: catalog facts at synced commits, each dataset's preparation state,
 what is on disk and which buffers use it. Training code uses `mia_buffers.client.BufferDataset`, a MuViT dataset
 that pulls crop descriptors and tensorises them locally with the mia-snippets harness, so no pixel crosses the
-service. Routes that write what a workflow found need the worker token; consumers can only name their split; the
+service; `pip install mia-buffers` installs it with the harness and nothing else of this repository
+([`client/README.md`](client/README.md)). Routes that write what a workflow found need the worker token; consumers can only name their split; the
 page's buttons call action routes, which are checked against the stage table and can only ask a workflow to act.
 
 ## Why durable workflows
