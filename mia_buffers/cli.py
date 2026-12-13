@@ -111,16 +111,18 @@ def _register(args: argparse.Namespace) -> int:
         print(error.message, file=sys.stderr)
         return 1
     plan_text = args.plan.read_text()
+    plan = json.loads(plan_text)
     commit, digest = harness_pin(load_config(args.config))
+    axes = plan.get("axes") or "yx"
     try:
         out = register(
             args.url,
             args.buffer,
-            json.loads(plan_text),
+            plan,
             spec,
             args.staged_root,
             tensorizer=args.tensorizer,
-            recipe=recipe_for(spec, tensorizer=args.tensorizer, harness_commit=commit, env_digest=digest),
+            recipe=recipe_for(spec, tensorizer=args.tensorizer, harness_commit=commit, env_digest=digest, axes=axes),
             plan_hash=args.plan_hash or plan_hash(plan_text),
             token=token,
         )

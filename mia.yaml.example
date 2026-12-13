@@ -295,4 +295,4 @@ services:
     sourcing:
       parallel: 20
       per_source: 1
-      tensorizer: muvit-2d
+      tensorizer: muvit-nd

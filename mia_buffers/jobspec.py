@@ -27,11 +27,27 @@ if TYPE_CHECKING:
 PLAN_FILE = "plan-rule.json"  # the sample rule, written beside binding.yaml in the job workspace
 VOXEL_FILE = "voxel_size.json"  # the record's voxel size in nm, likewise
 STAGE_VERSION_RE = re.compile(r"[A-Za-z0-9._-]{1,40}")
+PLANE_VERSIONS = ("", "1")  # the staging versions of a harness that stages plane crops only and deals planes
+PLANE_TENSORIZER = "muvit-2d"  # the tensorizer of a plane round, and of a plan that names none
 
 
-def levels_key(patch: int, levels: list[int]) -> str:
-    """The staged layout's directory key: a pyramid depends on the spec's patch and levels (spec §2)."""
-    return f"p{int(patch)}-l{'-'.join(str(int(level)) for level in levels)}"
+def plane_round(stage_version: str) -> bool:
+    """Whether a round pinned to this staging version is a plane round at every step: its harness reads no rule
+    with a size and holds no tensorizer for one, and deals a volume's planes to the splits where a later one cuts
+    ranges. The planner, registration and `create_buffer` ask this, so what a round is follows its pin."""
+    return stage_version in PLANE_VERSIONS
+
+
+def levels_key(patch: int, levels: list[int], size: dict[str, int] | None = None) -> str:
+    """The staged layout's directory key of a record: a pyramid depends on its crop's edge, its size along the
+    axes beyond y and x (`p256-z32-l1-2-4`; none for a plane crop) and the levels."""
+    deep = "".join(f"-{axis}{int((size or {})[axis])}" for axis in "tz" if axis in (size or {}))
+    return f"p{int(patch)}{deep}-l{'-'.join(str(int(level)) for level in levels)}"
+
+
+def rule_levels_key(rule: dict) -> str:
+    """The levels key of a plan row's rule."""
+    return levels_key(rule["patch"], rule["levels"], rule.get("size"))
 
 
 def artifact_id(

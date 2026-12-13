@@ -3301,3 +3301,18 @@ def test_a_hosts_page_shows_its_approval_its_window_and_its_datasets() -> None:
     out = hosts_page("mixed.example.org", {**answer, "host": "mixed.example.org", "approval": mixed}, False,
                      [[None, "For its datasets"]])  # fmt: skip
     assert out["posts"] == [{"action": "approve", "hosts": ["mixed.example.org"], "records": ["rec-d", "rec-e"]}]
+
+
+def test_the_page_names_each_dimensionalitys_crop_and_the_buffers_axes() -> None:
+    """A buffer's datasets may be of several dimensionalities, each with its own crop: the designer and the
+    prepare step say them from the plan's answer, and the z patch of the designer takes 1, a plane."""
+    said = run_js(
+        "print([cropsLine(input.deep), cropsLine(input.planes), cropsLine({}), cropsLine(null)]);",
+        {"spec.js": "cropsLine"},
+        {
+            "deep": {"crop_sizes": {"2D": "256 × 256", "3D": "32 × 256 × 256"}, "axes": "zyx"},
+            "planes": {"crop_sizes": {"2D": "256 × 256"}},
+        },
+    )
+    assert said == ["2D 256 × 256 · 3D 32 × 256 × 256; axes z, y, x", "2D 256 × 256; axes y, x", "", ""]
+    assert '<select id="patchZ"><option>1</option>' in (UI_DIR / "index.html").read_text()

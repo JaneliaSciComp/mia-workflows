@@ -18,7 +18,7 @@ from mia_helpers import FakeGH
 from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment
 from test_buffers_config import make_cfg
-from test_buffers_plan import BCSS, CATALOG, ONE_CH, U937, spec_with
+from test_buffers_plan import BCSS, CATALOG, HEMIBRAIN, ONE_CH, U937, spec_with
 from test_buffers_register import token_server, write_stage_json  # noqa: F401  (fixture)
 
 from autodev.models import JobOutcome
@@ -26,7 +26,8 @@ from mia_buffers import activities as acts_module
 from mia_buffers.activities import Activities, _followed_state, voxel_size_json
 from mia_buffers.drop import cache_key, read_manifest
 from mia_buffers.hosts import HostCheck
-from mia_buffers.jobspec import artifact_id
+from mia_buffers.jobspec import artifact_id, plane_round
+from mia_buffers.ledger import Ledger
 from mia_buffers.models import (
     BufferPins,
     BufferState,
@@ -41,6 +42,7 @@ from mia_buffers.models import (
     job_key,
 )
 from mia_buffers.plan import load_records, plan_hash
+from mia_buffers.register import volume_bodies
 from mia_buffers.spec import load_spec
 from mia_buffers.status import render_plan_comment, render_ready, render_staged
 from mia_core.jobrecord import record_path, write_submitted
@@ -267,6 +269,84 @@ async def test_plan_without_tensorizer_is_invalid(acts):
     shutil.rmtree(acts.cfg.harness.dir / "tensorizers")
     result = await acts.plan(7, ROUND, await admitted(acts))
     assert not result.valid and result.errors == ["no tensorizer muvit-2d in the harness checkout"]
+
+
+def pin_harness(acts, tmp_path, version: str, tensorizer: str = "muvit-nd") -> None:
+    """The harness the round is about to pin names this staging version, and its checkout holds a tensorizer
+    that takes the axes of its buffer."""
+    named = tmp_path / "hsnap" / "src" / "mia_harness" / "STAGE_VERSION"  # the snapshot of the pinned commit
+    named.parent.mkdir(parents=True, exist_ok=True)
+    named.write_text(f"{version}\n")
+    manifest = acts.cfg.harness.dir / "tensorizers" / tensorizer / "tensorizer.yaml"
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_text(f"name: {tensorizer}\nparams:\n  axes: {{type: str}}\n")
+
+
+def planes_and_deep_text() -> str:
+    """The fixture definition with its 2D and 3D records in the pool: plane crops and crops 32 planes deep."""
+    edits = {"select.where.dims": {"in": ["2D", "3D"]}, "select.where.annotations.source": "any"}
+    spec = spec_with(load_spec(FIXTURES / "spec.yaml"), **edits, **{"sampling.patch.c": 1, "catalog.ref": REF})
+    return yaml.safe_dump(spec.model_dump(by_alias=True, exclude={"warnings"}), sort_keys=False)
+
+
+def round_plan(acts) -> dict:
+    return json.loads((acts.cfg.paths.state_dir / "rounds" / ROUND / "plan.json").read_text())
+
+
+async def test_a_round_on_a_harness_that_cuts_ranges_plans_each_records_crop(acts, tmp_path):
+    pin_harness(acts, tmp_path, "2")
+    set_spec(acts, planes_and_deep_text())
+    result = await acts.plan(7, ROUND, await admitted(acts))
+    assert result.valid, result.errors
+    plan = round_plan(acts)
+    assert (plan["axes"], plan["size"], plan["tensorizer"]) == ("zyx", {"z": 32}, "muvit-nd")
+    # a record's levels key is its own: the plane records share their pyramids with a buffer of planes
+    assert acts._levels_key(ROUND, HEMIBRAIN) == "p256-z32-l1-2-4" and acts._levels_key(ROUND, U937) == "p256-l1-2-4"
+    assert acts._levels_keys(ROUND) == {"p256-z32-l1-2-4", "p256-l1-2-4"}
+    await acts.create_buffer(ROUND, ROUND)
+    config = acts.registry.request("GET", f"/buffers/{ROUND}/status")["config"]
+    assert (config["size"], config["tensorizer"]) == ({"z": 32}, "muvit-nd")
+    assert config["tensorizer_params"]["axes"] == config["recipe"]["params"]["axes"] == "zyx"
+
+
+async def test_a_round_admitted_on_a_harness_that_deals_planes_is_a_plane_round(acts, tmp_path):
+    """A restart between a round's admission and its plan: the definition names a size and the configuration a
+    tensorizer the pinned harness does not hold. The pin decides, so the harness is handed no rule it cannot read."""
+    pin_harness(acts, tmp_path, "1")
+    set_spec(acts, planes_and_deep_text())
+    result = await acts.plan(7, ROUND, await admitted(acts))
+    assert result.valid, result.errors
+    plan = round_plan(acts)
+    assert (plan["axes"], plan["size"], plan["tensorizer"]) == ("yx", {}, "muvit-2d")
+    assert all("size" not in row["plan_rule"] for row in plan["rows"] if row["plan_rule"])
+    assert acts._levels_key(ROUND, HEMIBRAIN) == "p256-l1-2-4"
+    await acts.create_buffer(ROUND, ROUND)
+    config = acts.registry.request("GET", f"/buffers/{ROUND}/status")["config"]
+    assert (config["size"], config["tensorizer"]) == ({}, "muvit-2d") and "axes" not in config["tensorizer_params"]
+
+
+async def test_a_round_planned_before_plans_named_a_shape_keeps_the_plane_buffer(acts, tmp_path):
+    """A restart between a round's plan and its registration: the plan says nothing of axes or a tensorizer and
+    the configuration names `muvit-nd`. The buffer is the plane buffer the round was planned as."""
+    await acts.plan(7, ROUND, await admitted(acts))
+    plan_file = acts.cfg.paths.state_dir / "rounds" / ROUND / "plan.json"
+    plan = {key: value for key, value in round_plan(acts).items() if key not in ("axes", "size", "tensorizer")}
+    plan_file.write_text(json.dumps(plan))
+    assert acts.cfg.sourcing.tensorizer == "muvit-nd"
+    await acts.create_buffer(ROUND, ROUND)
+    config = acts.registry.request("GET", f"/buffers/{ROUND}/status")["config"]
+    assert (config["size"], config["tensorizer"]) == ({}, "muvit-2d") and "axes" not in config["tensorizer_params"]
+
+
+async def test_a_size_needs_a_tensorizer_that_takes_the_buffers_axes(acts, tmp_path):
+    pin_harness(acts, tmp_path, "2")
+    acts.cfg.sourcing.tensorizer = "muvit-2d"  # its manifest names no `axes`
+    set_spec(acts, planes_and_deep_text())
+    result = await acts.plan(7, ROUND, await admitted(acts))
+    assert not result.valid and result.errors == [
+        "tensorizer muvit-2d takes no axes beyond y, x and the definition's are z, y, x: "
+        "set sourcing.tensorizer to one that takes `axes`"
+    ]
 
 
 async def test_plan_reads_the_registry_and_syncs_the_ref_on_demand(acts, server, monkeypatch):
@@ -887,6 +967,23 @@ async def test_register_dataset_against_live_service(acts, server):
     assert status["config"]["spec_name"] == "microscopy-foundation-pretrain" and status["volumes"] == 1
     artifact = staged_dir(acts, U937).name  # the volume references the artifact, not the directory
     assert httpx.get(f"{server}/assets/staged/{artifact}").json()["refs"] == [ROUND]
+
+
+async def test_the_pin_says_whether_a_volume_is_cut_or_its_planes_dealt(acts, tmp_path):
+    pin_harness(acts, tmp_path, "2")
+    await planned_and_bound(acts)
+    write_stage_json(staged_dir(acts, U937))
+    await acts.create_buffer(ROUND, ROUND)
+    assert (await acts.register_dataset(ROUND, U937, ROUND)).registered == [f"{U937}/v0.zarr"]
+    [volume] = Ledger(acts.ledger_path).live_volumes(ROUND)
+    assert volume.cut is not None and volume.cut["axis"] == "z" and volume.dims == "2D"  # 25 planes of 2048²
+    assert not any(volume.split_planes.values())
+    staged = staged_dir(acts, U937)  # the artifact of the round as pinned: another pin looks for another
+    pins_file = acts.cfg.paths.state_dir / "rounds" / ROUND / "pins.json"
+    pins_file.write_text(json.dumps({**json.loads(pins_file.read_text()), "stage_version": "1"}))
+    dealt = plane_round(acts._pins(ROUND).stage_version)
+    volumes = volume_bodies(acts._row(ROUND, U937), staged, acts._spec(ROUND), planes=dealt)
+    assert "cut" not in volumes[0][1] and sum(len(planes) for planes in volumes[0][1]["split_planes"].values()) == 25
 
 
 async def test_register_dataset_writes_a_reference_only_under_the_round_lock(acts, server):

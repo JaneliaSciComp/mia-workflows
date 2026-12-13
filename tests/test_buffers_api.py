@@ -439,6 +439,17 @@ def test_records_datasets_and_plan(tmp_path):
     assert fit_of_u937()["ok"]
     call(s, "PUT", f"/datasets/{U937}", payload={"raw_labels": [0]})
     assert fit_of_u937()["reason"] == NO_LABELS  # the dataset's labels changed: not the plan kept from before
+    # a page of the plan names each fitting dimensionality's crop and the buffer's axes, for the page to show
+    mixed = yaml.safe_load(text)
+    mixed["select"]["where"]["dims"] = {"in": ["2D", "3D"]}
+    mixed["sampling"]["patch"]["c"] = 1
+    paged_plan = call(s, "POST", "/plan", payload={"spec": yaml.safe_dump(mixed), "page": {"limit": 5}})[1]
+    assert paged_plan["crop_sizes"] == {"2D": "256 × 256", "3D": "32 × 256 × 256"} and paged_plan["axes"] == "zyx"
+    clash = yaml.safe_load(text)  # blocks that name two depths: refused where a definition is saved
+    clash["select"]["where"]["dims"] = "any"
+    clash["sampling"]["patch"]["3D+t"] = {"z": 16, "y": 256, "x": 256}
+    status, out, _ = act(s, "/specs", {"spec": yaml.safe_dump(clash)})
+    assert status == 422 and "one size per axis; z is 3D 32, 3D+t 16" in out["error"]
     status, out, _ = call(s, "POST", "/plan", payload={"spec": SPEC_2D_TEXT})  # the fixture's own ref is not synced
     assert status == 409 and "mia-buffers catalog sync --ref ab6a013d5da39c80651ddc845915d034b2eae82a" in out["error"]
     assert call(s, "POST", "/plan", payload={"spec": "schema_version: 2"})[0] == 422
@@ -4613,3 +4624,155 @@ def test_meta_says_whether_hosts_are_approved_automatically(tmp_path):
     assert call(svc(tmp_path), "GET", "/meta")[1]["auto_approve"] is False
     assert page_meta(make_cfg(tmp_path))["auto_approve"] is False
     assert page_meta(make_cfg(tmp_path, network={"auto_approve": True}))["auto_approve"] is True
+
+
+# -- crops with a size, cuts and the draw by dimensionality
+
+DEEP_CFG = {**CFG, "size": {"z": 32}, "tensorizer": "muvit-nd", "tensorizer_params": {"axes": "zyx"}}
+CUT = {"axis": "z", "ranges": {"train": [0, 384], "val": [384, 512]}}  # of a volume 512 planes deep
+
+
+def deep_candidate(first: int, y: int = 0, x: int = 0) -> dict:
+    """A crop of 32 planes at the levels 1, 2, 4 as the harness places it: the coarsest level covers the 128
+    planes from `first` and the 1024 by 1024 pixels from (y, x), and each finer level lies in its middle."""
+    starts = {
+        str(f): [(first + 16 * (4 - f)) // f, (y + 128 * (4 - f)) // f, (x + 128 * (4 - f)) // f] for f in (1, 2, 4)
+    }
+    centre = [first + 64.0, (y + 512) * 10.0, (x + 512) * 10.0]
+    return {"plane": {}, "size": {"z": 32}, "centre_nm": centre, "levels": [1, 2, 4], "patch": 256, "starts": starts}
+
+
+def plane_candidate(plane: int, y: int = 0, x: int = 0) -> dict:
+    """A plane crop at the levels 1, 2, 4 on one plane of a stack."""
+    starts = {str(f): [(y + 128 * (4 - f)) // f, (x + 128 * (4 - f)) // f] for f in (1, 2, 4)}
+    centre = [(y + 512) * 10.0, (x + 512) * 10.0]
+    return {"plane": {"z": plane}, "centre_nm": centre, "levels": [1, 2, 4], "patch": 256, "starts": starts}
+
+
+def deep_body(vid="deep", samples=None, **changed):
+    samples = samples or {"train": [deep_candidate(0), deep_candidate(256, 1024)], "val": [deep_candidate(384)]}
+    placed = {"split_planes": {"train": [], "val": []}, "cut": CUT, "size": {"z": 32}, "dims": "3D"}
+    return {**body(vid, planes=512), **placed, "samples": samples, **changed}
+
+
+def plane_body(vid="flat", samples=None, **changed):
+    samples = samples or {"train": [plane_candidate(0), plane_candidate(3)], "val": [plane_candidate(4)]}
+    cut = {"axis": "z", "ranges": {"train": [0, 4], "val": [4, 5]}}
+    placed = {"split_planes": {"train": [], "val": []}, "cut": cut, "dims": "2D"}
+    return {**body(vid), **placed, "samples": samples, **changed}
+
+
+def deep_service(tmp_path):
+    s = svc(tmp_path)
+    assert call(s, "PUT", "/buffers/b", payload=DEEP_CFG)[0] == 200
+    approve(s)
+    return s
+
+
+def put(s, payload, vid="v"):
+    status, out, _ = call(s, "PUT", f"/buffers/b/volumes/{vid}", payload=payload)
+    return status, (out or {}).get("error", "")
+
+
+def test_a_buffer_with_a_size_takes_deep_volumes_and_planes(tmp_path):
+    s = deep_service(tmp_path)
+    assert put(s, deep_body()) == (200, "")
+    assert put(s, plane_body(), "flat") == (200, "")  # a plane record of the same buffer: one voxel along z
+    config = call(s, "GET", "/buffers/b/status")[1]["config"]
+    assert config["size"] == {"z": 32} and config["tensorizer_params"] == {"axes": "zyx"}
+
+
+def test_a_volume_whose_candidates_are_not_its_rules_size_is_refused(tmp_path):
+    s = deep_service(tmp_path)
+    two_sizes = {"train": [deep_candidate(0), plane_candidate(3)], "val": [deep_candidate(384)]}
+    assert put(s, deep_body(samples=two_sizes)) == (
+        422,
+        "train candidate 1: size {} where the volume's rule has {'z': 32}",
+    )
+    # a row planned 32 planes deep whose candidates are planes, also where the buffer holds planes of other records
+    planes = {"train": [plane_candidate(0)], "val": [plane_candidate(400)]}
+    assert put(s, deep_body(samples=planes))[1].startswith("train candidate 0: size {} where the volume's rule has")
+    assert put(s, deep_body(size={"z": 16})) == (422, "size z 16 is not the buffer's (32)")
+    sixteen = {**deep_candidate(0), "size": {"z": 16}}
+    assert put(s, plane_body(samples={"train": [sixteen]}))[0] == 422  # a plane volume with a deep candidate
+    flat = svc(tmp_path / "flat")
+    call(flat, "PUT", "/buffers/b", payload=CFG)
+    assert put(flat, deep_body()) == (422, "size z 32 is not the buffer's (1)")  # a size the buffer does not have
+
+
+def test_a_level_outside_the_volume_or_its_splits_range_is_refused(tmp_path):
+    s = deep_service(tmp_path)
+    assert (
+        put(s, deep_body(samples={"train": [deep_candidate(448)]}))
+        == (
+            422,
+            "train candidate 0: z 496..528 is outside the volume (512)",  # level 1 of a footprint that ends past the last plane
+        )
+    )
+    assert put(s, deep_body(samples={"train": [deep_candidate(320)]})) == (
+        422,
+        "train candidate 0: z 368..400 is outside the split's range 0..384",  # its last planes are val's
+    )
+    finer = deep_candidate(384)
+    finer["starts"]["1"][0] = 300  # the coarsest level is in val's range, level 1 reads train's planes
+    assert put(s, deep_body(samples={"val": [finer]})) == (
+        422,
+        "val candidate 0: z 300..332 is outside the split's range 384..512",
+    )
+    wide = deep_candidate(0, y=1536)  # 1024 pixels from row 1536 of 2048
+    assert (
+        put(s, deep_body(samples={"train": [wide]}))[1]
+        == "train candidate 0: y 1920..2176 is outside the volume (2048)"
+    )
+    assert put(s, plane_body(samples={"train": [plane_candidate(4)]}))[1] == (
+        "train candidate 0: z 4..5 is outside the split's range 0..4"
+    )
+    short = deep_candidate(0)
+    del short["starts"]["2"]
+    assert (
+        put(s, deep_body(samples={"train": [short]}))[1] == "train candidate 0: starts name other levels than [1, 2, 4]"
+    )
+
+
+def test_a_buffer_with_a_size_takes_no_volume_without_a_cut_or_candidates(tmp_path):
+    s = deep_service(tmp_path)
+    reason = "a buffer with a size takes only volumes with a cut and candidates"
+    assert put(s, body()) == (422, reason)  # dealt planes, a uniform plane and centre: no size
+    assert put(s, {**deep_body(), "samples": {}}) == (422, reason)
+    assert put(s, {**body(), "samples": {"train": [plane_candidate(0)]}}) == (422, reason)  # candidates nobody cut
+
+
+def test_a_consumer_draws_the_dimensionalities_it_names(tmp_path):
+    s = deep_service(tmp_path)
+    assert put(s, deep_body(), "deep") == (200, "") and put(s, plane_body(), "flat") == (200, "")
+    cid = call(s, "POST", "/buffers/b/consumers", payload=CONSUMER)[1]["consumer_id"]
+
+    def drawn(dims=None):
+        query = {"n": "40", "consumer": cid, **({"dims": dims} if dims else {})}
+        return {d["volume"] for d in call(s, "GET", "/buffers/b/next", query)[1]["descriptors"]}
+
+    assert drawn("3D") == {"deep"} and drawn("2D") == {"flat"} and drawn() == drawn("2D,3D") == {"deep", "flat"}
+    status, out, _ = call(s, "GET", "/buffers/b/next", {"n": "1", "consumer": cid, "dims": "4D"})
+    assert status == 422 and "a dimensionality is one of" in out["error"]
+    assert call(s, "GET", "/buffers/b/next", {"n": "1", "consumer": cid, "dims": "2D+t"})[0] == 204  # none of it
+
+
+def test_a_frozen_list_keeps_its_order_for_one_dimensionality(tmp_path):
+    s = deep_service(tmp_path)
+    deep = {"train": [deep_candidate(0)], "val": [deep_candidate(384, 256 * i) for i in range(3)]}
+    flat = {"train": [plane_candidate(0)], "val": [plane_candidate(4, 256 * i) for i in range(3)]}
+    assert put(s, deep_body(samples=deep), "deep") == (200, "") and put(s, plane_body(samples=flat), "flat") == (
+        200,
+        "",
+    )
+    cid = call(s, "POST", "/buffers/b/consumers", payload={**CONSUMER, "split": "val"})[1]["consumer_id"]
+    only = call(s, "GET", "/buffers/b/split/val", {"from": "0", "n": "4", "consumer": cid, "dims": "3D"})[1]
+    whole = call(s, "GET", "/buffers/b/split/val", {"from": "0", "n": "4", "consumer": cid})[1]
+    assert whole["size"] == 4 and len(whole["descriptors"]) == 4  # the list of 4, of both dimensionalities
+    of_deep = [row for row in whole["descriptors"] if row["volume"] == "deep"]
+    assert only["descriptors"] == of_deep and only["size"] == len(of_deep) > 0
+    tail = call(s, "GET", "/buffers/b/split/val", {"from": "1", "n": "4", "consumer": cid, "dims": "3D"})
+    assert tail[0] == (200 if len(of_deep) > 1 else 416)
+    past = {"from": str(len(of_deep)), "n": "1", "consumer": cid, "dims": "3D"}
+    assert call(s, "GET", "/buffers/b/split/val", past)[0] == 416
+    assert call(s, "GET", "/buffers/b/split/val", {"from": "0", "n": "1", "consumer": cid, "dims": "3D+t"})[0] == 204
