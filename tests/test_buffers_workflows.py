@@ -119,6 +119,7 @@ class Mocks:
         release_gates=None,
         raw_ready=None,
         quota_after=None,
+        lock_first=None,
         missing=None,
         paused=False,
         reservations=None,
@@ -153,6 +154,7 @@ class Mocks:
         self.raw_ready = raw_ready or {}  # record -> raw_ready's answer; default True
         self.board: list[tuple[str, str]] = []  # (record, status) as mark_dataset received them
         self.quota_after = quota_after or {}  # record -> the record whose stage must be submitted before its quota
+        self.lock_first = lock_first or {}  # record -> the record whose lock must be tried before its quota
         self.missing = missing  # missing_records' answers in turn (the last repeats); default: every pool record
         self.paused, self.reservations = paused, reservations or {}  # job kind -> Reservation (default ok)
         self.assess_refused = assess_refused or {}  # record -> the policy's reason at the gate approve
@@ -332,6 +334,9 @@ class Mocks:
         async def check_quota(round_id: str, record: str) -> QuotaCheck:
             if other := self.quota_after.get(record):  # the activities of two datasets race: fix their order
                 while not any(args[1].record == other for args in self.of("submit")):
+                    await asyncio.sleep(0.01)
+            if other := self.lock_first.get(record):  # the same race, where the other record submits no stage
+                while not any(args[1] == other for args in self.of("take_lock")):
                     await asyncio.sleep(0.01)
             rec("check_quota", record)
             return turn(self.quotas, record, QuotaCheck(True))
@@ -1727,6 +1732,7 @@ async def test_a_dataset_that_waits_for_a_lock_leaves_its_stage_slot_to_others(e
         locks={"first": [HELD, HELD, LockTaken(True)]},
         bindings={"first": [unstaged, replace(unstaged, staged=True)]},
         limits=SourcingLimits(1, 120, "http://svc:8765"),
+        lock_first={"second": "first"},
     )
     async with started(env, m) as h:
         await approve(h, m)
