@@ -203,6 +203,51 @@ def test_dataset_refuses_a_checkout_at_another_commit(buffer_server, monkeypatch
     assert dataset[0]["meta"]["harness_commit"] == "b" * 40
 
 
+def test_a_release_reads_with_the_tensorizers_it_came_with(buffer_server, tmp_path, monkeypatch):
+    """With no `tensorizers`, the dataset takes those of the installed harness, compares no commit, and names
+    a tensorizer that harness does not hold."""
+    _pinned(buffer_server, "a" * 40)
+    monkeypatch.setenv("MIA_HARNESS_COMMIT", "b" * 40)  # a release is at no commit: nothing is compared
+    monkeypatch.delenv(client_module.TENSORIZERS_ENV, raising=False)
+    monkeypatch.setattr(client_module, "bundled_tensorizers", lambda: tmp_path)
+    with pytest.raises(RuntimeError, match="tensorizer muvit-2d, which the installed mia-harness does not hold"):
+        BufferDataset(buffer_server, "b", n_samples=2)
+    (tmp_path / "tensorizers" / "muvit-2d").mkdir(parents=True)
+    read_from = []
+    monkeypatch.setattr(
+        client_module,
+        "tensorize",
+        lambda pyramid, descriptor, snapshot, name, params: (
+            read_from.append(snapshot) or fake_tensorize(pyramid, descriptor, SNAP, name, params)
+        ),
+    )
+    assert "harness_commit" not in BufferDataset(buffer_server, "b", n_samples=2)[0]["meta"]
+    assert set(read_from) == {tmp_path}
+
+
+def test_the_package_on_pypi_stands_alone():
+    """mia-buffers on PyPI holds the modules `client/pyproject.toml` names and nothing else of this repository:
+    each imports only the standard library, what the package depends on and what a consumer may bring."""
+    import ast
+    import re
+    import sys
+    import tomllib
+
+    client = Path(__file__).parent.parent / "client"
+    project = tomllib.loads((client / "pyproject.toml").read_text())
+    depends = {re.split(r"[<>=!~ ]", line)[0].replace("-", "_") for line in project["project"]["dependencies"]}
+    allowed = set(sys.stdlib_module_names) | depends | {"numpy", "torch", "muvit"}  # numpy comes with the harness
+    sources = project["tool"]["hatch"]["build"]["targets"]["wheel"]["force-include"]
+    assert sorted(sources.values()) == ["mia_buffers/__init__.py", "mia_buffers/client.py"]
+    for source in sources:
+        for node in ast.walk(ast.parse((client / source).read_text())):
+            if isinstance(node, ast.ImportFrom):
+                assert not node.level, f"{source} has a relative import"
+            names = [alias.name for alias in node.names] if isinstance(node, ast.Import) else []
+            names += [node.module or ""] if isinstance(node, ast.ImportFrom) else []
+            assert {name.split(".")[0] for name in names} <= allowed, f"{source} imports {names}"
+
+
 def test_dataset_without_a_recipe_is_accepted(buffer_server, monkeypatch):
     monkeypatch.setenv("MIA_HARNESS_COMMIT", "b" * 40)
     assert "harness_commit" not in BufferDataset(buffer_server, "b", n_samples=2, tensorizers=SNAP)[0]["meta"]

@@ -981,7 +981,14 @@ function serveStep(pane, subject, redraw, wanted) {
           el(
             "pre",
             { class: "snippet" },
-            `from mia_buffers.client import BufferDataset\ntrain = BufferDataset("${url}", buffer="${version.id}", split="train")`,
+            `# pip install mia-buffers\nfrom mia_buffers.client import BufferDataset\ntrain = BufferDataset("${url}", buffer="${version.id}", split="train", n_samples=4000)`,
+          ),
+          el(
+            "p",
+            { class: "small" },
+            "Run it where this service and the staged storage are reachable. Validation, batches and what a sample holds: the ",
+            el("a", { href: "#docs/guide/6" }, "user guide"),
+            ".",
           ),
           peekPanel(version.id),
         )

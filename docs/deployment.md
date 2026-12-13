@@ -130,6 +130,14 @@ goes on from `main`. The harness deploys first: a round pins the head of `harnes
 harness change comes after mia-snippets' `dev` is merged into the prod repository's `main` and pulled into prod's
 harness checkout ([`development.md`](development.md), Pull requests).
 
+A release is also what trainers install. Publishing the GitHub release of a tag uploads `mia-buffers`, the
+buffer client, to PyPI under the tag's version, and a GitHub release of mia-snippets uploads `mia-harness`, the
+harness with its tensorizers, the same way ([`development.md`](development.md), The packages on PyPI). The
+harness's release is published first whenever its reader or a tensorizer changed: a buffer made with a tensorizer
+that the newest `mia-harness` on PyPI lacks cannot be read by a `pip install`. Once per project, PyPI is told
+which workflow it trusts: on pypi.org, a trusted publisher naming the repository, the workflow `publish.yml` and
+the environment `pypi`.
+
 What a user sees: buffer-api is away for the seconds between down and up, the page's buttons fail during them,
 running jobs run on, every workflow continues. A release whose `workflows.py` changed carries its
 `workflow.patched()` guard by the rule in [`development.md`](development.md).

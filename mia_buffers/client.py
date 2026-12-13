@@ -3,6 +3,9 @@
 Local mode (spec v0.5 §5): the dataset pulls crop descriptors from the service and tensorises them itself with the
 mia-snippets harness (`mia_harness.tensorize`), so no pixel crosses the service. torch and muvit are optional: with
 them the dataset subclasses `muvit.data.MuViTDataset` and returns tensors, without them it returns numpy arrays.
+
+This module and the package's `__init__` are the whole of `mia-buffers` on PyPI (`client/pyproject.toml`), so
+they import nothing else of this repository.
 """
 
 from __future__ import annotations
@@ -155,6 +158,17 @@ except ImportError:
     Base = _Base
 
 
+def bundled_tensorizers() -> Path | None:
+    """The tensorizers that came with the installed harness: a release from PyPI holds them beside its modules,
+    a checkout's package does not."""
+    try:
+        import mia_harness
+    except ImportError:
+        return None
+    home = Path(mia_harness.__file__).parent
+    return home if (home / "tensorizers").is_dir() else None
+
+
 def harness_commit(tensorizers: Path) -> str | None:
     """The harness commit this checkout is at: $MIA_HARNESS_COMMIT, else `git rev-parse HEAD` in `tensorizers`."""
     if commit := os.environ.get("MIA_HARNESS_COMMIT"):
@@ -212,12 +226,18 @@ class BufferDataset(Base):
         allow_recipe_mismatch: bool = False,
         dims: list[str] | None = None,
     ):
-        tensorizers = tensorizers or os.environ.get(TENSORIZERS_ENV)
-        if tensorizers is None:
-            raise ValueError(f"local mode needs `tensorizers` (the mia-snippets checkout) or ${TENSORIZERS_ENV}")
         if tensorize is None:
             raise ImportError(
-                f"mia_harness is not importable ({_harness_import_error}); run under the mia-snippets harness environment"
+                f"mia_harness is not importable ({_harness_import_error}); `pip install mia-buffers` installs it, "
+                "a checkout runs under the mia-snippets harness environment"
+            )
+        tensorizers = tensorizers or os.environ.get(TENSORIZERS_ENV)
+        released = tensorizers is None  # the tensorizers of the installed harness: a release, not a checkout
+        tensorizers = tensorizers or bundled_tensorizers()
+        if tensorizers is None:
+            raise ValueError(
+                f"this harness is a checkout and came without tensorizers: pass `tensorizers` (the mia-snippets "
+                f"checkout) or set ${TENSORIZERS_ENV}"
             )
         self.client = BufferClient(url, buffer, timeout=timeout)
         self.split, self.mode, self.prefetch = split, mode, max(1, prefetch)
@@ -226,8 +246,13 @@ class BufferDataset(Base):
         self.config = self.client.status()["config"]
         self.ndim = len((self.config.get("tensorizer_params") or {}).get("axes", "yx"))  # the buffer's axes
         self._pinned_mismatch: str | None = None  # this checkout's commit when it differs from the buffer's pin
+        if released and not (self.tensorizers / "tensorizers" / self.config["tensorizer"]).is_dir():
+            raise RuntimeError(
+                f"buffer {buffer} is read with the tensorizer {self.config['tensorizer']}, which the installed "
+                "mia-harness does not hold: pip install -U mia-harness"
+            )
         pinned = (self.config.get("recipe") or {}).get("harness_commit")
-        actual = harness_commit(self.tensorizers)
+        actual = None if released else harness_commit(self.tensorizers)  # a release has no commit to compare
         if pinned and actual and pinned != actual:
             if not allow_recipe_mismatch:
                 raise RuntimeError(
