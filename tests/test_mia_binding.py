@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from mia_data.binding import check_binding, granted_hosts, hosts, missing_hosts, network_hosts, record_urls
+from mia_data.binding import check_binding, hosts, missing_hosts, network_hosts, record_urls, usable_hosts
 from mia_data.models import Pins
 from tests.mia_helpers import make_cfg
 
@@ -93,23 +93,22 @@ def test_record_urls_include_sample_and_patterns():
     assert len(record_urls(REC)) == 1 + 2 + 2
 
 
-def test_hosts_add_redirects_and_packages(tmp_path):
-    cfg = make_cfg(
-        tmp_path,
-        network={"redirect_hosts": {"data.broadinstitute.org": ["cdn.broad.example"]}, "package_hosts": ["pypi.org"]},
-    )
+def test_hosts_are_the_url_hosts_and_the_package_hosts(tmp_path):
+    cfg = make_cfg(tmp_path, network={"package_hosts": ["pypi.org"]})
     urls = B["raw"][0]["urls"] + ["s3://bucket/key", "https://DATA.broadinstitute.org/y"]
-    assert hosts(urls, cfg) == ["bucket.s3.amazonaws.com", "cdn.broad.example", "data.broadinstitute.org", "pypi.org"]
+    assert hosts(urls, cfg) == ["bucket.s3.amazonaws.com", "data.broadinstitute.org", "pypi.org"]
     github = ["https://raw.githubusercontent.com/o/r/x", "https://github.com/o/r", "https://h.example.org/x"]
     assert hosts(github, cfg) == ["h.example.org", "pypi.org"]  # a job's hosts never hold a GitHub one
     assert "raw.githubusercontent.com" in network_hosts(github, cfg.network, raw_github=True)  # approvable
     assert "github.com" not in network_hosts(github, cfg.network, raw_github=True)
-    noted = {"hosts": ["cdn.example.org", "raw.githubusercontent.com"], "approved": []}
-    allowed = ["*.example.org", "raw.githubusercontent.com"]
-    assert granted_hosts(noted, allowed) == ["cdn.example.org"]  # the policy allowing raw GitHub is not enough
-    approved = {"hosts": [], "approved": ["raw.githubusercontent.com", "github.com"]}
-    assert granted_hosts(approved, allowed) == ["raw.githubusercontent.com"]  # approved for this dataset
-    assert granted_hosts(approved, ["*.example.org"]) == []
+
+
+def test_usable_hosts_never_holds_a_github_host_but_the_raw_one():
+    """What buffer-api says is approved for the dataset, less every GitHub host but `raw.githubusercontent.com`,
+    which buffer-api approves for one dataset alone."""
+    usable = ["cdn.example.org", "raw.githubusercontent.com", "github.com", "*.github.com", "*.dl.example.org"]
+    noted = {"hosts": [], "approved": [], "usable": usable}
+    assert usable_hosts(noted) == ["cdn.example.org", "raw.githubusercontent.com", "*.dl.example.org"]
 
 
 def test_missing_hosts():

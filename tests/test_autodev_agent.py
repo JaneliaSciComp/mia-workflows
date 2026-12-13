@@ -13,6 +13,7 @@ from temporalio.exceptions import ApplicationError
 from autodev.activities import Activities
 from autodev.agent import (
     AgentJobs,
+    agent_hosts,
     csub_client,
     cut_off,
     hosts_marker,
@@ -214,6 +215,18 @@ async def test_an_agent_job_names_its_configured_hosts_then_those_its_issue_name
     assert fake.submitted[0]["allow_hosts"] == ["pypi.org", "zenodo.org", "cdn.huggingface.co"]
     await j.submit(8, K, 1, Workspace(str(tmp_path / "work" / "r2"), "abc123", "autodev/issue-8"))
     assert fake.submitted[1]["allow_hosts"] == ["pypi.org"]  # an issue that names none: nothing of the policy's
+
+
+async def test_an_issue_named_pattern_the_policy_allows_reaches_the_reader_job_as_its_domain(tmp_path):
+    """Incident 2026-12-08: a dataset on a host that names a server per download. Its reader's job gets the
+    family a person approved for the dataset, and no pattern the policy lacks or GitHub's."""
+    policy = ["pypi.org", "*.dl.example.org", "dl.example.org", "*.github.com", "github.com"]
+    named = ["*.dl.example.org", "*.github.com", "*.other.org", "*.com"]
+    assert agent_hosts(["pypi.org"], named, policy) == ["pypi.org", "*.dl.example.org"]
+    fake = FakeCsub(policy_hosts=policy)
+    j = _jobs(tmp_path, fake, allow_hosts=["pypi.org"])
+    await j.submit(7, K, 1, Workspace(str(tmp_path / "work" / "r1"), "abc123", "autodev/issue-7"), named)
+    assert fake.submitted[0]["allow_hosts"] == ["pypi.org", "dl.example.org"]
 
 
 async def test_an_agent_job_gets_raw_github_when_its_issue_names_it_and_no_other_github_host(tmp_path):

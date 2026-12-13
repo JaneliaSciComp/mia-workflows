@@ -52,6 +52,12 @@ class RoundFailed(Exception):
     """An agent round ended without a usable result (job failed, or no commits were made)."""
 
 
+def _ended(what: str, outcome: JobOutcome) -> str:
+    """How a job that did not end well is named: its state, its exit code and LSF's reason when LSF ended it."""
+    by_lsf = f"; LSF: {outcome.exit_reason}" if outcome.exit_reason else ""
+    return f"{what} {outcome.job_id} ended {outcome.state} (exit {outcome.exit_code}{by_lsf})"
+
+
 def error_message(error: BaseException) -> str:
     """The message of the innermost cause of an activity failure, for posting to GitHub."""
     while isinstance(error, ActivityError) and error.cause:
@@ -171,7 +177,7 @@ class IssueWorkflow:
         )
         workflow.logger.info(ROUND_DONE_LOG, state.issue, state.round, outcome.job_id, outcome.state)
         if outcome.state != "DONE" or outcome.exit_code not in (0, None):
-            ended = f"agent job {outcome.job_id} ended {outcome.state} (exit {outcome.exit_code})"
+            ended = _ended("agent job", outcome)
             if not outcome.cut_off:
                 raise RoundFailed(ended)
             ended += f': Claude Code ended the agent\'s session with "{outcome.cut_off}"'
@@ -244,8 +250,7 @@ class IssueWorkflow:
             if outcome.state != "DONE" or outcome.exit_code not in (0, None):
                 await self._comment(
                     result.pr or state.issue,
-                    f"The review judge's job {outcome.job_id} ended {outcome.state} (exit {outcome.exit_code}); "
-                    "its verdict is recorded as an escalation.",
+                    f"{_ended("The review judge's job", outcome)}; its verdict is recorded as an escalation.",
                     f"judge-failed {result.head_sha}",
                 )
             await self._act("read_judge", subject, seconds=300, result_type=JudgeOutcome)  # records the escalate too

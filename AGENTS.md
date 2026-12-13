@@ -101,8 +101,10 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   resumes; it sends a `go` only where the remedy needs more than the round's pins hold, and never to a request.
 - **Only a subject's status says that a human is needed.** A stage table gives each stage a phase (`not started`,
   `working`, `waiting`, `stopped`, `done`: what a round does there). buffer-api alone computes the status a person
-  reads (`status_of` in `mia_buffers/api.py`: `shelved`, `in repair`, `needs human`, `done`, `not started`,
-  `working`) from the phase, the hold and the repair agent's case about the subject as it stands. A dataset at
+  reads (`status_of` in `mia_buffers/api.py`: `shelved`, `needs catalog`, `in repair`, `needs human`, `done`,
+  `not started`, `working`) from the phase, the hold and the repair agent's case about the subject as it stands;
+  `needs catalog` is read from a case that waits for the catalog (`awaits`), where the person who has to act is
+  outside this system. A dataset at
   `review` reads `working` while an active crop judge owes its verdict on the set under review: the round says
   so in the subject's `sets.judging`, with the stage write that puts the set there, and unsays it before it
   waits for a person (`_judge_owes`, `_tell_look` in `mia_data/workflows.py`). A worker decides
@@ -149,6 +151,19 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   stopped, and a stop only a person can lift (a host to approve, the debugger's own `blocked`) rests. Anything
   new that should tell the next round something writes it to the timeline; a new stop an agent could lift
   passes `question` to `_finish`, and nothing asks a person for advice.
+- **A broken record is fixed in the catalog, never here.** Only the debugger writes a fix of a dataset's record:
+  an edit of the record's text as the catalog holds it, with a reason and the evidence for each field it changes
+  (`prompts/advise.md`). The worker commits the debugger's bytes once `check_fix` passed (`mia_data/fix.py`,
+  `Activities.propose_fix`) and never rewrites a record's file: the check is against the copy the round kept in
+  its own directory, never one in a job's workspace. One branch `mia/fix/<record>` and one open pull request per
+  record; a later fix adds a commit to it. The pull request is public: `check_fix` refuses a record that names a
+  directory, a host or the round of this installation (`Activities._private`) and leaves such words out of the
+  reasons, and a job's words there notify nobody and refer to no issue. Only a fix's writes use the tokens of
+  the App's installation on the catalog (`catalog_writer`): every read of the catalog works without it. A round never reads a correction the catalog has not merged: the stop names the pull
+  request (`fix_pr` in the subject's data), and the repair agent's case waits for the merge and, for a downloaded
+  dataset, for the download to hold it (`OUTSIDE_STEPS` in `mia_buffers/repair.py`), each a step with a look a
+  pass and a limit (`repair.fix_days`), before its `go`. Such a case holds no place among the cases in work. An
+  installation files fixes only with `github.catalog_fixes` on; off, it says what it would have proposed.
 - **A round's wait on autodev is timed.** While a dataset round waits for a snippet PR, a new head or a merge it
   looks at the snippets issue itself every 15 minutes (`autodev_look`, `_look` in `mia_data/workflows.py`) and
   ends `blocked` when autodev stopped or `limits.autodev_quiet_hours` passed with no agent round running; the
@@ -183,7 +198,9 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   on old code. What it does to a subject goes through the action routes as the actor `repair`, with the
   revision it just read, a key per step and for a `stop` the run it saw; it writes no stage. It sends no `go`
   while a job of a round it ended is alive, none to a subject a person acted on since the case opened, and
-  none to a request that would start a dataset round. Its diagnosing agent is read-only and proposes;
+  none to a request that would start a dataset round. It repairs datasets, and a request follows
+  them: a request gets a case only for its own run (none, frozen, an activity that keeps failing) or for
+  datasets it has not noticed, never for what a dataset waits for. Its diagnosing agent is read-only and proposes;
   `reduce_outcome` keeps only steps of the menu. A failed stage job of a prepared dataset at rest is a case about the
   dataset (`stage_sighting`): always diagnosed, answered only by a `go` with a note for the cause `data`, and never a
   `needs human` on a dataset at `done`. A new remedy is a rule with a test named after its incident.
@@ -215,7 +232,8 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
 - **A staged artifact is saved by the worker's rename and never written again.** Stage jobs write
   `.building-<artifact>-<job key>`; a rebuild lands under the same id through the same rename.
 - **An artifact id is a recipe hash.** Binding, levels key, voxel size, the harness's staging version and plan
-  digest. The staging version is one value in the harness (`STAGE_VERSION` beside `stage.py`), which a round
+  digest. The levels key is a record's, and names its crop's size beyond y and x (`p256-z32-l1-2-4`). The staging
+  version is one value in the harness (`STAGE_VERSION` beside `stage.py`), which a round
   pins with the commit: a harness commit that leaves it alone restages nothing, and a volume's commit and env
   digest only record what wrote it. A harness change that makes `harness stage` write other arrays, levels or
   layout for the same inputs changes the staging version, and its guard test (`test_stage_version.py` in the
@@ -224,12 +242,27 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   re-registers a volume under a new artifact loses its frozen eval lists by design. The plan digest holds the
   record's crop count, its weight's share of `sampling.crops` rounded up to a power of two (`plan.crops_for`):
   change that rounding and every pool change restages every record. A definition's `sampling.filters` are in
-  the rule only when it has some: never write an empty `filters` key, or every buffer restages.
+  the rule only when it has some, and a crop's `size` only when it is deeper than a plane: never write an empty
+  `filters` or `size` key, or every buffer restages.
+- **A crop has a size per axis, a volume one cut, and a round's plan says the buffer's shape.** A record's crop
+  is the patch block of its dimensionality (`Spec.crop_size`), and the blocks a definition selects name one
+  number per axis (`spec.shape_errors`, asked where a definition is saved and planned, never by the loader). A
+  pool may hold several dimensionalities, and every sample has the buffer's axes (`Spec.axes`: they follow the
+  selection, never the records that fit). The plan names the axes, the sizes and the tensorizer at its top, and
+  `create_buffer`, the levels keys and the artifact ids read the plan, never the definition or the live
+  configuration. A volume is cut once into one range per split (`register._split_ranges`, byte for byte the
+  harness's `plan.split_ranges`: change one and the other, and the outputs both repositories pin), and
+  buffer-api refuses a candidate that reads outside its split's range at any level (`sampler.misplaced`). A
+  round pinned to a harness that stages plane crops only is a plane round at every step
+  (`jobspec.plane_round`): anything new that depends on what the harness can stage asks that function, never
+  the time of a restart. Levels scale z where a crop is deeper than a plane, and never time.
 - **The plan refuses what is already known; only the stage job knows what a filter keeps.** A dataset that its
   record or its registry row says cannot be staged under the definition is out of the plan with the reason
   (`plan.fit`: no array that holds the footprint, no voxel size, under a `labelled` filter no label on such an
-  array), and the designer's plan says the same before a round exists. A new check of that kind goes there, with
-  the fact it needs on the prepared row (`mia_data.publish.prepared_row`), never into sourcing.
+  array), and the designer's plan says the same before a round exists. A record that gives no array shape can
+  still be started, and is planned from the shapes its prepared row holds (`plan.with_measured`). A new check
+  of that kind goes there, with the fact it needs on the prepared row (`mia_data.publish.prepared_row`), never
+  into sourcing.
   `sampling.filters` (`content`, `labelled`) are tested by the stage job on each draw, the labels over its whole
   footprint (the coarsest level's box) before the raw's full-resolution box; a rejected draw is drawn again until
   the count or 2000 rejections in a row. The plan's crops are then an upper bound (`up to`), stage.json's
@@ -247,19 +280,36 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   they are. A module imports only modules above it in the table of `docs/development.md` (The page), never in a
   circle; the tests import the modules under node, so a module must not touch the DOM when it is imported beyond
   what `dom.js` does. What a job or a record wrote is inserted as text, never parsed as HTML.
-- **Only a person's click approves a host.** Brokers read `<csub.policy_dir>/broker.toml`, generated from the operator's
-  `csub.base_policy` plus `approved-hosts.jsonl`, which buffer-api alone appends to, on a start action, with hosts
-  that run's jobs need (records' URL hosts, bindings' too if the record names them, redirect targets, package hosts,
-  the hosts a dataset's jobs were refused; never an IP or the deployment's own host); nothing writes the operator's
-  `broker.toml`. A job that is refused a host notes it for its dataset; noting approves nothing, and the dataset's
-  jobs, and the job of the reader autodev writes for it (its snippets issue names them), get the host only once
-  the policy allows it; until then a request sends that dataset no `go` once it has
-  stopped, and the repair agent says which hosts wait. No job reaches a GitHub host, except that a person may approve
-  `raw.githubusercontent.com` for one dataset at a time: the policy allowing it grants it to no other dataset's
-  jobs, and autodev grants it only to the reader's job of an issue that names it. A round asks for no reader
-  whose job could reach none of its record's files: it ends `blocked` naming the host to approve
-  (`NoReachableFiles`, raised where the issue's host line is written). `policy_dir` is under home, apart from every directory a worker sandbox binds read-write, and its
-  `broker.toml` is not the base policy file.
+- **A host is approved for one dataset or for all.** An approval is a row of the ledger's `host_approvals`: a host or a
+  pattern, the dataset it is for or none (for all datasets), who approved it, when, and on which dataset, request or
+  buffer. Only buffer-api writes the table; a withdrawn approval stays as a row whose state is `withdrawn`. Brokers read
+  `<csub.policy_dir>/broker.toml`, generated from the operator's `csub.base_policy`, every approved row and the package
+  hosts (by buffer-api after each change, and by `mia up`, which reads the ledger and never writes it); nothing writes
+  the operator's `broker.toml`. The broker checks every job against the same list, so the worker keeps a dataset to its
+  own hosts: a dataset's job gets a host only when buffer-api answers that it is `usable` for the job's dataset (allowed
+  by the base policy, a package host, or approved by a row for all or by the dataset's own), and a worker that cannot
+  ask buffer-api fails and is retried, never falling back on the policy file. csub lets a job that is given a name reach
+  every name under it. A person approves a host on a dataset's Hosts card, on the Hosts page or in the dialog of a
+  start, for the dataset or for all, and may approve any host or pattern for all datasets, needed or not; nobody
+  approves a GitHub host other than `raw.githubusercontent.com`, an IP, or the deployment's own host or a domain above
+  it (`HostCheck.never_approved`). With `network.auto_approve`, buffer-api approves for one dataset the exact names it
+  needs, when a run of it starts and when one of its jobs is refused a host. Of the refused hosts that the dataset's
+  record does not name it approves at most five, counting such hosts approved by `auto` or withdrawn (the record's own
+  hosts do not count, and a withdrawal frees no place), and it never approves a pattern, `raw.githubusercontent.com`, a
+  host a person withdrew for the dataset or for all, or a domain above one. A host that names a server per
+  download is approved as a pattern `*.<domain>`: the agent that is refused (the match agent, else the next round's
+  debugger) asks for it, buffer-api keeps it only for a dataset whose jobs were refused a name directly under that
+  domain, the generated policy holds the pattern and its domain, and a job gets the pattern for the harness and the
+  domain for csub (`csub_hosts`). A job that is refused a host notes it for its dataset, and a round that stops over
+  hosts writes them as `host_stop` in the dataset's data. The repair agent resumes the dataset once each of those hosts
+  is approved for the dataset, never merely because none waits; until then a request sends that dataset no `go` once it
+  has stopped. No job reaches a GitHub host, except `raw.githubusercontent.com`, which only a row of the dataset itself
+  approves; autodev grants it only to the reader's job of an issue that names it, and a round names on its snippets
+  issue only hosts that are `usable` for its dataset. A round asks for no reader whose job could reach none of its
+  record's files: it ends `blocked` naming the host to approve (`NoReachableFiles`, raised where the issue's host line
+  is written). `policy_dir` is under home, apart from every directory a worker sandbox binds read-write, and its
+  `broker.toml` is not the base policy file; `mia up` also refuses a ledger directory that a worker sandbox binds
+  read-write.
 - **Output of sandboxed jobs is untrusted.** Read it with `read_untrusted`, reduce it to a small typed result,
   `neutralize` it before posting to GitHub.
 - **The harness keeps promises to every dataset; a snippet knows one source** (mia-snippets SPEC §0). No agent can

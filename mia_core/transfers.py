@@ -89,7 +89,9 @@ def collect(workspace: Path, allow_hosts: list[str] | None, now: float) -> dict:
         return {}
     if allow_hosts is None:
         return {"transfers_refused": "the job's record names no allowed hosts"}
-    allowed = {host.lower() for host in allow_hosts}
+    # the sandbox proxy's rule: a job reaches each host it names and every host under it
+    allowed = tuple(host.lower() for host in allow_hosts)
+    under = tuple(f".{host}" for host in allowed)
     newest, oldest = int(now // 60), int((now - WINDOW_S) // 60)
     sums: dict[tuple[int, str], dict] = {}
     dropped, size = 0, 0
@@ -104,7 +106,8 @@ def collect(workspace: Path, allow_hosts: list[str] | None, now: float) -> dict:
             if not line.strip():
                 continue
             row = reduce_row(loads(line))
-            if row is None or row["host"] not in allowed or not oldest <= row["minute"] <= newest:
+            reached = row is not None and (row["host"] in allowed or row["host"].endswith(under))
+            if row is None or not reached or not oldest <= row["minute"] <= newest:
                 dropped += 1
                 continue
             key = (row["minute"], row["host"])

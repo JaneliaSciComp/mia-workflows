@@ -16,6 +16,7 @@
     <a href="#datasets" data-tab="datasets">Datasets</a>
     <a href="#buffers" data-tab="buffers">Buffers</a>
     <a href="#cache" data-tab="cache">Cache</a>
+    <a href="#hosts" data-tab="hosts">Hosts</a>
     <a href="#decisions" data-tab="decisions">Decisions</a>
     <a href="#docs" data-tab="docs">Docs</a>
   </nav>
@@ -45,7 +46,6 @@
   <fieldset class="lock" id="controlsLock">
   <section class="filters" aria-label="The buffer's definition">
     <fieldset><legend>Name (a label; it need not be unique)</legend><input type="text" id="specName" size="26" aria-label="the buffer's name"></fieldset>
-    <fieldset><legend>Paths (glob)</legend><input type="text" id="paths" size="18" aria-label="paths glob"></fieldset>
     <fieldset><legend>Dimensionality</legend><div class="chips" id="dims"></div></fieldset>
     <fieldset><legend>Licence allowlist</legend><div class="chips" id="lic"></div>
       <label class="inline" style="margin-top:4px"><input type="checkbox" id="allowUnknown"> allow unknown</label></fieldset>
@@ -56,7 +56,7 @@
     <fieldset><legend>Crop geometry</legend>
       <label class="inline">patch <select id="patch"><option>64</option><option>128</option><option>256</option><option>512</option></select></label>
       <label class="inline">coarsest level <select id="level"><option>1</option><option>2</option><option>4</option><option>8</option><option>16</option><option>32</option></select></label>
-      <label class="inline">z patch <select id="patchZ"><option>8</option><option>16</option><option>32</option><option>64</option></select></label>
+      <label class="inline">z patch <select id="patchZ"><option>1</option><option>8</option><option>16</option><option>32</option><option>64</option></select></label>
       <div class="footprint" id="footprint"></div></fieldset>
     <fieldset><legend>Dedup</legend>
       <label class="inline"><input type="checkbox" id="dedup"> one record per DOI</label></fieldset>
@@ -72,7 +72,6 @@
       <label class="inline"><input type="checkbox" id="filterContent"> skip blank crops</label>
       <label class="inline"><input type="checkbox" id="filterLabelled"> skip crops without annotation</label>
       <div class="small">tested when a dataset is staged, so it may stage fewer crops than planned · one annotated pixel is enough, and a dataset with no label stages nothing</div></fieldset>
-    <fieldset><legend>Held out for test (dataset ids)</legend><input type="text" id="holdout" size="22" aria-label="dataset ids held out for test"></fieldset>
   </section>
   </fieldset>
     </div>
@@ -83,33 +82,29 @@
     </div>
   </div>
   <div id="planMsgs" aria-live="polite"></div>
-  <section class="statrow">
-    <div class="stack" id="kpisFit" aria-label="Summary"></div>
-    <div class="card"><h2>Weight share by modality</h2><div class="sub">Share of crops over the prepared datasets, as the plan weighs it: modality → dataset, measure = coarsest-crop positions.</div><div id="byweight"></div></div>
-    <div class="card"><h2>Heaviest datasets</h2><div class="sub">The prepared datasets that would supply the most crops.</div><ol class="toplist" id="top"></ol></div>
-  </section>
-  </div>
-  </div>
-  <div data-step="datasets" id="datasetsStep" hidden>
-  <section class="kpis" id="kpis" aria-label="Summary"></section>
-  <section class="grid2">
-    <div class="card"><h2>Where datasets leave</h2><div class="sub">Rules in the planner's order; a dataset is counted once, at the first rule that removes it. The last rule, <code>not prepared</code>, keeps a fitting dataset out of a plan until mia-data has prepared it.</div><div id="funnel"></div></div>
-    <div class="card"><h2>Fitting datasets by modality</h2><div class="sub">Datasets that fit the definition, prepared or not, by modality group.</div><div id="bymod"></div></div>
-  </section>
-  <section>
-    <h2>The datasets</h2>
-    <p class="small">The datasets that fit this definition, the prepared ones first. Uncheck one to take it out of this buffer. A dataset the patch does not fit is counted above, under <i>Where datasets leave</i>, and is listed here only when you ask.</p>
-    <p class="small" id="recordLacks"></p>
-    <div id="takenOut"></div>
-    <div class="ticks" aria-label="Narrow the list by what the registry knows (the definition is not changed)">
-      <label class="inline"><input type="checkbox" id="preparedOnly"> prepared only</label>
-      <label class="inline"><input type="checkbox" id="noNeedsHuman"> hide needs human</label>
-      <label class="inline"><input type="checkbox" id="rawCached"> raw cached</label>
-      <label class="inline"><input type="checkbox" id="stagedGeom"> staged for this geometry <span class="mono" id="levelsKey"></span></label>
-      <span class="small" id="planStatus"></span>
+  <div class="pane">
+    <div class="panetabs" role="tablist" aria-label="The plan of this definition, as a summary or as its datasets">
+      <button type="button" role="tab" id="tabSummary" aria-controls="paneSummary" aria-selected="true" title="The plan of this definition in numbers and charts">Summary</button>
+      <button type="button" role="tab" id="tabList" aria-controls="paneList" aria-selected="false" title="The datasets that fit this definition: uncheck one to take it out of the buffer">Datasets that fit</button>
+      <span class="small hint" id="planStatus" aria-live="polite"></span>
     </div>
-    <div id="planTable"></div>
-  </section>
+    <div class="panebody" id="paneSummary" role="tabpanel" aria-labelledby="tabSummary">
+      <section class="kpis" id="kpis" aria-label="Summary"></section>
+      <section class="grid2">
+        <div class="card"><h2>Where datasets leave</h2><div class="sub">Rules in the planner's order; a dataset is counted once, at the first rule that removes it. The last rule, <code>not prepared</code>, keeps a fitting dataset out of a plan until mia-data has prepared it.</div><div id="funnel"></div></div>
+        <div class="card"><h2>Heaviest datasets</h2><div class="sub">The datasets that would supply the most crops if every dataset that fits were prepared. An estimate: one that is not prepared counts by its catalog record.</div><ol class="toplist" id="top"></ol></div>
+        <div class="card"><h2>Estimated weight share by modality</h2><div class="sub">Share of crops if every dataset that fits were prepared, as the plan weighs them: modality → dataset, measure = coarsest-crop positions.</div><div id="byweight"></div></div>
+        <div class="card"><h2>Fitting datasets by modality</h2><div class="sub">Datasets that fit the definition, prepared or not, by modality group.</div><div id="bymod"></div></div>
+      </section>
+    </div>
+    <div class="panebody" id="paneList" role="tabpanel" aria-labelledby="tabList" hidden>
+      <p class="small">The datasets that fit this definition, the prepared ones first. Uncheck one to take it out of this buffer: the YAML names it under <code>select.exclude</code>. Nothing is prepared from this list: the next step, once the buffer is saved, lists the same datasets to check and prepare. A dataset the patch does not fit is counted in the summary, under <i>Where datasets leave</i>, and is not listed.</p>
+      <p class="small" id="recordLacks"></p>
+      <div id="takenOut"></div>
+      <div id="planTable"></div>
+    </div>
+  </div>
+  </div>
   </div>
   <div data-step="prepare" id="prepareStep" hidden></div>
   <div data-step="plan" id="planStep" hidden></div>
@@ -124,6 +119,7 @@
 <section data-view="job" class="subject job" hidden><div id="jobBody"></div></section>
 <section data-view="buffers" hidden><div id="buffersBody"></div></section>
 <section data-view="cache" hidden><div id="cacheBody"></div></section>
+<section data-view="hosts" hidden><div id="hostsBody"></div></section>
 <section data-view="preparation" hidden><div id="prepBody"></div></section>
 <section data-view="decisions" hidden><div id="decBody"></div></section>
 <section data-view="docs" class="docs" hidden>

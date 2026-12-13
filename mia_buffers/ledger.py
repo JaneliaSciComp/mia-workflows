@@ -21,7 +21,7 @@ import sqlite3
 import threading
 import time
 import uuid
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -100,9 +100,13 @@ CREATE TABLE IF NOT EXISTS transfers (host TEXT, minute INTEGER, job TEXT, servi
     connection_seconds REAL, peak INTEGER, bytes INTEGER, asked_wait_seconds REAL, backoff_seconds REAL,
     answers TEXT NOT NULL, recovered TEXT NOT NULL, final TEXT NOT NULL, PRIMARY KEY (host, minute, job));
 CREATE INDEX IF NOT EXISTS transfers_minute ON transfers (minute);
+CREATE TABLE IF NOT EXISTS host_approvals (host TEXT, record TEXT, state TEXT, at TEXT, by TEXT, kind TEXT,
+    number INTEGER, round TEXT, PRIMARY KEY (host, record));
 """
 
 CASE_COLUMNS = ("id", "kind", "number", "key", "rule", "state", "opened", "updated", "data")
+
+HOST_APPROVAL_COLUMNS = ("host", "record", "state", "at", "by", "kind", "number", "round")
 
 ACTION_COLUMNS = ("id", "kind", "number", "action", "actor", "at", "key", "payload", "state", "detail")
 NUMBER_EPOCH = 1767225600  # 2026-01-01T00:00:00Z: a new subject's number is the whole seconds since then
@@ -127,6 +131,8 @@ def _volume_from(data: dict) -> Volume:
     data["shape"] = tuple(data["shape"])
     data["split_planes"] = {split: tuple(planes) for split, planes in data["split_planes"].items()}
     data["samples"] = {split: tuple(candidates) for split, candidates in data.get("samples", {}).items()}
+    if data.get("cut"):
+        data["cut"] = {**data["cut"], "ranges": {split: tuple(found) for split, found in data["cut"]["ranges"].items()}}
     return Volume(**data)
 
 
@@ -277,13 +283,26 @@ class Ledger:
     # --- a buffer's status board, lifecycle events and summary: what the page shows -------------
 
     def put_buffer_dataset(
-        self, buffer: str, record: str, status: str, reason: str = "", job: str | None = None
+        self, buffer: str, record: str, status: str, reason: str = "", job: str | None = None, at: float | None = None
     ) -> dict:
-        """Replace the record's row on the buffer's board; returns it."""
-        row = (record, status, reason, job, time.time())
+        """Put the record's row on the buffer's board and return the row the board then holds. `at`: when the
+        writer decided the status (now, when it names none). Board writes are not delivered in the order they
+        were decided, so one decided before the row on the board changes nothing."""
+        row = (record, status, reason, job, time.time() if at is None else at)
         with self._lock:
-            self._db.execute("INSERT OR REPLACE INTO buffer_datasets VALUES (?, ?, ?, ?, ?, ?)", (buffer, *row))
-        return dict(zip(BOARD_COLUMNS, row, strict=True))
+            # ponytail: two writes decided at the same instant keep the one delivered last; a counter per row
+            # from the writer is the upgrade
+            self._db.execute(
+                "INSERT INTO buffer_datasets VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (buffer, record) DO UPDATE SET "
+                "status = excluded.status, reason = excluded.reason, job = excluded.job, "
+                "updated_at = excluded.updated_at WHERE excluded.updated_at >= buffer_datasets.updated_at",
+                (buffer, *row),
+            )
+            held = self._db.execute(
+                f"SELECT {', '.join(BOARD_COLUMNS)} FROM buffer_datasets WHERE buffer = ? AND record = ?",
+                (buffer, record),
+            ).fetchone()
+        return dict(zip(BOARD_COLUMNS, held, strict=True))
 
     def buffer_datasets(self, buffer: str) -> list[dict]:
         with self._lock:
@@ -444,6 +463,33 @@ class Ledger:
     def put_kv(self, key: str, value: dict) -> None:
         with self._lock:
             self._db.execute("INSERT OR REPLACE INTO kv VALUES (?, ?)", (key, json.dumps(value)))
+
+    def put_host_approvals(self, rows: list[dict], drop: Sequence[tuple[str, str]] = ()) -> None:
+        """Insert or replace each approval by (host, record) and delete each (host, record) in `drop`, in one
+        transaction. A system approval has the record ''."""
+        with self._transaction() as db:
+            for row in rows:
+                db.execute(
+                    f"INSERT OR REPLACE INTO host_approvals VALUES ({', '.join('?' * len(HOST_APPROVAL_COLUMNS))})",
+                    [row[column] for column in HOST_APPROVAL_COLUMNS],
+                )
+            db.executemany("DELETE FROM host_approvals WHERE host = ? AND record = ?", list(drop))
+
+    def host_approvals(self, record: str | None = None) -> list[dict]:
+        """Every approval ordered by (host, record); with `record`, that dataset's and the system's."""
+        query = f"SELECT {', '.join(HOST_APPROVAL_COLUMNS)} FROM host_approvals"
+        with self._lock:
+            if record is None:
+                rows = self._db.execute(f"{query} ORDER BY host, record").fetchall()
+            else:
+                rows = self._db.execute(f"{query} WHERE record IN (?, '') ORDER BY host, record", (record,)).fetchall()
+        return [dict(zip(HOST_APPROVAL_COLUMNS, row, strict=True)) for row in rows]
+
+    def approved_hosts(self) -> list[str]:
+        """The distinct hosts with an approved row, sorted."""
+        with self._lock:
+            rows = self._db.execute("SELECT DISTINCT host FROM host_approvals WHERE state = 'approved' ORDER BY host")
+            return [host for (host,) in rows]
 
     def kv(self, key: str) -> dict | None:
         with self._lock:
@@ -615,6 +661,11 @@ class Ledger:
             stored = self._db.execute("SELECT data, updated_at FROM datasets WHERE id = ?", (record,)).fetchone()
             hold = self._shelved_datasets(self._db).get(record)
         return self._dataset_read(record, stored, hold)
+
+    def dataset_ids(self) -> set[str]:
+        """The records with a stored dataset row: those a round or the datasets sync wrote."""
+        with self._lock:
+            return {record for (record,) in self._db.execute("SELECT id FROM datasets")}
 
     def datasets(self, state: str | None = None) -> list[dict]:
         """Every dataset's row as it reads (`_dataset_read`), or those that read `state`."""
@@ -977,6 +1028,11 @@ class Ledger:
             if since is None:
                 return self._cases(self._db, f"WHERE state IN ({marks})", states)
             return self._cases(self._db, f"WHERE state IN ({marks}) OR updated > ?", (*states, since))
+
+    def cases_of(self, kind: str, number: int) -> list[dict]:
+        """Every case about one subject, whatever its state, newest first."""
+        with self._lock:
+            return self._cases(self._db, "WHERE kind = ? AND number = ?", (kind, number))
 
     # --- assessments: the append-only record every gate decision leaves (spec autonomous-gates §5) ----
 

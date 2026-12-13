@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import httpx
 
+from autodev.github import GitHubError
 from mia_core.registry import Registry
 from mia_data.config import Config
 
@@ -14,6 +15,7 @@ from mia_data.config import Config
 def make_cfg(tmp_path: Path, **overrides) -> Config:
     harness = tmp_path / "harness"
     harness.mkdir(exist_ok=True)
+    (tmp_path / "local" / "locks").mkdir(parents=True, exist_ok=True)  # `mia up` makes it before a worker starts
     data = {
         "github": {"data_repo": "o/data", "snippets_repo": "o/snippets", "catalog_repo": "o/catalog"},
         "paths": {
@@ -36,6 +38,40 @@ class FakeGH:
         self.repo, self.files, self.issues, self.refs = repo, files or {}, issues or {}, refs or {}
         self.prs = prs or {}  # PR number -> heads, one per get_pr call (the last one repeats)
         self.comments, self.created, self.gets, self.puts, self.removed, self.posted = {}, [], [], [], [], []
+        # what a test of writes looks at: branches made, (branch, path, message) per commit, pull requests by number
+        self.branches, self.commits, self.pulls, self.failing = [], [], {}, None
+
+    def fail_next(self, call):
+        """Make the next call of the write named `call` fail as GitHub would."""
+        self.failing = call
+
+    def _may_fail(self, call):
+        if self.failing == call:
+            self.failing = None
+            raise GitHubError(f"{call} failed", 502)
+
+    async def branch_from(self, branch, base):
+        if branch in self.branches:
+            return False
+        self.branches.append(branch)
+        self.files.update({(path, branch): content for (path, ref), content in list(self.files.items()) if ref == base})
+        return True
+
+    async def put_file(self, path, content, branch, message):
+        self._may_fail("put_file")
+        if self.files.get((path, branch)) == content:
+            return False
+        self.files[(path, branch)] = content
+        self.commits.append((branch, path, message))
+        return True
+
+    async def create_pr(self, title, body, head, base):
+        self._may_fail("create_pr")
+        number = 12 + len(self.pulls)
+        url = f"https://github.com/{self.repo}/pull/{number}"
+        fields = {"title": title, "body": body, "head": head, "state": "open", "merged_at": None, "html_url": url}
+        self.pulls[number] = {"number": number, **fields}
+        return self.pulls[number]
 
     def tokens(self):
         return "tok"
@@ -91,8 +127,9 @@ class FakeGH:
         )
         return c
 
-    async def find_pr(self, branch):
-        return getattr(self, "open_prs", {}).get(branch)
+    async def find_pr(self, branch, state="open"):
+        found = [pull for pull in self.pulls.values() if pull["head"] == branch and pull["state"] == state]
+        return found[-1] if found else getattr(self, "open_prs", {}).get(branch) if state == "open" else None
 
     async def get_pr(self, n):
         heads = self.prs[n]

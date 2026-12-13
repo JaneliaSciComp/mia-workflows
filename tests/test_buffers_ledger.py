@@ -309,11 +309,28 @@ def test_staged_last_used_comes_from_draws(tmp_path):
     assert ledger.asset("staged", "art1")["last_used"] == after + 100
 
 
+def test_a_start_leaves_the_board_row_of_a_dataset_under_rebuild(tmp_path):
+    """A version keeps the volume of a dataset whose pyramid went missing while the round stages it again, so a
+    volume in the ledger never says its dataset is servable: opening the ledger changes no board row."""
+    path = tmp_path / "l.sqlite"
+    ledger = Ledger(path)
+    ledger.put_volume("b1", vol("rec/a"))
+    ledger.set_volume_missing("b1", "rec/a", True, "/staged/rec/a")
+    row = ledger.put_buffer_dataset("b1", "rec", "waiting-lock", "another round holds the record", at=100.0)
+    ledger.close()
+    assert Ledger(path).buffer_datasets("b1") == [row]
+
+
 def test_status_board_and_events(tmp_path):
     ledger = Ledger(tmp_path / "l.sqlite")
     ledger.put_buffer_dataset("b1", "rec", "staging", job="j1")
     row = ledger.put_buffer_dataset("b1", "rec", "servable")
     assert row["status"] == "servable" and row["job"] is None and ledger.buffer_datasets("b1")[0]["record"] == "rec"
+    # board writes are not delivered in order: one decided before the row on the board changes nothing
+    late = ledger.put_buffer_dataset("b1", "rec", "staging", at=row["updated_at"] - 1)
+    assert late == row and ledger.buffer_datasets("b1") == [row]
+    assert ledger.put_buffer_dataset("b1", "rec", "staging", at=row["updated_at"])["status"] == "staging"
+    assert ledger.put_buffer_dataset("b1", "rec", "servable")["status"] == "servable"  # no time given: now
     assert ledger.buffer_datasets("b2") == [] and ledger.latest_event("b1") is None
     first = ledger.add_event("b1", "planning", issue=2, event_id="e1", detail="")
     ledger.add_event("b1", "serving", issue=2, event_id=None, detail="2 of 2")
@@ -980,3 +997,27 @@ def test_a_transfer_row_put_again_replaces_itself(tmp_path):
         {**ROW, "job": "r1/stage-2", "service": "buffers"},
     ]
     assert len(ledger.transfers(0, 200)) == 3 and ledger.transfers(100, 101, "b.org") == []
+
+
+def test_host_approvals_are_one_row_per_host_and_record(tmp_path):
+    ledger = Ledger(tmp_path / "l.sqlite")
+    row = {
+        "host": "a.org",
+        "record": "rec-a",
+        "state": "approved",
+        "at": "2026-12-11T00:00:00Z",
+        "by": "page",
+        "kind": "dataset",
+        "number": 3,
+        "round": "",
+    }
+    ledger.put_host_approvals([row, {**row, "record": ""}])
+    ledger.put_host_approvals([{**row, "state": "withdrawn", "by": "kr"}])
+    assert [(r["record"], r["state"], r["by"]) for r in ledger.host_approvals()] == [
+        ("", "approved", "page"),
+        ("rec-a", "withdrawn", "kr"),
+    ]
+    assert ledger.host_approvals("rec-b") == [{**row, "record": ""}]
+    assert ledger.approved_hosts() == ["a.org"]
+    ledger.put_host_approvals([], drop=[("a.org", "")])
+    assert ledger.approved_hosts() == []

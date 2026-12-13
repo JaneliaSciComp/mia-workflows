@@ -11,6 +11,7 @@ from mia_buffers.config import HUMAN_LABELS, PREP_HUMAN_LABELS, PREP_STAGES, STA
 def make_cfg(tmp_path: Path, **overrides) -> Config:
     harness = tmp_path / "harness"
     harness.mkdir(exist_ok=True)
+    (tmp_path / "local" / "locks").mkdir(parents=True, exist_ok=True)  # `mia up` makes it before a worker starts
     data = {
         "github": {
             "buffers_repo": "o/buffers",
@@ -64,7 +65,7 @@ def test_roots_accept_path_and_url_form(tmp_path):
     assert cfg.paths.staged_root == (tmp_path / "staged").resolve() and cfg.paths.staged_root_url is None
     assert cfg.paths.link(cfg.paths.raw_root / "r 1") == "https://b/raw/r%201"
     assert cfg.paths.link(cfg.paths.staged_root) is None
-    assert (cfg.sourcing.parallel, cfg.sourcing.per_source, cfg.sourcing.tensorizer) == (20, 1, "muvit-2d")
+    assert (cfg.sourcing.parallel, cfg.sourcing.per_source, cfg.sourcing.tensorizer) == (20, 1, "muvit-nd")
     assert cfg.service.url == "http://127.0.0.1:8765"
 
 

@@ -116,7 +116,10 @@ STAGE_SENTENCES = {
     "planning": "The spec is resolved against the catalog into a plan: the pool of datasets and their weights.",
     "plan-review": "The plan is in the timeline; the round waits here for an approve, and no job has run yet.",
     "sourcing": "The pool's datasets are staged and registered with the buffer, several at a time.",
-    "staged": "No job is left to run and the board is in the timeline; the round waits for an approve.",
+    "staged": (
+        "Enough has finished to decide and the board is in the timeline; the round waits for an approve. "
+        "Stage jobs may still run."
+    ),
 }
 PREP_STAGE_SENTENCES = {
     "requested": "The request's datasets are handed to mia-data; the request follows them until each has settled.",
@@ -177,7 +180,8 @@ class PathsCfg(mia_data_config.PathsCfg):
 class SourcingCfg(BaseModel):
     parallel: int = Field(default=20, ge=1)  # stage jobs in flight per buffer
     per_source: int = Field(default=1, ge=1)  # of those, on any one host a dataset's files are on
-    tensorizer: str = "muvit-2d"  # must exist under <harness.dir>/tensorizers/
+    # must exist under <harness.dir>/tensorizers/; a round whose harness stages plane crops only gets muvit-2d
+    tensorizer: str = "muvit-nd"
 
 
 class RepairCfg(BaseModel):
@@ -189,6 +193,8 @@ class RepairCfg(BaseModel):
     stopped_minutes: int = Field(default=30, ge=0)  # a stopped subject is looked at after this long
     retry_hours: float = Field(default=2, gt=0)  # before a stop with a passing cause is run again
     leftover_days: float = Field(default=3, gt=0)  # a resting dataset's open snippet work is closed after this
+    # how long a record's fix may wait for the catalog: for an answer on its pull request, then for the download
+    fix_days: float = Field(default=14, gt=0)
     pend_hours: float = Field(default=6, gt=0)  # a job pending in the cluster queue this long is a finding
     hands_off_hours: float = Field(default=2, ge=0)  # after a person acted on a subject
     max_remedies: int = Field(default=3, ge=0)  # remedies that start work, per subject in seven days

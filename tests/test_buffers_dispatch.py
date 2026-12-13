@@ -137,7 +137,7 @@ def test_a_send_that_fails_or_takes_too_long_raises(monkeypatch):
         Dispatcher(away, TARGETS).send("dataset", 1, "go", EVENT)
 
     async def slow(namespace):
-        await asyncio.sleep(5)
+        await asyncio.Event().wait()  # it never answers
 
     monkeypatch.setattr("mia_buffers.dispatch.SEND_LIMIT_S", 0.05)
     with pytest.raises(DispatchError, match="did not answer"):

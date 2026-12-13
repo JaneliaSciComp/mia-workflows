@@ -1,6 +1,6 @@
-// Steps 1 and 2 of a buffer: its definition as controls and as YAML, the plan of that definition as numbers,
+// Step 1 of a buffer: its definition as controls and as YAML, the plan of that definition as numbers,
 // charts and a table, and the check that takes a dataset out.
-import { DIMS, fromSpec, levelsKey, levelsOf, LIC, SRC, specDiff, toSpecYaml } from "./spec.js";
+import { cropsLine, DIMS, fromSpec, levelsOf, LIC, SRC, specDiff, toSpecYaml } from "./spec.js";
 import {
   $,
   assetPill,
@@ -25,6 +25,7 @@ import { api, banner, JSON_HEADERS, S } from "./api.js";
 import { pagedTable } from "./table.js";
 
 const NOT_PREPARED = "not prepared"; // mia_buffers.plan.NOT_PREPARED
+const EMPTY_POOL = "no dataset admitted"; // mia_buffers.plan: what the planner says of a pool that holds no dataset
 const PLAN_DEBOUNCE_MS = 300;
 const YAML_DEBOUNCE_MS = 400; // a pause in typing before the service is asked to read the YAML
 
@@ -72,7 +73,7 @@ function hbars(container, items, opts) {
 // once a control is changed, the definition is what the controls write.
 const defaults = () => ({
   name: "microscopy-2d-gray",
-  paths: "datasets/**",
+  paths: "datasets/**", // no control: written on the YAML tab, and carried by the controls
   dims: new Set(["2D"]),
   lic: new Set(["CC0-1.0", "CC-BY-3.0", "CC-BY-4.0", "MIT", "BSD-3-Clause"]),
   allowUnknown: false,
@@ -88,14 +89,10 @@ const defaults = () => ({
   cropsVal: 2000,
   cropsTest: 2000,
   maxCrops: 1024,
-  filterContent: false, // skip blank crops
+  filterContent: true, // skip blank crops
   filterLabelled: false, // skip crops that hold no annotation
-  holdout: "",
-  exclude: new Set(), // the datasets unchecked on step 2
-  preparedOnly: false,
-  noNeedsHuman: false,
-  rawCached: false,
-  stagedGeom: false,
+  holdout: "", // the datasets held out for test; no control either
+  exclude: new Set(), // the datasets unchecked in the list of step 1
 });
 const C = defaults();
 let TEXT = null; // the definition as text, while it is not what the controls write
@@ -119,7 +116,18 @@ export const problem = () =>
       : S.planError?.status === 422
         ? `the service refused this definition: ${S.planError.message.split("\n")[0]}`
         : null;
-export const planSummary = () => S.plan?.summary || null;
+// Why the pool of a plan (what POST /plan answered) holds no dataset, or null when it holds one. An empty pool
+// is a result the numbers show, so the page says it in their words and never as an error.
+export function emptyPool(plan) {
+  if (!(plan?.errors || []).includes(EMPTY_POOL)) return null;
+  const waiting = plan.summary?.not_prepared || 0;
+  if (!waiting) return "No dataset fits this definition";
+  return waiting === 1
+    ? "The one dataset that fits is not prepared yet"
+    : `None of the ${num(waiting)} datasets that fit is prepared yet`;
+}
+// What makes a plan one no round could run, an empty pool aside.
+export const planErrors = plan => (plan?.errors || []).filter(msg => msg !== EMPTY_POOL);
 // the revision a save of this definition names: the service refuses it when the buffer has moved since
 export const baseRevision = () => REVISION;
 export function setOnDesign(fn) {
@@ -250,7 +258,6 @@ const PLAN_COLS = [
     label: "selected",
     title: "Uncheck a dataset that fits to take it out of this buffer. It is then listed above the table.",
     cell: x => {
-      if (!x.fits) return ""; // a rule of the definition keeps it out: there is nothing to check
       const input = el("input", {
         type: "checkbox",
         "aria-label": "selected: " + x.id,
@@ -279,7 +286,7 @@ const PLAN_COLS = [
     key: "decision",
     label: "decision",
     title:
-      "Whether the definition takes the dataset, and if not, the rule that keeps it out. Hover a decision for the reason.",
+      "Whether the dataset is in the plan's pool, or fits and is not prepared yet. Hover a decision for the reason.",
     cell: x =>
       pill(
         x.decision.group,
@@ -312,11 +319,11 @@ const PLAN_COLS = [
   { key: "buffers", label: "buffers", num: true, cell: x => bufferCount(x.buffers) },
   { key: "bytes", label: "size", num: true, cell: x => (x.bytes ? fmtBytes(x.bytes) : "") },
   {
-    key: "weight",
-    label: "weight",
-    title: "Its share of the crops drawn for training.",
+    key: "share",
+    label: "share",
+    title: "Its share of the crops if every dataset that fits were prepared: an estimate.",
     num: true,
-    cell: x => (x.weight ? pct(x.weight) : ""),
+    cell: x => (x.share ? pct(x.share) : ""),
   },
   { label: "split", title: "The crops the plan gives it, per split.", cell: splitText },
 ];
@@ -338,8 +345,7 @@ function chips(container, values, set, onchange) {
 }
 let planTimer = 0,
   planSeq = 0,
-  planTable = null,
-  fitOnly = true; // step 2 lists the datasets that fit; the ones that do not, only when asked
+  planTable = null;
 function schedulePlan(ms) {
   clearTimeout(planTimer);
   planTimer = setTimeout(() => {
@@ -358,11 +364,6 @@ async function planPage(state) {
     dir: state.dir,
     q: state.q,
     ...(state.sort ? { sort: state.sort } : {}),
-    fit_only: fitOnly,
-    prepared_only: C.preparedOnly,
-    ...(C.noNeedsHuman ? { no_needs_human: true } : {}),
-    raw_cached: C.rawCached,
-    staged_geom: C.stagedGeom,
   };
   let out = null,
     error = null;
@@ -410,7 +411,6 @@ export function bindControls() {
     int = v => +v,
     count = v => Math.max(1, Math.floor(+v) || 1);
   bind("specName", "name", text, touched);
-  bind("paths", "paths", text, touched);
   bind("allowUnknown", "allowUnknown", null, touched);
   bind("annRequired", "annRequired", null, touched);
   bind("minVox", "minVox", int, touched);
@@ -428,20 +428,19 @@ export function bindControls() {
     bind(id, key, count, touched);
   bind("filterContent", "filterContent", null, touched);
   bind("filterLabelled", "filterLabelled", null, touched);
-  bind("holdout", "holdout", text, touched);
-  // what the registry knows narrows the table: the same definition, fewer rows
-  for (const id of ["preparedOnly", "noNeedsHuman", "rawCached", "stagedGeom"])
-    bind(id, id, null, () => schedulePlan(0));
-  // the two tabs of the definition
-  const tabs = { tabControls: "paneControls", tabYaml: "paneYaml" };
-  for (const [tab, pane] of Object.entries(tabs))
-    $(tab).addEventListener("click", () => {
-      for (const [other, shown] of Object.entries(tabs)) {
-        $(other).setAttribute("aria-selected", String(other === tab));
-        $(shown).hidden = shown !== pane;
-      }
-      showText();
-    });
+  // two pairs of tabs: the definition as controls or as YAML, and its plan as a summary or as its datasets
+  for (const tabs of [
+    { tabControls: "paneControls", tabYaml: "paneYaml" },
+    { tabSummary: "paneSummary", tabList: "paneList" },
+  ])
+    for (const [tab, pane] of Object.entries(tabs))
+      $(tab).addEventListener("click", () => {
+        for (const [other, shown] of Object.entries(tabs)) {
+          $(other).setAttribute("aria-selected", String(other === tab));
+          $(shown).hidden = shown !== pane;
+        }
+        showText();
+      });
   // the YAML tab: after a pause in typing the service reads the text, and the controls follow
   $("specText").addEventListener("input", () => {
     clearTimeout(typing);
@@ -507,31 +506,29 @@ function renderPlanMessages() {
         el("pre", { class: "err" }, e.message),
       ),
     );
-  for (const msg of S.plan?.errors || []) box.append(el("div", { class: "notice" }, "plan error: " + msg));
+  for (const msg of planErrors(S.plan)) box.append(el("div", { class: "notice" }, "plan error: " + msg));
   for (const msg of S.plan?.warnings || []) box.append(el("div", { class: "notice" }, "warning: " + msg));
 }
 function renderDesigner() {
   // the numbers over the whole plan, as the server summed them (`summary`)
-  const F = C.patch * C.level;
+  const F = C.patch * C.level,
+    deep = C.patchZ > 1 && (C.dims.has("3D") || C.dims.has("3D+t"));
   $("footprint").textContent =
-    `footprint ${num(F)} px = ${C.patch} × ${C.level} · levels ${levelsOf(C.level).join(", ")}`;
+    `footprint ${num(F)} px = ${C.patch} × ${C.level} · levels ${levelsOf(C.level).join(", ")}` +
+    (deep ? ` · 3D crops ${C.patchZ} planes deep, ${num(C.patchZ * C.level)} at the coarsest level` : "");
   $("tVal").textContent = C.T.toFixed(2);
-  $("levelsKey").textContent = levelsKey(C);
   renderPlanMessages();
   const plan = S.plan,
     m = plan?.summary || {},
     dims = m.dims || [];
-  // step 1: the two numbers beside the two cards
-  $("kpisFit").replaceChildren(
+  $("tabList").textContent = plan ? `Datasets that fit (${num(m.fitting)})` : "Datasets that fit";
+  $("kpis").replaceChildren(
     tile(
       "Datasets that fit",
       plan ? num(m.fitting) : "—",
       plan ? `of ${plural(plan.n_seen, "record")} at ${short(plan.catalog_ref, 8)}` : "no plan yet",
     ),
-    tile("Prepared", num(m.prepared || 0), `${num(m.in_progress || 0)} more in progress`),
-  );
-  // step 2: the rest
-  $("kpis").replaceChildren(
+    tile("Prepared", num(m.prepared || 0), "a plan takes these"),
     tile("In progress", num(m.in_progress || 0), "a preparation round is open for them"),
     tile(
       "Unprepared",
@@ -546,13 +543,16 @@ function renderDesigner() {
     tile(
       "Dimensionalities",
       dims.length ? dims.join(" · ") : "none",
-      dims.length > 1 ? "one buffer serves one: narrow dims" : "one buffer, one model",
+      cropsLine(plan) || "one buffer, one model",
       "text",
     ),
     tile("Capacity", fmt(m.capacity || 0), "non-overlapping coarsest crops in the fitting datasets"),
-    tile("Top dataset share", m.pool ? pct(m.top_share) : "—", "of the crops drawn from the prepared datasets"),
+    tile(
+      "Top dataset share",
+      m.fitting ? pct(m.top_share) : "—",
+      "of the crops, if every fitting dataset were prepared",
+    ),
   );
-  // the funnel is the plan's own: it ignores the registry toggles
   const steps = (m.funnel || []).map(step => ({
     label: step.label,
     value: step.value,
@@ -562,7 +562,7 @@ function renderDesigner() {
   hbars($("funnel"), steps, {
     labelW: 165,
     aria: "Records removed per rule",
-    empty: S.planError ? "no plan: see the message on step 1" : "planning…",
+    empty: S.planError ? "no plan: see the message above" : "planning…",
   });
   hbars($("bymod"), m.by_modality || [], {
     labelW: 140,
@@ -571,11 +571,11 @@ function renderDesigner() {
   });
   hbars(
     $("byweight"),
-    (m.weight_by_modality || []).map(bar => ({ ...bar, text: pct(bar.value) })),
+    (m.share_by_modality || []).map(bar => ({ ...bar, text: pct(bar.value) })),
     {
       labelW: 140,
-      aria: "Weight share by modality",
-      empty: "No prepared dataset fits yet: weights cover prepared datasets only.",
+      aria: "Estimated weight share by modality",
+      empty: "No dataset fits this definition.",
     },
   );
   const heavy = m.heaviest || [];
@@ -585,15 +585,15 @@ function renderDesigner() {
           el(
             "li",
             {},
-            el("b", {}, pct(x.weight || 0)),
+            el("b", {}, pct(x.share || 0)),
             el(
               "span",
               { title: x.id },
-              `${x.id} · ${x.modality_group || "none"} · ${fmt(x.positions || 0)} positions · ${x.channels ?? "?"} ch`,
+              `${x.id}${x.prepared === "prepared" ? "" : " (not prepared)"} · ${x.modality_group || "none"} · ${fmt(x.positions || 0)} positions · ${x.channels ?? "?"} ch`,
             ),
           ),
         )
-      : [el("li", { class: "empty" }, "No prepared dataset fits yet.")]),
+      : [el("li", { class: "empty" }, "No dataset fits this definition.")]),
   );
   // datasets the planner could not place because of their record: counted here, listed and dealt with under Datasets
   $("recordLacks").replaceChildren(
@@ -640,7 +640,7 @@ function renderDesigner() {
   );
   onDesign();
 }
-// Draw steps 1 and 2 (the page shows one of them): the table is the one thing that asks for the plan.
+// Draw step 1: the table is the one thing that asks for the plan.
 export function showDesigner() {
   $("dsEmpty").hidden = !!S.ref;
   $("dsBody").hidden = !S.ref;
@@ -650,31 +650,12 @@ export function showDesigner() {
   showText();
   showLock();
   if (planTable) return planTable.reload();
-  const others = el("input", { type: "checkbox" });
-  others.checked = !fitOnly;
-  others.addEventListener("change", () => {
-    fitOnly = !others.checked;
-    planTable.reload(true);
-  });
   planTable = pagedTable("plan", {
     source: planPage,
     cols: PLAN_COLS,
     sort: "decision",
     search: "search id, title, modality, licence",
-    tools: [
-      el(
-        "label",
-        {
-          class: "inline",
-          title:
-            "Also list the datasets the filters admit whose arrays the patch does not fit. They are counted under Where datasets leave.",
-        },
-        others,
-        " also list the datasets that do not fit",
-      ),
-    ],
     empty: "No dataset fits this definition.",
-    rowAttrs: x => ({ class: x.fits ? "" : "out" }),
   });
   $("planTable").replaceChildren(planTable);
 }

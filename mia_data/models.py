@@ -167,6 +167,9 @@ class DatasetState:
     pass_jobs: list[str] = field(default_factory=list)  # workspaces of the jobs the open pass submitted
     result: str = ""  # what the open pass found
     result_binding: bool = False  # whether its result entry shows the round's binding
+    error: str = ""  # the class of the activity error the stage being written ends the round on, if one does
+    waits_for: str = ""  # what outside a round the stop being written waits for (`WAITS_FOR`), if the round knows
+    fix_pr: int = 0  # the catalog pull request that proposes the record's fix, when that stop waits for one
     waiting_since: str | None = None  # when the round last heard from autodev while it waits for it (ISO time)
     # when a reviewer's comments went to the snippet PR as a revision request (ISO time); None once a head or
     # autodev's answer came back for it
@@ -181,6 +184,9 @@ class DatasetState:
     # the set an active crop judge owes its verdict on (`set_id`), or None: while it is the set under review,
     # automation has the next move and the dataset reads `working` (spec overview §3.5)
     judging: str | None = None
+    # the hosts the stop being written is about (the round's job was refused them), sorted; empty when it is about
+    # none, and for every other stage write. The repair agent resumes a dataset once none of them waits
+    host_stop: list[str] = field(default_factory=list)
 
 
 def sets_view(state: DatasetState, stage: str) -> dict:
@@ -265,6 +271,17 @@ class MatchResult:
     draft: dict | None = None  # needs_snippet: draft_binding, what_fails, tried
     reasons: list[str] = field(default_factory=list)  # matched: the binding's reasons
     hosts: list[str] = field(default_factory=list)  # blocked: the hosts the agent says its jobs were refused
+    granted: bool = False  # blocked: the dataset's next job would reach every one of `hosts`, and this one could not
+    # blocked: another look at the deposit's documents and files might lift the stop; False when the agent says
+    # that only a changed record or a person can
+    answerable: bool = True
+
+
+# What a stop may say it waits for, outside any round: the round writes the word into the subject's data with
+# the stage it rests at, and the repair agent reads the stop by it. `record`: the dataset's catalog record has
+# to change before a round can pass.
+RECORD = "record"
+WAITS_FOR = (RECORD,)
 
 
 @dataclass
@@ -276,6 +293,22 @@ class DebugResult:
     outcome: str
     diagnosis: str = ""
     advice: str = ""
+    hosts: list[str] = field(default_factory=list)  # blocked: the hosts it says the dataset's jobs were refused
+    waits_for: str = ""  # blocked: what outside a round has to change first, when it is one of `WAITS_FOR`
+    fix: bool = False  # it left a fix for the dataset's catalog record: record.fixed.yaml and a `record_fix` list
+
+
+@dataclass
+class FixResult:
+    """What became of a fix the debugger left for the dataset's catalog record: filed as a pull request
+    (`filed`, with `pr` and `url`), written and not filed where the installation files none, or `refused`
+    with the reason. `fields` are the dotted paths of the record it changes."""
+
+    fields: list[str] = field(default_factory=list)
+    pr: int = 0
+    url: str = ""
+    filed: bool = False
+    refused: str = ""
 
 
 @dataclass
@@ -289,6 +322,7 @@ class SmokeResult:
     warnings: list[str] = field(default_factory=list)
     bytes_fetched: int = 0
     host_not_allowed: str | None = None
+    refused_host: str = ""  # the host of `host_not_allowed` alone, when it is a host name or a pattern `*.<domain>`
 
 
 @dataclass
@@ -303,6 +337,7 @@ class VerifyResult:
     bytes_fetched: int = 0  # the crop job's, from its report.json, else from its record's transfers
     crop_errors: list[str] = field(default_factory=list)  # the crop job's own errors (report.json): why it failed
     host_not_allowed: str | None = None  # the host the crop job was refused (report.json), with its redirect chain
+    refused_host: str = ""  # that host alone, when it is a host name or a pattern `*.<domain>`
 
 
 @dataclass

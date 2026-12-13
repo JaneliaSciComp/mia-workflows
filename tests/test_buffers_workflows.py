@@ -10,6 +10,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
+from temporal_helpers import Held, settled
 from temporalio import activity
 from temporalio.api.enums.v1 import EventType
 from temporalio.client import WorkflowFailureError, WorkflowHistory
@@ -43,7 +44,7 @@ from mia_buffers.models import (
     StageResult,
     job_key,
 )
-from mia_buffers.workflows import NO_KEEP, MiaBuffer
+from mia_buffers.workflows import BUSY, NO_KEEP, MiaBuffer
 from mia_data.models import JobDone, LabelEvent, LockTaken, Reservation
 
 PINS = BufferPins("s" * 64, "c" * 40, "h" * 40, "d" * 64, root="o/buffers#7")
@@ -99,7 +100,7 @@ def shift(iso, seconds):
     return (datetime.fromisoformat(iso) + timedelta(seconds=seconds)).isoformat()
 
 
-class Mocks:
+class Mocks(Held):
     def __init__(
         self,
         plan=PLAN,
@@ -110,6 +111,7 @@ class Mocks:
         refuse=None,
         gate=None,
         gate_on="",
+        gates=None,
         unbound=(),
         nudges=None,
         locks=None,
@@ -118,6 +120,7 @@ class Mocks:
         release_gates=None,
         raw_ready=None,
         quota_after=None,
+        lock_first=None,
         missing=None,
         paused=False,
         reservations=None,
@@ -142,6 +145,7 @@ class Mocks:
         self.plan, self.bindings, self.stage = plan, bindings or {}, stage or {}
         self.drops, self.states, self.refuse = drops or {}, states or {}, refuse or {}
         self.gate, self.gate_on = gate, gate_on
+        self.gates = gates or {}  # record -> the asyncio.Event its stage job waits for
         self.unbound, self.bound = set(unbound), set()  # records without a binding until added to `bound`
         self.nudges = nudges or {}  # record -> DatasetIssue
         # record -> answers in turn (the last one repeats): take_lock, check_quota
@@ -151,6 +155,7 @@ class Mocks:
         self.raw_ready = raw_ready or {}  # record -> raw_ready's answer; default True
         self.board: list[tuple[str, str]] = []  # (record, status) as mark_dataset received them
         self.quota_after = quota_after or {}  # record -> the record whose stage must be submitted before its quota
+        self.lock_first = lock_first or {}  # record -> the record whose lock must be tried before its quota
         self.missing = missing  # missing_records' answers in turn (the last repeats); default: every pool record
         self.paused, self.reservations = paused, reservations or {}  # job kind -> Reservation (default ok)
         self.assess_refused = assess_refused or {}  # record -> the policy's reason at the gate approve
@@ -233,7 +238,7 @@ class Mocks:
             if self.submit_error:
                 raise ApplicationError(self.submit_error, non_retryable=True)
             if self.submit_gate:
-                await self.submit_gate.wait()
+                await self.hold(self.submit_gate)
             return f"job-{key}"
 
         @activity.defn(name="read_stage")
@@ -324,12 +329,15 @@ class Mocks:
         async def release_lock(kind: str, key: str, owner: str) -> None:
             rec("release_lock", kind, key, owner)
             if gate := self.release_gates.get(key):
-                await gate.wait()
+                await self.hold(gate)
 
         @activity.defn(name="check_quota")
         async def check_quota(round_id: str, record: str) -> QuotaCheck:
             if other := self.quota_after.get(record):  # the activities of two datasets race: fix their order
                 while not any(args[1].record == other for args in self.of("submit")):
+                    await asyncio.sleep(0.01)
+            if other := self.lock_first.get(record):  # the same race, where the other record submits no stage
+                while not any(args[1] == other for args in self.of("take_lock")):
                     await asyncio.sleep(0.01)
             rec("check_quota", record)
             return turn(self.quotas, record, QuotaCheck(True))
@@ -342,6 +350,10 @@ class Mocks:
         async def mark_dataset(buffer: str, record: str, status: str, reason: str = "", job: str | None = None) -> None:
             rec("mark_dataset", buffer, record, status, reason, job)
             self.board.append((record, status))
+
+        @activity.defn(name="mark_board")
+        async def mark_board(buffer: str, rows: list[list[str | None]]) -> None:
+            rec("mark_board", buffer, [tuple(row) for row in rows])
 
         @activity.defn(name="buffer_event")
         async def buffer_event(buffer_id: str, kind: str, detail: str = "") -> None:
@@ -356,7 +368,7 @@ class Mocks:
         async def retire_buffer(round_id: str, buffer_id: str) -> dict:
             rec("retire_buffer", buffer_id)
             if self.retire_gate:
-                await self.retire_gate.wait()
+                await self.hold(self.retire_gate)
             return {"refs": 2, "draws": 5, "archive": f"/state/archive/{buffer_id}.draws.jsonl.gz"}
 
         @activity.defn(name="missing_records")
@@ -403,6 +415,7 @@ class Mocks:
             check_quota,
             mark_asset,
             mark_dataset,
+            mark_board,
             staged_summary,
             buffer_event,
             retire_buffer,
@@ -419,7 +432,9 @@ class Mocks:
         async def await_job(job_id: str, ws: str, lock: list[str] | None = None) -> JobDone:
             self.calls.append(("await", (job_id, ws, lock)))
             if self.gate and self.gate_on in ws:
-                await self.gate.wait()
+                await self.hold(self.gate)
+            if held := self.gates.get(ws.rsplit("/stage-", 1)[-1]):
+                await self.hold(held)
             state, code = self.states.get(ws.rsplit("/", 1)[1], ("DONE", 0))  # by stage-<record>
             return JobDone(job_id, state, code)
 
@@ -568,7 +583,7 @@ async def test_lowered_fraction_no_longer_opens_ready_early(env):
         await approve(h, m)
         await h.signal(MiaBuffer.dropped, "b")
         await until(lambda: any("`a` is servable" in a[0] for a in m.of("comment")), m=m)
-        await asyncio.sleep(0.3)
+        await settled(h, m)
         state = await h.query(MiaBuffer.status)
         assert dataset(state, "b").status == "staging" and m.stages == ["planning", "plan-review", "sourcing"]
         m.gate.set()
@@ -692,7 +707,8 @@ async def test_timeout_after_ready_changes_nothing(env):
     async with started(env, m) as h:  # a alone makes the buffer ready
         await approve(h, m)
         await ready(h, m)
-        await asyncio.sleep(SHORT_DAYS * 86400 + 1)  # b is still waiting for its drop past the day limit
+        await env.sleep(timedelta(seconds=SHORT_DAYS * 86400 + 1))  # b still waits for its drop past the day limit
+        await settled(h, m)
         state = await h.query(MiaBuffer.status)
     assert m.stages == ["planning", "plan-review", "sourcing", "staged", "serving"] and state.ready
     assert dataset(state, "b").status == "waiting-drop" and not m.of("verify_drop")
@@ -798,7 +814,7 @@ async def test_auto_approve_short_set_waits_at_staged(env):
     m = Mocks(plan=replace(TWO_GROUPS, auto_approve=True), stage={"b": StageResult(False, 0, ["bad"])})
     async with started(env, m, signal="go") as h:
         await idle(h, m, "staged")
-        await asyncio.sleep(0.3)
+        await settled(h, m)
     assert m.stages == ["planning", "sourcing", "staged"] and not m.of("buffer_event")
 
 
@@ -808,7 +824,7 @@ async def test_auto_approve_fires_when_a_late_dataset_completes_the_set(env):
     m = Mocks(plan=replace(PLAN, auto_approve=True))
     async with started(env, m, signal="go") as h:
         await idle(h, m, "staged")
-        await asyncio.sleep(0.3)
+        await settled(h, m)
         assert m.stages == ["planning", "sourcing", "staged"] and not m.of("buffer_event")
         await h.signal(MiaBuffer.dropped, "bcss")
         await idle(h, m, "serving")
@@ -819,6 +835,185 @@ async def test_auto_approve_fires_when_a_late_dataset_completes_the_set(env):
     }
 
 
+# --- the gate opens on the finished share of the weight in play (spec finished-weight) -----------------
+
+HEAVY_LIGHT = PlanResult(
+    True,
+    [],
+    [DatasetPlan("a", "TEM", 0.95, False), DatasetPlan("b", "TEM", 0.05, False)],
+    2,
+    levels=[1],
+    patch=64,
+    finished_weight=0.9,
+)
+
+
+async def test_the_gate_opens_once_the_finished_datasets_carry_enough_of_the_weight(env):
+    """Spec finished-weight §5.1, §5.3: `a` holds 95% of the weight and is servable while `b`'s stage job runs,
+    so the round is offered at `staged` with `b` on the board as still running; the approve serves, and `b` is
+    registered with the serving version when it lands."""
+    m = Mocks(plan=HEAVY_LIGHT, gate=asyncio.Event(), gate_on="stage-b")
+    async with started(env, m, signal="go") as h:
+        await idle(h, m, "staged")
+        board = m.of("set_stage")[-1][2]
+        assert dataset(await h.query(MiaBuffer.status), "b").status == "staging"
+        assert "Still running: `b`." in board
+        assert "Of the weight in play: 95% servable, 0% failed, 5% unfinished (ready.finished_weight 0.9)." in board
+        await approve_staged(h, m)
+        await idle(h, m, "serving")
+        registered = len(m.of("register_dataset"))
+        m.gate.set()
+        await until(lambda: len(m.of("register_dataset")) == registered + 1, m=m)
+        await until(lambda: ("b", "servable") in m.board, m=m)
+        state = await h.query(MiaBuffer.status)
+    assert m.stages == ["planning", "sourcing", "staged", "serving"] and state.ready
+    assert dataset(state, "b").status == "servable" and not m.of("refuse_label")
+
+
+async def test_buffer_api_starting_has_the_whole_board_written_again(env):
+    """`write_board` (buffer-api sends it at its start): the run writes every row of its status board again, in
+    one write and as it holds them, so a row the board lost or holds wrongly is the workflow's again."""
+    m = Mocks()
+    async with started(env, m, signal="go") as h:
+        await idle(h, m, "staged")
+        await h.signal(MiaBuffer.write_board)
+        await until(lambda: m.of("mark_board"), m=m)
+        state = await h.query(MiaBuffer.status)
+    [(buffer, rows)] = m.of("mark_board")
+    last = {record: status for record, status in m.board}  # each row as its own last write left it
+    assert buffer == "i7-e11" and {row[0]: row[1] for row in rows} == last
+    assert last == {"u937": "servable", "bcss": "waiting-drop"}
+    assert {row[0]: row[2] for row in rows} == {d.record: d.reason for d in state.datasets}
+    assert {row[0]: row[3] for row in rows} == {"u937": "/w/i7-e11/stage-u937", "bcss": None}  # a settled row's job
+
+
+async def at(m, stage):
+    """Wait until set_stage(stage) ran. Unlike `idle` it holds when another dataset's job was submitted after
+    that write: its pending wait keeps the history from ever looking idle."""
+    await until(lambda: m.stages[-1:] == [stage], m=m)
+
+
+def weights(finished_weight=0.9, **pool) -> PlanResult:
+    """A plan of one weighting group over `pool` (record -> weight) with the gate's setting."""
+    datasets = [DatasetPlan(record, "TEM", weight, False) for record, weight in pool.items()]
+    return PlanResult(True, [], datasets, len(pool), levels=[1], patch=64, finished_weight=finished_weight)
+
+
+THREE_SLOTS = SourcingLimits(3, 120, "http://svc:8765")  # a held job never keeps another dataset from a stage slot
+
+
+async def test_a_dataset_that_lands_at_an_open_gate_gets_a_fresh_board_while_another_still_runs(env):
+    m = Mocks(
+        plan=weights(a=0.9, b=0.05, c=0.05), gates={"b": asyncio.Event(), "c": asyncio.Event()}, limits=THREE_SLOTS
+    )
+    async with started(env, m, signal="go"):
+        await at(m, "staged")
+        m.gates["b"].set()
+        await until(lambda: any("`b` | servable" in c[0] for c in staged_comments(m)), m=m)
+        (board,) = [c[0] for c in staged_comments(m) if "`b` | servable" in c[0]]
+    assert "Still running: `c`." in board and "95% servable, 0% failed, 5% unfinished" in board
+    assert m.stages == ["planning", "sourcing", "staged"]
+
+
+async def test_a_buffer_that_approves_itself_serves_when_a_landing_at_the_gate_completes_its_groups(env):
+    """Spec finished-weight §5.3: the gate opens with the group below ready.min_fraction (1 of 3), so the round
+    waits; `b` lands while `c` still runs, the group meets the fraction, and the buffer serves with no approve."""
+    plan = replace(weights(a=0.9, b=0.05, c=0.05), auto_approve=True, min_fraction=0.6)
+    m = Mocks(plan=plan, gates={"b": asyncio.Event(), "c": asyncio.Event()}, limits=THREE_SLOTS)
+    async with started(env, m, signal="go") as h:
+        await at(m, "staged")
+        await settled(h, m)
+        assert m.stages == ["planning", "sourcing", "staged"]
+        m.gates["b"].set()
+        await idle(h, m, "serving")
+        state = await h.query(MiaBuffer.status)
+    assert dataset(state, "c").status == "staging" and not state.approved_by
+
+
+async def test_weight_that_waits_for_space_is_on_neither_side_of_the_share(env):
+    """Spec finished-weight §5.2, §5.7 (the window's case): `big` holds most of the plan's weight and waits for
+    raw quota, so it is not in play; `a` is 95% of what is, and the gate opens while `c` runs."""
+    plan = weights(big=0.895, a=0.1, c=0.005)
+    blocked = {"big": QuotaCheck(False, over_by=5)}
+    m = Mocks(plan=plan, quotas=blocked, gates={"c": asyncio.Event()}, limits=THREE_SLOTS)
+    async with started(env, m, signal="go") as h:
+        await at(m, "staged")
+        board = m.of("set_stage")[-1][2]
+        state = await h.query(MiaBuffer.status)
+    assert dataset(state, "big").status == "blocked" and dataset(state, "c").status == "staging"
+    assert "Waiting: `big`." in board and "Still running: `c`." in board
+    assert "95% servable, 0% failed, 5% unfinished" in board
+
+
+async def test_a_failed_dataset_counts_as_finished(env):
+    """Spec finished-weight §5.1: a failure is an outcome. `a` servable (50%) and `f` failed (45%) are 95% of the
+    weight in play, so the gate opens while `c` runs."""
+    m = Mocks(
+        plan=weights(a=0.5, f=0.45, c=0.05),
+        stage={"f": StageResult(False, 0, ["raw 0: voxel size unknown"])},
+        gates={"c": asyncio.Event()},
+        limits=THREE_SLOTS,
+    )
+    async with started(env, m, signal="go"):
+        await at(m, "staged")
+        board = m.of("set_stage")[-1][2]
+    assert "`f` | failed" in board and "50% servable, 45% failed, 5% unfinished" in board
+
+
+async def test_the_gate_stays_shut_below_the_finished_weight(env):
+    """`a` is 85% of the weight in play: under 0.9 the round stays at `sourcing` until `b` lands."""
+    m = Mocks(plan=weights(a=0.85, b=0.15), gates={"b": asyncio.Event()})
+    async with started(env, m, signal="go") as h:
+        await until(lambda: ("a", "servable") in m.board, m=m)
+        await settled(h, m)
+        assert m.stages == ["planning", "sourcing"]
+        m.gates["b"].set()
+        await idle(h, m, "staged")
+    assert "Still running" not in m.of("set_stage")[-1][2]
+
+
+async def test_a_go_at_an_open_gate_is_refused_while_a_stage_job_runs(env):
+    m = Mocks(plan=weights(a=0.95, b=0.05), gates={"b": asyncio.Event()})
+    async with started(env, m, signal="go") as h:
+        await idle(h, m, "staged")
+        await h.signal(MiaBuffer.go, ev("go", "12"))
+        await until(lambda: m.of("refuse_label"), m=m)
+        await idle(h, m, "staged")
+    assert m.of("refuse_label") == [("buffer:go", BUSY, "12")] and len(m.of("admit")) == 1
+
+
+async def test_a_go_after_the_approve_is_refused_at_once_while_a_late_stage_job_runs(env):
+    """The buffer serves and `b` still stages: a go would write the same staged directories, and it is told so
+    when it is sent, not when `b` lands."""
+    m = Mocks(plan=weights(a=0.95, b=0.05), gates={"b": asyncio.Event()})
+    async with started(env, m, signal="go") as h:
+        await approve_staged(h, m)
+        await at(m, "serving")
+        await h.signal(MiaBuffer.go, ev("go", "14"))
+        await until(lambda: m.of("refuse_label"), m=m)
+        state = await h.query(MiaBuffer.status)
+        assert dataset(state, "b").status == "staging" and m.of("refuse_label") == [("buffer:go", BUSY, "14")]
+        m.gates["b"].set()
+        await until(lambda: ("b", "servable") in m.board, m=m)
+        # `b` is sourcing until its lock is released, and a `keep` sent before that is refused as one of a round
+        await settled(h, m)
+        await still_serves(h, m)
+    assert m.stages[-1] == "serving" and len(m.of("admit")) == 1
+
+
+async def test_a_cancel_at_an_open_gate_kills_the_job_that_still_runs(env):
+    m = Mocks(plan=weights(a=0.95, b=0.05), gates={"b": asyncio.Event()})
+    async with started(env, m, signal="go") as h:
+        await idle(h, m, "staged")
+        await h.signal(MiaBuffer.cancel, ev("cancel", "12"))
+        await idle(h, m, "cancelled")
+        state = await h.query(MiaBuffer.status)
+    (job,) = [a[0] for a in m.of("await") if a[1].endswith("stage-b")]
+    assert m.of("kill_job") == [(job,)] and m.of("retire_buffer") == [("i7-e11",)]
+    assert dataset(state, "a").status == "servable"
+    assert (dataset(state, "b").status, dataset(state, "b").reason) == ("failed", "abandoned: the round was cancelled")
+
+
 async def test_go_at_the_gate_spares_a_dataset_still_releasing_its_lock(env):
     """Review fix: the gate opens as soon as every dataset is settled or waiting, even while a servable one is still
     releasing its lock; a go then abandons only the waiting ones, the servable dataset keeps its status."""
@@ -827,7 +1022,7 @@ async def test_go_at_the_gate_spares_a_dataset_still_releasing_its_lock(env):
     async with started(env, m, signal="go") as h:
         await idle(h, m, "staged")
         await h.signal(MiaBuffer.go, ev("go", "15"))
-        await asyncio.sleep(0.5)
+        await settled(h, m)
         assert m.stages.count("planning") == 1  # the new round waits for u937's release to finish
         release.set()
         await until(lambda: m.stages.count("staged") == 2, m=m)
@@ -852,7 +1047,7 @@ async def test_approve_while_sourcing_is_refused_and_not_reused(env):
         assert NOT_GATE_TEXT in " ".join(map(str, m.of("refuse_label")[-1]))
         m.gate.set()
         await idle(h, m, "staged")
-        await asyncio.sleep(0.3)
+        await settled(h, m)
         assert m.stages == ["planning", "sourcing", "staged"]
         await ready(h, m)
     assert m.stages[-1] == "serving"
@@ -868,7 +1063,7 @@ async def test_gate_waits_while_a_drop_is_pending(env):
         await h.signal(MiaBuffer.dropped, "bcss")
         await until(lambda: len(m.of("register_dataset")) == 2, m=m)
         await until(lambda: staged_comments(m), m=m)
-        await asyncio.sleep(0.3)
+        await settled(h, m)
         assert m.stages == ["planning", "sourcing", "staged"] and "`bcss` | servable" in staged_comments(m)[-1][0]
         await ready(h, m)
         state = await h.query(MiaBuffer.status)
@@ -897,7 +1092,7 @@ async def test_stale_approve_at_staged_is_refused(env):
         staged_at = (await h.query(MiaBuffer.status)).staged_at
         await h.signal(MiaBuffer.approve, ev("approve", "12", shift(staged_at, -60)))
         await until(lambda: m.of("refuse_label"), m=m)
-        await asyncio.sleep(0.3)
+        await settled(h, m)
     assert "older than the staged board" in " ".join(map(str, m.of("refuse_label")[-1]))
     assert m.stages[-1] == "staged"
 
@@ -1421,7 +1616,7 @@ async def test_one_stage_job_per_source_and_the_other_sources_go_on(env):
     async with started(env, m) as h:
         await approve(h, m)
         await until(lambda: len(submitted()) == 2, m=m)
-        await asyncio.sleep(0.5)  # real time: a third job, were it allowed, is submitted with the other two
+        await settled(h, m)  # a third job, were it allowed, is submitted by now
         first = submitted()
         assert "fig" in first and len(first) == 2  # one zenodo dataset and the other source; no third job
         m.gate.set()
@@ -1538,6 +1733,7 @@ async def test_a_dataset_that_waits_for_a_lock_leaves_its_stage_slot_to_others(e
         locks={"first": [HELD, HELD, LockTaken(True)]},
         bindings={"first": [unstaged, replace(unstaged, staged=True)]},
         limits=SourcingLimits(1, 120, "http://svc:8765"),
+        lock_first={"second": "first"},
     )
     async with started(env, m) as h:
         await approve(h, m)
@@ -1688,7 +1884,7 @@ async def test_a_dataset_that_waits_for_a_stage_slot_holds_no_lock(env):
     async with started(env, m) as h:
         await approve(h, m)
         await until(lambda: m.of("await") and len(m.of("check_quota")) == 2, m=m)  # second waits for the slot
-        await asyncio.sleep(0.3)  # real time: a take, were there one, is made by now
+        await settled(h, m)  # a take, were there one, is made by now
         assert [args[1] for args in m.of("take_lock")] == ["first"]
         m.gate.set()
         await ready(h, m)
@@ -1712,7 +1908,7 @@ async def test_a_go_while_blocked_stops_the_blocked_dataset(env):
         await idle(h, m, "plan-review")
         before = order(m, "check_quota", "take_lock", record="b")
         await env.sleep(timedelta(minutes=10))
-        await asyncio.sleep(0.5)
+        await settled(h, m)
         state = await h.query(MiaBuffer.status)
     assert order(m, "check_quota", "take_lock", record="b") == before == ["check_quota"]
     assert [args[1].record for args in m.of("submit")] == ["a"] and state.round_id == "i7-e15"
@@ -1840,7 +2036,7 @@ async def test_degraded_rebuilds_from_the_raw_cache(env):
         await until(lambda: any(c[0] == "rebuilt u937" for c in m.of("comment")), m=m)
         await h.signal(MiaBuffer.degraded, DegradedSignal(["u937"], "pyramid missing: u937/v0.zarr", "i7-e11"))
         await until(lambda: len(m.of("missing_records")) == 3, m=m)
-        await asyncio.sleep(0.3)
+        await settled(h, m)
         state = await h.query(MiaBuffer.status)
     assert len(m.of("read_binding")) == 4  # staged=True on both of the rebuild's reads, and staged anyway
     u937 = dataset(state, "u937")
@@ -1882,9 +2078,9 @@ async def test_a_rebuild_reads_upstream_and_does_not_ask_for_the_raw_cache(env):
     assert rebuild.rebuild == 1 and rebuild.hosts == ["zenodo.org"] and rebuild.cache_writable is True
 
 
-async def test_a_rebuild_follows_the_binding_not_the_catalogs_download_method(env):
-    """The plan marks a record `manual` by its catalog download method; what the stage does is decided by the
-    binding. A record so marked whose binding is reachable is staged online, and its rebuild reads upstream."""
+async def test_a_rebuild_follows_the_binding_not_the_plans_manual_mark(env):
+    """A plan in a recorded history may mark a record `manual`; what the stage does is decided by the binding.
+    A record so marked whose binding is reachable is staged online, and its rebuild reads upstream."""
     marked = replace(ONLY_U937, pool=[replace(ONLY_U937.pool[0], manual=True)])
     reachable = BindingInfo(True, "/s/u937.yaml", "bh", ["zenodo.org"])
     m = Mocks(plan=marked, bindings={"u937": reachable}, missing=[["u937"]], raw_ready={"u937": False})
@@ -1929,7 +2125,7 @@ async def test_degraded_without_dropped_files_is_stopped_only_below_the_floor(en
         await h.signal(MiaBuffer.degraded, DegradedSignal(["a"], "pyramid missing: a/v0.zarr"))
         await until(lambda: any("`a` failed" in c[0] for c in m.of("comment")), m=m)
         await h.signal(MiaBuffer.degraded, DegradedSignal(["a"], "pyramid missing: a/v0.zarr"))  # the next keeper pass
-        await asyncio.sleep(0.5)
+        await settled(h, m)
         state = await h.query(MiaBuffer.status)
         assert (
             dataset(state, "a").status == "failed"
@@ -1968,7 +2164,7 @@ async def test_waiters_share_one_ticker(env):
             if (timers := await poll_timers(h)).index(16) < len(timers) - 1:
                 break
             await asyncio.sleep(0.05)
-        await asyncio.sleep(0.3)
+        await settled(h, m)
         events = (await h.fetch_history()).events
     timers = [
         e.timer_started_event_attributes.start_to_fire_timeout.ToTimedelta() / timedelta(minutes=1)
@@ -1999,7 +2195,7 @@ async def test_ticker_stops_with_the_round(env):
         events = (await h.fetch_history()).events
         timers, checks = await poll_timers(h), len(m.of("check_quota"))
         await env.sleep(timedelta(hours=1))
-        await asyncio.sleep(0.3)
+        await settled(h, m)
         assert await poll_timers(h) == timers and len(m.of("check_quota")) == checks
     assert len(timers) >= 2 and ticker_timers_pending(events) == []
 
@@ -2038,7 +2234,7 @@ async def test_retire_abandons_a_rebuild_that_waits(env):
         await idle(h, m, "retired")
         takes = len(m.of("take_lock"))
         await env.sleep(timedelta(hours=1))
-        await asyncio.sleep(0.3)
+        await settled(h, m)
         state = await h.query(MiaBuffer.status)
         events = (await h.fetch_history()).events
     assert m.of("retire_buffer") == [("i7-e11",)] and len(m.of("take_lock")) == takes
@@ -2146,7 +2342,7 @@ async def test_a_superseded_buffer_is_retired_by_the_keeper(env):
         await until(lambda: m.of("retire_buffer"), m=m)
         await h.signal(MiaBuffer.retire, args=[None, "i7-e11"])  # the next keeper pass, before it saw the event
         await until(lambda: any(c[1] == "retired i7-e11" for c in m.of("comment")), m=m)
-        await asyncio.sleep(0.3)
+        await settled(h, m)
         state = await h.query(MiaBuffer.status)
     assert m.of("retire_buffer") == [("i7-e11",)] and state.superseded == [] and state.round_id == "i7-e15"
     assert ("superseded buffer `i7-e11` retired: refs released", "retired i7-e11") in m.of("comment")
@@ -2193,7 +2389,7 @@ PREP_E_HISTORY = HISTORY.with_name("buffer_history_e.json")
 NOT_PREPARED = "not prepared: prepare it first (Prepare these datasets, on the page)"
 
 
-class PrepMocks:
+class PrepMocks(Held):
     """The activities MiaPrep calls, recorded; `statuses` gives each record's prep_status answers in turn (the last
     repeats; default `unprepared`)."""
 
@@ -2244,7 +2440,7 @@ class PrepMocks:
         async def prep_nudge(round_id: str, record: str) -> PrepOutcome:
             rec("prep_nudge", round_id, record)
             if record in self.slow:
-                await self.gate.wait()
+                await self.hold(self.gate)
             if record in self.nudge_errors:
                 raise ApplicationError(self.nudge_errors[record], non_retryable=True)
             return self.outcomes.get(record, PrepOutcome(record, "nudged", 5))
@@ -2469,7 +2665,7 @@ async def test_a_stopped_request_moves_to_done_when_told_its_datasets_settled(en
         state = await h.query(workflows.MiaPrep.status)
         await h.signal(workflows.MiaPrep.recheck)  # done already: nothing is read
         await h.signal(workflows.MiaPrep.go, ev("go", "21"))  # a redelivery, sent to see the recheck was handled
-        await asyncio.sleep(0.3)
+        await settled(h, m)
     assert m.of("prep_status") == [(["c"],), *[(["a", "b", "c"],)] * 4]
     detail = "2 of 3 requested datasets are prepared, 1 shelved. prepared: `a`, `b`; shelved: `c`"
     assert m.of("set_prep_stage")[-1] == ("done", detail)
@@ -2905,7 +3101,7 @@ async def test_cancel_inside_a_best_effort_step_still_ends_the_round(env):
         await h.signal(MiaBuffer.go, ev("go", "15"))
         await until(lambda: m.of("retire_buffer"), m=m)
         await h.signal(MiaBuffer.cancel, ev("cancel", "16"))
-        await asyncio.sleep(0.3)
+        await settled(h, m)
         m.retire_gate.set()
         await idle(h, m, "cancelled")
         state = await h.query(MiaBuffer.status)
@@ -2917,7 +3113,7 @@ async def test_cancel_while_a_stage_job_is_being_submitted_kills_the_job_that_wa
     async with started(env, m, signal="go") as h:
         await until(lambda: m.of("submit"), m=m)
         await h.signal(MiaBuffer.cancel, ev("cancel", "12"))
-        await asyncio.sleep(0.5)
+        await settled(h, m)
         assert "cancelled" not in m.stages  # not cancelled while the job's fate is unknown
         m.submit_gate.set()  # the cluster has the job now
         await idle(h, m, "cancelled")
@@ -3126,7 +3322,7 @@ async def test_a_redelivered_retire_does_not_end_a_later_round(env):
         await h.signal(MiaBuffer.go, ev("go", "22"))
         await until(lambda: m.of("await") and m.of("comment_drop"), m=m)
         await h.signal(MiaBuffer.retire, ev("retire", "21"))
-        await asyncio.sleep(0.5)
+        await settled(h, m)
         assert (await h.describe()).status.name == "RUNNING" and not m.of("kill_job")
         m.gate.set()
         await idle(h, m, "staged")
@@ -3169,7 +3365,7 @@ async def prep_cancelled(h, m):
     the cancel waits for it to answer: the dataset round it started is then one `prep_cancel` knows of."""
     await until(lambda: len(m.of("prep_nudge")) == 2, m=m)
     await h.signal(workflows.MiaPrep.cancel, ev("cancel", "22"))
-    await asyncio.sleep(0.3)
+    await settled(h, m)
     assert m.stages == ["requested"] and not m.of("prep_cancel")  # not while a go is on its way
     m.gate.set()
     await prep_settled(h, m, "cancelled")

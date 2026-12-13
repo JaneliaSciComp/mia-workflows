@@ -141,6 +141,9 @@ class GitHubCfg(BaseModel):
     data_repo: str
     snippets_repo: str
     catalog_repo: str
+    # whether a fix the debugger leaves for a dataset's record is filed as a pull request against the catalog;
+    # off, the round says what it would have proposed. On needs the App installed on the catalog repository.
+    catalog_fixes: bool = False
     snippets_git_url: str | None = None  # clone URL override for the snippet mirror (default: GitHub https)
     # the org a new snippet's name carries, `<what-it-reads>-<org>-<K>`, where the snippets repo is a fork whose
     # snippets may reach another repo's main; unset, the name ends in `-i<K>`
@@ -223,7 +226,8 @@ class HarnessCfg(BaseModel):
 
 class NetworkCfg(BaseModel):
     package_hosts: list[str] = ["pypi.org", "files.pythonhosted.org", "conda.anaconda.org", "repo.prefix.dev"]
-    redirect_hosts: dict[str, list[str]] = {}  # data host -> hosts it redirects to; exact names, no patterns
+    # buffer-api approves the exact host names a dataset needs, for that dataset, without waiting for a person
+    auto_approve: bool = False
 
 
 class EvaluateCfg(BaseModel):
@@ -271,12 +275,16 @@ class Config(BaseModel):
                 setattr(github, attr, getattr(github, attr).expanduser())
 
     def _resolve_paths(self) -> None:
-        """Make every path absolute, and keep state_dir (secrets, never mounted) apart from the mounted roots."""
+        """Make every path absolute, and keep state_dir (secrets, never mounted) apart from the mounted roots.
+        The roots are canonical, as csub wants a job's mounts. `local_root` stays as written, links unfollowed:
+        `mia up` binds its lock directory into the worker's sandbox at this path and the worker reads the config
+        again in there, where a link of the host (an image-mode /opt -> var/opt) does not exist. It goes to no job."""
         paths = self.paths
         for section in (paths, self.harness):
             for name, value in vars(section).items():
                 if isinstance(value, Path):
-                    setattr(section, name, value.expanduser().resolve())
+                    value = value.expanduser()
+                    setattr(section, name, Path(os.path.abspath(value)) if name == "local_root" else value.resolve())
         for other in (paths.work_root, paths.storage_root):
             if paths.state_dir == other or paths.state_dir in other.parents or other in paths.state_dir.parents:
                 raise ValueError(f"paths.state_dir {paths.state_dir} overlaps {other}")
@@ -298,14 +306,10 @@ class Config(BaseModel):
                 )
 
     def _check_network(self) -> None:
-        """No GitHub host may be allowed to a job, and redirect targets must be exact hosts."""
-        network = self.network
-        redirect_targets = [target for targets in network.redirect_hosts.values() for target in targets]
-        for host in network.package_hosts + list(network.redirect_hosts) + redirect_targets:
+        """No GitHub host may be allowed to a job."""
+        for host in self.network.package_hosts:
             if is_github_host(host):
                 raise ValueError(f"network: {host!r} is a GitHub host")
-        if bad := [target for target in redirect_targets if "*" in target]:
-            raise ValueError(f"network.redirect_hosts: {bad} must be exact hosts, no '*'")
 
     @property
     def task_queue(self) -> str:

@@ -1,4 +1,5 @@
 import copy
+import dataclasses
 import hashlib
 from pathlib import Path
 
@@ -95,6 +96,18 @@ def test_fit_is_refused_when_no_bound_array_holds_the_footprint(spec, spec_2d):
     assert rows[BCSS].in_pool and rows[BCSS].weight == 1.0  # no shapes on its row: the record's array decides
 
 
+def test_a_record_with_no_array_shape_is_planned_from_the_arrays_its_binding_reads(spec_2d):
+    """2026-12-07: nine of ninety datasets had no shape in their record, and one in six of the catalog. The crop
+    job of a prepared dataset measured what the record does not say."""
+    bare = [(path, {**record, "technical": {}} if record["id"] == U937 else record) for path, record in records()]
+    assert build_plan(spec_2d, "h", None, bare).rows_by_id[U937].fit.reason == "no array shape"
+    measured = {U937: [{"z": 5, "c": 2, "y": 2048, "x": 2048}, {"y": 64, "x": 64}]}
+    row = build_plan(spec_2d, "h", None, bare, prepared={U937}, bound=measured).rows_by_id[U937]
+    assert row.in_pool and row.fit.ok and row.positions > 0 and row.channels == 2
+    whole = build_plan(spec_2d, "h", None, records(), prepared={U937}, bound=measured).rows_by_id[U937]
+    assert whole.positions == 100  # a record that gives its shapes is planned from them
+
+
 def test_a_labelled_filter_leaves_out_a_dataset_whose_binding_reads_no_label(spec_2d):
     """Buffer 28161271: 27 datasets whose bindings read no label array each ran a stage job that drew 2000 times
     per split and failed `no crop passed the filters`."""
@@ -140,10 +153,73 @@ def test_split_counts():
     assert split_counts(151, {"train": 0.8, "val": 0.1, "test": 0.1}) == {"train": 121, "val": 15, "test": 15}
 
 
-def test_example_spec_is_invalid_for_mixed_dims(spec):
-    plan = build_plan(spec_with(spec, **{"select.where.annotations.source": "any"}), "h", None, records())
-    assert "one buffer serves one dimensionality; pool has ['2D', '3D']: narrow select.where.dims" in plan.errors
-    assert not plan.valid
+MIXED = {"select.where.annotations.source": "any", "sampling.patch.c": 1}
+# every record's share of a split is above the cap, so a rule's samples do not depend on who else is in the pool
+CAPPED = {"sampling.crops": {"train": 10**6, "val": 10**6, "test": 10**6}, "sampling.max_crops_per_dataset": 4}
+
+
+def test_a_pool_of_planes_and_deep_crops_plans(spec):
+    plan = build_plan(spec_with(spec, **MIXED), "h", None, records())
+    assert plan.valid and {row.dims for row in plan.rows if row.in_pool} == {"2D", "3D"}
+    assert (plan.axes, plan.size) == ("zyx", {"z": 32})
+    deep, plane = plan.rows_by_id[HEMIBRAIN], plan.rows_by_id[U937]
+    assert deep.plan_rule["size"] == {"z": 32} and "size" not in plane.plan_rule  # a plane rule keeps its digest
+    assert "crops 2D: 256 × 256 · 3D: 32 × 256 × 256; axes z, y, x" in plan.render_markdown()
+    assert plan.to_dict()["axes"] == "zyx" and plan.to_dict()["tensorizer"] == ""
+
+
+def test_a_plane_record_has_the_rule_it_has_in_a_buffer_of_planes(spec, spec_2d_mixed):
+    mixed = build_plan(spec_with(spec, **MIXED, **CAPPED), "h", None, records())
+    planes = build_plan(spec_with(spec_2d_mixed, **{"sampling.patch.c": 1}, **CAPPED), "h", None, records())
+    for record in (U937, BCSS, ONE_CH):
+        assert mixed.rows_by_id[record].plan_digest == planes.rows_by_id[record].plan_digest
+    assert (planes.axes, planes.size) == ("yx", {})
+
+
+def test_the_axes_follow_the_selection_and_not_the_records_that_fit(spec):
+    shallow = records()
+    for _, record in shallow:
+        if record["id"] == HEMIBRAIN:
+            record["technical"]["arrays"] = [{**record["technical"]["arrays"][0], "shape": [96, 39725, 34427]}]
+    plan = build_plan(spec_with(spec, **MIXED), "h", None, shallow)
+    assert plan.rows_by_id[HEMIBRAIN].fit.reason == "footprint z 128 exceeds 96"
+    assert {row.dims for row in plan.rows if row.in_pool} == {"2D"} and plan.axes == "zyx"
+
+
+def test_a_round_whose_harness_stages_planes_plans_planes(spec):
+    plan = build_plan(spec_with(spec, **MIXED), "h", None, records(), planes=True)
+    assert (plan.axes, plan.size) == ("yx", {})
+    assert all("size" not in row.plan_rule for row in plan.rows if row.in_pool)
+    assert plan.rows_by_id[HEMIBRAIN].in_pool
+
+
+def test_fit_under_a_size(spec):
+    hemibrain = F[HEMIBRAIN]
+    assert fit(hemibrain, spec).ok
+    # a binding may read shallower arrays than the record lists: one of them must hold the footprint
+    shallow = [{"z": 100, "y": 4096, "x": 4096}]
+    reason = "footprint 128×1024×1024 exceeds every bound array (largest 100×4096×4096)"
+    assert fit(hemibrain, spec, shallow).reason == reason
+    assert fit(hemibrain, spec, [*shallow, {"z": 128, "y": 1024, "x": 1024}]).ok
+    assert fit(F[U937], spec, [{"y": 2048, "x": 2048}]).ok  # a plane crop asks nothing of z
+    plane_deep = spec_with(spec, **{"sampling.patch.3D": {"z": 1, "y": 256, "x": 256}})
+    assert plane_deep.crop_size("3D") == {} and fit(hemibrain, plane_deep, shallow).ok
+
+
+def test_a_time_series_is_out_under_several_frames_and_in_under_one(spec):
+    series = dataclasses.replace(F[U937], dims="2D+t")
+    assert fit(series, spec).reason == "footprint t 12 exceeds 1"  # every reader presents one time point
+    assert fit(series, spec_with(spec, **{"sampling.patch.2D+t": {"y": 256, "x": 256}})).ok
+    assert fit(series, spec_with(spec, **{"sampling.patch.2D+t": {"t": 1, "y": 256, "x": 256}})).ok
+    assert fit(series, spec, planes=True).ok  # a plane round takes single frames, whatever the block says
+
+
+def test_the_bytes_estimate_counts_the_planes_of_a_crop(spec):
+    deep = build_plan(spec_with(spec, **MIXED), "h", None, records()).rows_by_id[HEMIBRAIN]
+    flat = build_plan(spec_with(spec, **MIXED), "h", None, records(), planes=True).rows_by_id[HEMIBRAIN]
+    crops = sum(deep.planned.values())
+    assert deep.planned == flat.planned and crops == sum(deep.plan_rule["samples"].values())
+    assert deep.planned_bytes == 3 * crops * 4 * 256**2 * 32 * 1 == 32 * flat.planned_bytes  # levels, chunks, depth
 
 
 def test_valid_2d_plan(spec_2d):
@@ -152,7 +228,7 @@ def test_valid_2d_plan(spec_2d):
     assert {r.id for r in plan.rows if r.admitted and r.fit is not None and r.fit.ok} == {BCSS, U937}
     assert ONE_CH not in plan.rows_by_id and plan.excluded["excluded by id: one channel"] == 1
     assert plan.n_seen == len(records()) and set(plan.rows_by_id) == {BCSS, U937}
-    assert plan.rows_by_id[BCSS].notes == ["download_method other: needs a manual drop (spec v0.4 §3)"]
+    assert plan.rows_by_id[BCSS].notes == []
     assert plan.rows_by_id[U937].splits == {"train": 20, "val": 3, "test": 2}
     assert plan.rows_by_id[U937].weight == pytest.approx(10 / (10 + 906**0.5), rel=1e-3)
     assert DUP not in plan.rows_by_id and MITOLAB not in plan.rows_by_id
@@ -234,8 +310,10 @@ def test_malformed_record_is_a_row_not_a_crash(spec_2d_mixed):
     assert plan.n_seen == len(records()) + 2 and plan.to_dict()["n_seen"] == plan.n_seen
 
 
-def test_positions_counts_depth_for_3d(spec):
-    assert positions(F[HEMIBRAIN], spec) == 1 * (41394 // 32) * (39725 // 1024) * (34427 // 1024)
+def test_positions_counts_footprints_along_every_axis(spec):
+    assert positions(F[HEMIBRAIN], spec) == 1 * (41394 // (32 * 4)) * (39725 // 1024) * (34427 // 1024)
+    planes = spec_with(spec, **{"sampling.patch.3D": {"y": 256, "x": 256}})  # plane crops of a 3D record
+    assert positions(F[HEMIBRAIN], planes) == 41394 * (39725 // 1024) * (34427 // 1024)
 
 
 def test_assumed_voxel_size_admits_mitolab_unless_disabled(spec):
@@ -402,25 +480,34 @@ def test_split_unsupplied_by_every_record_is_an_error(spec_2d, records_single_pl
 
 
 def test_a_pool_of_single_images_supplies_every_split(spec_2d_mixed, records_single_plane):
-    # three one-plane records of 4 val crops each (the cap): each expects 0.4, which rounds to none, the pool 1.2
+    # 4 val crops each (the cap). The 2048² images hold two footprints across and go whole to one split: 25 of them
+    # make a split all but certain, and the two 2467 × 3394 images of BCSS expect 0.76, which rounds to 1. The
+    # 4096² images hold four footprints and are cut into a range for every split.
     edits = {"sampling.crops": {"train": 1000, "val": 100, "test": 100}, "sampling.max_crops_per_dataset": 4}
     plan = build_plan(spec_with(spec_2d_mixed, **edits), "h", None, records_single_plane)
-    pool = [row for row in plan.rows if row.in_pool]
-    assert len(pool) == 3 and all(row.planned["val"] == 0 for row in pool)
+    pool = {row.id: row for row in plan.rows if row.in_pool}
+    assert len(pool) == 3 and pool[ONE_CH].planned == pool[ONE_CH].plan_rule["samples"]
     assert not any(e.startswith("split ") for e in plan.errors)
 
 
-def test_planned_cuts_planes_exactly_like_the_harness(spec_2d):
-    # one 5-plane volume: split_counts(5, .8/.1/.1) gives train 4, val 1 (the tie), test 0 planes
+def test_a_volume_too_small_to_cut_goes_whole_to_one_split(spec_2d, records_single_plane):
+    # one image of two footprints across: 4 val crops are expected 0.4 times, which rounds to none
+    one = [(path, record) for path, record in records_single_plane if record["id"] == U937]
+    edits = {"sampling.crops": {"train": 1000, "val": 100, "test": 100}, "sampling.max_crops_per_dataset": 4}
+    row = build_plan(spec_with(spec_2d, **edits), "h", None, one).rows_by_id[U937]
+    assert row.planned == {"train": 3, "val": 0, "test": 0}
+
+
+def test_a_volume_of_as_many_footprints_as_splits_supplies_every_split(spec_2d):
+    # one 5-plane volume: the harness cuts it along z and a split left with no plane takes one from the largest
     five_planes = [(path, record) for path, record in records() if record["id"] == U937]
     record = five_planes[0][1]
     record["data"]["n_items"] = 1
     record["technical"]["arrays"] = [{**record["technical"]["arrays"][0], "shape": [5, 3, 4096, 4096]}]
     plan = build_plan(spec_2d, "h", None, five_planes)
     row = plan.rows_by_id[U937]
-    assert row.planned == {**row.plan_rule["samples"], "test": 0}
-    assert any(e.startswith("split 'test': no record can supply it") for e in plan.errors)
-    assert not any(e.startswith(("split 'train'", "split 'val'")) for e in plan.errors)
+    assert row.planned == row.plan_rule["samples"]
+    assert not any(e.startswith("split ") for e in plan.errors)
 
 
 def test_plan_digest_golden():

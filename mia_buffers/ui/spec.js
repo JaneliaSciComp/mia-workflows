@@ -18,7 +18,6 @@ export const LIC = [
 export const SRC = ["manual", "proofread", "automatic", "mixed", "unknown"];
 const LEVELS = [1, 2, 4, 8, 16, 32];
 export const levelsOf = coarsest => LEVELS.filter(l => l <= coarsest);
-export const levelsKey = c => `p${c.patch}-l${levelsOf(c.level).join("-")}`; // mia_buffers.jobspec.levels_key
 
 // A YAML scalar: plain when YAML reads it back as the same string, double-quoted (JSON is valid YAML) otherwise.
 function yq(value) {
@@ -91,6 +90,13 @@ export function toSpecYaml(c, ref, repo) {
     "  auto_approve: false",
     "",
   ].join("\n");
+}
+// `2D 256 × 256 · 3D 32 × 256 × 256; axes z, y, x`: the crop of each dimensionality that fits a definition and the
+// buffer's axes, from what POST /plan answered (`crop_sizes`, `axes`); "" for a plan that names no crop.
+export function cropsLine(plan) {
+  const sizes = Object.entries(plan?.crop_sizes || {});
+  if (!sizes.length) return "";
+  return `${sizes.map(([dims, crop]) => `${dims} ${crop}`).join(" · ")}; axes ${[...(plan.axes || "yx")].join(", ")}`;
 }
 export function toPrepYaml(records, ref, repo) {
   return [

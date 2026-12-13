@@ -57,7 +57,6 @@ class Facts:
     voxel_size_nm: dict[str, float | None]
     n_items: int
     size_bytes: int | None
-    download_method: str | None
     download_host: str | None
     doi: str | None
     folder: str | None = None  # mia-data's dataset folder; None where mia-data could not place the dataset
@@ -71,7 +70,8 @@ class Facts:
         return all(isinstance(self.voxel_size_nm.get(axis), int | float) for axis in axes)
 
 
-def _array(entry: dict) -> ArrayFacts | None:
+def array_facts(entry: dict) -> ArrayFacts | None:
+    """What a `technical.arrays` entry says of one array; None when it gives no shape along its axes."""
     axes, shape = entry.get("axes"), entry.get("shape")
     if not axes or not shape or len(axes) != len(shape):
         return None
@@ -105,7 +105,7 @@ def facts(path: str, record: dict) -> Facts:
     imaging = record.get("imaging") or {}
     data = record.get("data") or {}
     annotations = record.get("annotations") or {}
-    arrays = [array for entry in (record.get("technical") or {}).get("arrays") or [] if (array := _array(entry))]
+    arrays = [array for entry in (record.get("technical") or {}).get("arrays") or [] if (array := array_facts(entry))]
     modalities = list(imaging.get("modality") or [])
     url = data.get("download_url")
     record_id = record.get("id") or path.rsplit("/", 1)[-1].removesuffix(".yaml")
@@ -130,7 +130,6 @@ def facts(path: str, record: dict) -> Facts:
         voxel_size_nm=dict(imaging.get("voxel_size_nm") or {}),
         n_items=int(data.get("n_items") or 1),
         size_bytes=data.get("size_bytes"),
-        download_method=data.get("download_method"),
         download_host=urlparse(url).hostname if url else None,
         doi=record.get("doi"),
         folder=folder,

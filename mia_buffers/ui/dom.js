@@ -94,7 +94,7 @@ export const PILL_HELP = {
   "no patch for dims":
     "The definition has no patch size for this dataset's dimensionality (sampling.patch has no entry for it).",
   "no array shape":
-    "The catalog record does not give the shape of its largest array (y and x extents, and z for 3D), so the planner cannot tell whether a crop fits in it. No buffer can take the dataset, so no round can be started for it.",
+    "The catalog record does not give the shape of its largest array (y and x extents, and z for 3D), so the planner cannot tell whether a crop fits in it. Once the dataset is prepared, the plan takes the shapes of the arrays its reader measured.",
   "footprint too large":
     "The coarsest crop (patch size times the largest pyramid level) is bigger than the dataset's largest array.",
   "too few z slices": "The 3D patch's z extent is deeper than the dataset's largest array.",
@@ -116,6 +116,8 @@ export const PILL_HELP = {
   "needs human":
     "Nothing automatic will move it: a person has to look. The stage says why: a verdict or an approval is wanted, a step failed, or a decision is needed.",
   "in repair": "It stopped and the repair agent is working on it. Nothing here waits for a person.",
+  "needs catalog":
+    "A fix for its catalog record was proposed to the catalog, and it waits for that to be taken. Nothing here waits for a person.",
   "cannot start":
     "The dataset's catalog record lacks what a preparation round needs; the lines below say what. No round can be started for it. It can be started once a catalog sync brings a record that has it.",
   "revoked":
@@ -195,7 +197,8 @@ const STAGE_HELP = {
     "The sample crops are ready for a verdict. While the status is working the crop judge is looking at them; otherwise they wait for a person to approve or reject them.",
   "plan-review": "The plan is in the timeline and waits for an approval; no job has run yet.",
   "stopped": "The round stopped; the newest entry of the timeline says why.",
-  "staged": "No job is left to run and the step lists what is on disk; the round waits for Approve.",
+  "staged":
+    "Enough has finished to decide and the step lists what is on disk; the round waits for Approve. Stage jobs may still run: their datasets join as they land.",
   "requested": "The request's datasets are handed to the preparation pipeline; it follows them until each has settled.",
   "cancelled": "A person cancelled the round.",
   "failed":

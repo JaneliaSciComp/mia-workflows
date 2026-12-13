@@ -93,12 +93,18 @@ limits:
   # stage_bytes: 2e9
   job_walltime_min: 120
 
-# Hosts the sandbox lets jobs reach. `package_hosts` are the package indexes every job may use.
-# `redirect_hosts` names hosts a data host redirects to (exact hosts, no patterns) ahead of a run; one it does not
-# name is offered for approval on the dataset's page after the first job that was refused it.
+# Hosts the sandbox lets jobs reach. `package_hosts` are the package indexes every job may use. Any other host a job
+# reaches is allowed by the operator's base policy (`csub.base_policy`) or approved for the job's dataset or for all
+# datasets, by a person on the page or by buffer-api with `auto_approve`.
 network:
   package_hosts: [pypi.org, files.pythonhosted.org, conda.anaconda.org, repo.prefix.dev]
-  redirect_hosts: {}
+  # With `auto_approve: true`, buffer-api approves the hosts a dataset needs by itself, for that dataset alone, when
+  # the dataset starts and when one of its jobs is refused a host, so the run goes on without waiting for a person.
+  # It approves only exact host names, never a pattern, a GitHub host or a host a person withdrew, and at most five
+  # hosts per dataset that its catalog record does not name (a withdrawn one keeps its place); a person decides the
+  # rest. An agent job that writes a reader also reads every directory listed in `agent.extra_mounts`: before you turn
+  # this on, make sure those directories hold nothing that should not leave the installation.
+  auto_approve: false
 
 # csub's policy. `base_policy` is the operator's broker.toml: mia reads it and never writes it. `policy_dir` is where
 # mia keeps the policy it generates (default: <paths.state_root>/csub). Two rules for `policy_dir`: it is under the
@@ -234,6 +240,7 @@ services:
       mem_mb: 4000
       # package hosts only: each job also gets the hosts its issue names (a dataset's own), where the policy allows them
       allow_hosts: [pypi.org, files.pythonhosted.org, conda.anaconda.org, prefix.dev, repo.prefix.dev]
+      # with network.auto_approve, a reader's job may send what these directories hold to a host approved for it
       extra_mounts: []
       path_prepend: []
       max_revisions: 3
@@ -288,4 +295,4 @@ services:
     sourcing:
       parallel: 20
       per_source: 1
-      tensorizer: muvit-2d
+      tensorizer: muvit-nd

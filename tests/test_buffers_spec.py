@@ -5,7 +5,16 @@ from pathlib import Path
 import pytest
 import yaml
 
-from mia_buffers.spec import Spec, SpecError, load_prep_text, load_spec, load_spec_text, spec_hash, spec_text_hash
+from mia_buffers.spec import (
+    Spec,
+    SpecError,
+    load_prep_text,
+    load_spec,
+    load_spec_text,
+    shape_errors,
+    spec_hash,
+    spec_text_hash,
+)
 
 FIXTURES = Path(__file__).parent / "fixtures" / "buffers"
 
@@ -73,13 +82,16 @@ def test_spec_hash_is_file_sha256():
 def test_ready_and_sourcing_defaults():
     spec = load_spec(FIXTURES / "spec.yaml")
     assert spec.ready.min_fraction == 1.0 and spec.sourcing.dataset_timeout_days == 14
+    assert spec.ready.finished_weight == 0.9  # spec finished-weight §5.4: a definition that says nothing gets 0.9
 
 
-@pytest.mark.parametrize("edit", [{"ready": {"min_fraction": 0}}, {"ready": {"min_fraction": 1.5}}])
-def test_ready_fraction_bounds(tmp_path, edit):
+@pytest.mark.parametrize("name", ["min_fraction", "finished_weight"])
+@pytest.mark.parametrize("value", [0, 1.5])
+def test_ready_fraction_bounds(tmp_path, name, value):
     path = tmp_path / "spec.yaml"
+    edit = {"ready": {name: value}}
     path.write_text(yaml.safe_dump(_merge(yaml.safe_load((FIXTURES / "spec.yaml").read_text()), edit)))
-    with pytest.raises(SpecError, match="min_fraction"):
+    with pytest.raises(SpecError, match=name):
         load_spec(path)
 
 
@@ -218,3 +230,40 @@ def test_a_min_fraction_on_labelled_is_read_and_ignored():
 def test_filters_refused(filters, needle):
     with pytest.raises(SpecError, match=needle):
         load_spec_text(_with_filters(filters))
+
+
+def _sized(**blocks):
+    """The fixture definition with these patch blocks (and every dimensionality selected, as it has)."""
+    data = yaml.safe_load((FIXTURES / "spec.yaml").read_text())
+    data["sampling"]["patch"] = {"c": "all", "2D": {"y": 256, "x": 256}, **blocks}
+    return load_spec_text(yaml.safe_dump(data))
+
+
+def test_a_buffer_has_one_size_per_axis_and_a_record_its_blocks():
+    spec = _sized(**{"3D": {"z": 32, "y": 256, "x": 256}, "2D+t": {"y": 256, "x": 256}})
+    assert (spec.size(), spec.axes(), shape_errors(spec)) == ({"z": 32}, "zyx", [])
+    assert spec.crop_size("3D") == {"z": 32} and spec.crop_size("2D") == spec.crop_size("2D+t") == {}
+    assert spec.crop_size("3D+t") == {}  # no block for it: no crop
+    planes = _sized(**{"3D": {"z": 1, "y": 256, "x": 256}})
+    assert (planes.size(), planes.axes()) == ({}, "yx")  # a size of 1 is a plane
+    assert _sized().axes() == "yx"
+
+
+def test_blocks_that_name_one_axis_name_one_number_and_a_stored_definition_still_loads():
+    spec = _sized(**{"3D": {"z": 32, "y": 256, "x": 256}, "3D+t": {"z": 16, "y": 128, "x": 128}})  # it loads
+    assert shape_errors(spec) == [
+        "sampling.patch: one size per axis; z is 3D 32, 3D+t 16",
+        "sampling.patch: one size per axis; y is 2D 256, 3D 256, 3D+t 128",
+        "sampling.patch: one size per axis; x is 2D 256, 3D 256, 3D+t 128",
+    ]
+
+
+def test_only_the_selected_dimensionalities_count():
+    data = yaml.safe_load((FIXTURES / "spec.yaml").read_text())
+    data["sampling"]["patch"]["3D+t"] = {"z": 16, "y": 256, "x": 256}
+    assert shape_errors(load_spec_text(yaml.safe_dump(data)))
+    data["select"]["where"]["dims"] = {"in": ["2D", "3D"]}
+    spec = load_spec_text(yaml.safe_dump(data))
+    assert shape_errors(spec) == [] and spec.size() == {"z": 32} and list(spec.selected_blocks()) == ["2D", "3D"]
+    data["select"]["where"]["dims"] = {"in": ["2D"]}
+    assert load_spec_text(yaml.safe_dump(data)).axes() == "yx"

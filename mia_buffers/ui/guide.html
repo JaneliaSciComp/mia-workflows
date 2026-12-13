@@ -77,14 +77,13 @@
   Preparing a dataset does not commit it to a particular model.
 </figcaption>
 </figure>
-<h3>The six steps on the buffer page</h3>
+<h3>The five steps on the buffer page</h3>
 <table class="buffer-steps"><thead><tr><th>Step</th><th>Scientific question</th><th>Result</th></tr></thead><tbody>
-<tr><td>1 · Define</td><td>Which images and fields of view suit this model?</td><td>A draft with selection and sampling rules.</td></tr>
-<tr><td>2 · Datasets</td><td>Which matching sources belong in the experiment?</td><td>A saved buffer definition with any exclusions.</td></tr>
-<tr><td>3 · Prepare</td><td>Which sources have a checked reader?</td><td>Datasets ready for the buffer plan, or a request for additional preparation.</td></tr>
-<tr><td>4 · Plan</td><td>Is the proposed distribution suitable?</td><td>A buffer plan with a sampling weight and crop target for each record.</td></tr>
-<tr><td>5 · Source</td><td>What was actually possible to stage?</td><td>Checked image data and the coverage available for approval.</td></tr>
-<tr><td>6 · Serve</td><td>Which buffer version should a training run use?</td><td>A buffer version ID and a Python example that uses it.</td></tr>
+<tr><td>1 · Define</td><td>Which images and fields of view suit this model, and which matching sources belong in the experiment?</td><td>A saved buffer definition with selection and sampling rules and any exclusions.</td></tr>
+<tr><td>2 · Prepare</td><td>Which sources have a checked reader?</td><td>Datasets ready for the buffer plan, or a request for additional preparation.</td></tr>
+<tr><td>3 · Plan</td><td>Is the proposed distribution suitable?</td><td>A buffer plan with a sampling weight and crop target for each record.</td></tr>
+<tr><td>4 · Source</td><td>What was actually possible to stage?</td><td>Checked image data and the coverage available for approval.</td></tr>
+<tr><td>5 · Serve</td><td>Which buffer version should a training run use?</td><td>A buffer version ID and a Python example that uses it.</td></tr>
 </tbody></table>
 <h3>Where people make decisions</h3>
 <p>
@@ -153,6 +152,34 @@
   is waiting.
 </p>
 
+<h3>Approve the hosts a dataset's jobs reach</h3>
+<p>
+  A job that reads a dataset may contact only the hosts approved for that dataset. A host is a server named in a URL,
+  such as the archive that holds the files or a storage server the archive redirects to. The dataset page's
+  <b>Hosts</b> card lists every host the dataset needs, why (its catalog record names the host, or one of its jobs was
+  refused it) and how the host is approved: by the installation's base policy, for all datasets, for this dataset
+  alone, or not yet. <b>For this dataset</b> approves a host for this dataset's jobs only. <b>For all datasets</b>
+  approves it for the jobs of every dataset, now and later. <b>Withdraw</b> takes this dataset's approval back.
+  Approving starts nothing: a round that stopped because of the host is resumed by the repair agent on its next pass,
+  about ten minutes later. Where the repair agent is set not to act, the user presses <b>Resume</b>.
+</p>
+<p>
+  The <a href="#hosts">Hosts</a> tab lists the hosts that wait for approval, those approved for all datasets, those
+  approved for single datasets and those withdrawn, with how much each served in the last week, how fast and how
+  often its requests failed. A host or a pattern such as <code>*.example.org</code> can be typed in and approved for
+  all datasets before any dataset needs it, and a host approved for single datasets can be approved for all of them
+  with one click. Clicking a host shows the datasets that need it. The first line says whether the installation
+  approves hosts automatically. When it does, a host a dataset needs is approved for that dataset alone as soon as it
+  is needed; a pattern, <code>raw.githubusercontent.com</code>, a withdrawn host and the domains above it, and the
+  refused hosts beyond five that the dataset's catalog record does not name still wait for a person. A withdrawn host
+  keeps its place among the five. No GitHub host other than <code>raw.githubusercontent.com</code> is ever approved,
+  and that one only for one dataset at a time.
+</p>
+<p>
+  Approval is a security decision. A host approved for all datasets can be reached by every dataset's jobs, so
+  approving for one dataset is the narrower choice.
+</p>
+
 <h3>What evidence merits approval?</h3>
 <p>
   A file that opens without error can still produce misleading data. The reviewer compares the gallery with the
@@ -177,7 +204,7 @@
 </p>
 <ul>
   <li><b>Selection</b> narrows the catalog by properties such as the number of image dimensions, the imaging method (modality), the licence and whether annotations are available. Individual records can be excluded.</li>
-  <li><b>Patch and levels.</b> The patch size sets the crop dimensions in pixels at each resolution. The levels set the resolutions to sample around the same centre.</li>
+  <li><b>Patch and levels.</b> The patch size sets the crop dimensions in pixels at each resolution, and the z patch how many planes deep a crop of a 3D dataset is (1 gives planes). The levels set the resolutions to sample around the same centre, along z too for a crop deeper than a plane. A buffer may hold datasets of several dimensionalities: each sample has all the buffer's axes, a plane being one voxel deep, and a trainer draws one dimensionality at a time.</li>
   <li><b>Weighting and crop count</b> determine how the pool is distributed across datasets. Weighting can balance modalities rather than simply favoring the largest datasets.</li>
   <li><b>Splits</b> are the portions of the data reserved for training, validation and testing. Normalization and channels describe how samples are presented.</li>
   <li><b>Filters</b>, when configured, test candidate crops for requested content or labels. A source can yield fewer crops than planned when suitable crops cannot be found.</li>
@@ -263,8 +290,10 @@ splits:
   <b>Weights answer a different question from splits.</b> A split reserves material for a purpose. A weight
   describes how often a source should contribute. With the grouping above, temperature zero gives modalities equal
   shares and divides each share equally among its datasets. At one, shares follow estimated capacity. The
-  intermediate setting tempers the influence of large sources. The ordinary fractional split assigns planes, not
-  whole datasets. Related planes from the same acquisition can therefore appear in different splits. To reserve an
+  intermediate setting tempers the influence of large sources. The ordinary fractional split cuts each volume
+  once, along the axis with the most room, into one range per split: a run of planes of a deep stack, a band of
+  rows of a single image or a thin volume. No two splits share a voxel, but the ranges of one volume lie side by
+  side. To reserve an
   entire dataset for an independent test, its record ID belongs in <code>splits.holdout_ids</code>.
 </p>
 <p>
@@ -282,7 +311,7 @@ splits:
   - {name: content}
   - {name: labelled}</pre>
 <p>
-  The content check rejects blank or constant images. The labelled check requires annotation in the crop itself: one
+  The content check rejects blank or constant images, and a new buffer starts with it on. The labelled check requires annotation in the crop itself: one
   annotated pixel is enough, so a point or a thin outline counts. It looks at the whole area the crop covers at its
   coarsest level, so the finest level of a crop may hold none. A source with no label array has none, so a
   dataset whose annotations are only per image (a class, a count) is left out of the plan under this filter, with
@@ -301,8 +330,9 @@ splits:
   keeps its images out of training. No source data is staged during planning.
   At this point the user can check which datasets have the largest sampling weights and how many crops are planned
   for each split before choosing
-  <b>Run: stage</b>. The page also presents any hosts that require approval for the staging jobs. Approval is a
-  security decision about the hosts those jobs may contact.
+  <b>Run: stage</b>. The page also presents any hosts that require approval for the staging jobs, to approve for the
+  datasets that need them or for all datasets. Approval is a security decision about the hosts those jobs may
+  contact (chapter 2, Approve the hosts a dataset's jobs reach).
 </p>
 <p>
   To edit the buffer definition after reviewing the buffer plan, the user cancels the buffer round. A serving
@@ -358,6 +388,15 @@ splits:
   staged buffer version waits for a decision even when coverage is complete. A dataset still waiting on files can join
   after approval. A failed dataset does not join merely because the buffer version was approved. The repair agent
   looks at the failure and, where the dataset is the cause, has it prepared again for the next version.
+</p>
+<p>
+  <code>ready.finished_weight</code> (default 0.9) decides when a staged buffer version is offered for approval: once
+  the datasets that have finished, on disk or failed, carry that share of the sampling weight the round can work on
+  now. A dataset that waits for room in the raw cache, for a lock or for files counts on neither side. The datasets
+  still being staged go on and join the buffer version as they land, also after it serves. Until a late dataset lands,
+  training draws go to the others in proportion, and a validation or test list read before then is drawn without
+  it: the Serve step names the datasets that landed late. Set it to 1 for a buffer that must not be offered before
+  every dataset has finished.
 </p>
 <h3>Use a buffer version</h3>
 <p>
@@ -430,8 +469,10 @@ print(batch["bbox"].shape)</pre>
 <h2 id="chapter-guide-7">7. Follow work and manage its lifetime</h2>
 <p>
   Each dataset, request and buffer has a stage and a timeline. The stage describes where the work is. The timeline
-  explains what happened and links to job records when available. Overview separates work in progress, work in
-  repair and work with the status <b>needs human</b>.
+  explains what happened and links to job records when available. It shows one fold per round, the newest open,
+  and one row per stage of a round: who started it, where it went and how long it took. A long result shows what
+  it comes to, with the rest under a fold, and each case of the repair agent is one row. Overview separates work in progress, work in
+  repair, work that waits for the catalog and work with the status <b>needs human</b>.
 </p>
 <p>
   <b>Shelve</b> sets aside a subject with a reason when no round is open. A shelved dataset is not selected for
@@ -439,7 +480,8 @@ print(batch["bbox"].shape)</pre>
   before it is shelved.
 </p>
 <p>
-  In <b>Needs human</b>, the most recent timeline entry explains the decision. <b>Cancel the round</b> asks a
+  When a dataset or a request <b>needs human</b>, the first line of its page says what it takes and links to the
+  timeline entry that explains it. <b>Cancel the round</b> asks a
   running workflow to stop. Force stop is a last resort for a workflow that does not answer cancellation. It
   terminates the workflow but does not itself kill a running cluster job. A version that no training job draws from keeps
   serving. By default it is retired after 72 hours and then 365 more days without use. The buffer definition sets

@@ -63,7 +63,7 @@ export function viewBuffers(id, refresh) {
     el(
       "p",
       { class: "small" },
-      "A buffer is defined, its datasets are prepared, and it is planned, sourced and served: six steps, and a row opens the buffer at the one it is on.",
+      "A buffer is defined, its datasets are prepared, and it is planned, sourced and served: five steps, and a row opens the buffer at the one it is on.",
     ),
     pagedTable("buffers", {
       source: pageOf("/subjects/buffer", "subjects"),
@@ -94,7 +94,7 @@ export function viewBuffers(id, refresh) {
         {
           key: "stage",
           label: "step",
-          title: "Which of its six steps the buffer is on.",
+          title: "Which of its five steps the buffer is on.",
           cell: x => `${STEPS.indexOf(stepOf(x.stage)) + 1} · ${STEP_TITLES[stepOf(x.stage)]}`,
         },
         {
@@ -253,7 +253,9 @@ async function viewBuffer(root, id, refresh) {
   const roots = meta.roots || {},
     spec = (found?.subjects || []).find(x => x.kind === "buffer" && x.number === Number(n));
   const days = (usage?.days || []).slice().sort((a, b) => (a.day < b.day ? -1 : 1));
-  const levelsKey = cfg.patch && cfg.levels?.length ? `p${cfg.patch}-l${cfg.levels.join("-")}` : null; // jobspec.levels_key
+  // jobspec.levels_key; a buffer with a size keeps a folder per crop size, and each dataset's row links its own
+  const sized = Object.keys(cfg.size || {}).length > 0;
+  const levelsKey = !sized && cfg.patch && cfg.levels?.length ? `p${cfg.patch}-l${cfg.levels.join("-")}` : null;
   root.replaceChildren(
     ...[
       // filtered: a native replaceChildren would print a null as "null"
@@ -378,6 +380,8 @@ async function viewBuffer(root, id, refresh) {
                 ["catalog commit", code(cfg.catalog_ref, 12)],
                 ["pyramid levels", (cfg.levels || []).join(", ")],
                 ["patch size (px)", num(cfg.patch)],
+                ...(cfg.size?.z ? [["crop depth (planes)", num(cfg.size.z)]] : []),
+                ["axes", [...(cfg.tensorizer_params?.axes || "yx")].join(", ")],
                 ["channels", String(cfg.channels ?? "")],
                 [
                   "tensoriser",

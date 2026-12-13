@@ -1,12 +1,15 @@
 """mia_buffers.activities against fake GitHub clients, the fixture catalog as the catalog snapshot, and a live
 buffer-api for registration."""
 
+import dataclasses
 import hashlib
 import json
 import os
 import shutil
 import sqlite3
+import threading
 import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -16,14 +19,16 @@ from mia_helpers import FakeGH
 from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment
 from test_buffers_config import make_cfg
-from test_buffers_plan import BCSS, CATALOG, ONE_CH, U937, spec_with
+from test_buffers_plan import BCSS, CATALOG, HEMIBRAIN, ONE_CH, U937, spec_with
 from test_buffers_register import token_server, write_stage_json  # noqa: F401  (fixture)
 
 from autodev.models import JobOutcome
 from mia_buffers import activities as acts_module
 from mia_buffers.activities import Activities, _followed_state, voxel_size_json
 from mia_buffers.drop import cache_key, read_manifest
-from mia_buffers.jobspec import artifact_id
+from mia_buffers.hosts import HostCheck
+from mia_buffers.jobspec import artifact_id, plane_round
+from mia_buffers.ledger import Ledger
 from mia_buffers.models import (
     BufferPins,
     BufferState,
@@ -38,6 +43,7 @@ from mia_buffers.models import (
     job_key,
 )
 from mia_buffers.plan import load_records, plan_hash
+from mia_buffers.register import volume_bodies
 from mia_buffers.spec import load_spec
 from mia_buffers.status import render_plan_comment, render_ready, render_staged
 from mia_core.jobrecord import record_path, write_submitted
@@ -120,6 +126,10 @@ def acts(tmp_path, monkeypatch, token_server):  # noqa: F811
         probe=lambda: ["zenodo.org", "*.zenodo.org"],
     )
     activities.gh = gh
+    base_policy = tmp_path / "base.toml"  # the hosts every dataset may reach: as the probe's
+    base_policy.write_text('[broker]\nallowed_hosts = ["zenodo.org", "*.zenodo.org"]\n')
+    check = HostCheck(base_policy, tmp_path / "policy", cfg.network, cfg.paths.storage_root, tmp_path / "rounds")
+    token_server.service.hosts = check
     registry = activities.registry = Registry(token_server, "t")
     activities.ledger_path = tmp_path / "l.sqlite"  # the fixture service's ledger (`token_server`)
     registry.adopt_subject("buffer", 7, SPEC_NAME, data={"spec": spec_text()})
@@ -217,11 +227,12 @@ async def test_plan_writes_files_and_summarises(acts):
     assert sorted(d.record for d in result.pool) == sorted([BCSS, U937])
     by_record = {d.record: d for d in result.pool}
     assert by_record[U937].group == "confocal" and by_record[BCSS].group == "histology-WSI"
-    assert by_record[BCSS].manual and not by_record[U937].manual
+    assert not by_record[BCSS].manual and not by_record[U937].manual  # the binding decides, never the plan
     # the record's voxel size reaches the stage job; a 2D stack's plane axis (fields of view) gets 1 nm, which
     # the harness would otherwise report as "voxel size unknown" after downloading the whole dataset
     assert by_record[U937].voxel_size_nm == {"z": 1.0, "y": 45.0718, "x": 45.0718}
     assert (result.min_fraction, result.timeout_days, result.levels, result.patch) == (1.0, 14, [1, 2, 4], 256)
+    assert result.finished_weight == 0.9  # the definition's default, which a round takes from here
     round_dir, workspace = acts.cfg.paths.state_dir / "rounds" / ROUND, acts.cfg.paths.work_root / "issue-7" / ROUND
     assert json.loads((round_dir / "plan.json").read_text())["spec_hash"] == pins.spec_hash
     assert (workspace / "plan.md").read_text() == (round_dir / "plan.md").read_text()
@@ -259,6 +270,84 @@ async def test_plan_without_tensorizer_is_invalid(acts):
     shutil.rmtree(acts.cfg.harness.dir / "tensorizers")
     result = await acts.plan(7, ROUND, await admitted(acts))
     assert not result.valid and result.errors == ["no tensorizer muvit-2d in the harness checkout"]
+
+
+def pin_harness(acts, tmp_path, version: str, tensorizer: str = "muvit-nd") -> None:
+    """The harness the round is about to pin names this staging version, and its checkout holds a tensorizer
+    that takes the axes of its buffer."""
+    named = tmp_path / "hsnap" / "src" / "mia_harness" / "STAGE_VERSION"  # the snapshot of the pinned commit
+    named.parent.mkdir(parents=True, exist_ok=True)
+    named.write_text(f"{version}\n")
+    manifest = acts.cfg.harness.dir / "tensorizers" / tensorizer / "tensorizer.yaml"
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_text(f"name: {tensorizer}\nparams:\n  axes: {{type: str}}\n")
+
+
+def planes_and_deep_text() -> str:
+    """The fixture definition with its 2D and 3D records in the pool: plane crops and crops 32 planes deep."""
+    edits = {"select.where.dims": {"in": ["2D", "3D"]}, "select.where.annotations.source": "any"}
+    spec = spec_with(load_spec(FIXTURES / "spec.yaml"), **edits, **{"sampling.patch.c": 1, "catalog.ref": REF})
+    return yaml.safe_dump(spec.model_dump(by_alias=True, exclude={"warnings"}), sort_keys=False)
+
+
+def round_plan(acts) -> dict:
+    return json.loads((acts.cfg.paths.state_dir / "rounds" / ROUND / "plan.json").read_text())
+
+
+async def test_a_round_on_a_harness_that_cuts_ranges_plans_each_records_crop(acts, tmp_path):
+    pin_harness(acts, tmp_path, "2")
+    set_spec(acts, planes_and_deep_text())
+    result = await acts.plan(7, ROUND, await admitted(acts))
+    assert result.valid, result.errors
+    plan = round_plan(acts)
+    assert (plan["axes"], plan["size"], plan["tensorizer"]) == ("zyx", {"z": 32}, "muvit-nd")
+    # a record's levels key is its own: the plane records share their pyramids with a buffer of planes
+    assert acts._levels_key(ROUND, HEMIBRAIN) == "p256-z32-l1-2-4" and acts._levels_key(ROUND, U937) == "p256-l1-2-4"
+    assert acts._levels_keys(ROUND) == {"p256-z32-l1-2-4", "p256-l1-2-4"}
+    await acts.create_buffer(ROUND, ROUND)
+    config = acts.registry.request("GET", f"/buffers/{ROUND}/status")["config"]
+    assert (config["size"], config["tensorizer"]) == ({"z": 32}, "muvit-nd")
+    assert config["tensorizer_params"]["axes"] == config["recipe"]["params"]["axes"] == "zyx"
+
+
+async def test_a_round_admitted_on_a_harness_that_deals_planes_is_a_plane_round(acts, tmp_path):
+    """A restart between a round's admission and its plan: the definition names a size and the configuration a
+    tensorizer the pinned harness does not hold. The pin decides, so the harness is handed no rule it cannot read."""
+    pin_harness(acts, tmp_path, "1")
+    set_spec(acts, planes_and_deep_text())
+    result = await acts.plan(7, ROUND, await admitted(acts))
+    assert result.valid, result.errors
+    plan = round_plan(acts)
+    assert (plan["axes"], plan["size"], plan["tensorizer"]) == ("yx", {}, "muvit-2d")
+    assert all("size" not in row["plan_rule"] for row in plan["rows"] if row["plan_rule"])
+    assert acts._levels_key(ROUND, HEMIBRAIN) == "p256-l1-2-4"
+    await acts.create_buffer(ROUND, ROUND)
+    config = acts.registry.request("GET", f"/buffers/{ROUND}/status")["config"]
+    assert (config["size"], config["tensorizer"]) == ({}, "muvit-2d") and "axes" not in config["tensorizer_params"]
+
+
+async def test_a_round_planned_before_plans_named_a_shape_keeps_the_plane_buffer(acts, tmp_path):
+    """A restart between a round's plan and its registration: the plan says nothing of axes or a tensorizer and
+    the configuration names `muvit-nd`. The buffer is the plane buffer the round was planned as."""
+    await acts.plan(7, ROUND, await admitted(acts))
+    plan_file = acts.cfg.paths.state_dir / "rounds" / ROUND / "plan.json"
+    plan = {key: value for key, value in round_plan(acts).items() if key not in ("axes", "size", "tensorizer")}
+    plan_file.write_text(json.dumps(plan))
+    assert acts.cfg.sourcing.tensorizer == "muvit-nd"
+    await acts.create_buffer(ROUND, ROUND)
+    config = acts.registry.request("GET", f"/buffers/{ROUND}/status")["config"]
+    assert (config["size"], config["tensorizer"]) == ({}, "muvit-2d") and "axes" not in config["tensorizer_params"]
+
+
+async def test_a_size_needs_a_tensorizer_that_takes_the_buffers_axes(acts, tmp_path):
+    pin_harness(acts, tmp_path, "2")
+    acts.cfg.sourcing.tensorizer = "muvit-2d"  # its manifest names no `axes`
+    set_spec(acts, planes_and_deep_text())
+    result = await acts.plan(7, ROUND, await admitted(acts))
+    assert not result.valid and result.errors == [
+        "tensorizer muvit-2d takes no axes beyond y, x and the definition's are z, y, x: "
+        "set sourcing.tensorizer to one that takes `axes`"
+    ]
 
 
 async def test_plan_reads_the_registry_and_syncs_the_ref_on_demand(acts, server, monkeypatch):
@@ -325,7 +414,20 @@ def test_render_staged_lists_outcomes_groups_and_the_call_to_action():
         "`brightfield` 0/1 **below**" in text and "`confocal` 1/1," in text and "`confocal` 1/1 **below**" not in text
     )
     assert "ready.min_fraction 1" in text and "train 2, val 1, test 0" in text and "2.0 MB" in text
-    assert "Waiting: `bcss`" in text and CALL_TO_ACTION in text
+    assert "Waiting: `bcss`" in text and CALL_TO_ACTION in text and "Still running" not in text
+
+
+def test_render_staged_at_a_gate_with_jobs_running_names_them_and_the_shares():
+    """Spec finished-weight §5.3: the datasets still running, the weight in play as servable, failed and
+    unfinished against the setting, and a call to action that says the rest joins."""
+    shares = {"servable": 0.882, "failed": 0.059, "unfinished": 0.059}
+    summary = StagedSummary(servable={"train": 1}, running=["b", "c"], shares=shares, finished_weight=0.9)
+    text = render_staged(
+        [("a", "servable", ""), ("b", "staging", ""), ("c", "pending", "")], {"TEM": (1, 3)}, 1.0, summary
+    )
+    assert "Still running: `b`, `c`." in text
+    assert "Of the weight in play: 88% servable, 6% failed, 6% unfinished (ready.finished_weight 0.9)." in text
+    assert "the datasets still running join the buffer as they land" in text and CALL_TO_ACTION not in text
 
 
 def test_render_staged_is_cut_at_the_comment_limit():
@@ -577,6 +679,36 @@ async def test_read_binding_manual_when_host_not_allowed(acts):
         ["https://drive.google.com/uc?export=download&id=1", "file-0"],
         ["manual://x/b.zip", "b.zip"],
     ]
+
+
+async def test_a_binding_read_fails_when_buffer_api_cannot_be_asked(acts, server, monkeypatch):
+    """Could not ask is neither approved nor not approved: the read fails and Temporal runs it again, and the
+    dataset is not sent to the manual drop."""
+    await acts.plan(7, ROUND, await admitted(acts))
+    write_binding(acts, U937, ["https://zenodo.org/api/records/1/files/a.tif/content"])
+    server.service.hosts.base_policy.write_text("not = = toml")  # buffer-api answers `usable: null`
+    with pytest.raises(RegistryError):
+        await acts.read_binding(ROUND, U937)
+
+    def down(*args, **kwargs):
+        raise RegistryError(None, "buffer-api not reached")
+
+    monkeypatch.setattr(acts.registry, "dataset_hosts", down)
+    with pytest.raises(RegistryError):
+        await acts.read_binding(ROUND, U937)
+
+
+async def test_a_stage_job_is_not_given_a_host_approved_for_another_dataset(acts, server):
+    await acts.plan(7, ROUND, await admitted(acts))
+    write_binding(acts, BCSS, ["https://data.example.org/b.zip::m.png"], snippet="png-pairs")
+    row = {"host": "data.example.org", "record": "rec-other", "state": "approved", "at": "t", "by": "page",
+           "kind": "dataset", "number": 1, "round": ""}  # fmt: skip
+    server.service.ledger.put_host_approvals([row])  # the csub policy holds it: for another dataset
+    info = await acts.read_binding(ROUND, BCSS)
+    assert info.manual == [["https://data.example.org/b.zip", "b.zip"]] and info.hosts == []
+    server.service.ledger.put_host_approvals([{**row, "record": BCSS}])
+    info = await acts.read_binding(ROUND, BCSS)
+    assert info.manual == [] and "data.example.org" in info.hosts
 
 
 async def test_read_binding_missing_or_wrong_record(acts):
@@ -838,6 +970,23 @@ async def test_register_dataset_against_live_service(acts, server):
     assert httpx.get(f"{server}/assets/staged/{artifact}").json()["refs"] == [ROUND]
 
 
+async def test_the_pin_says_whether_a_volume_is_cut_or_its_planes_dealt(acts, tmp_path):
+    pin_harness(acts, tmp_path, "2")
+    await planned_and_bound(acts)
+    write_stage_json(staged_dir(acts, U937))
+    await acts.create_buffer(ROUND, ROUND)
+    assert (await acts.register_dataset(ROUND, U937, ROUND)).registered == [f"{U937}/v0.zarr"]
+    [volume] = Ledger(acts.ledger_path).live_volumes(ROUND)
+    assert volume.cut is not None and volume.cut["axis"] == "z" and volume.dims == "2D"  # 25 planes of 2048²
+    assert not any(volume.split_planes.values())
+    staged = staged_dir(acts, U937)  # the artifact of the round as pinned: another pin looks for another
+    pins_file = acts.cfg.paths.state_dir / "rounds" / ROUND / "pins.json"
+    pins_file.write_text(json.dumps({**json.loads(pins_file.read_text()), "stage_version": "1"}))
+    dealt = plane_round(acts._pins(ROUND).stage_version)
+    volumes = volume_bodies(acts._row(ROUND, U937), staged, acts._spec(ROUND), planes=dealt)
+    assert "cut" not in volumes[0][1] and sum(len(planes) for planes in volumes[0][1]["split_planes"].values()) == 25
+
+
 async def test_register_dataset_writes_a_reference_only_under_the_round_lock(acts, server):
     """Given the record's lock, the registration writes the volumes only while the round holds it, and renews
     it: the keeper takes that lock before it deletes a pyramid no buffer references."""
@@ -1078,7 +1227,11 @@ async def test_read_binding_reports_a_pyramid_staged_earlier_for_the_same_bindin
     write_binding(acts, U937, ["https://zenodo.org/api/records/1/files/b.tif/content"])  # a new binding
     info = await acts.read_binding(ROUND, U937)
     assert not info.staged and info.artifact not in ("", artifact)
-    acts.registry = Registry("http://127.0.0.1:9")  # buffer-api down: the binding is still read, nothing reused
+
+    def down(*args, **kwargs):
+        raise RegistryError(None, "buffer-api not reached")
+
+    acts.registry.asset = down  # the pyramids buffer-api holds cannot be read: the binding is, nothing is reused
     info = await acts.read_binding(ROUND, U937)
     assert info.found and not info.staged
 
@@ -1222,7 +1375,7 @@ async def test_submit_checks_hosts_and_marks_the_staged_row(acts, server, monkey
     monkeypatch.setattr(acts_module, "stage_job", spec)
     pins = await admitted(acts)
     stage_workspace = await acts.prepare_stage(7, ROUND, U937)
-    with pytest.raises(ApplicationError, match="hosts not allowed by the csub policy: evil.example"):
+    with pytest.raises(ApplicationError, match="not allowed by the csub policy: evil.example"):
         await acts.submit("k1", StageJobArgs(stage_workspace, ROUND, pins, U937, ["evil.example"], [1, 2, 4], 256))
     acts._building_dir(ROUND, U937).rmdir()  # the keeper's sweep took it between prepare and submit
     args = StageJobArgs(stage_workspace, ROUND, pins, U937, ["zenodo.org"], [1, 2, 4], 256)
@@ -1240,6 +1393,29 @@ async def test_submit_checks_hosts_and_marks_the_staged_row(acts, server, monkey
     assert acts.registry.asset("raw", U937) is None  # the raw row is written when the stage's report is read
     acts.registry = Registry("http://127.0.0.1:9")  # the rows are best effort: the job id still comes back
     assert await acts.submit("k2", args) == "j42"
+
+
+async def test_a_job_writes_only_to_its_workspace_and_its_datasets_directories(acts, server, monkeypatch, tmp_path):
+    """Automatic approval trusts the host a job reports because the job can write to nothing but its workspace,
+    its own dataset's raw cache and the pyramid it builds (spec host-ledger §4); a stage of files a person dropped
+    writes only the pyramid."""
+    from mia_buffers.models import StageJobArgs
+    from mia_data import jobspec as data_jobspec
+
+    await bound_two_urls(acts)
+    acts.jobs = SubmitOnce()
+    monkeypatch.setattr(acts_module, "snapshot", lambda cfg_, sha, tokens: tmp_path / "snap")
+    # the fixture's pins name no harness checkout: the real stage_job is built over a pin taken as admitted
+    monkeypatch.setattr(data_jobspec, "assert_pin", lambda cfg_, pins_: None)
+    monkeypatch.setattr(data_jobspec, "harness_snapshot", lambda cfg_, commit: tmp_path / "hsnap")
+    pins = await admitted(acts)
+    workspace = await acts.prepare_stage(7, ROUND, U937)
+    for writable in (True, False):
+        args = StageJobArgs(workspace, ROUND, pins, U937, ["zenodo.org"], [1, 2, 4], 256, cache_writable=writable)
+        await acts.submit(f"k-{writable}", args)
+    out, raw = str(acts._building_dir(ROUND, U937)), str(acts.cfg.paths.raw_root / U937)
+    assert [spec.rw_mounts for spec in acts.jobs.specs] == [[raw, out], [out]]
+    assert all(spec.workspace == workspace for spec in acts.jobs.specs)
 
 
 # -- the cache keeper
@@ -1503,9 +1679,19 @@ async def test_keep_heartbeats_through_a_long_step(acts, monkeypatch):
 
     monkeypatch.setattr(acts_module, "KEEPER_HEARTBEAT_S", 0.02)
     acts.registry = Registry("http://127.0.0.1:9")
-    monkeypatch.setattr(acts.registry, "sync_datasets", lambda: time.sleep(0.3) or {})
-    env, beats = ActivityEnvironment(), []
-    env.on_heartbeat = lambda *details: beats.append(details[0])
+    env, beats, enough = ActivityEnvironment(), [], threading.Event()
+
+    def beat(*details) -> None:
+        beats.append(details[0])
+        if beats.count("sync datasets") >= 4:
+            enough.set()
+
+    def slow_sync() -> dict:  # the step ends once the task behind it has beaten four times
+        assert enough.wait(10)
+        return {}
+
+    monkeypatch.setattr(acts.registry, "sync_datasets", slow_sync)
+    env.on_heartbeat = beat
     await env.run(acts.keep)
     assert beats[0] == "sync datasets" and beats.count("sync datasets") >= 4
 
@@ -1724,6 +1910,10 @@ async def test_mark_dataset_and_retire(acts, server):
     assert [(row["record"], row["status"], row["job"]) for row in acts.registry.buffer_datasets(ROUND)] == [
         (U937, "servable", "issue-7/stage-u937")  # the address of the job's record, as the page links it
     ]
+    # a write the workflow scheduled before the one on the board (the environment's activity: at the epoch) and
+    # that starts after it changes nothing
+    await ActivityEnvironment().run(acts.mark_dataset, ROUND, U937, "staging")
+    assert acts.registry.buffer_datasets(ROUND)[0]["status"] == "servable"
     assert await acts.raw_ready(ROUND, U937) is False  # nothing fetched
     await acts.buffer_event(ROUND, "idle", "superseded")  # as a run that began while `idle` was a state writes it
     assert set(await acts.retire_buffer(ROUND, ROUND)) >= {"refs", "draws"}
@@ -1732,10 +1922,39 @@ async def test_mark_dataset_and_retire(acts, server):
     assert (retired["kind"], retired["issue"], retired["detail"]) == ("retired", 7, "archive none")
     assert await acts.live_buffers(7) == []  # a retired version is not one a retire still has to release
     acts.registry = Registry("http://127.0.0.1:9")
-    await acts.mark_dataset(ROUND, U937, "staging")
+    with pytest.raises(RegistryError):  # buffer-api away: the write is run again, and keeps its time
+        await acts.mark_dataset(ROUND, U937, "staging")
+    with pytest.raises(RegistryError):
+        await acts.mark_board(ROUND, [[U937, "staging", "", None]])
     await acts.buffer_event(ROUND, "serving")  # best effort: logged, not raised
     with pytest.raises(RegistryError):  # the workflow retries a retire
         await acts.retire_buffer(ROUND, ROUND)
+
+
+async def test_mark_board_writes_every_row_and_loses_a_tie_with_a_rows_own_write(acts, server):
+    """`mark_board` puts the whole board as the workflow holds it. Its rows carry the instant before the time
+    the workflow scheduled it, so a row's own write scheduled at the same time, which is never the older of the
+    two, stays whichever of them starts first."""
+    await planned_and_bound(acts)
+    await admitted(acts)
+    await acts.create_buffer(ROUND, ROUND)
+    work_root = acts.cfg.paths.work_root
+    record_path(work_root, "issue-7/stage-u937").parent.mkdir(parents=True)
+    record_path(work_root, "issue-7/stage-u937").touch()
+    await acts.mark_dataset(ROUND, U937, "staging")  # the row the board holds wrongly
+    later = datetime.now(UTC) + timedelta(seconds=10)
+    env = ActivityEnvironment()
+    env.info = dataclasses.replace(env.info, scheduled_time=later)
+    rows = [[U937, "servable", "", str(work_root / "issue-7" / "stage-u937")], ["bcss", "waiting-drop", "why", None]]
+    await env.run(acts.mark_board, ROUND, rows)
+    board = {row["record"]: row for row in acts.registry.buffer_datasets(ROUND)}
+    assert (board[U937]["status"], board[U937]["job"]) == ("servable", "issue-7/stage-u937")
+    assert (board["bcss"]["status"], board["bcss"]["reason"]) == ("waiting-drop", "why")
+    assert board[U937]["updated_at"] < later.timestamp()
+    await env.run(acts.mark_dataset, ROUND, U937, "failed", "lock lost")  # scheduled with the board, decided after
+    await env.run(acts.mark_board, ROUND, rows)  # the board's write starts last: the row's own stays
+    assert {row["record"]: row["status"] for row in acts.registry.buffer_datasets(ROUND)}[U937] == "failed"
+    await env.run(acts.mark_board, ROUND, [[U937, "exploded", "", None]])  # refused by the service: logged, not raised
 
 
 async def test_retire_of_a_round_never_registered_writes_its_retired_event(acts, server):
@@ -2164,6 +2383,9 @@ async def test_a_request_follows_a_dataset_by_who_moves_it_next(acts):
     assert (await acts.prep_status([U937]))[U937] == "in-progress"
     assert _followed_state({"state": "stopped"}) == "stopped"  # a dataset with no subject has its row alone
     assert _followed_state({"state": "revoked", "status": "needs human"}) == "revoked"
+    # a dataset whose record's fix waits at the catalog is followed: it runs again by itself once that is taken
+    waits = {"state": "stopped", "data_stage": "blocked", "status": "needs catalog"}
+    assert _followed_state(waits) == "needs catalog"
 
 
 async def test_set_prep_stage_writes_the_requests_stage_and_one_entry(acts):

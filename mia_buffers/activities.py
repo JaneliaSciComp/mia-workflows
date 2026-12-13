@@ -14,6 +14,7 @@ import functools
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -41,8 +42,8 @@ from mia_core.registry import Registry, RegistryError, best_effort
 from mia_core.temporal import heartbeats
 from mia_core.untrusted import loads, neutralize, read_untrusted, text, texts, write_atomic
 from mia_data.activities import mia_permanent_errors
-from mia_data.binding import granted_hosts, missing_hosts
 from mia_data.binding import hosts as job_hosts
+from mia_data.binding import missing_hosts, usable_hosts
 from mia_data.catalog import dataset_folder
 from mia_data.config import round_open
 from mia_data.jobspec import SHA_RE, check_hosts_allowed, harness_pin, harness_snapshot, lock_dir, snapshot
@@ -67,7 +68,18 @@ from .config import (
 )
 from .drop import drop_names, merge_manifest, read_manifest
 from .explore import start_gaps
-from .jobspec import PLAN_FILE, VOXEL_FILE, artifact_id, catalog_snapshot, levels_key, stage_job, stage_version
+from .jobspec import (
+    PLAN_FILE,
+    PLANE_TENSORIZER,
+    VOXEL_FILE,
+    artifact_id,
+    catalog_snapshot,
+    levels_key,
+    plane_round,
+    rule_levels_key,
+    stage_job,
+    stage_version,
+)
 from .keeper import evict_path, free_assets, live_bytes, plan_evictions, stale_builds
 from .models import (
     MAX_POLL_MINUTES,
@@ -95,7 +107,6 @@ from .models import (
     job_key,
 )
 from .plan import (
-    MANUAL_DROP_NOTE,
     UNREADABLE,
     Row,
     _group_key,
@@ -214,6 +225,7 @@ class Activities:
             self.create_buffer,
             self.register_dataset,
             self.mark_dataset,
+            self.mark_board,
             self.staged_summary,
             self.buffer_event,
             self.retire_buffer,
@@ -451,10 +463,20 @@ class Activities:
     def _binding_path(self, round_id: str, record: str) -> Path:
         return self._round_dir(round_id) / "bindings" / f"{record}.yaml"
 
-    def _levels_key(self, round_id: str) -> str:
-        spec = self._spec(round_id)
-        patch = (spec.patch_for("2D") or {}).get("y") or 0
-        return levels_key(int(patch), spec.sampling.levels)
+    def _levels_key(self, round_id: str, record: str) -> str:
+        """The record's levels key, from its row's rule in the round's plan: a record's crop is its own, so a
+        plane record of a buffer that also holds deeper crops shares its pyramid with a buffer of planes."""
+        rule = self._row(round_id, record).get("plan_rule")
+        if rule:
+            return rule_levels_key(rule)
+        spec = self._spec(round_id)  # a row without a rule: the plane key of the definition
+        return levels_key(int((spec.patch_for("2D") or {}).get("y") or 0), spec.sampling.levels)
+
+    def _levels_keys(self, round_id: str) -> set[str]:
+        """The levels keys of the round's plan rows that have a rule; empty before the round has a plan."""
+        if not (self._round_dir(round_id) / "plan.json").is_file():
+            return set()
+        return {rule_levels_key(row["plan_rule"]) for row in self._plan(round_id)["rows"] if row.get("plan_rule")}
 
     def _artifact(self, round_id: str, record: str) -> str:
         """The record's staged artifact id: the round's binding copy, the levels key, the plan row's voxel size
@@ -467,7 +489,7 @@ class Activities:
         pins = self._pins(round_id)
         return artifact_id(
             hashlib.sha256(binding.read_bytes()).hexdigest(),
-            self._levels_key(round_id),
+            self._levels_key(round_id, record),
             {axis: size for axis, size in voxel.items() if size is not None},  # the plan keeps unknown axes as None
             pins.harness_commit,
             pins.env_digest,
@@ -477,7 +499,8 @@ class Activities:
 
     def _staged_dir(self, round_id: str, record: str) -> Path:
         """<staged_root>/<levels key>/<record>/<artifact id>: one immutable directory per distinct pyramid."""
-        return self.cfg.paths.staged_root / self._levels_key(round_id) / record / self._artifact(round_id, record)
+        key = self._levels_key(round_id, record)
+        return self.cfg.paths.staged_root / key / record / self._artifact(round_id, record)
 
     def _building_dir(self, round_id: str, record: str, rebuild: int = 0) -> Path:
         """Where the round's stage job writes the pyramid, next to its final directory; read_stage renames it there
@@ -573,12 +596,19 @@ class Activities:
         rows = await asyncio.to_thread(registry.datasets, "prepared")
         prepared, bound, labels = {row["id"] for row in rows}, bound_shapes(rows), bound_labels(rows)
         stage_bytes = self.cfg.limits.stage_bytes or self.cfg.limits.job_bytes
+        planes = plane_round(pins.stage_version)  # the pinned harness says what the round can be asked
         plan = await asyncio.to_thread(
-            build_plan, spec, pins.spec_hash, ref, records, prepared, stage_bytes, bound, labels
+            build_plan, spec, pins.spec_hash, ref, records, prepared, stage_bytes, bound, labels, planes
         )
-        tensorizer = self.cfg.sourcing.tensorizer
-        if not (self.cfg.harness.dir / "tensorizers" / tensorizer / "tensorizer.yaml").is_file():
+        plan.tensorizer = tensorizer = PLANE_TENSORIZER if planes else self.cfg.sourcing.tensorizer
+        manifest = self.cfg.harness.dir / "tensorizers" / tensorizer / "tensorizer.yaml"
+        if not manifest.is_file():
             plan.errors.append(f"no tensorizer {tensorizer} in the harness checkout")
+        elif plan.size and "axes" not in ((yaml.safe_load(manifest.read_text()) or {}).get("params") or {}):
+            plan.errors.append(
+                f"tensorizer {tensorizer} takes no axes beyond y, x and the definition's are {', '.join(plan.axes)}: "
+                "set sourcing.tensorizer to one that takes `axes`"
+            )
         plan_json, plan_md = json.dumps(plan.to_dict(), indent=1), plan.render_markdown()
         workspace = self._round_workspace(issue, round_id)
         workspace.mkdir(parents=True, exist_ok=True)
@@ -587,7 +617,7 @@ class Activities:
             write_atomic(directory / "plan.md", plan_md)
         over = spec.sampling.weighting.over
         pool = [
-            DatasetPlan(row.id, _group_key(row, over[0]), row.weight, MANUAL_DROP_NOTE in row.notes, _voxel(row))
+            DatasetPlan(row.id, _group_key(row, over[0]), row.weight, False, _voxel(row))
             for row in plan.rows
             if row.in_pool
         ]
@@ -609,6 +639,7 @@ class Activities:
             list(spec.sampling.levels),
             int(patch),
             auto_approve=spec.plan.auto_approve,
+            finished_weight=spec.ready.finished_weight,
             plan_hash=plan_hash(plan_json),
             idle_hours=spec.idle.hours,
             retire_after_days=spec.retire_after_days,
@@ -658,7 +689,8 @@ class Activities:
         paths = self.cfg.paths
         links = {"Workspace": paths.link(self._round_workspace(issue, state.round_id))}
         if state.levels and state.patch:
-            links["Staged"] = paths.link(paths.staged_root / levels_key(state.patch, state.levels))
+            keys = self._levels_keys(state.round_id) or {levels_key(state.patch, state.levels)}
+            links["Staged"] = paths.link(paths.staged_root / keys.pop() if len(keys) == 1 else paths.staged_root)
         is_pass = stage_pass(stage)
         entries = stage_entries(
             "buffer",
@@ -773,10 +805,10 @@ class Activities:
             return DatasetIssue(number, stage, False, folder=folder), False
         resumes = not again and subject is not None and "resume" in subject["actions"]
         if subject and standing(subject) == "stopped" and (waiting := subject.get("hosts")):
-            # only a person's click approves a host: a new round would be refused the same ones
+            # a new round would be refused the same hosts until they are approved for the dataset
             raise ValueError(
                 f"{record}: its jobs were refused hosts no one approved yet: {', '.join(waiting)}; "
-                "press Resume on its page and check them"
+                "approve them on its page, under Hosts"
             )
         pins = self._pins(round_id)
         kind = "prep" if round_id.startswith("p") else "buffer"
@@ -1071,20 +1103,17 @@ class Activities:
         shutil.copyfile(source, dest)
         digest = hashlib.sha256(dest.read_bytes()).hexdigest()
         url_hosts = sorted({host for url in urls if (host := (urlsplit(url).hostname or "").lower())})
-        patterns = await asyncio.to_thread(self.probe)
-        manual = any(url.startswith("manual://") for url in urls) or bool(missing_hosts(url_hosts, patterns))
+        # what is approved for this dataset, of its URLs' hosts and the hosts its rounds were refused (redirect
+        # targets, raw GitHub); buffer-api not asked or not able to say: the read fails and is run again
+        noted = await asyncio.to_thread(self.registry.dataset_hosts, record, url_hosts)
+        usable, package_hosts = usable_hosts(noted), self.cfg.network.package_hosts
+        not_usable = missing_hosts(url_hosts, [*noted["usable"], *package_hosts])
+        manual = any(url.startswith("manual://") for url in urls) or bool(not_usable)
         staged, artifact, refused = await self._staged_before(round_id, record)
         if manual:
             drops = [list(pair) for pair in drop_names(urls)]
             return BindingInfo(True, str(dest), digest, [], drops, staged=staged, artifact=artifact, refused=refused)
-        # what a person approved for this dataset beside its URLs' hosts (redirect targets its rounds were refused,
-        # raw GitHub); buffer-api unreachable: none, and a job that needs one says `host_not_allowed`
-        try:
-            granted = granted_hosts(await asyncio.to_thread(self.registry.dataset_hosts, record), patterns)
-        except RegistryError as error:
-            activity.logger.warning("%s: registry unavailable, no host of its own granted: %s", record, error)
-            granted = []
-        hosts = sorted({*job_hosts(urls, self.cfg), *granted})
+        hosts = sorted({*job_hosts(urls, self.cfg), *usable})
         return BindingInfo(
             True, str(dest), digest, hosts, sources=url_hosts, staged=staged, artifact=artifact, refused=refused
         )
@@ -1125,7 +1154,7 @@ class Activities:
         pins = self._pins(round_id)
         plan_rule = {
             "artifact_id": self._artifact(round_id, record),
-            "levels_key": self._levels_key(round_id),
+            "levels_key": self._levels_key(round_id, record),
             "harness_commit": pins.harness_commit,
             "env_digest": pins.env_digest,
             "rule": row["plan_rule"],
@@ -1156,7 +1185,7 @@ class Activities:
             "ok": False,  # until read_stage says otherwise: an earlier round's `ok` must not make this one reusable
             "job": job_id,
             "record": args.record,
-            "levels_key": self._levels_key(args.round_id),
+            "levels_key": self._levels_key(args.round_id, args.record),
         }
         await self.mark_asset("staged", staged.name, {**fields, "path": str(staged)})
         return job_id
@@ -1240,7 +1269,7 @@ class Activities:
         return {
             "id": self._artifact(round_id, record),
             "binding_hash": hashlib.sha256(self._binding_path(round_id, record).read_bytes()).hexdigest(),
-            "levels_key": self._levels_key(round_id),
+            "levels_key": self._levels_key(round_id, record),
             "voxel_size_nm": row.get("voxel_size_nm"),
             "harness_commit": pins.harness_commit,
             "env_digest": pins.env_digest,
@@ -1412,17 +1441,21 @@ class Activities:
     async def create_buffer(self, round_id: str, buffer_id: str) -> None:
         """`PUT buffers/<id>` from the round's plan and spec, pinned to the round's harness and plan.json; no event
         (the round's stage writes are its events: `STAGE_EVENTS`)."""
-        cfg, spec, pins = self.cfg, self._spec(round_id), self._pins(round_id)
+        spec, pins = self._spec(round_id), self._pins(round_id)
         plan_text = (self._round_dir(round_id) / "plan.json").read_text()
+        plan = json.loads(plan_text)
+        # the round's plan says the buffer's shape and tensorizer, never the configuration as it is now
+        tensorizer = plan.get("tensorizer") or PLANE_TENSORIZER
         body = buffer_config(
-            json.loads(plan_text),
+            plan,
             spec,
-            tensorizer=cfg.sourcing.tensorizer,
+            tensorizer=tensorizer,
             recipe=recipe_for(
                 spec,
-                tensorizer=cfg.sourcing.tensorizer,
+                tensorizer=tensorizer,
                 harness_commit=pins.harness_commit,
                 env_digest=pins.env_digest,
+                axes=plan.get("axes") or "yx",
             ),
             plan_hash=plan_hash(plan_text),
         )
@@ -1454,6 +1487,7 @@ class Activities:
             report=report,
             refused=result.refused,
             artifact=staged.name,
+            planes=plane_round(self._pins(round_id).stage_version),  # the pin says how the volumes were split
         )
         for volume_id, body in bodies:
             path = f"/buffers/{quote(buffer_id, safe='')}/volumes/{quote(volume_id, safe='')}"
@@ -1469,22 +1503,47 @@ class Activities:
             result.lost = True
         return result
 
+    def _put_board_row(
+        self, buffer: str, record: str, status: str, reason: str, job: str | None, at: float | None
+    ) -> None:
+        """Put one row on the buffer's status board. `job`: the workspace of the dataset's last job; the row
+        names its record's address, if it left one. A write buffer-api refuses is logged and dropped; one that
+        does not reach it is raised, so Temporal runs the activity again, which keeps its scheduled time."""
+        work_root = self.cfg.paths.work_root
+        where = address(work_root, job) if job else None
+        if where and not record_path(work_root, where).is_file():
+            where = None
+        try:
+            self.registry.put_buffer_dataset(buffer, record, status, reason, where, at)
+        except RegistryError as error:
+            if error.status is None or error.status >= 500:
+                raise
+            log.warning("board %s %s: registry write skipped: %s", buffer, record, error)
+
     @activity.defn(name="mark_dataset")
     @mia_permanent_errors
     async def mark_dataset(
         self, buffer: str, record: str, status: str, reason: str = "", job: str | None = None
     ) -> None:
-        """Put the dataset's row on the buffer's status board, best effort: an outage is logged, never raised.
-        `job`: the workspace of the dataset's last job; the row names its record's address, if it left one."""
-        registry, work_root = self.registry, self.cfg.paths.work_root
+        """Put the dataset's row on the buffer's status board (`_put_board_row`). The row carries the time the
+        workflow scheduled this write: a run's board writes are activities of their own and start in any order,
+        and the board keeps the row scheduled last."""
+        at = activity.info().scheduled_time.timestamp() if activity.in_activity() else None
+        await asyncio.to_thread(self._put_board_row, buffer, record, status, reason, job, at)
+
+    @activity.defn(name="mark_board")
+    @mia_permanent_errors
+    async def mark_board(self, buffer: str, rows: list[list[str | None]]) -> None:
+        """Put every row of the buffer's status board as the workflow holds it: (record, status, reason, job)
+        each. The rows carry the instant before the time the workflow scheduled this write, so a row's own write
+        scheduled at that time, which the workflow decided with or after the board, is the one kept."""
+        at = math.nextafter(activity.info().scheduled_time.timestamp(), 0) if activity.in_activity() else None
 
         def put() -> None:
-            where = address(work_root, job) if job else None
-            if where and not record_path(work_root, where).is_file():
-                where = None
-            registry.put_buffer_dataset(buffer, record, status, reason, where)
+            for record, status, reason, job in rows:
+                self._put_board_row(buffer, str(record), str(status), reason or "", job, at)
 
-        await asyncio.to_thread(best_effort, put, f"board {buffer} {record}", log)
+        await asyncio.to_thread(put)
 
     @activity.defn(name="missing_records")
     @mia_permanent_errors
@@ -1849,14 +1908,16 @@ class Activities:
         return True
 
 
-FOLLOWED_STATUSES = ("working", "in repair", "needs human")  # the statuses that say who moves a dataset next
+# the statuses that say who moves a dataset next
+FOLLOWED_STATUSES = ("working", "in repair", "needs catalog", "needs human")
 
 
 def _followed_state(row: dict | None) -> str:
     """One word for a dataset as a preparation request follows it (spec overview §3.4). What its row says of the
     data when that settles the question: `prepared`, `shelved` (a person set it aside, whatever its stage),
     `revoked`, `unprepared` without a row. Else who moves it next, the subject's status buffer-api gives with
-    the row: `working` and `in repair` are followed, `needs human` settles. A dataset whose status says neither
+    the row: `working`, `in repair` and `needs catalog` (its record's fix waits at the catalog, and it is run
+    again once that is taken) are followed, `needs human` settles. A dataset whose status says none of them
     reads its row: `stopped` for a round a person ended. A row that says `in-progress` while its stage holds no
     open round was sent a go that its round has not answered yet (`prep_nudge`), so it reads `in-progress`."""
     row = row or {}

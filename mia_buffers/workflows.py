@@ -3,8 +3,9 @@
 `MiaBuffer` lives as long as the spec's subject does. Each `go` starts a round: the spec text the action
 carries is planned against the catalog (a `plan` round waits there for an approve), then every dataset of the
 pool is sourced in parallel (a stage job, or a manual drop first) and registered with buffer-api as it becomes
-servable; the round is `staged` when no job is left, a human approves the board, and the buffer is `serving`
-once every weighting group reaches the spec's `ready.min_fraction`, while the rest keep joining. A dataset
+servable; the round is `staged` once the finished datasets carry the spec's `ready.finished_weight` of the
+weight in play (at 1: when no job is left), a human approves the board, or the round itself where every
+weighting group reaches `ready.min_fraction`, and the buffer is `serving` while the rest keep joining. A dataset
 with no approved binding fails: `MiaPrep` follows a preparation request, which sends each of its datasets a
 `go` through buffer-api and polls the registry until each is prepared (spec §12). The `e-prep` patch marker
 is deprecated and kept so that a history carrying it replays.
@@ -339,6 +340,13 @@ class MiaBuffer:
                 self.retire_events.append(label)
         else:
             self.lifecycle.append(("retire", label, buffer))
+
+    @workflow.signal
+    def write_board(self) -> None:
+        """buffer-api started: write the whole status board again, as this run holds it. A row the board lost,
+        or holds wrongly, is the workflow's again; a buffer with no version registered has no board."""
+        if self.lifecycle_on and self.state.buffer_id and workflow.patched("write-board"):
+            self.board.append(asyncio.create_task(self._mark_all(self.state.buffer_id)))
 
     @workflow.query
     def status(self) -> BufferState:
@@ -770,6 +778,7 @@ class MiaBuffer:
             for dataset in plan.pool
         ]
         state.min_fraction, state.timeout_days = plan.min_fraction, plan.timeout_days
+        state.finished_weight = plan.finished_weight
         state.levels, state.patch = list(plan.levels), plan.patch
         state.idle_hours, state.retire_after_days = plan.idle_hours, plan.retire_after_days
         state.planned_at, state.auto_approve = workflow.now().isoformat(), plan.auto_approve
@@ -948,12 +957,35 @@ class MiaBuffer:
             for task, dataset in self._pairs(tasks)
         )
 
+    def _shares(self, tasks: list[asyncio.Task]) -> dict[str, float]:
+        """The weight in play (of the datasets that wait for nothing outside the round), split into the shares
+        that are servable, failed or dropped, and unfinished; empty when no weight is in play."""
+        weights = {"servable": 0.0, "failed": 0.0, "unfinished": 0.0}
+        for task, dataset in self._pairs(tasks):
+            if dataset.status in GATE_WAITING:
+                continue
+            settled = dataset.status in SETTLED or task.done()
+            weights["unfinished" if not settled else "servable" if dataset.status == "servable" else "failed"] += (
+                dataset.weight
+            )
+        in_play = sum(weights.values())
+        return {name: weight / in_play for name, weight in weights.items()} if in_play > 0 else {}
+
+    def _enough(self, tasks: list[asyncio.Task]) -> bool:
+        """The finished datasets carry `ready.finished_weight` of the weight in play (spec finished-weight §5.1).
+        At 1, and where no weight is in play, that is `_quiet`: nothing runs."""
+        shares = self._shares(tasks)
+        if self.state.finished_weight >= 1 or not shares:
+            return self._quiet(tasks)
+        return shares["unfinished"] <= 1 - self.state.finished_weight + 1e-9
+
     def _gate_open(self, tasks: list[asyncio.Task]) -> bool:
-        return self._quiet(tasks) and any(dataset.status == "servable" for dataset in self.state.datasets)
+        return self._enough(tasks) and any(dataset.status == "servable" for dataset in self.state.datasets)
 
     async def _source_all_gated(self, limits: SourcingLimits) -> bool:
-        """Source every dataset; once nothing runs and something is servable, stop at the staged gate; after the
-        approve, wait for the stragglers. Approves that come while jobs run are refused (no gate is open)."""
+        """Source every dataset; once enough of the weight in play has finished (`_enough`) and something is
+        servable, stop at the staged gate; after the approve, wait for the stragglers. Approves that come before
+        the gate opens are refused."""
         state = self.state
         slots = self._slots(limits)
         datasets = state.datasets
@@ -980,7 +1012,7 @@ class MiaBuffer:
                     break
                 await self._refuse_queued()  # while jobs run: an approve has no gate, a go is busy
                 await self._refuse_lifecycle(SOURCING, sum(not task.done() for task in tasks))
-            self._found(self._sourced())  # nothing runs: what the stage write that follows says of this pass
+            self._found(self._sourced())  # the gate opens: what the stage write that follows says of this pass
             if self.paused_round:  # the operator's pause: the round stops here, nothing is marked failed
                 await asyncio.gather(*tasks, return_exceptions=True)
                 raise RoundFailed(PAUSED)
@@ -1005,27 +1037,37 @@ class MiaBuffer:
             self.timed_out = True
             await self._drop_waiting(tasks, f"still {{status}} after {self.state.timeout_days:g} days")
 
-    async def _staged_board(self) -> str:
+    async def _staged_board(self, tasks: list[asyncio.Task]) -> str:
         state = self.state
         assert state.buffer_id
         summary = await self._act("staged_summary", state.buffer_id, seconds=300, result_type=StagedSummary)
         summary.waiting = [d.record for d in state.datasets if d.status in GATE_WAITING]
+        summary.running = [
+            dataset.record
+            for task, dataset in self._pairs(tasks)
+            if not task.done() and dataset.status not in GATE_WAITING + SETTLED
+        ]
+        if summary.running:
+            summary.shares, summary.finished_weight = self._shares(tasks), state.finished_weight
         rows = [(d.record, d.status, d.reason) for d in state.datasets]
         return render_staged(rows, self._groups(), state.min_fraction, summary)
 
     async def _staged_gate(self, tasks: list[asyncio.Task], limits: SourcingLimits, deadline: asyncio.Task) -> bool:
         """Stop at `buffer:staged` with the board and wait: an approve newer than the staged comment serves the
         buffer as it is (True); a go abandons the waiting datasets for a new round, the keeper's retire ends the
-        round (False). A dataset that lands meanwhile gets a fresh board; the day limit drops the waiting ones."""
+        round (False). A dataset that lands meanwhile gets a fresh board; the day limit drops the waiting ones.
+        Stage jobs may still run here (`_enough`): they go on through the approve, and a go is refused while
+        one does."""
         state = self.state
         assert state.round_id and state.buffer_id
         state.staged_at = workflow.now().isoformat()
-        await self._stage("staged", STAGED_NEXT, extra=await self._staged_board())
+        await self._stage("staged", STAGED_NEXT, extra=await self._staged_board(tasks))
         if state.auto_approve and self._ready_now():
             await self._approve_at_gate(limits)
             return True
         staged_at = _parse_time(state.staged_at) or workflow.now()
         self.gate_mark = self.progress  # the progress the board last showed
+        finished = sum(dataset.status in SETTLED for dataset in state.datasets)  # as the board last showed them
         while True:
             await workflow.wait_condition(
                 lambda: (
@@ -1036,9 +1078,12 @@ class MiaBuffer:
             )
             await self._day_limit(tasks, deadline)
             moved, self.gate_mark = self.progress != self.gate_mark, self.progress  # always taken, or the wait spins
-            if moved and self._quiet(tasks):  # a straggler landed (or was dropped): the board again, best effort
+            landed, finished = finished, sum(dataset.status in SETTLED for dataset in state.datasets)
+            landed = finished != landed and state.finished_weight < 1  # at a gate that may be open while jobs run
+            # a straggler landed (or was dropped): the board again, best effort
+            if moved and (self._quiet(tasks) or landed):
                 try:
-                    await self._comment(await self._staged_board(), f"staged {state.round_id} {self.progress}")
+                    await self._comment(await self._staged_board(tasks), f"staged {state.round_id} {self.progress}")
                 except ActivityError as error:
                     workflow.logger.warning("issue #%d: staged board: %s", state.issue, error_message(error))
                 if state.auto_approve and self._ready_now():  # the late dataset completed the set
@@ -1337,13 +1382,16 @@ class MiaBuffer:
             self.progress += 1
             self._post(dataset)
 
+    @staticmethod
+    def _row(dataset: DatasetStatus) -> tuple[str, str, str, str | None]:
+        """The dataset's row for the status board; one that is settled names the workspace of its last job."""
+        job = dataset.jobs[-1] if dataset.jobs and dataset.status in SETTLED else None
+        return dataset.record, dataset.status, dataset.reason, job
+
     def _post(self, dataset: DatasetStatus) -> None:
-        """Write the dataset's row on the buffer's status board without waiting: the board is best effort. A row
-        that is settled names the workspace of the last job the dataset ran."""
+        """Write the dataset's row on the buffer's status board without waiting: the board is best effort."""
         if self.lifecycle_on and self.state.buffer_id:
-            job = dataset.jobs[-1] if dataset.jobs and dataset.status in SETTLED else None
-            args = (self.state.buffer_id, dataset.record, dataset.status, dataset.reason, job)
-            self.board.append(asyncio.create_task(self._mark(*args)))
+            self.board.append(asyncio.create_task(self._mark(self.state.buffer_id, *self._row(dataset))))
 
     async def _mark(self, buffer_id: str, record: str, status: str, reason: str, job: str | None) -> None:
         try:
@@ -1354,6 +1402,14 @@ class MiaBuffer:
             workflow.logger.warning(
                 "issue #%d: board %s %s: %s", self.state.issue, record, status, error_message(error)
             )
+
+    async def _mark_all(self, buffer_id: str) -> None:
+        """Write every dataset's row on the status board in one activity, best effort as a single row is."""
+        rows = [list(self._row(dataset)) for dataset in self.state.datasets]
+        try:
+            await self._act("mark_board", buffer_id, rows, seconds=300, budget=timedelta(minutes=10), cleanup=True)
+        except ActivityError as error:
+            workflow.logger.warning("issue #%d: board of %s: %s", self.state.issue, buffer_id, error_message(error))
 
     async def _flush_board(self) -> None:
         """Wait for the board writes in flight, so none outlives the round."""
@@ -1403,9 +1459,10 @@ class MiaBuffer:
         """After the approve: wait for the remaining datasets, answering labels meanwhile. An approve is refused
         (nothing is under review); a go abandons the stragglers that are waiting for a drop and ends the round (False) so it
         can be planned again, but only once no stage job is in flight (a new round would write the same staged
-        directories)."""
+        directories): while one is, the go is refused as busy."""
 
         pairs = list(zip(tasks, self.state.datasets, strict=True))
+        at_once = workflow.patched("busy-go-at-once")  # a run from before it kept such a go until the jobs ended
 
         def abandonable() -> bool:
             """Every unfinished task is only waiting on a human or mia-data (no job, no registration in flight)."""
@@ -1417,7 +1474,7 @@ class MiaBuffer:
                 lambda: (
                     all(task.done() for task in tasks)
                     or bool(self.approve_events)
-                    or bool(self.go_events and abandonable())
+                    or bool(self.go_events and (at_once or abandonable()))
                     or self._lifecycle()
                 )
             )
@@ -1431,6 +1488,8 @@ class MiaBuffer:
                         task.cancel()
                         self._set(dataset, "failed", ABANDONED)
                 return False
+            if at_once:
+                await self._refuse_queued(approves=False)
         return True
 
     async def _announce_ready(self, limits: SourcingLimits, short: list[str] | None = None) -> None:

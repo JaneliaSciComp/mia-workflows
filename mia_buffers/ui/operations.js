@@ -210,6 +210,7 @@ const STEP_WORDS = {
   stop: "force-stop the run",
   kill_jobs: "end the round's cluster jobs",
   go: "run it again",
+  resume: "resume it",
   leave: "leave the dataset as it is",
   recheck: "tell the request to look at its datasets again",
   terminate: "terminate the run",
@@ -245,6 +246,10 @@ const RULE_HELP = {
     "Snippet agent's job failed",
     "The dataset waited for a reader on a snippets issue, and autodev's agent job there failed before it opened a pull request. The repair agent asks autodev to try once more, waits until it has started, then resumes the dataset's round. A second failure on the same issue is diagnosed.",
   ],
+  "no reader written": [
+    "Snippet agent wrote no reader",
+    "The dataset waited for a reader on a snippets issue, and autodev's agent ended its round without a commit and said why: a reader that fits may have been merged since the round began, or the files cannot be read. Asking again would bring the same answer, so the repair agent diagnoses it: it restarts the dataset where today's readers would change the outcome, and otherwise leaves it to a person.",
+  ],
   "merge conflict": [
     "Snippet pull request cannot merge",
     "The pull request the dataset waited for conflicts with main. The repair agent asks autodev to merge main into it and resumes the dataset's round. When autodev has no revision left it closes the pull request and restarts the dataset.",
@@ -275,7 +280,11 @@ const RULE_HELP = {
   ],
   "host not approved": [
     "Host not approved",
-    "A job needs a host nobody has approved. Only a person approves hosts: Resume on the subject's page, and check them.",
+    "A job needs a host nobody has approved: approve it on the dataset's page, under Hosts, or on the Hosts page.",
+  ],
+  "host approved since": [
+    "Host approved since",
+    "The dataset waited for a person to approve a host its jobs were refused, and every such host is approved by now, for this dataset or another. The repair agent resumes the dataset, once: its next job reaches the host.",
   ],
   "record gap": [
     "Catalog record is incomplete",
@@ -315,6 +324,18 @@ const CASE_STATUS = {
   "resolved": ["resolved", "pool", "The subject moved on, or the left-over thing is gone."],
   "dropped": ["dropped", "", "Somebody acted on the subject, or the repair agent ran nothing and let go of it."],
 };
+// what a diagnosis found the cause to be (`CAUSES` in mia_buffers/diagnose.py), as a case's row says it
+const CAUSE_WORDS = {
+  passing: "a passing failure",
+  data: "the dataset's files",
+  definition: "the buffer's definition",
+  record: "the catalog record",
+  defect: "a defect of this installation",
+  service: "a service that was away",
+  autodev: "the snippet agent",
+  unknown: "no cause found",
+};
+const causeWords = cause => CAUSE_WORDS[cause] || cause;
 const stepWords = step => STEP_WORDS[step.do] || step.do;
 // a job's record under its job's name; one of autodev's on a snippets issue (`<owner>__<repo>/issue-<n>/…`) says so
 const jobName = where => where.replace(/^[^/]+__[^/]+\/issue-(\d+)\/.*\//, "snippets #$1 ").replace(/^.*\//, "");
@@ -333,7 +354,8 @@ export function caseRows(cases) {
       href: CASE_HREF(c),
       about: c.key,
       rule: c.rule,
-      problem,
+      // a case no rule covered is named after what its diagnosis found, once it has one
+      problem: c.rule === "diagnosis" && found?.cause ? "Diagnosed: " + causeWords(found.cause) : problem,
       meaning,
       state: c.state,
       status: (CASE_STATUS[c.state] || [c.state])[0],
@@ -342,8 +364,10 @@ export function caseRows(cases) {
         .join(", "),
       found: data.seen || "",
       did: done.map(step => ({
+        do: step.do,
         what: stepWords(step),
-        result: step.result,
+        // the diagnosis has a part of its own: its step's result is the same words, cut short
+        result: step.do === "diagnose" && found ? undefined : step.result,
         at: step.at,
         title: step.title,
         evidence: step.evidence,
@@ -360,30 +384,19 @@ export function caseRows(cases) {
 }
 // what a job or a record wrote, as inline markdown: text, never HTML
 const said = text => el("p", {}, ...mdInline(String(text)));
+// what a case's diagnosis found, led by its cause
+export const foundOf = row =>
+  row.diagnosis
+    ? (row.diagnosis.cause ? `**Cause: ${causeWords(row.diagnosis.cause)}.** ` : "") + row.diagnosis.text
+    : "";
 export function caseDetail(row) {
   const part = (title, ...kids) => (kids.some(Boolean) ? el("section", {}, el("h4", {}, title), ...kids) : null);
   return el(
     "div",
     { class: "casebody" },
     part("What it takes", row.needs && said(row.needs)),
-    part(
-      "What this kind of problem is",
-      row.meaning ? el("p", {}, row.meaning) : null,
-      el(
-        "p",
-        { class: "small" },
-        `Rule “${row.rule}”. Opened `,
-        when(row.opened),
-        ", last change ",
-        when(row.updated),
-        ".",
-      ),
-    ),
+    part("Diagnosis", row.diagnosis && said(foundOf(row))),
     part("What the repair agent found", row.found && said(row.found)),
-    part(
-      "Diagnosis",
-      row.diagnosis && said((row.diagnosis.cause ? `**${row.diagnosis.cause}:** ` : "") + row.diagnosis.text),
-    ),
     part(
       "What the repair agent did",
       row.did.length
@@ -409,6 +422,19 @@ export function caseDetail(row) {
       row.next.length ? el("ol", {}, ...row.next.map(words => el("li", {}, words))) : null,
     ),
     part("Note", row.note && said(row.note)),
+    part(
+      "What this kind of problem is",
+      row.meaning ? el("p", {}, row.meaning) : null,
+      el(
+        "p",
+        { class: "small" },
+        `Rule “${row.rule}”. Opened `,
+        when(row.opened),
+        ", last change ",
+        when(row.updated),
+        ".",
+      ),
+    ),
     part(
       "Job logs",
       row.jobs.length
@@ -484,6 +510,7 @@ export async function viewPreparation() {
     ...[
       ["working", "working"],
       ["in repair", "in repair"],
+      ["needs catalog", states["needs catalog"] === 1 ? "waits for the catalog" : "wait for the catalog"],
       ["needs human", states["needs human"] === 1 ? "needs a human" : "need a human"],
       ["prepared", "prepared"],
       ["revoked", "revoked"],

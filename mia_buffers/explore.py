@@ -13,7 +13,8 @@ from typing import Any
 
 from mia_data.binding import record_gaps
 
-from .plan import NOT_PREPARED, lacks_shape
+from .plan import NOT_PREPARED, Row, lacks_shape, spec_weights
+from .spec import Weighting
 from .specmap import facts
 
 PAGE_LIMIT = 200  # the most rows one page may ask for
@@ -97,24 +98,19 @@ def paged(
 UNUSABLE = ("evicted", "missing")  # a staged artifact in one of these states is not on disk
 
 
-SHAPE_GAP = (
-    "it gives no shape for its largest raw array (`technical.arrays`: `axes` and `shape` with y and x, and z for "
-    "3D), so no buffer could place a crop in it; add the shape to the catalog record"
-)
-
-
 UNREADABLE_GAP = "the planner cannot read it, so no buffer could take the dataset; correct the catalog record"
 
 
 def start_gaps(record: dict) -> list[str]:
     """What a catalog record lacks for its dataset to be started (empty = nothing): what a round needs
-    (`record_gaps`), and what a plan needs to place a crop in the dataset, a record it can read with the shape
-    of its largest raw array. Without those a round would prepare what no buffer can take."""
+    (`record_gaps`), and a record the planner can read, without which a round would prepare what no buffer can
+    take. A record that gives no array shape can be started: its round measures the arrays its binding reads,
+    and a plan takes those (`plan.with_measured`)."""
     try:
-        unplanned = [SHAPE_GAP] if lacks_shape(facts("", record)) else []
+        facts("", record)
     except (TypeError, ValueError, AttributeError):
-        unplanned = [UNREADABLE_GAP]
-    return [*record_gaps(record), *unplanned]
+        return [*record_gaps(record), UNREADABLE_GAP]
+    return record_gaps(record)
 
 
 def record_row(path: str | None, record: dict) -> dict:
@@ -315,7 +311,7 @@ PLAN_SORTS: dict[str, Callable[[dict], Any]] = {
     "raw": lambda row: (row["raw"] or {}).get("bytes"),
     "buffers": lambda row: len(row["buffers"]) or None,
     "bytes": lambda row: row.get("bytes"),
-    "weight": lambda row: row.get("weight") or None,
+    "share": lambda row: row.get("share") or None,
 }
 
 
@@ -340,6 +336,29 @@ def _shares(rows: Iterable[dict], value_of: Callable[[dict], float]) -> list[dic
     return [{"label": label, "value": value} for label, value in ordered]
 
 
+def estimated_shares(rows: Iterable[dict], weighting: Weighting) -> dict[str, float]:
+    """Record → the share of the crops it would get if every dataset that fits were prepared: the definition's
+    weighting over all of `rows`, where a plan weighs only the prepared ones. An estimate: a dataset that is not
+    prepared counts by the arrays of its catalog record, and may read smaller ones, or none, once it has a reader."""
+    weighed = [
+        Row(
+            id=row["id"],
+            path=row["path"],
+            dims=row.get("dims"),
+            modality_group=row.get("modality_group"),
+            family=None,
+            organism=row.get("organism"),
+            channels=None,
+            n_items=0,
+            admitted=True,
+            rule="",
+            positions=row.get("positions") or 0,
+        )
+        for row in rows
+    ]
+    return spec_weights(weighed, weighting)
+
+
 PREPARATIONS = ("unprepared", "in-progress", "prepared")  # what a Prepare step narrows its list to
 
 
@@ -352,21 +371,20 @@ def preparation_of(row: dict) -> str:
 def plan_view(
     plan: dict,
     datasets: Mapping[str, dict],
-    levels_key: str,
+    levels_keys: Mapping[str, str],
     page: Page,
+    weighting: Weighting,
     *,
-    fit_only: bool = False,
-    prepared_only: bool = False,
-    raw_cached: bool = False,
-    staged_geom: bool = False,
-    no_needs_human: bool = False,
     preparation: str | None = None,
 ) -> dict:
-    """{rows, total, summary} of a plan (`Plan.to_dict` with states). `datasets` maps a record to its dataset_row.
-    The four registry toggles narrow the rows and the summary's numbers; the funnel is the plan's own and
-    ignores them. `fit_only`, `preparation` (one of `PREPARATIONS`: only the rows that stand there) and the page's
-    search narrow only the rows.
-    A row whose record lacks what a plan needs (`RECORD_LACKS_GROUPS`) is counted (`record_lacks`) and never listed."""
+    """{rows, total, summary} of a plan (`Plan.to_dict` with states). `datasets` maps a record to its dataset_row,
+    `levels_keys` a dimensionality to the levels key its records are staged under.
+    The rows are the datasets that fit the definition; the summary is over the whole plan. A row's `share`, and the
+    summary's shares, are what the definition's `weighting` gives each dataset that fits if all of them were
+    prepared (`estimated_shares`): the plan's own `weight` is over the prepared ones alone. `preparation` (one of
+    `PREPARATIONS`: only the rows that stand there) and the page's search narrow the rows and leave the summary.
+    A dataset the definition keeps out is counted in the funnel, one whose record lacks what a plan needs
+    (`RECORD_LACKS_GROUPS`) also as `record_lacks`: neither is listed."""
     rows = []
     for row in sorted(plan["rows"], key=lambda row: row["path"]):
         known = datasets.get(row["id"]) or {}
@@ -382,22 +400,17 @@ def plan_view(
             "previews": known.get("previews") or [],
             "buffers": known.get("buffers") or [],
             "quarantined": bool(known.get("quarantined")),
-            "staged_here": levels_key in (known.get("levels_keys") or []),
+            "staged_here": levels_keys.get(row.get("dims") or "") in (known.get("levels_keys") or []),
             "fits": _fits(row),
             "in_pool": bool(row["admitted"] and _fits(row)),
             "decision": decision_of(row),
         }
-        if prepared_only and row.get("prepared") != "prepared":
-            continue
-        if raw_cached and (joined["raw"] or {}).get("state") != "ready":
-            continue
-        if staged_geom and not joined["staged_here"]:
-            continue
-        if no_needs_human and joined["state"] == "needs human":
-            continue
         rows.append(joined)
     fitting = [row for row in rows if row["fits"]]
     pool = [row for row in rows if row["in_pool"]]
+    shares = estimated_shares(fitting, weighting)
+    for row in fitting:
+        row["share"] = shares.get(row["id"], 0.0)
 
     def total(some: list[dict], name: str) -> int:
         return sum(row.get(name) or 0 for row in some)
@@ -408,16 +421,16 @@ def plan_view(
     groups: dict[str, int] = {}
     for rule, n in (plan.get("excluded") or {}).items():
         groups[rule_group(rule)] = groups.get(rule_group(rule), 0) + n
-    for row in plan["rows"]:  # the plan's own rows: the toggles do not move the funnel
-        if (group := decision_of(row)["group"]) != POOL:
+    for row in rows:
+        if (group := row["decision"]["group"]) != POOL:
             groups[group] = groups.get(group, 0) + 1
     remaining = plan.get("n_seen") or 0
     funnel: list[dict] = []
     for label, value in sorted(groups.items(), key=lambda item: rule_rank(item[0])):
         remaining -= value
         funnel.append({"label": label, "value": value, "remaining": remaining})
-    funnel.append({"label": "in the pool", "value": sum(1 for row in plan["rows"] if row["admitted"] and _fits(row))})
-    heaviest = sorted(pool, key=lambda row: -(row.get("weight") or 0))[:8]
+    funnel.append({"label": "in the pool", "value": len(pool)})
+    heaviest = sorted(fitting, key=lambda row: -row["share"])[:8]
     summary = {
         "fitting": len(fitting),
         "pool": len(pool),
@@ -430,17 +443,16 @@ def plan_view(
         "bytes_pool": total(pool, "bytes"),
         "dims": sorted({row["dims"] for row in fitting if row.get("dims")}),
         "capacity": total(fitting, "positions"),
-        "top_share": max((row.get("weight") or 0 for row in pool), default=0),
+        "top_share": max((row["share"] for row in fitting), default=0),
         "funnel": funnel,
         "by_modality": _shares(fitting, lambda row: 1),
-        "weight_by_modality": _shares(pool, lambda row: row.get("weight") or 0),
+        "share_by_modality": _shares(fitting, lambda row: row["share"]),
         "heaviest": [
-            {name: row.get(name) for name in ("id", "modality_group", "positions", "channels", "weight")}
+            {name: row.get(name) for name in ("id", "modality_group", "positions", "channels", "share", "prepared")}
             for row in heaviest
         ],
     }
-    listed = [row for row in rows if row["decision"]["group"] not in RECORD_LACKS_GROUPS]
-    summary["record_lacks"] = len(rows) - len(listed)
-    shown = [row for row in listed if (row["fits"] or not fit_only) and preparation in (None, preparation_of(row))]
+    summary["record_lacks"] = sum(1 for row in rows if row["decision"]["group"] in RECORD_LACKS_GROUPS)
+    shown = [row for row in fitting if preparation in (None, preparation_of(row))]
     found, matched = paged(shown, page, PLAN_SORTS, _plan_haystack)
     return {"rows": found, "total": matched, "summary": summary}

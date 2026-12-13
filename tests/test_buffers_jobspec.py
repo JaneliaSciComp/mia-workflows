@@ -104,6 +104,16 @@ def test_stage_cap_defaults_to_job_bytes(tmp_path):
     assert spec.env["MIA_HARNESS_STAGE_BYTES"] == "1000000"
 
 
+def test_a_stage_job_carries_a_granted_pattern_into_the_harness_list(tmp_path):
+    cfg = _cfg(tmp_path)
+    out = cfg.paths.staged_root / "p256-l1-2-4" / "rec"
+    hosts = ["*.dl.example.org", "zenodo.org"]
+    spec = stage_job(
+        cfg, _args(cfg, cfg.paths.work_root / "issue-1" / "i1-e2" / "stage-rec", hosts, str(out)), tmp_path / "snap"
+    )
+    assert spec.allow_hosts == hosts and spec.env["MIA_HARNESS_ALLOWED_HOSTS"] == "*.dl.example.org,zenodo.org"
+
+
 def test_stage_job_without_hosts_is_offline(tmp_path):
     cfg = _cfg(tmp_path)
     spec = stage_job(cfg, _args(cfg, tmp_path / "ws", [], str(tmp_path / "out")), tmp_path / "snap")
@@ -169,3 +179,15 @@ def test_artifact_id_depends_on_every_input():
         changed[i] = other
         assert artifact_id(*changed) != artifact_id(*base)
     assert artifact_id("b" * 64, "k", None, "c" * 40, "e" * 64) != artifact_id(*base)
+
+
+def test_a_levels_key_names_the_sizes_above_one():
+    from mia_buffers.jobspec import levels_key, plane_round, rule_levels_key
+
+    assert levels_key(256, [1, 2, 4]) == levels_key(256, [1, 2, 4], {}) == "p256-l1-2-4"
+    assert levels_key(256, [1, 2, 4], {"z": 32}) == "p256-z32-l1-2-4"
+    assert levels_key(256, [1], {"z": 32, "t": 8}) == "p256-t8-z32-l1"
+    assert rule_levels_key({"patch": 256, "levels": [1, 2], "size": {"z": 32}}) == "p256-z32-l1-2"
+    assert rule_levels_key({"patch": 256, "levels": [1, 2]}) == "p256-l1-2"
+    # a round pinned to a harness that names no staging version, or the first, is a plane round
+    assert plane_round("") and plane_round("1") and not plane_round("2")

@@ -87,7 +87,17 @@ All in the current directory:
      reach). Running the match again unchanged would stop at the same place:
 
          {"outcome": "blocked", "reason": "<what is missing, and what a human must decide or change>",
-          "hosts": ["<each host the harness refused with host_not_allowed; leave out when there is none>"]}
+          "answerable": <true or false>,
+          "hosts": ["<each host the harness refused with host_not_allowed, or the pattern described in the rules;
+                     leave out when there is none>"]}
+
+     `answerable` says whether one more look could lift the stop. A second agent can read the deposit's own
+     documents and files and this dataset's earlier rounds, and nothing else. `true`: the stop is a question
+     they may answer (which class a label value means, how a table's rows split into objects, which file pairs
+     with which). `false`: something outside the deposit has to change first, and no reading will change it
+     (the record names no URL the data can be read from, the files are not on the server or are cut off, access
+     needs a login or another transport, a dependency is not on the allowlist). With `false` the dataset rests
+     for a person at once; with `true` a new round is run first.
 
    - Something did not work, and running the match again later may pass (a host that did not answer or answered
      with a server error, a read that timed out, a harness or tool error that is not about this dataset, time
@@ -115,7 +125,12 @@ All in the current directory:
   harness's (`SPEC.md` §0): say in `what_fails` what the new snippet must handle.
 - If the harness reports `host_not_allowed` (in `smoke.json`, or from `harness list` or `harness describe`), report
   `blocked` naming that host (and the redirect chain), and list it in `hosts`: a person is then asked to approve
-  it before the next run. Don't work around it.
+  it before the next run. Don't work around it. When the refused host is one a redirect led to, run the same
+  command once more: a host that makes a new server name for each download refuses you under another name
+  that differs only in its first label (`uc1a2b.dl.example.org`, then `uc9f8e.dl.example.org`), and approving
+  either name would help nobody. Then list both names and the family `*.dl.example.org` in `hosts`, and name
+  the redirect in `reason`. The pattern is one of those names with its first label replaced by `*`, nothing
+  wider. A name that stays the same is asked for as it is.
 - Your only network access is the harness (`harness smoke`, `harness list`, `harness describe`), on the record's
   hosts; you have no GitHub access. Don't try to download files yourself; the harness reads the data.
 - A missing or partial `outcome.json` counts as `failed`.

@@ -1,6 +1,7 @@
 import asyncio
 import gzip
 import json
+import threading
 import time
 from types import SimpleNamespace
 
@@ -29,13 +30,28 @@ async def test_submit_once_per_key(tmp_path):
 async def test_overlapping_submits_of_one_key_start_one_job(tmp_path):
     """An attempt cancelled while csub answers and the attempt after it: the second waits and finds the id."""
 
+    class Watched:
+        """The key's lock, which says when a second call waits for it."""
+
+        def __init__(self):
+            self.lock, self.waited_for = threading.Lock(), threading.Event()
+
+        def __enter__(self):
+            if not self.lock.acquire(blocking=False):
+                self.waited_for.set()
+                self.lock.acquire()
+
+        def __exit__(self, *error):
+            self.lock.release()
+
     class SlowCsub(FakeCsub):
         def submit(self, spec):
-            time.sleep(0.2)  # both calls are past the id-file check before either has an answer
+            assert watched.waited_for.wait(10)  # csub answers once the second call waits for the first
             return super().submit(spec)
 
-    fake, spec = SlowCsub(), JobSpec("j", "true", str(tmp_path / "ws"), 10)
+    fake, spec, watched = SlowCsub(), JobSpec("j", "true", str(tmp_path / "ws"), 10), Watched()
     jobs = _jobs(tmp_path, fake)
+    jobs._submitting["k1"] = watched
     assert await asyncio.gather(jobs.submit("k1", spec), jobs.submit("k1", spec)) == ["777", "777"]
     assert len(fake.submitted) == 1
 
@@ -58,6 +74,16 @@ async def test_reattach_by_cwd(tmp_path):
     )
     assert await _jobs(tmp_path, fake).submit("k1", JobSpec("j", "true", str(ws), 10)) == "556"
     assert fake.submitted == [] and (tmp_path / "ids" / "k1.id").read_text() == "556"
+
+
+async def test_a_pattern_goes_to_csub_as_its_domain_and_stays_in_the_harness_list(tmp_path):
+    fake, ws = FakeCsub(), str(tmp_path / "ws")
+    hosts = ["zenodo.org", "*.dl.example.org", "dl.example.org"]
+    env = {"MIA_HARNESS_ALLOWED_HOSTS": ",".join(hosts)}
+    await _jobs(tmp_path, fake).submit("k1", JobSpec("harness", "true", ws, 30, allow_hosts=hosts, env=env))
+    sent = fake.submitted[0]
+    assert sent["allow_hosts"] == ["zenodo.org", "dl.example.org"]
+    assert sent["env"]["MIA_HARNESS_ALLOWED_HOSTS"] == "zenodo.org,*.dl.example.org,dl.example.org"
 
 
 async def test_plain_job_spec(tmp_path):

@@ -23,7 +23,7 @@ class Level:
 
 @dataclass(frozen=True)
 class Volume:
-    """One staged pyramid as the service knows it: geometry, which planes belong to which split, weight, recipe."""
+    """One staged pyramid as the service knows it: geometry, what of it belongs to which split, weight, recipe."""
 
     id: str
     path: str
@@ -31,7 +31,7 @@ class Volume:
     axes: str
     shape: tuple[int, ...]
     levels: tuple[Level, ...]
-    split_planes: dict[str, tuple[int, ...]]
+    split_planes: dict[str, tuple[int, ...]]  # the planes dealt to each split; empty lists for a volume with a cut
     labels: dict[str, str]
     weight: float
     channels_stored: int
@@ -43,6 +43,10 @@ class Volume:
     # planned samples per split ({"plane", "centre_nm", "levels", "patch", "starts"}); empty for a 0.5 artifact,
     # whose levels describe the whole volume rather than the staged box
     samples: dict[str, tuple[dict, ...]] = field(default_factory=dict)
+    dims: str = ""  # its record's dimensionality, what a consumer draws by; "" where registration named none
+    size: dict[str, int] = field(default_factory=dict)  # its crops' voxels along the axes beyond y and x, above 1
+    # the one cut of the volume: {"axis", "ranges": {split: [low, high)}} in source voxels; None for dealt planes
+    cut: dict | None = None
 
     def extent(self, axis: str) -> int:
         return self.shape[self.axes.index(axis)] if axis in self.axes else 1
@@ -65,6 +69,55 @@ def fits(volume: Volume, patch: int, levels: list[int]) -> str | None:
     if size > extent_y or size > extent_x:
         return f"footprint {size} exceeds {extent_y}×{extent_x}"
     return None
+
+
+def misplaced(volume: Volume, patch: int, sizes: dict[str, int]) -> str | None:
+    """Why a volume with a cut cannot be served, or None: every candidate has exactly the volume's size, which
+    along each axis is the buffer's (`sizes`), and every level of it, by the source voxels its start and size
+    cover, lies inside the volume and, along the cut axis, inside the range of the split it is listed under. So
+    no two splits share a voxel, with no pair of crops compared. A descriptor is served verbatim: what is wrong
+    with one would otherwise fail at a consumer."""
+    assert volume.cut is not None
+    for axis, size in volume.size.items():
+        if sizes.get(axis) != size:
+            return f"size {axis} {size} is not the buffer's ({sizes.get(axis, 1)})"
+    cut, ranges = volume.cut["axis"], volume.cut["ranges"]
+    placed = [*(axis for axis in "tz" if axis in volume.size), "y", "x"]  # the axes of a candidate's starts
+    voxels = {axis: volume.size.get(axis, patch) for axis in placed}
+    for split, candidates in volume.samples.items():
+        low, high = ranges.get(split, (0, 0))
+        for index, candidate in enumerate(candidates):
+            where = f"{split} candidate {index}"
+            if (candidate.get("size") or {}) != volume.size:
+                return f"{where}: size {candidate.get('size') or {}} where the volume's rule has {volume.size}"
+            covered: list[tuple[str, int, int]] = []  # (axis, first source voxel, one past the last), per level
+            plane = candidate["plane"]
+            for axis, at in plane.items():
+                if type(at) is not int:
+                    return f"{where}: plane {axis} is not an index"
+                covered.append((axis, at, at + 1))
+            starts = candidate["starts"]
+            if set(starts) != {str(level) for level in candidate["levels"]}:
+                return f"{where}: starts name other levels than {candidate['levels']}"
+            for level, start in starts.items():
+                if not (isinstance(start, list) and len(start) == len(placed) and all(type(n) is int for n in start)):
+                    return f"{where}: level {level} has no start along each of {''.join(placed)}"
+                step = {axis: 1 if axis == "t" else int(level) for axis in placed}  # a level never scales time
+                covered += [
+                    (axis, n * step[axis], (n + voxels[axis]) * step[axis])
+                    for axis, n in zip(placed, start, strict=True)
+                ]
+            for axis, first, end in covered:
+                if axis not in volume.axes or first < 0 or end > volume.extent(axis):
+                    return f"{where}: {axis} {first}..{end} is outside the volume ({volume.extent(axis)})"
+                if axis == cut and not (low <= first and end <= high):
+                    return f"{where}: {axis} {first}..{end} is outside the split's range {low}..{high}"
+    return None
+
+
+def of_dims(volumes: list[Volume], dims: list[str]) -> list[Volume]:
+    """The volumes of records of the named dimensionalities; all of them when none is named."""
+    return [volume for volume in volumes if volume.dims in dims] if dims else volumes
 
 
 def servable(volumes: list[Volume], split: str) -> list[Volume]:

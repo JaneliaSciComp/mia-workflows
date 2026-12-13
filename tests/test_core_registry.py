@@ -135,7 +135,7 @@ def test_buffer_lifecycle_calls():
     assert seen[0].method == "GET" and seen[0].url.path == "/records" and seen[0].url.params["ref"] == "f" * 40
     reg.put_buffer_dataset("b 1", "rec/x", "fetching", job="j1")
     assert seen[1].method == "PUT" and seen[1].url.raw_path == b"/buffers/b%201/datasets/rec%2Fx"
-    assert json.loads(seen[1].read()) == {"status": "fetching", "reason": "", "job": "j1"}
+    assert json.loads(seen[1].read()) == {"status": "fetching", "reason": "", "job": "j1", "at": None}
     reg.event("b", "serving", issue=2, detail="2 of 2")
     assert seen[2].method == "POST" and seen[2].url.path == "/buffers/b/events"
     assert json.loads(seen[2].read()) == {"kind": "serving", "issue": 2, "detail": "2 of 2"}
@@ -270,6 +270,27 @@ def test_the_code_digest_changes_with_the_packages_alone(tmp_path):
     assert docs[0] != first[0] and docs[1] == first[1]  # a commit that touches no package: the same code
     assert commit("mia_buffers/ui/app.js", "page")[1] == first[1]  # the page is served from disk: no worker loads it
     assert commit("mia_data/code.py", "two")[1] != first[1]
+
+
+def test_the_code_version_is_a_release_tag_or_a_branch_and_commit(tmp_path):
+    import subprocess
+
+    from mia_core.checkout import code_version
+
+    assert code_version(tmp_path) == {"tag": None, "branch": None, "commit": None, "url": None}  # no checkout
+    subprocess.run(["git", "init", "-q", "-b", "dev", str(tmp_path)], check=True)
+    git = ["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@example.org"]
+    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "one"], check=True)
+    subprocess.run([*git, "remote", "add", "origin", "https://github.com/o/r.git"], check=True)
+    between = code_version(tmp_path)
+    assert (between["tag"], between["branch"], between["url"]) == (None, "dev", None) and between["commit"]
+    subprocess.run([*git, "tag", "v2026.01.02"], check=True)
+    subprocess.run([*git, "checkout", "-q", "--detach"], check=True)  # what `mia release` clones
+    released = code_version(tmp_path)
+    assert (released["tag"], released["branch"]) == ("v2026.01.02", None)
+    assert released["url"] == "https://github.com/o/r/releases/tag/v2026.01.02"
+    subprocess.run([*git, "remote", "set-url", "origin", "https://user:secret@github.com/o/r.git"], check=True)
+    assert code_version(tmp_path)["url"] is None  # an origin that carries credentials is never sent to the page
 
 
 def test_a_worker_reports_its_code_until_the_registry_takes_it():

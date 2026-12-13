@@ -22,6 +22,8 @@ from urllib.parse import quote
 
 from temporalio import activity
 
+from autodev.activities import NO_COMMITS
+from autodev.github import GitHubError
 from mia_core import autonomy
 from mia_core.checkout import code_digest
 from mia_core.config import manifest_path
@@ -29,6 +31,8 @@ from mia_core.jobrecord import address, job_link, open_records, round_records
 from mia_core.judge.evidence import read_claude_json
 from mia_core.registry import RegistryError
 from mia_core.untrusted import neutralize, write_atomic
+from mia_data import catalog
+from mia_data.activities import NO_COMMITS_RE
 from mia_data.models import REPAIR, REPAIR_ADVISED
 
 from .diagnose import (
@@ -46,7 +50,10 @@ from .diagnose import (
 from .repair import (
     ACTIVE,
     ALL_KINDS,
+    APPROVED_SINCE,
     CASE_DAYS,
+    CATALOG,
+    OUTSIDE_STEPS,
     REVISE_TEXT,
     RUNS,
     SNIPPETS,
@@ -54,6 +61,8 @@ from .repair import (
     STAGE_READ,
     STARTS_WORK,
     WORKFLOW_TYPES,
+    all_approved,
+    approved_stop,
     evidence_findings,
     last_person,
     leftover_reason,
@@ -80,6 +89,7 @@ BRANCH_RE = re.compile(r"snippets/issue-(\d+)")
 OURS_RE = re.compile(r"<!-- mia-data: issue=(\d+) round=")  # the first line of a snippets issue a round opened
 VERSION_RE = re.compile(r"i(\d+)-e\d+")  # a buffer version's id: its round, i<its spec's number>-e<event>
 LAST_WORD_CHARS = 400
+LAST_COMMENT_CHARS = 300  # of what the catalog's maintainer said when a fix was closed
 DEVELOP_STAGES = ("developing", "testing", "merging")  # where a dataset round may wait on autodev
 ACTION_PATHS = {
     "dataset": "/datasets/{key}/actions",
@@ -118,7 +128,7 @@ class Sweep:
         if any(finding["id"] == "temporal" for finding in findings):
             return await self._done()
         self.cases = await self._ask(registry.cases, days=CASE_DAYS)
-        self.working = sum(case["state"] == "working" for case in self.cases)
+        self.working = sum(case["state"] == "working" and not _outside(case["data"]) for case in self.cases)
         views = [view for kind in ALL_KINDS for view in await self._ask(registry.subjects, kind)]
         evidence: list[dict] = []
         again = {(view["kind"], view["number"]): case for view in views if (case := self._given_up(view))}
@@ -147,9 +157,12 @@ class Sweep:
             await self._try("snippet work", self._left_snippets(by_subject))
         for case in [case for case in self.cases if case["state"] == "gave-up" and case["rule"] == "record gap"]:
             await self._try(case["key"], self._record_changed(case, by_subject))
+        for case in [case for case in self.cases if case["state"] == "gave-up" and case["rule"] == "host not approved"]:
+            await self._try(case["key"], self._hosts_approved(case, by_subject))
         for case in [case for case in self.cases if case["state"] == "gave-up" and case["kind"] not in ALL_KINDS]:
             await self._try(case["key"], self._gone(case))
-        for case in [case for case in self.cases if case["state"] in ACTIVE]:
+        active = [case for case in self.cases if case["state"] in ACTIVE]
+        for case in sorted(active, key=lambda case: case["state"] == "open"):  # one that ends frees a place first
             await self._try(case["key"], self._advance(case, by_subject, skipped))
         return await self._done()
 
@@ -191,13 +204,13 @@ class Sweep:
         ]
 
     def _due(self, view: dict) -> bool:
-        """Whether the subject is worth its evidence: working or stuck for long enough, and not looked at
-        already as it stands (a case of its revision exists)."""
+        """Whether the subject is worth its evidence: working or stuck for long enough (a stop whose hosts are all
+        approved at once), and not looked at already as it stands (a case of its revision exists)."""
         age = self.now - (view.get("updated") or self.now)
         if standing(view) == "working":
             old = age >= self.rules.quiet_minutes * 60
         elif standing(view) == "stopped":
-            old = age >= self.rules.stopped_minutes * 60
+            old = age >= self.rules.stopped_minutes * 60 or bool(approved_stop(view))
         else:
             return False
         seen = any(
@@ -312,8 +325,9 @@ class Sweep:
 
     async def _snippets(self, number: int, dataset: int) -> dict | None:
         """The snippets issue as the rules read it: {issue, state, working, stopped, pr, mergeable, merged,
-        last_word}. `pr` is its open pull request, or the one autodev merged when the issue is closed.
-        `last_word` is autodev's last comment on the issue or its pull request, on one line. None when the issue
+        last_word, answered}. `pr` is its open pull request, or the one autodev merged when the issue is closed.
+        `last_word` is autodev's last comment on the issue or its pull request, on one line. `answered`: autodev
+        stopped because its agent ended a round with no commit, so the agent's summary says why. None when the issue
         is not the one a round of this dataset opened: its number came from a timeline entry, which quotes what
         jobs and agents wrote."""
         gh, bot = self.activities.gh_snippets, self.activities.bot
@@ -333,6 +347,7 @@ class Sweep:
             if (comment.get("user") or {}).get("login") == bot and "<!-- mia" not in (comment.get("body") or "")
         ]
         last = max(said, key=lambda comment: comment.get("created_at") or "", default=None)
+        unchanged = any(NO_COMMITS_RE.match(comment.get("body") or "") for comment in said)
         return {
             "issue": number,
             "state": issue.get("state"),
@@ -342,6 +357,7 @@ class Sweep:
             "mergeable": pull.get("mergeable") if pull else None,
             "merged": bool(pull and pull.get("merged")),
             "last_word": neutralize(" ".join((last.get("body") or "").split()))[:LAST_WORD_CHARS] if last else "",
+            "answered": unchanged and NO_COMMITS in ((last or {}).get("body") or ""),  # as `autodev_said` reads it
         }
 
     async def _request_datasets(self, subject: dict) -> list[dict]:
@@ -373,7 +389,12 @@ class Sweep:
                 await self._not_helped(active[0], found["seen"])
             return
         acted = last_person(item["actions"])
-        if acted is not None and self.now - acted < self.rules.hands_off_hours * 3600:
+        # an approval of the hosts it stopped on is the reason to go on, whoever acted on it last
+        if (
+            found["rule"] != APPROVED_SINCE
+            and acted is not None
+            and self.now - acted < self.rules.hands_off_hours * 3600
+        ):
             return
         data = {
             "seen": found["seen"],
@@ -390,6 +411,8 @@ class Sweep:
             data["commit"] = commit  # the code the subject's worker ran when the agent looked (`_given_up`)
         if found["rule"] == "record gap":
             data["record"] = await self._record_digest(subject["key"])
+        if "hosts" in found:  # the hosts it stopped on, and the round that stopped on them (`_hosts_approved`)
+            data |= {"round": found["round"], "hosts": found["hosts"]}
         await self._open(kind, number, subject["key"], found["rule"] or "diagnosis", data)
 
     async def _record_digest(self, record: str) -> str | None:
@@ -411,6 +434,26 @@ class Sweep:
         seen = f"{case['data']['seen']}. Its catalog record has changed since"
         data = {"seen": seen, "what": "stopped", "revision": view["revision"], "plan": [{"do": "go"}], "steps": []}
         await self._open(case["kind"], case["number"], case["key"], "input changed", data)
+
+    async def _hosts_approved(self, case: dict, views: dict) -> None:
+        """A dataset that waited for a person to approve hosts (`host not approved`) whose hosts are approved by
+        now: each its round stopped on (the case's `hosts`) approved for it, else none of those its jobs were
+        refused waiting. Its case is closed and a new one resumes it, unless a case of this pass does already."""
+        view, hosts = views.get((case["kind"], case["number"])), case["data"].get("hosts")
+        if view is None or view["revision"] != case["data"].get("revision"):
+            return
+        if hosts is not None and not all_approved(hosts, view):
+            return
+        if hosts is None and (view.get("hosts") or not view.get("hosts_approved")):
+            return
+        await self._save(case, "resolved", "its hosts were approved")
+        if any(other["state"] in ACTIVE for other in self._cases_of(case["kind"], case["number"])):
+            return
+        seen = f"{case['data']['seen']}. Every host its jobs were refused is approved by now"
+        data = {"seen": seen, "what": "stopped", "revision": view["revision"], "plan": [{"do": "resume"}], "steps": []}
+        if hosts is not None:
+            data |= {"round": case["data"].get("round"), "hosts": hosts}
+        await self._open(case["kind"], case["number"], case["key"], APPROVED_SINCE, data)
 
     async def _failed_stages(self, views: list[dict], skipped: set[str]) -> None:
         """Stage jobs that failed on a dataset in a buffer round that went on without it (spec stage-failure-repair
@@ -635,10 +678,14 @@ class Sweep:
     async def _work(self, case: dict, timeline: dict | None) -> None:
         """Do the case's remaining steps in order until one has to wait, one fails, or none is left."""
         data = case["data"]
-        if case["state"] == "open":
+        # a place for cases in work: taken here if not held, given back at the end. A case whose next step waits
+        # for the catalog holds none, and takes one when what follows that step is the agent's own to do.
+        held = case["state"] == "working" and not _outside(data)
+        if case["state"] == "open" and not _outside(data):
             if self.working >= self.rules.max_parallel:
                 return
             self.working += 1
+            held = True
         state, told, note = "working", False, ""  # told: an entry says already what a person must do
         stage_case = case["rule"] == STAGE_FAILED  # its endings that ran nothing are `dropped`: it stays prepared
         while data["plan"]:
@@ -656,6 +703,9 @@ class Sweep:
                 if stage_case:
                     state, note = "dropped", str(refused)
                     await self._say(case, f"Nothing was run: {note}.", "nothing run")
+                elif step["do"] in OUTSIDE_STEPS:  # the catalog's answer, or its silence, is what a person reads
+                    data["needs"], state = str(refused), "gave-up"
+                    data.pop("awaits", None)
                 else:
                     data["needs"] = f"{plan_words([step])} was refused: {refused}"
                     state = "gave-up"
@@ -679,6 +729,14 @@ class Sweep:
                     await self._save(case, state)  # what the case did so far is kept
                     raise failure
                 break
+            if step["do"] in OUTSIDE_STEPS:  # the catalog has answered: nothing is asked of it any more
+                data.pop("awaits", None)
+                data.pop("needs", None)
+                if not held and not _outside({"plan": data["plan"][1:]}):
+                    if self.working >= self.rules.max_parallel:
+                        break  # the step stays the case's next: it waits here for a place, to the next pass
+                    self.working += 1
+                    held = True
             data["steps"].append({**step, "at": self.now, "result": result})
             data["plan"].pop(0)
             data.pop("waiting", None)
@@ -703,6 +761,8 @@ class Sweep:
         if state == "gave-up" and not told:
             await self._say(case, f"could not repair this: {data['needs']}", "needs")
         await self._save(case, state, note)
+        if held and state != "working":
+            self.working -= 1
 
     async def _outcome(self, case: dict, view: dict) -> None:
         """A case whose remedy is done: resolved when the subject came to rest somewhere good, not helped when
@@ -717,6 +777,9 @@ class Sweep:
             elif self.now - went["at"] > STEP_WAIT_S:
                 await self._not_helped(case, f"nothing changed in {STEP_WAIT_S // 3600} h")
             return
+        if standing(view) == "stopped" and case["kind"] == "prep":
+            # the request ran and came to rest: what it still waits for is its datasets' to repair
+            return await self._save(case, "resolved", f"now at `{view['stage']}`: it waits for its datasets")
         if standing(view) == "stopped":
             return await self._not_helped(case, f"stopped again at `{view['stage']}`")
         if standing(view) != "working":
@@ -768,6 +831,8 @@ class Sweep:
             return "waited" if self.now >= step["until"] else None
         if do in ("snippets_go", "revise", "close", "await_autodev"):
             return await self._github(case, step)
+        if do in OUTSIDE_STEPS:
+            return await self._catalog(case, step)
         if do == "needs":
             return "left to a person"
         if do == "diagnose":
@@ -1000,7 +1065,19 @@ class Sweep:
             issue = await gh.get_issue(step["issue"])
             if "snippets:needs-human" not in {label["name"] for label in issue.get("labels", [])}:
                 return "autodev has taken it"
-            step.setdefault("since", self.now)
+            since = step.setdefault("since", self.now)
+            # a round that began and stopped again between two passes has the label back: its comments say it ran
+            pull = await gh.find_pr(f"snippets/issue-{step['issue']}")
+            comments = await gh.issue_comments(step["issue"]) + (
+                await gh.issue_comments(pull["number"]) if pull else []
+            )
+            if any(
+                (comment.get("user") or {}).get("login") == self.activities.bot
+                and "<!-- mia" not in (comment.get("body") or "")
+                and _epoch(comment.get("created_at")) > since
+                for comment in comments
+            ):
+                return "autodev has taken it, and stopped again"
             if self.now - step["since"] > self.rules.quiet_minutes * 60:
                 raise Refused(f"autodev did not take it within {self.rules.quiet_minutes} min")
             return None
@@ -1020,6 +1097,72 @@ class Sweep:
                 await gh.update_issue(number, state="closed")
         return "closed"
 
+    async def _catalog(self, case: dict, step: dict) -> str | None:
+        """A step that waits for the catalog to take the fix of the dataset's record (spec record-fixes §5.5):
+        `await_fix` for its pull request to be merged, `await_download` for the copy a round of a downloaded
+        dataset reads to hold the fix. While it waits the case says so (`awaits`) and what the catalog has to
+        do (`needs`). Refused when the catalog declined, a check failed, or `repair.fix_days` passed in silence.
+        A catalog that does not answer a pass is asked again at the next; one that stays away ends the wait."""
+        gh, number, data = self.activities.gh_catalog, step["pr"], case["data"]
+        try:
+            done, needs = await (self._fix_merged if step["do"] == "await_fix" else self._fix_downloaded)(case, step)
+        except GitHubError as error:
+            if self.now - step.setdefault("failing", self.now) > STEP_WAIT_S:
+                hours = STEP_WAIT_S // 3600
+                unanswered = f"the catalog could not be asked about pull request #{number} for {hours} h: {error}"
+                raise Refused(unanswered) from None
+            self.report["errors"].append(f"{case['key']}: {gh.repo}: {error}"[:500])
+            return None
+        step.pop("failing", None)
+        if done is None:
+            data["awaits"], data["needs"] = CATALOG, needs
+        return done
+
+    async def _fix_merged(self, case: dict, step: dict) -> tuple[str | None, str]:
+        """`await_fix`: ("merged", "") once the pull request is merged, else (None, what the catalog has to do)."""
+        gh, number, limit = self.activities.gh_catalog, step["pr"], self.rules.fix_days
+        pull = await gh.get_pr(number)
+        if pull.get("merged"):
+            return "merged", ""
+        if pull.get("state") != "open":
+            people = [
+                comment
+                for comment in await gh.issue_comments(number)
+                if (comment.get("user") or {}).get("type") != "Bot"
+                and (comment.get("user") or {}).get("login") != self.activities.bot
+            ]
+            said = " ".join(str(people[-1].get("body") or "").split())[:LAST_COMMENT_CHARS] if people else ""
+            raise Refused(f"the catalog closed pull request #{number} without merging it: {said or 'no comment'}")
+        for check in await gh.check_runs(pull["head"]["sha"]):
+            if check.get("conclusion") == "failure":
+                raise Refused(f"the check `{check.get('name')}` failed on pull request #{number}")
+        if self.now - _epoch(pull.get("updated_at")) > limit * 86400:
+            raise Refused(f"nobody at the catalog has answered pull request #{number} in {limit:g} days")
+        if not step.get("said"):
+            await self._say(
+                case, f"waits for the catalog to merge [pull request #{number}]({pull['html_url']}).", "await"
+            )
+            step["said"] = True
+        return None, f"the catalog has to merge pull request #{number}: {pull['html_url']}"
+
+    async def _fix_downloaded(self, case: dict, step: dict) -> tuple[str | None, str]:
+        """`await_download`: a round of a downloaded dataset reads its record at the commit it was downloaded at,
+        so the dataset is run again only once that copy holds the fix: the record's file there is the one the
+        merge made, or the one on main now. A record that was never downloaded is read at main."""
+        gh, number, record, limit = self.activities.gh_catalog, step["pr"], case["key"], self.rules.fix_days
+        entry = (await catalog.downloaded(gh)).get(record)
+        if entry is None:
+            return "it was never downloaded: a round reads the catalog's main", ""
+        path = (await catalog.record_paths(gh)).get(record)
+        merge = (await gh.get_pr(number)).get("merge_commit_sha")
+        if path and merge:
+            held = await gh.get_file(path, str(entry.get("record_commit")))
+            if held is not None and held in (await gh.get_file(path, merge), await gh.get_file(path, "main")):
+                return "the download holds the fix", ""
+        if self.now - step.setdefault("since", self.now) > limit * 86400:
+            raise Refused(f"the dataset's download has not caught up with the fix in {limit:g} days")
+        return None, f"the catalog's download of the dataset has to catch up with the fix (pull request #{number})"
+
     def _remedies(self, case: dict) -> int:
         """How many steps that start work the repair agent did on the case's subject in the last seven days."""
         week = self.now - 7 * 86400
@@ -1034,7 +1177,15 @@ class Refused(Exception):
     """A step that will never be possible as the case stands; the text says why."""
 
 
-QUIET_STEPS = ("wait", "needs", "diagnose", "await_autodev", "report_defect", "leave")  # steps that change no subject
+# steps that change no subject
+QUIET_STEPS = ("wait", "needs", "diagnose", "await_autodev", "report_defect", "leave", *OUTSIDE_STEPS)
+
+
+def _outside(data: dict) -> bool:
+    """Whether the next step of a case's plan waits for the catalog: such a case is in nobody's hands here,
+    and takes no place among the cases in work."""
+    plan: list[dict] = data.get("plan") or []
+    return bool(plan) and plan[0]["do"] in OUTSIDE_STEPS
 
 
 def _acted(data: dict) -> bool:
@@ -1044,9 +1195,10 @@ def _acted(data: dict) -> bool:
 
 def _patient(case: dict, step: dict) -> bool:
     """Whether the step has a wait of its own, so the common limit on a step that is not possible yet is not
-    its limit: a wait, autodev's answer, a diagnosis (its job, the day's budget) and a request's go, which
-    waits on its datasets' cases."""
-    return step["do"] in ("wait", "await_autodev", "diagnose") or (case["kind"] == "prep" and step["do"] in RUNS)
+    its limit: a wait, autodev's answer, the catalog's, a diagnosis (its job, the day's budget) and a
+    request's go, which waits on its datasets' cases."""
+    patient = ("wait", "await_autodev", "diagnose", *OUTSIDE_STEPS)
+    return step["do"] in patient or (case["kind"] == "prep" and step["do"] in RUNS)
 
 
 def _epoch(stamp: str | None) -> float:

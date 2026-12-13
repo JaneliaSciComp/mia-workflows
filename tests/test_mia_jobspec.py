@@ -1,7 +1,6 @@
 import stat
 import subprocess
 import threading
-import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -11,6 +10,7 @@ from autodev_helpers import GIT_ID, make_origin, run_git
 from mia_helpers import make_cfg
 
 from autodev.gitops import GitError
+from mia_core.locks import LockDir
 from mia_data import jobspec
 from mia_data.jobspec import (
     HostsNotAllowed,
@@ -28,6 +28,7 @@ from mia_data.jobspec import (
     smoke_job,
     snapshot,
     verify_job,
+    with_hosts,
 )
 from mia_data.models import JobArgs, Pins
 
@@ -40,9 +41,7 @@ BINDING = {
 
 
 def _cfg(tmp_path):
-    cfg = make_cfg(
-        tmp_path, limits={"job_bytes": 1e6}, network={"redirect_hosts": {"data.example.org": ["cdn.example.net"]}}
-    )
+    cfg = make_cfg(tmp_path, limits={"job_bytes": 1e6})
     h = cfg.harness.dir
     (h / "harness").mkdir()
     (h / "harness" / "pixi.lock").write_text("lock v1\n")
@@ -111,16 +110,30 @@ def test_snapshot_extracts_once_read_only(tmp_path, monkeypatch):
     assert (snapshot(cfg, run_git("rev-parse", "HEAD", cwd=src)) / "snippets" / "npy" / "README.md").exists()
 
 
+def refused_takes(monkeypatch) -> threading.Event:
+    """Set once a caller was refused a lock: another holds it, and the caller waits for it."""
+    refused, take = threading.Event(), LockDir.take
+
+    def spying_take(self, *args, **kwargs):
+        taken = take(self, *args, **kwargs)
+        if not taken:
+            refused.set()
+        return taken
+
+    monkeypatch.setattr(LockDir, "take", spying_take)
+    return refused
+
+
 def test_snapshot_concurrent_calls_extract_once(tmp_path, monkeypatch):
     origin, src = _origin(tmp_path)
     cfg = make_cfg(tmp_path, github={"snippets_git_url": str(origin)})
     sha = run_git("rev-parse", "HEAD", cwd=src)
-    archives, real = [], subprocess.run
+    archives, real, refused = [], subprocess.run, refused_takes(monkeypatch)
 
     def run(a, **k):
         if "archive" in a:
             archives.append(a)
-            time.sleep(0.2)  # widen the race
+            assert refused.wait(10)  # the other call waits for the lock this one extracts under
         return real(a, **k)
 
     monkeypatch.setattr(jobspec.subprocess, "run", run)
@@ -174,21 +187,19 @@ def test_two_threads_share_one_harness_extraction_under_a_local_lock_file(tmp_pa
     commit = harness_pin(cfg)[0]
     lock_file = cfg.paths.local_root / "locks" / "snapshot" / commit
     real_run, extractions, lock_seen = subprocess.run, [], []
-    first_extracting, second_started = threading.Event(), threading.Event()
+    first_extracting, refused = threading.Event(), refused_takes(monkeypatch)
 
     def spying_run(cmd, *args, **kwargs):
         if cmd[0] == "tar":
             extractions.append(cmd)
             lock_seen.append(lock_file.exists())
             first_extracting.set()
-            second_started.wait(5)  # the other thread is by now waiting on the lock
-            time.sleep(0.3)  # it polls every 2 s; it cannot extract while we hold the lock
+            assert refused.wait(10)  # the other thread waits for the lock this one extracts under
         return real_run(cmd, *args, **kwargs)
 
     def call(index):
         if index:
-            first_extracting.wait(5)
-            second_started.set()
+            assert first_extracting.wait(10)
         return harness_snapshot(cfg, commit)
 
     monkeypatch.setattr(jobspec.subprocess, "run", spying_run)
@@ -196,6 +207,14 @@ def test_two_threads_share_one_harness_extraction_under_a_local_lock_file(tmp_pa
         results = list(pool.map(call, range(2)))
     assert results[0] == results[1] and len(extractions) == 1 and lock_seen == [True] and not lock_file.exists()
     assert not list(cfg.paths.work_root.glob("_harness/.*.lock"))  # no lock file beside the destination
+
+
+def test_a_worker_makes_no_lock_directory_of_its_own(tmp_path):
+    cfg = _cfg(tmp_path)
+    cfg.paths.local_root = tmp_path / "not-bound-here"
+    with pytest.raises(RuntimeError, match="does not exist here"):
+        jobspec.lock_dir(cfg)
+    assert not cfg.paths.local_root.exists()
 
 
 def test_snapshots_need_a_local_root(tmp_path):
@@ -217,7 +236,7 @@ def test_match_job(tmp_path):
     cfg, ws = _cfg(tmp_path), _ws(tmp_path)
     pins = _pins(cfg)
     s = match_job(cfg, _args(ws, pins))
-    assert s.allow_hosts == sorted(["data.example.org", "cdn.example.net", *cfg.network.package_hosts])
+    assert s.allow_hosts == sorted(["data.example.org", *cfg.network.package_hosts])
     assert not any("github" in h or "anthropic" in h or "claude" in h for h in s.allow_hosts)
     assert s.agent == "claude" and f"--max-budget-usd {cfg.limits.agent_max_budget_usd}" in s.command
     assert (
@@ -242,7 +261,7 @@ def test_crop_job_cache_mode(tmp_path, trusted):
     cache = str(cfg.paths.work_root / "_cache" / "rec-1")
     assert (cache in s.rw_mounts, cache in s.ro_mounts) == (trusted, not trusted)
     assert s.env["MIA_HARNESS_CACHE_WRITABLE"] == ("1" if trusted else "0") and Path(cache).is_dir()
-    assert s.allow_hosts == sorted(["data.example.org", "cdn.example.net", *cfg.network.package_hosts])
+    assert s.allow_hosts == sorted(["data.example.org", *cfg.network.package_hosts])
     assert "--n 4 --seed s-t --round i1-e2 --batch 0 --out crops" in s.command and s.agent is None
 
 
@@ -265,12 +284,25 @@ def test_verify_job(tmp_path):
     assert "verify.json; v=$?" in s.command  # preview runs even when a crop fails verification
 
 
+def test_a_granted_pattern_is_in_the_jobs_hosts_and_in_the_harness_list(tmp_path):
+    cfg, ws = _cfg(tmp_path), _ws(tmp_path)
+    plain = smoke_job(cfg, _args(ws, _pins(cfg)), tmp_path / "snap")
+    s = with_hosts(plain, ["*.dl.example.org"])
+    assert s.allow_hosts == sorted({*plain.allow_hosts, "*.dl.example.org"})
+    assert s.env["MIA_HARNESS_ALLOWED_HOSTS"] == ",".join(s.allow_hosts)
+    allowed = ["*.example.org", *cfg.network.package_hosts]
+    check_hosts_allowed(s, [*allowed, "*.dl.example.org", "dl.example.org"])
+    with pytest.raises(HostsNotAllowed) as e:  # the pattern is not approved: no job
+        check_hosts_allowed(s, ["data.example.org", *cfg.network.package_hosts])
+    assert e.value.missing == ["*.dl.example.org"]
+
+
 def test_check_hosts_allowed(tmp_path):
     cfg, ws = _cfg(tmp_path), _ws(tmp_path)
     s = smoke_job(cfg, _args(ws, _pins(cfg)), tmp_path / "snap")
-    check_hosts_allowed(s, ["*.example.org", "cdn.example.net", *cfg.network.package_hosts])
+    check_hosts_allowed(s, ["*.example.org", *cfg.network.package_hosts])
     with pytest.raises(HostsNotAllowed, match="data.example.org") as e:
-        check_hosts_allowed(s, ["cdn.example.net", "*.pypi.org", *cfg.network.package_hosts])
+        check_hosts_allowed(s, ["*.pypi.org", *cfg.network.package_hosts])
     assert e.value.missing == ["data.example.org"]
 
 
@@ -343,7 +375,7 @@ def test_match_prompt_names_pins_and_outcomes(tmp_path):
 def test_the_debugger_prompt_says_how_a_failed_stage_is_reproduced():
     prompts = Path(__file__).parent.parent / "mia_data" / "prompts"
     advise = (prompts / "advise.md").read_text()
-    for needle in ("--planes 2", "not reproduced", "plane 0 of the first raw"):
+    for needle in ("--planes 2", "not reproduced", "plane 0 of the first raw", "record.fixed.yaml", "record_fix"):
         assert needle in advise
     assert "If the debugging agent's notes name a read that failed before" in (prompts / "match.md").read_text()
 

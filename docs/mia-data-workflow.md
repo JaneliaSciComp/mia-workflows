@@ -83,7 +83,7 @@ first `go`, records the action and starts the dataset's `MiaDataDataset` workflo
 preparation request (*Prepare these datasets*, as *Resume* or *Restart*) sends each of its datasets an action with
 the worker token and is charged for their jobs: a `go` to one that never ran, a `resume` to one that stopped or
 whose set waits at review (*Restart* sends every one a `go`). It sends nothing to a dataset that is prepared,
-shelved or working, nor to a stopped one whose jobs were refused a host nobody has approved. Preparation judges
+shelved or working, nor to a stopped one whose jobs were refused a host that is not approved for it. Preparation judges
 nothing about who may use a dataset: licence and size are a buffer spec's filters, so a GPL dataset or one of
 60-pixel images is prepared like any other. A round in progress accepts only *Cancel the round* and, for a run that
 cannot answer one, *Force stop*; `debugging`, between a stopped round and its re-run, also takes *Restart now*.
@@ -291,17 +291,17 @@ of the array's files are like the one named as far as it looked, and carries the
 The match agent runs the same probe on its own binding, and a snippets issue it asks for names that file as one
 the reader's test must read after an ordinary one.
 
-A round that fails does not stop at once, and neither does one whose match agent stops `blocked` on a question
-(a block that names hosts to approve rests: only a person's click approves a host). While it has a cycle left
-(`limits.debug_cycles`, default 1, counted since the last go that was not the debugger's), its stage is
-`debugging`, which is a round in progress: nothing is asked of a person. After `limits.debug_wait_min` (default 5)
-the worker sends the dataset a `go` as `debugger` through buffer-api (the stopped round's root, no note). That go
-starts a round like any other, and its debugger reads the stop. A re-run that fails stops as `failed`, saying it
-was the re-run, and one whose match blocks again or whose debugger finds no way on rests `blocked`: the cycles are
-used up. A go that cannot be asked for, or that starts no round, leaves the dataset at the stage its round stopped
-as. *Restart now* at `debugging` ends the wait and starts a person's round at once, which has its own cycles. A
-round a person cancelled is never run again by itself. A request that is cancelled cancels the debugger's round
-like its own.
+A round that fails does not stop at once, and neither does one whose match agent stops `blocked` on a question (a block
+that names hosts to approve rests until each is approved for the dataset, when the repair agent resumes it; so does one
+the match agent calls unanswerable, `"answerable": false` in its outcome: no reading of the deposit would lift it).
+While it has a cycle left (`limits.debug_cycles`, default 1, counted since the last go that was not the debugger's),
+its stage is `debugging`, which is a round in progress: nothing is asked of a person. After `limits.debug_wait_min`
+(default 5) the worker sends the dataset a `go` as `debugger` through buffer-api (the stopped round's root, no note).
+That go starts a round like any other, and its debugger reads the stop. A re-run that fails stops as `failed`, saying
+it was the re-run, and one whose match blocks again or whose debugger finds no way on rests `blocked`: the cycles are
+used up. A go that cannot be asked for, or that starts no round, leaves the dataset at the stage its round stopped as.
+*Restart now* at `debugging` ends the wait and starts a person's round at once, which has its own cycles. A round a
+person cancelled is never run again by itself. A request that is cancelled cancels the debugger's round like its own.
 
 A run that began before the debugger started rounds keeps its path: a debugging agent runs where its round failed,
 over that round alone, and its go carries the advice as its note.
@@ -371,17 +371,19 @@ the prepared rows from `storage_root`.
 
 ## Trust boundaries in one paragraph
 
-Agents never hold GitHub credentials, and the worker does every GitHub write. No job reaches a GitHub host, with
-one exception a person makes for one dataset at a time: `raw.githubusercontent.com` (file contents, read only),
-approved on the page for a record that names it. Each job asks csub only for the hosts in its binding, plus the
-hosts the dataset's earlier jobs were refused and a person has approved since, and the broker's policy is the
-ceiling: a host missing from the policy fails the round before submission, with an entry naming it (a person can
-approve the host from the page when starting the run). The snippets issue a round opens names the dataset's hosts,
-and autodev grants its agent's job those beside its package hosts; a round whose reader's job could reach none of
-the record's files asks for no reader and ends `blocked`, naming the host to approve. Unreviewed snippet code from
-a PR head runs only inside job sandboxes, and the verify job that judges its output loads no snippet code. Merging
-a snippet needs a person's approve of the crops its exact head made, plus the required status; so does saving them.
-The page's buttons need no login: they can ask the workflow to act, and cannot write what a workflow found.
+Agents never hold GitHub credentials, and the worker does every GitHub write. No job reaches a GitHub host, with one
+exception a person makes for one dataset at a time: `raw.githubusercontent.com` (file contents, read only), approved on
+the page for a record that names it. A host is approved for one dataset or for all datasets, by a person on the page or,
+where the installation turns it on, by buffer-api for one dataset. A job asks csub only for the hosts that buffer-api
+says are approved for its dataset: those of its binding, and the others approved for it (mostly a redirect target its
+earlier jobs were refused). A host of its own that is not approved fails the round before submission, with an entry
+naming it, and the dataset's Hosts card offers to approve it; the broker's policy, which holds every approved host,
+remains the ceiling. The snippets issue a round opens names the hosts approved for the dataset, and autodev grants its
+agent's job those beside its package hosts; a round whose reader's job could reach none of the record's files asks for
+no reader and ends `blocked`, naming the host to approve. Unreviewed snippet code from a PR head runs only inside job
+sandboxes, and the verify job that judges its output loads no snippet code. Merging a snippet needs a person's approve
+of the crops its exact head made, plus the required status; so does saving them. The page's buttons need no login: they
+can ask the workflow to act, and cannot write what a workflow found.
 
 ## Operating it
 

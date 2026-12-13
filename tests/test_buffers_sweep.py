@@ -4,12 +4,14 @@ what it leaves alone (spec cleaner §4)."""
 import asyncio
 import json
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
 import pytest
 
+from autodev.github import GitHubError
 from mia_buffers import sweep as sweep_module
 from mia_buffers.api import BufferService
 from mia_buffers.config import RepairCfg
@@ -71,6 +73,61 @@ class Csub:
         self.alive -= set(job_ids)
 
 
+class Catalog:
+    """The catalog repository as the repair agent reads it: the pull request of a record's fix, its comments
+    and check runs, a record's file at a commit, and the commit each downloaded record was downloaded at."""
+
+    repo = "o/catalog"
+
+    def __init__(self):
+        self.fixes, self.comments, self.checks, self.files, self.downloads, self.down = {}, {}, {}, {}, {}, False
+
+    def fix(self, number, record="rec-a"):
+        """An open pull request `number` that fixes `record`."""
+        self.fixes[number] = {
+            "number": number,
+            "state": "open",
+            "merged": False,
+            "merge_commit_sha": None,
+            "updated_at": datetime.now(UTC).isoformat(),
+            "html_url": f"https://github.test/o/catalog/pull/{number}",
+            "head": {"sha": f"{number:040x}", "ref": f"mia/fix/{record}"},
+        }
+        self.files[(f"datasets/{record}.yaml", "main")] = b"link: old\n"
+
+    def merge(self, number, record="rec-a"):
+        """The maintainer merges it: main holds the fixed record."""
+        self.fixes[number] |= {"state": "closed", "merged": True, "merge_commit_sha": "e" * 40}
+        self.files[(f"datasets/{record}.yaml", "e" * 40)] = self.files[(f"datasets/{record}.yaml", "main")] = (
+            b"link: new\n"
+        )
+
+    def download(self, record, commit, text):
+        """The catalog's downloader has `record` at `commit`, where its file reads `text`."""
+        self.downloads[record] = {"at": "2026-10-01", "record_commit": commit}
+        self.files[(f"datasets/{record}.yaml", commit)] = text
+
+    async def get_pr(self, number):
+        if self.down:
+            raise GitHubError("GET /pulls: 502", 502)
+        return self.fixes[number]
+
+    async def issue_comments(self, number):
+        return self.comments.get(number, [])
+
+    async def check_runs(self, sha):
+        return self.checks.get(sha, [])
+
+    async def get_file(self, path, ref):
+        if path.startswith("state/"):
+            return json.dumps({"downloaded": self.downloads}).encode() if path == "state/downloads.json" else None
+        return self.files.get((path, ref))
+
+    async def request(self, method, path, params=None):
+        tree = [{"type": "blob", "path": path} for path, _ in self.files]
+        return SimpleNamespace(json=lambda: {"tree": tree})
+
+
 class Snippets:
     """The snippets repository: issues and pull requests by number (a pull request is also an issue), each a
     dict as GitHub returns it; comments by number."""
@@ -89,7 +146,7 @@ class Snippets:
             "user": {"login": "bot"},
         }
         self.comments[number] = [
-            {"body": text, "user": {"login": "bot"}, "created_at": f"2027-01-0{index + 1}"}
+            {"body": text, "user": {"login": "bot"}, "created_at": f"2020-01-0{index + 1}"}  # before any pass
             for index, text in enumerate(said)
         ]
 
@@ -151,7 +208,7 @@ class Snippets:
 
 class World:
     def __init__(self, tmp_path, monkeypatch, **repair):
-        self.temporal, self.csub, self.snippets = Temporal(), Csub(), Snippets()
+        self.temporal, self.csub, self.snippets, self.catalog = Temporal(), Csub(), Snippets(), Catalog()
         self.service = BufferService(Ledger(tmp_path / "l.sqlite"), token="t", dispatcher=self.temporal)
 
         def handler(request):
@@ -184,6 +241,7 @@ class World:
             jobs=jobs,
             gh_snippets=self.snippets,
             gh_issues=self.issues,
+            gh_catalog=self.catalog,
             bot="bot",
             failed_stage=lambda round_id, record, job_key: self.held.get((round_id, record, job_key)),
         )
@@ -210,8 +268,14 @@ class World:
             self.temporal.runs[number] = dict(RUN)
         return number
 
-    def stage(self, kind, number, stage, said=""):
+    def stage(self, kind, number, stage, said="", error="", host_stop=None, waits_for="", fix_pr=0):
+        # the class of the activity error that ended the round, what outside a round its stop waits for, and the
+        # catalog pull request that proposes the record's fix
+        data = {"error": error, "waits_for": waits_for, "fix_pr": fix_pr}
+        if host_stop is not None:  # the hosts the round stopped on; a stop written before rounds said so has none
+            data["host_stop"] = host_stop
         body = {
+            "data": data,
             "stage": stage,
             "round": f"i{number}-e1",
             "body": f"**Stage:** `{stage}`\n\n{said}",
@@ -475,6 +539,16 @@ def test_a_request_whose_datasets_are_all_prepared_is_told_to_look_again(world):
     assert dataset
 
 
+def test_a_request_that_rests_while_a_dataset_needs_a_person_gets_no_case(world):
+    number = act(world.service, "/prep", {"spec": PREP_TEXT})[1]["number"]
+    world.temporal.runs[number] = dict(RUN)
+    world.stage("prep", number, "stopped")
+    dataset = world.dataset("rec-a", stage="blocked", run=False)
+    world.stage("dataset", dataset, "blocked", "Someone has to decide the label classes", waits_for="record")
+    world.sweep()
+    assert [case["kind"] for case in world.cases()] == ["dataset"]  # the dataset's own case says what it takes
+
+
 # --- stopped rounds and what they left behind (spec §4.5: remedies, leftovers) ---
 
 
@@ -489,7 +563,7 @@ def test_autodevs_failed_run_is_asked_for_again_and_the_dataset_follows_once_aut
         "dataset", number, "blocked", "mia-snippets issue #72: autodev stopped before it opened a pull request."
     )
     world.snippets.issue(
-        72, number, ["snippets:needs-human"], said=["### snippets: stopped agent job 1 ended EXIT (exit 140)"]
+        72, number, ["snippets:needs-human"], said=["### snippets: stopped agent job 1 ended EXIT (exit 1)"]
     )
     world.sweep()
     (case,) = world.cases()
@@ -502,6 +576,43 @@ def test_autodevs_failed_run_is_asked_for_again_and_the_dataset_follows_once_aut
     (case,) = world.cases()
     assert case["state"] == "waiting" and repair_actions(world, number) == ["resume"]
     assert len(world.snippets.comments[72]) == 2  # asked once
+
+
+def test_a_command_autodev_took_and_answered_between_two_passes_was_taken(world):
+    # zenodo-20547754, 2026-12-11: autodev's round ran four minutes and stopped again, and the case said
+    # "autodev did not take it within 30 min"
+    number = world.dataset(run=False)
+    world.stage(
+        "dataset", number, "blocked", "mia-snippets issue #72: autodev stopped before it opened a pull request."
+    )
+    world.snippets.issue(72, number, ["snippets:needs-human"], said=["agent job 1 ended EXIT (exit 1)"])
+    world.sweep(3.0)
+    later = datetime.fromtimestamp(time.time() + 3.05 * HOURS, UTC).isoformat()
+    world.snippets.issues[72]["labels"] = [{"name": "snippets:needs-human"}]  # taken, and stopped again
+    world.snippets.comments[72].append(
+        {"body": "Round 1 started: agent job `2`.", "user": {"login": "bot"}, "created_at": later}
+    )
+    world.sweep(3.2)
+    (case,) = world.cases()
+    assert case["state"] == "waiting" and repair_actions(world, number) == ["resume"]
+
+
+def test_a_reader_autodevs_agent_did_not_write_is_diagnosed_and_autodev_is_not_asked_again(world):
+    # zenodo-20547754, 2026-12-11: the agent found that a reader merged after the round's pin fits
+    number = world.dataset(run=False)
+    world.stage(
+        "dataset", number, "blocked", "mia-snippets issue #72: autodev stopped before it opened a pull request."
+    )
+    answer = "### snippets: round 1 made no commits · $1.57\n\nI made no commits: `mrc-x-161` on main reads it."
+    stop = "### snippets: stopped\n\n**Error:** the agent made no commits; its summary is above"
+    world.snippets.issue(72, number, ["snippets:needs-human"], said=[answer, stop])
+    world.sweep()
+    (case,) = world.cases()
+    assert case["rule"] == "no reader written" and len(world.submitted) == 1  # the diagnosis job
+    assert "snippets:go" not in world.snippets.labels(72) and len(world.snippets.comments[72]) == 2
+    world.answer({"diagnosis": "a reader exists", "cause": "autodev", "remedies": [{"do": "go", "note": "use it"}]})
+    world.sweep(3.2)
+    assert repair_actions(world, number) == ["go"]
 
 
 def test_a_dataset_is_not_run_again_when_autodev_does_not_take_the_command(world):
@@ -569,8 +680,10 @@ def test_a_dataset_given_up_over_a_worker_fault_is_resumed_once_its_worker_runs_
     repair and gave up, the fix was deployed, and nothing looked at the dataset again."""
     worker(world.service, "PUT", "/workers/mia-data", {"commit": "a" * 40, "code": "b" * 16})
     number, other = world.dataset(run=False), world.dataset("rec-b", run=False)
-    world.stage("dataset", number, "blocked", "GitError: git archive bbdffbc: fatal: not a tree object: bbdffbc")
-    world.stage("dataset", other, "blocked", "match blocked: Someone has to decide what class the label arrays mark")
+    world.stage("dataset", number, "failed", "git archive bbdffbc: fatal: not a tree object: bbdffbc", error="GitError")
+    world.stage(
+        "dataset", other, "blocked", "Someone has to decide what class the label arrays mark", waits_for="record"
+    )
     world.sweep()
     assert len(world.submitted) == 1  # no rule names the worker's stop: a diagnosis; the other waits for its record
     world.answer("no JSON here")
@@ -592,7 +705,9 @@ def test_a_dataset_given_up_over_a_worker_fault_is_resumed_once_its_worker_runs_
 
 def test_a_record_gap_waits_for_a_person_and_runs_again_once_the_record_changed(world):
     number = world.dataset(run=False)
-    world.stage("dataset", number, "blocked", "match blocked: Someone has to decide what class the label arrays mark")
+    world.stage(
+        "dataset", number, "blocked", "Someone has to decide what class the label arrays mark", waits_for="record"
+    )
     world.sweep()
     (case,) = world.cases()
     assert case["rule"] == "record gap" and case["state"] == "gave-up" and repair_actions(world, number) == []
@@ -613,6 +728,297 @@ def test_a_record_gap_waits_for_a_person_and_runs_again_once_the_record_changed(
     new, old = world.cases()
     assert (old["state"], old["data"]["note"]) == ("resolved", "its record changed")
     assert new["rule"] == "input changed" and repair_actions(world, number) == ["go"]
+
+
+DAYS = 24.0  # hours
+
+
+def record_stop(world, record="rec-a", pull=12):
+    """A dataset whose round stopped waiting for its record, with its debugger's fix filed as `pull`; its number."""
+    number = world.dataset(record, run=False)
+    world.catalog.fix(pull, record)
+    world.stage("dataset", number, "blocked", "the link serves a stub", waits_for="record", fix_pr=pull)
+    return number
+
+
+def said_by_repair(world, number):
+    return [
+        entry["body"] for entry in world.timeline("dataset", number)["entries"] if "**Repair agent:**" in entry["body"]
+    ]
+
+
+def test_a_merged_fix_runs_the_dataset_again_from_the_beginning(world):
+    """Incident 2026-12-08, marburg-macrophage-cells: the debugger knew the right link, the dataset read
+    `needs human`, and nothing ran it again when the record was corrected by hand."""
+    number = record_stop(world)
+    for _ in range(2):  # however many passes it waits: one entry, no action
+        world.sweep()
+        (case,) = world.cases()
+        assert (case["rule"], case["state"], case["data"]["awaits"]) == ("record gap", "working", "catalog")
+        assert case["data"]["needs"] == (
+            "the catalog has to merge pull request #12: https://github.test/o/catalog/pull/12"
+        )
+        (said,) = said_by_repair(world, number)
+        assert "waits for the catalog to merge [pull request #12](https://github.test/o/catalog/pull/12)." in said
+        assert repair_actions(world, number) == []
+    world.catalog.merge(12)
+    world.sweep(4.0)
+    (case,) = world.cases()
+    assert repair_actions(world, number) == ["go"] and case["state"] == "waiting"
+    assert "awaits" not in case["data"] and "needs" not in case["data"]
+    assert [step["result"] for step in case["data"]["steps"]][:2] == [
+        "merged",
+        "it was never downloaded: a round reads the catalog's main",
+    ]
+
+
+def test_a_fix_the_catalog_closed_needs_a_person_and_quotes_the_maintainer(world):
+    number = record_stop(world)
+    world.sweep()
+    world.catalog.fixes[12]["state"] = "closed"
+    world.catalog.comments[12] = [
+        {
+            "body": "The handle is right.\nYour reader asks for the wrong file. " + "x" * 400,
+            "user": {"login": "keeper"},
+        },
+        {"body": "validate passed", "user": {"login": "checks[bot]", "type": "Bot"}},
+    ]
+    world.sweep(4.0)
+    (case,) = world.cases()
+    needs = case["data"]["needs"]
+    assert case["state"] == "gave-up" and "awaits" not in case["data"] and repair_actions(world, number) == []
+    assert needs.startswith(
+        "the catalog closed pull request #12 without merging it: The handle is right. Your reader asks"
+    )
+    assert len(needs) < 380 and "validate passed" not in needs
+    assert f"could not repair this: {needs}" in said_by_repair(world, number)[-1]
+    world.catalog.comments[12] = []
+    other = record_stop(world, "rec-b", 13)
+    world.catalog.fixes[13]["state"] = "closed"
+    world.sweep(4.0)
+    (case,) = [case for case in world.cases() if case["number"] == other]
+    assert case["data"]["needs"] == "the catalog closed pull request #13 without merging it: no comment"
+
+
+def test_a_fix_whose_check_fails_needs_a_person(world):
+    number = record_stop(world)
+    head = world.catalog.fixes[12]["head"]["sha"]
+    world.catalog.checks[head] = [
+        {"name": "lint", "conclusion": "success"},
+        {"name": "validate", "conclusion": "failure"},
+    ]
+    world.sweep()
+    (case,) = world.cases()
+    assert case["state"] == "gave-up" and repair_actions(world, number) == []
+    assert case["data"]["needs"] == "the check `validate` failed on pull request #12"
+
+
+def test_a_fix_nobody_answers_for_fourteen_days_needs_a_person(world):
+    number = record_stop(world)
+    world.sweep(13 * DAYS)
+    assert world.cases()[0]["state"] == "working"
+    world.sweep(15 * DAYS)
+    (case,) = world.cases()
+    assert case["state"] == "gave-up" and repair_actions(world, number) == []
+    assert case["data"]["needs"] == "nobody at the catalog has answered pull request #12 in 14 days"
+
+
+def test_a_downloaded_record_is_run_again_only_once_its_download_holds_the_fix(world):
+    """A round of a downloaded dataset reads its record at the commit it was downloaded at, not at main."""
+    number = record_stop(world)
+    world.catalog.download("rec-a", "c" * 40, b"link: old\n")
+    world.catalog.merge(12)
+    world.sweep()
+    (case,) = world.cases()
+    assert (case["state"], case["data"]["awaits"]) == ("working", "catalog") and repair_actions(world, number) == []
+    assert case["data"]["needs"] == (
+        "the catalog's download of the dataset has to catch up with the fix (pull request #12)"
+    )
+    world.catalog.download("rec-a", "d" * 40, b"link: new\n")
+    world.sweep(4.0)
+    (case,) = world.cases()
+    assert repair_actions(world, number) == ["go"] and "awaits" not in case["data"]
+    assert case["data"]["steps"][1]["result"] == "the download holds the fix"
+
+
+def test_a_download_that_never_catches_up_needs_a_person(world):
+    number = record_stop(world)
+    world.catalog.download("rec-a", "c" * 40, b"link: old\n")
+    world.catalog.merge(12)
+    world.sweep()
+    world.sweep(15 * DAYS)
+    (case,) = world.cases()
+    assert case["state"] == "gave-up" and repair_actions(world, number) == []
+    assert case["data"]["needs"] == "the dataset's download has not caught up with the fix in 14 days"
+
+
+def test_a_catalog_that_does_not_answer_once_ends_no_wait(world):
+    """A wait of days meets a GitHub that is away for a pass: only one that stays away ends the case."""
+    record_stop(world)
+    world.sweep()
+    world.catalog.down = True
+    report = world.sweep(10.0)  # long after the wait began
+    assert world.cases()[0]["state"] == "working" and any("502" in error for error in report["errors"])
+    world.catalog.down = False
+    world.sweep(11.0)
+    world.catalog.down = True
+    world.sweep(12.0)
+    assert world.cases()[0]["state"] == "working"  # away again: counted from now
+    world.sweep(15.0)
+    (case,) = world.cases()
+    assert case["state"] == "gave-up"
+    assert case["data"]["needs"].startswith("the catalog could not be asked about pull request #12 for 2 h:")
+
+
+def test_cases_that_wait_for_the_catalog_take_no_place(tmp_path, monkeypatch):
+    world = World(tmp_path, monkeypatch, max_parallel=1)
+    waits = record_stop(world)
+    world.dataset("rec-b")  # one that is diagnosed
+    world.sweep()
+    assert len(world.submitted) == 1  # the place went to the diagnosis: a wait for the catalog holds none
+    world.catalog.merge(12)
+    world.sweep()
+    (case,) = [case for case in world.cases() if case["number"] == waits]
+    # its go waits for the place, and nothing is asked of the catalog any more
+    assert repair_actions(world, waits) == [] and case["state"] == "working" and "awaits" not in case["data"]
+    world.answer({"diagnosis": "no labels", "cause": "data", "remedies": [], "needs": "drop it"})
+    for _ in range(2):
+        world.sweep()
+    assert repair_actions(world, waits) == ["go"]
+
+
+def test_a_person_who_acts_ends_the_wait_for_the_catalog(world):
+    record_stop(world)
+    world.sweep()
+    assert act(world.service, "/datasets/rec-a/actions", {"action": "go"})[0] == 202  # a person, on the page
+    world.sweep(6.0)
+    (case,) = world.cases()
+    assert case["state"] in ("dropped", "resolved") and world.catalog.fixes[12]["state"] == "open"
+
+
+def test_a_case_that_ends_at_once_keeps_no_other_waiting(tmp_path, monkeypatch):
+    """2026-12-07: 24 datasets stopped for a person's click, and the agent took an hour to say so, three a pass:
+    a case that ended in the pass still counted against the cases in work at once."""
+    world = World(tmp_path, monkeypatch, max_parallel=1)
+    for record in ("rec-a", "rec-b"):
+        world.stage("dataset", world.dataset(record, run=False), "blocked", "no class is named", waits_for="record")
+    world.sweep()
+    assert [case["state"] for case in world.cases()] == ["gave-up", "gave-up"]
+
+
+def test_a_case_whose_diagnosis_ended_keeps_no_other_waiting(tmp_path, monkeypatch):
+    """Incident 2026-12-08: five datasets stopped, three diagnoses ran at once, and the two cases behind them
+    began a pass after those ended: a case in work since an earlier pass kept its place through the pass it
+    ended in."""
+    world = World(tmp_path, monkeypatch, max_parallel=1)
+    for record in ("rec-a", "rec-b"):
+        world.dataset(record)
+    world.sweep()
+    assert len(world.submitted) == 1  # the other case waits for the place
+    world.answer({"diagnosis": "no labels", "cause": "data", "remedies": [], "needs": "drop it"})
+    world.sweep()
+    assert sorted(case["state"] for case in world.cases()) == ["gave-up", "working"] and len(world.submitted) == 2
+
+
+class Policy:
+    """buffer-api's host check over a csub policy that allows `allowed`."""
+
+    def __init__(self):
+        self.allowed: set[str] = set()
+        self.network = SimpleNamespace(auto_approve=False)
+
+    def never_approved(self, host):
+        return None
+
+    def base_patterns(self):
+        return sorted(self.allowed)
+
+    def usable(self, record, hosts, rows, base):
+        return sorted(host for host in hosts if host in self.allowed)
+
+    def group(self, hosts_by_record):
+        return {host: [record] for record, hosts in hosts_by_record.items() for host in hosts}
+
+    def missing(self, needed, approved=None):
+        return {host: records for host, records in needed.items() if host not in self.allowed}
+
+
+def test_a_stop_on_an_unapproved_host_is_resumed_once_the_host_is_approved(world):
+    """2026-12-07: a redirect target approved through one dataset's Resume leaves every other dataset that
+    stopped on it where it is, and nothing else brings a subject that does not move back to the agent."""
+    number = world.dataset(run=False)
+    world.service.hosts = Policy()
+    assert worker(world.service, "PUT", "/datasets/rec-a/hosts", {"hosts": ["s3.example.org"]})[0] == 200
+    world.stage("dataset", number, "blocked", "match blocked: Approve the host `s3.example.org`: all files are there")
+    world.sweep()
+    (case,) = world.cases()
+    assert case["rule"] == "host not approved" and case["state"] == "gave-up" and repair_actions(world, number) == []
+    world.sweep()
+    assert len(world.cases()) == 1  # nobody approved it: nothing new
+    world.service.hosts.allowed.add("s3.example.org")
+    world.sweep()
+    new, old = world.cases()
+    assert (old["state"], old["data"]["note"]) == ("resolved", "its hosts were approved")
+    assert new["rule"] == "host approved since" and repair_actions(world, number) == ["resume"]
+
+
+def refused_and_approved(world, host):
+    """rec-a's jobs were refused `host`, which the policy allows: the subject lists it in `hosts_approved`."""
+    world.service.hosts = Policy()
+    world.service.hosts.allowed.add(host)
+    assert worker(world.service, "PUT", "/datasets/rec-a/hosts", {"hosts": [host]})[0] == 200
+
+
+def test_a_stop_on_a_host_nobody_recorded_waits_like_any_other(world):
+    number = world.dataset(run=False)  # a person's go, minutes ago
+    world.stage("dataset", number, "blocked", "**Debugger:** under cdn.example.org", host_stop=["*.cdn.example.org"])
+    world.sweep(0.1)
+    assert world.cases() == [] and repair_actions(world, number) == []
+
+
+def test_a_person_who_just_acted_does_not_delay_a_resume_over_approved_hosts(world):
+    """The approval is the reason to go on: neither the wait after a stop nor the one after a person's action
+    holds the resume back. A host approved automatically is approved when the stop is written."""
+    number = world.dataset(run=False)  # a person's go, minutes ago
+    refused_and_approved(world, "s3.example.org")
+    world.stage("dataset", number, "blocked", "match blocked: refused s3.example.org", host_stop=["s3.example.org"])
+    world.sweep(0.1)
+    (case,) = world.cases()
+    assert case["rule"] == "host approved since" and repair_actions(world, number) == ["resume"]
+    assert (case["data"]["round"], case["data"]["hosts"]) == (f"i{number}-e1", ["s3.example.org"])
+
+
+def test_a_second_stop_of_the_round_on_the_same_hosts_goes_to_the_diagnosis(world):
+    number = world.dataset(run=False)
+    refused_and_approved(world, "s3.example.org")
+    world.stage("dataset", number, "blocked", "match blocked: refused s3.example.org", host_stop=["s3.example.org"])
+    world.sweep()
+    world.stage("dataset", number, "matching")  # the resumed round
+    world.stage("dataset", number, "blocked", "match blocked: refused s3.example.org", host_stop=["s3.example.org"])
+    world.sweep()
+    assert [case["rule"] for case in world.cases()] == ["host approved since"]
+    assert repair_actions(world, number) == ["resume"] and len(world.submitted) == 1  # a diagnosis, no second resume
+
+
+def test_one_case_resumes_a_dataset_whose_gave_up_case_held_the_hosts(world):
+    worker(world.service, "PUT", "/workers/mia-data", {"commit": "a" * 40, "code": "b" * 16})
+    number = world.dataset(run=False)
+    world.service.hosts = Policy()
+    assert worker(world.service, "PUT", "/datasets/rec-a/hosts", {"hosts": ["s3.example.org"]})[0] == 200
+    world.stage("dataset", number, "blocked", "match blocked: refused", host_stop=["s3.example.org"])
+    world.sweep()
+    (case,) = world.cases()
+    assert (case["rule"], case["state"], case["data"]["hosts"]) == ("host not approved", "gave-up", ["s3.example.org"])
+    assert "(s3.example.org) on its page, under Hosts" in case["data"]["needs"]
+    world.service.hosts.allowed.add("s3.example.org")
+    worker(
+        world.service, "PUT", "/workers/mia-data", {"commit": "c" * 40, "code": "b" * 16}
+    )  # the sighting sees it too
+    world.sweep()
+    new, old = world.cases()
+    assert (old["state"], old["data"]["note"]) == ("resolved", "its hosts were approved")
+    assert new["rule"] == "host approved since" and repair_actions(world, number) == ["resume"]
+    assert (new["data"]["round"], new["data"]["hosts"]) == (f"i{number}-e1", ["s3.example.org"])
 
 
 def test_snippet_work_nobody_follows_is_closed_pull_request_first(world):
@@ -656,7 +1062,7 @@ def test_a_request_whose_dataset_needs_a_person_needs_one_too(world):
     request = act(world.service, "/prep", {"spec": PREP_TEXT})[1]["number"]
     world.stage("prep", request, "requested")
     dataset = world.dataset("rec-a", stage="blocked", run=False)
-    world.stage("dataset", dataset, "blocked", "match blocked: Someone has to decide the label classes")
+    world.stage("dataset", dataset, "blocked", "Someone has to decide the label classes", waits_for="record")
     world.sweep()
     case = next(case for case in world.cases() if case["kind"] == "prep")
     assert case["state"] == "gave-up" and "its dataset `rec-a` could not be repaired" in case["data"]["needs"]
@@ -676,6 +1082,23 @@ def test_the_repair_agent_resumes_a_request_and_never_restarts_its_prepared_data
     assert repair_actions(world, request, "prep") == ["cancel", "resume"] and case["state"] == "waiting"
     assert world.temporal.sent[-1][:3] == ("prep", request, "go") and world.temporal.sent[-1][3].kind == "resume"
     assert repair_actions(world, dataset) == []
+
+
+def test_incident_2026_12_06_a_request_that_ran_again_and_rests_on_its_datasets_is_repaired(world):
+    """prep-29367022 rested while 14 of its datasets needed a person. Its case ended "the remedy did not help",
+    after a diagnosis job and a recheck that had nothing to find. A request that answered and came to rest
+    again waits for its datasets, which is where its round ends: nothing about it is diagnosed."""
+    request = act(world.service, "/prep", {"spec": PREP_TEXT})[1]["number"]
+    world.stage("prep", request, "requested")
+    world.dataset("rec-a", stage="review", run=False)  # at a person's turn: a resume runs no round of it
+    world.sweep()
+    assert repair_actions(world, request, "prep") == ["cancel", "resume"]
+    world.stage("prep", request, "stopped", "needs a human: `rec-a`")  # it ran, and stopped on its dataset
+    world.sweep()
+    (case,) = [case for case in world.cases() if case["kind"] == "prep"]
+    assert case["state"] == "resolved" and "waits for its datasets" in case["data"]["note"]
+    world.sweep(1.0)
+    assert len([case for case in world.cases() if case["kind"] == "prep"]) == 1 and not world.submitted
 
 
 def test_a_case_that_holds_a_go_for_a_request_sends_it_a_resume(world):

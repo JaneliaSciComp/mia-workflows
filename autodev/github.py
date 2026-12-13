@@ -451,6 +451,33 @@ class GitHub:
         await self.request("POST", f"/repos/{self.repo}/git/refs", json={"ref": f"refs/heads/{branch}", "sha": commit})
         return True
 
+    async def branch_from(self, branch: str, base: str) -> bool:
+        """Create `branch` at the head of `base` if missing. Returns True if created."""
+        if await self.request("GET", f"/repos/{self.repo}/git/ref/heads/{branch}", ok404=True):
+            return False
+        sha = await self.get_ref_sha(base)
+        await self.request("POST", f"/repos/{self.repo}/git/refs", json={"ref": f"refs/heads/{branch}", "sha": sha})
+        return True
+
+    async def put_file(self, path: str, content: bytes, branch: str, message: str) -> bool:
+        """Commit `content` at `path` on `branch`, replacing the file there. Returns False, with no commit,
+        when the branch's file already has these bytes."""
+        async with self._commit_lock:
+            url = f"/repos/{self.repo}/contents/{path}"
+            there = await self.request("GET", url, params={"ref": branch}, ok404=True)
+            body = {"message": message, "branch": branch, "content": base64.b64encode(content).decode()}
+            if there:
+                held = there.json()
+                if base64.b64decode(held.get("content") or "") == content:
+                    return False
+                body["sha"] = held["sha"]  # GitHub replaces a file only when told which blob it replaces
+            await self.request("PUT", url, json=body)
+            return True
+
+    async def check_runs(self, sha: str) -> list[dict]:
+        """The check runs of a commit: what the repository's workflows reported on it."""
+        return (await self.request("GET", f"/repos/{self.repo}/commits/{sha}/check-runs")).json()["check_runs"]
+
     async def file_exists(self, path: str, ref: str) -> bool:
         return (
             await self.request("GET", f"/repos/{self.repo}/contents/{path}", params={"ref": ref}, ok404=True)

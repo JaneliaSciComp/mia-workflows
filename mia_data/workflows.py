@@ -17,7 +17,7 @@ import asyncio
 import contextlib
 import dataclasses
 import math
-from collections.abc import Coroutine
+from collections.abc import Coroutine, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -32,15 +32,18 @@ with workflow.unsafe.imports_passed_through():
 
     from .config import round_open, stage_word
     from .crop_test import describe_failure, job_succeeded, judge, review_request, rework_request
+    from .fix import fix_line
     from .models import (
         ADVISERS,
         DEBUGGER,
+        RECORD,
         RERUNNERS,
         AssessmentWritten,
         AutodevLook,
         CropSet,
         DatasetState,
         DebugResult,
+        FixResult,
         GalleryResult,
         JobArgs,
         JobDone,
@@ -115,15 +118,18 @@ RAW_LOCK_TTL_S = 900  # a job lock lapses this long after its last heartbeat (aw
 STOPPED = ("failed", "blocked")  # a round that stopped
 # activity errors a person has to resolve: the same run would stop on them again
 BLOCKING = ("Conflict", "HostsNotAllowed", "NoReachableFiles")
+HOST_ERRORS = ("HostsNotAllowed", "NoReachableFiles")  # activity errors whose details are the hosts they are about
+MATCH_AGAIN = 2  # how often a round matches again because its job was refused hosts approved for its dataset by now
 
 
 class RoundFailed(Exception):
     """The round cannot continue. `blocked`: a person has to decide or change something before a new round can
-    pass this point (a pause, a budget, a refused record); otherwise something failed."""
+    pass this point (a pause, a budget, a refused record); otherwise something failed. `hosts`: the hosts a job
+    was refused, when that is why."""
 
-    def __init__(self, message: str, blocked: bool = False) -> None:
+    def __init__(self, message: str, blocked: bool = False, hosts: Sequence[str] = ()) -> None:
         super().__init__(message)
-        self.blocked = blocked
+        self.blocked, self.hosts = blocked, list(hosts)
 
 
 def stop_stage(error: BaseException) -> str:
@@ -133,6 +139,28 @@ def stop_stage(error: BaseException) -> str:
     while isinstance(error, ActivityError) and error.cause:
         error = error.cause
     return "blocked" if getattr(error, "type", None) in BLOCKING else "failed"
+
+
+def error_class(error: BaseException) -> str:
+    """The class of the error an activity ended a round with (an `ApplicationError` that names none is one);
+    empty when the round itself decided to stop (`RoundFailed`: what a job or an agent found)."""
+    if isinstance(error, RoundFailed):
+        return ""
+    while isinstance(error, ActivityError) and error.cause:
+        error = error.cause
+    return getattr(error, "type", None) or type(error).__name__
+
+
+def error_hosts(error: BaseException) -> list[str]:
+    """The hosts a round stopped on with `error`: the details of a host error an activity raised (`HOST_ERRORS`),
+    or the hosts the round found a job was refused (`RoundFailed.hosts`); none for any other error."""
+    if isinstance(error, RoundFailed):
+        return list(error.hosts)
+    while isinstance(error, ActivityError) and error.cause:
+        error = error.cause
+    if not isinstance(error, ApplicationError) or error.type not in HOST_ERRORS:
+        return []
+    return [detail for detail in error.details if isinstance(detail, str)]
 
 
 def autodev_said(look: AutodevLook) -> str:
@@ -202,6 +230,7 @@ class MiaDataDataset:
         self.stage_write: Any = None  # the handle of a stage write still running beside the round (see _stage)
         self.failure: str | None = None  # why the round just failed, while its debugging cycle is still to run
         self.stopped_as = "failed"  # ... and the stage it rests at if that cycle cannot run it again
+        self.stopped_for = ""  # ... and what outside a round that stop waits for (`WAITS_FOR`)
 
     @workflow.signal
     def go(self, event: LabelEvent) -> None:
@@ -381,7 +410,9 @@ class MiaDataDataset:
             else:
                 await self._cancel_round(round_task)
         except (ActivityError, RoundFailed) as error:
-            await self._finish(stop_stage(error), error_message(error))
+            await self._finish(
+                stop_stage(error), error_message(error), error=error_class(error), hosts=error_hosts(error)
+            )
         except asyncio.CancelledError:  # the workflow itself is being cancelled: let the round clean up
             self.unwinding = True
             round_task.cancel()
@@ -471,7 +502,9 @@ class MiaDataDataset:
             try:
                 ended = await self._revoke(event) or ended
             except (ActivityError, RoundFailed) as error:
-                await self._finish(stop_stage(error), error_message(error))
+                await self._finish(
+                    stop_stage(error), error_message(error), error=error_class(error), hosts=error_hosts(error)
+                )
                 ended = True
             await self._settle_stage_write(cancel=False)
         return ended
@@ -515,15 +548,31 @@ class MiaDataDataset:
         return False
 
     async def _stage(
-        self, stage: str, detail: str = "", budget: timedelta = timedelta(hours=6), extra: str = "", wait: bool = False
+        self,
+        stage: str,
+        detail: str = "",
+        budget: timedelta = timedelta(hours=6),
+        extra: str = "",
+        wait: bool = False,
+        error: str = "",
+        hosts: Sequence[str] = (),
+        waits_for: str = "",
+        fix_pr: int = 0,
     ) -> None:
         """Move the dataset to `stage`: `set_stage` writes the registry row, the subject's stage and its entry.
+        `error`: the class of the activity error that ends the round there (`error_class`); `hosts`: the hosts
+        it stops on; `waits_for`: what outside a round the stop waits for (`WAITS_FOR`); `fix_pr`: the pull
+        request that proposes the record's fix to the catalog, when the stop waits for one. The write says the
+        four in the subject's data, and every other stage write unsays them.
 
         Every stage write is awaited (`stage-write-awaited`; spec webapp-actions §6): the registry's stage is what
         buffer-api checks an action against and what the page shows as waiting on a person, so it may not lag
         the round. The write is a call to buffer-api. A history without that patch replays
         `stage-write-async`: a stage inside a round runs beside it and only a final stage (`wait`) is
         awaited."""
+        # they ride on the state: a stage write's arguments are wire format
+        self.state.error, self.state.waits_for, self.state.fix_pr = error, waits_for, fix_pr
+        self.state.host_stop = sorted(set(hosts))
         await self._write_stage(stage, detail, budget, extra, wait)
         self.told_judging = self._owed()  # the write carried the subject's sets, the judge's look among them
         if self._results():
@@ -632,15 +681,30 @@ class MiaDataDataset:
             )
 
     async def _finish(
-        self, stage: str, detail: str = "", extra: str = "", debug: bool = True, question: bool = False
+        self,
+        stage: str,
+        detail: str = "",
+        extra: str = "",
+        debug: bool = True,
+        question: bool = False,
+        error: str = "",
+        hosts: Sequence[str] = (),
+        waits_for: str = "",
+        fix_pr: int = 0,
     ) -> None:
         """End the round in a dataset stage, then refuse whatever queued up while it ran. Never raises.
+        `error`: the class of the activity error that ended it; `hosts`: the hosts it stopped on (a job was
+        refused them); `waits_for`: what outside a round the stop waits for (`WAITS_FOR`); `fix_pr`: the pull
+        request that proposes the record's fix to the catalog, for a stop that takes no debugging cycle. The
+        repair agent reads the stop by these, never by `detail`.
 
         A round that failed, or that stopped on a `question` a debugger may answer (spec advice-step §3.2), goes
         to `debugging` instead while a debugging cycle is left (`debug`: unless the caller rules that out):
         `_guard` then runs `_debug`, which ends in a new round or in a stop stage."""
         if (stage == "failed" or question) and debug and await self._debuggable():
-            self.failure, self.stopped_as = detail, stage
+            self.failure, self.stopped_as, self.stopped_for = detail, stage, waits_for
+            # the dataset is at `debugging` first: the stop says what it waits for if the cycle starts no round
+            waits_for, fix_pr = "", 0
             minutes = (await self._limits()).debug_wait_min
             said = (RERUN_NEXT if self._advises() else DEBUG_NEXT).format(minutes=minutes)
             if self._results() and self.state.pass_stage:  # the pass that failed says so in its own result
@@ -654,9 +718,19 @@ class MiaDataDataset:
         elif stage == "failed" and self.state.debugs:
             detail = f"{detail}\n\n{DEBUGGED}"
         try:
-            await self._stage(stage, detail, budget=timedelta(hours=24), extra=extra, wait=True)
-        except ActivityError as error:
-            workflow.logger.error("issue #%d: could not set %s: %s", self.state.issue, stage, error_message(error))
+            await self._stage(
+                stage,
+                detail,
+                budget=timedelta(hours=24),
+                extra=extra,
+                wait=True,
+                error=error,
+                hosts=hosts,
+                waits_for=waits_for,
+                fix_pr=fix_pr,
+            )
+        except ActivityError as failure:
+            workflow.logger.error("issue #%d: could not set %s: %s", self.state.issue, stage, error_message(failure))
         await self._refuse_queued()
 
     async def _debuggable(self) -> bool:
@@ -700,16 +774,44 @@ class MiaDataDataset:
         result = await self._act(
             "read_debug", state.issue, state.round_id, workspace, seconds=300, result_type=DebugResult
         )
+        proposed, fix_pr = await self._proposed(result, workspace)
         if result.outcome == "blocked":
             needs = f"\n\n**What it needs:** {result.advice}" if result.advice else ""
-            await self._finish("blocked", f"**Debugger:** {result.diagnosis}{needs}", debug=False)
+            found = "\n\n".join(part for part in (f"**Debugger:** {result.diagnosis}{needs}", proposed) if part)
+            await self._finish(
+                "blocked", found, debug=False, hosts=result.hosts, waits_for=result.waits_for, fix_pr=fix_pr
+            )
             return True
         if result.outcome == "failed":
             why = result.diagnosis if job_succeeded(job) else describe_failure("debug", job)
             self._found(f"The debugging agent did not finish, so the match has no advice from it: {why}")
         else:
-            self._found(f"**Debugger:** {result.diagnosis}")
+            self._found("\n\n".join(part for part in (f"**Debugger:** {result.diagnosis}", proposed) if part))
         return False
+
+    async def _proposed(self, result: DebugResult, workspace: str) -> tuple[str, int]:
+        """Have the fix the debugger left for the dataset's catalog record checked and filed (`propose_fix`; spec
+        record-fixes §5.4). Returns the line the round says about it ("" for none) and, for a stop that waits
+        for the record, the pull request it waits for (0: none). A stop that waits for the record and left no
+        fix is looked at too: the fix an earlier round proposed may still be open. Never raises: a fix that
+        could not be looked at leaves the round as it is."""
+        waits = result.outcome == "blocked" and result.waits_for == RECORD
+        if not (result.fix or waits) or not workflow.patched("propose-fix"):
+            return "", 0
+        state = self.state
+        try:
+            fix = await self._act(
+                "propose_fix",
+                state.issue,
+                state.round_id,
+                workspace,
+                seconds=300,
+                budget=timedelta(minutes=30),
+                result_type=FixResult,
+            )
+        except ActivityError as error:
+            return f"**The fix for the catalog was not looked at:** {error_message(error)}", 0
+        return fix_line(fix), fix.pr if waits and fix.filed else 0
 
     def _found_too(self, text: str, binding: bool = False) -> None:
         """What the open pass found besides what it has found already (the debugger's diagnosis before a match)."""
@@ -727,9 +829,10 @@ class MiaDataDataset:
             await self._act("debug_go", state.issue, state.round_id, "", seconds=120, budget=timedelta(minutes=30))
         except ActivityError as error:
             why = f"{failure}\n\nThe new round could not be asked for: {error_message(error)}"
-            return await self._finish(self.stopped_as, why, debug=False)
+            return await self._finish(self.stopped_as, why, debug=False, waits_for=self.stopped_for)
         if not await self._go_within(GO_PATIENCE):
-            await self._finish(self.stopped_as, f"{failure}\n\nThe new round did not start.", debug=False)
+            why = f"{failure}\n\nThe new round did not start."
+            await self._finish(self.stopped_as, why, debug=False, waits_for=self.stopped_for)
 
     async def _debug(self, failure: str) -> None:
         """One debugging cycle of a round that stopped with `failure`, at stage `debugging`: wait
@@ -767,7 +870,9 @@ class MiaDataDataset:
             if self.go_events:
                 return
             why = f"{failure}\n\nThe debugging agent did not run: {error_message(error)}"
-            return await self._finish(stop_stage(error), why, debug=False)
+            return await self._finish(
+                stop_stage(error), why, debug=False, error=error_class(error), hosts=error_hosts(error)
+            )
         if self.go_events:
             return
         if result.outcome == "failed":
@@ -776,7 +881,8 @@ class MiaDataDataset:
         found = f"**Debugger:** {result.diagnosis}"
         if result.outcome == "blocked":
             needs = f"\n\n**What it needs:** {result.advice}" if result.advice else ""
-            return await self._finish("blocked", f"{failure}\n\n{found}{needs}", debug=False)
+            why = f"{failure}\n\n{found}{needs}"
+            return await self._finish("blocked", why, debug=False, hosts=result.hosts, waits_for=result.waits_for)
         try:
             if self._results():
                 self._found(f"{found}\n\nA new round follows, with the debugger's advice for its match agent.")
@@ -1038,6 +1144,7 @@ class MiaDataDataset:
                 f"{describe_failure('crop', crop_job, verify.crop_errors)} "
                 f"(host not allowed: {verify.host_not_allowed})",
                 blocked=True,
+                hosts=[verify.refused_host] if verify.refused_host else [],
             )
         gallery = await self._gallery(sha, crop_workspace, verify_workspace, verify) if verify.crops else None
         test = Test(
@@ -1192,12 +1299,22 @@ class MiaDataDataset:
             return
 
         # Match: the agent picks a snippet and writes a binding; the worker's crop job is what tests that binding.
-        workspace = await self._act(
-            "prepare_match", state.issue, state.round_id, state.pins, state.attempt, seconds=600, result_type=str
-        )
-        if not job_succeeded(job := await self._job("match", workspace)):
-            return await self._finish("failed", describe_failure("match", job))
-        match = await self._act("read_match", workspace, seconds=300, result_type=MatchResult)
+        for runs_left in reversed(range(1 + MATCH_AGAIN)):
+            workspace = await self._act(
+                "prepare_match", state.issue, state.round_id, state.pins, state.attempt, seconds=600, result_type=str
+            )
+            if not job_succeeded(job := await self._job("match", workspace)):
+                return await self._finish("failed", describe_failure("match", job))
+            match = await self._act("read_match", workspace, seconds=300, result_type=MatchResult)
+            # refused hosts a person approved already (a redirect target, for another dataset): the job that
+            # was refused had not been granted them and the next one is, so the match runs again by itself
+            again = runs_left and match.outcome == "blocked" and match.granted
+            if not (again and workflow.patched("match-again-granted")):
+                break
+            named = ", ".join(f"`{host}`" for host in match.hosts)
+            approved = f"The match was refused {named}, which are approved for the dataset: it runs again with them."
+            self._found_too(approved)
+            state.attempt += 1
         no_size_verdict = workflow.patched(
             "h-no-eligibility"
         )  # a history without the patch carries an `ineligible` outcome
@@ -1211,9 +1328,17 @@ class MiaDataDataset:
             return await self._develop(match.draft or {}, snippet_issue)
         if match.outcome not in (("matched",) if no_size_verdict else ("matched", "ineligible")):
             stopped = "failed" if match.outcome == "failed" else "blocked"  # the agent says which of the two
-            # a block that names no host to approve is a question, and the next round's debugger may answer it
-            question = stopped == "blocked" and not match.hosts and self._advises()
-            return await self._finish(stopped, f"match {stopped}: {match.reason}", question=question)
+            # a block that names no host to approve is a question, and the next round's debugger may answer it,
+            # unless the match agent says no look can (`answerable`): what is missing is the record's to say, so
+            # the stop waits for the record
+            asks = stopped == "blocked" and not match.hosts
+            return await self._finish(
+                stopped,
+                f"match {stopped}: {match.reason}",
+                question=asks and match.answerable and self._advises(),
+                hosts=match.hosts if stopped == "blocked" else [],
+                waits_for=RECORD if asks else "",
+            )
         state.binding, state.binding_hash = match.binding_path, match.binding_hash
         reasons = "\n".join(f"- {reason}" for reason in match.reasons)
         self._found_too(
@@ -1339,6 +1464,7 @@ class MiaDataDataset:
                 "blocked" if smoke.host_not_allowed else "failed",  # a host waits for a person's approval
                 f"smoke failed: {why}"
                 + (f" (host not allowed: {smoke.host_not_allowed})" if smoke.host_not_allowed else ""),
+                hosts=[smoke.refused_host] if smoke.refused_host else [],
             )
         if not no_size_verdict:  # only a history without the patch reads smoke's `eligible`
             if smoke.eligible != (match.outcome == "matched"):
@@ -1351,9 +1477,10 @@ class MiaDataDataset:
                 return await self._stopped("ineligible", f"no raw volume is at least 256×256; shapes: {smoke.shapes}")
         return False
 
-    async def _stopped(self, stage: str, detail: str) -> bool:
-        """End the round in `stage`; True, for a caller that reports whether the round ended."""
-        await self._finish(stage, detail)
+    async def _stopped(self, stage: str, detail: str, hosts: Sequence[str] = ()) -> bool:
+        """End the round in `stage` (on `hosts`, when a job was refused them); True, for a caller that reports
+        whether the round ended."""
+        await self._finish(stage, detail, hosts=hosts)
         return True
 
     async def _smoke_failure(self, job: JobDone, workspace: str) -> str:

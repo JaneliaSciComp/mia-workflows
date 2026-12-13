@@ -15,7 +15,6 @@ def test_defaults(tmp_path):
     [
         {"paths": {"state_dir": "{tmp}/work/s"}},
         {"network": {"package_hosts": ["api.github.com"]}},
-        {"network": {"redirect_hosts": {"a.example": ["*.b.example"]}}},
         {"limits": {"max_pr_revisions": 0}},
         {"limits": {"max_stage_attempts": 2}},  # retries aren't implemented
     ],
@@ -88,6 +87,15 @@ def test_namespace_defaults_to_the_app_under_a_shared_temporal_section(tmp_path,
 def test_local_root_and_service_are_optional(tmp_path):
     cfg = make_cfg(tmp_path, paths={"local_root": None})
     assert cfg.paths.local_root is None and cfg.service is None
+
+
+def test_local_root_is_kept_as_written_through_a_link(tmp_path):
+    """A host whose /opt is a link to var/opt: the worker's sandbox has no such link, so a local_root followed
+    through it names a directory the sandbox binds elsewhere, and the worker's locks land on a tmpfs of its own."""
+    (tmp_path / "var" / "opt").mkdir(parents=True)
+    (tmp_path / "opt").symlink_to("var/opt")
+    cfg = make_cfg(tmp_path, paths={"local_root": str(tmp_path / "opt" / "x" / ".." / "mia")})
+    assert cfg.paths.local_root == tmp_path / "opt" / "mia"
 
 
 def test_shared_agent_hosts_still_refused_by_mia_data(tmp_path):

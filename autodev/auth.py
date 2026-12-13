@@ -108,6 +108,40 @@ def token_fn(cfg: Deployment) -> Callable[[], str]:
     return from_env_or_file
 
 
+def installation_of(app_id: int, key_path: Path, repo: str, api_url: str, http: httpx.Client | None = None) -> int:
+    """The id of the App's installation on `repo` (`owner/name`). An App has one installation per account it
+    is installed on, each with tokens of its own."""
+    jwt = app_jwt(app_id, Path(key_path).read_bytes())
+    response = (http or httpx).get(
+        f"{api_url}/repos/{repo}/installation", headers={**_HEADERS, "Authorization": f"Bearer {jwt}"}, timeout=30
+    )
+    if response.status_code == 404:
+        raise RuntimeError(f"the GitHub App is not installed on {repo}")
+    response.raise_for_status()
+    return int(response.json()["id"])
+
+
+def repo_token_fn(cfg: Deployment, repo: str) -> Callable[[], str]:
+    """A callable that returns a token for `repo`, which may belong to another account than the one the
+    config's installation is on: an App's tokens come from its installation on that repository, found at the
+    first call and kept. A personal token is the same for every repository."""
+    github = cfg.github
+    if github.auth != "app":
+        return token_fn(cfg)
+    app_id, _, key_path = _app_credentials(github)
+    found: list[AppTokens] = []
+    lock = threading.Lock()
+
+    def tokens() -> str:
+        with lock:
+            if not found:
+                installation = installation_of(app_id, key_path, repo, github.api_url)
+                found.append(AppTokens(app_id, installation, key_path, github.api_url))
+        return found[0]()
+
+    return tokens
+
+
 async def bot_login(cfg: Deployment) -> str:
     """The login autodev's own comments, commits and PRs appear under ("<app slug>[bot]" for an app)."""
     github = cfg.github
