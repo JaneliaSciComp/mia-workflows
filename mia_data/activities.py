@@ -561,13 +561,21 @@ class Activities:
         return {**facts, "state": state, "reason": reason, "data_stage": stage, "issue": issue}
 
     def _report_dataset(self, registry: Registry, issue: int, round_id: str, stage: str) -> None:
-        """Put the dataset's row to the registry; never raises: a missing pins file, a catalog record of the wrong
-        shape (it is untrusted) or a down service is logged and the stage goes on."""
+        """Put the dataset's row to the registry; never raises: a catalog record of the wrong shape (it is
+        untrusted) or a down service is logged and the stage goes on. A round that ended before it was pinned
+        (refused at admission) writes its row too, under the subject's key, which is the record `admit` pins:
+        what follows the dataset reads its row."""
         try:
             record = self._pins(round_id).record
         except (ValueError, OSError) as err:
-            log.warning("round %s: registry write skipped: %s", round_id, err)
-            return
+            try:
+                found = registry.timeline("dataset", issue)
+            except RegistryError:
+                found = None
+            record = str(((found or {}).get("subject") or {}).get("key") or "")
+            if not ID_RE.fullmatch(record):
+                log.warning("round %s: registry write skipped: %s", round_id, err)
+                return
         try:
             registry.put_dataset(record, **self.dataset_fields(issue, round_id, stage))
         except Exception:
