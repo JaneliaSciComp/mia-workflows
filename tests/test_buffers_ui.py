@@ -1974,6 +1974,8 @@ def test_steps_four_to_six_are_the_rounds_own_buttons_and_back_is_a_cancel() -> 
     assert has('const here = shown.live && stepOf(subject.stage) === "source"', flow)
     # step 5: the id a training run names, never the buffer's name
     assert has('buffer="${version.id}"', flow)
+    # with the package that holds the client, and a length for the train split, which the dataset asks for
+    assert has("# pip install mia-buffers", flow) and has("n_samples=4000)`", flow)
     assert count("plan_first: true") == 1  # one place builds a plan's go: step 2 and "Plan a new version" share it
 
 

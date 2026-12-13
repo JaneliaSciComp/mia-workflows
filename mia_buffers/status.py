@@ -145,8 +145,8 @@ def render_ready(
     )
     return (
         f"**Buffer:** `{safe_text(buffer_id)}` at {safe_text(service_url)}\n\nServable now:\n{datasets}\n\n{accepted}"
-        "```python\nfrom mia_buffers.client import BufferDataset\n\n"
-        f'URL, TENSORIZERS = "{safe_text(service_url)}", "<mia-snippets checkout>"  # or export MIA_BUFFERS_TENSORIZERS\n'
-        f'train_ds = BufferDataset(URL, "{safe_text(buffer_id)}", "train", n_samples=4000, tensorizers=TENSORIZERS)\n'
-        f'val_ds = BufferDataset(URL, "{safe_text(buffer_id)}", "val", tensorizers=TENSORIZERS)\n```\n'
+        "```python\n# pip install mia-buffers\nfrom mia_buffers.client import BufferDataset\n\n"
+        f'URL = "{safe_text(service_url)}"\n'
+        f'train_ds = BufferDataset(URL, "{safe_text(buffer_id)}", "train", n_samples=4000)\n'
+        f'val_ds = BufferDataset(URL, "{safe_text(buffer_id)}", "val")\n```\n'
     )

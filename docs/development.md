@@ -896,7 +896,8 @@ and `plan-review` precede registration.
 `plan_hash`. `BufferDataset` compares the recipe's `harness_commit` with its checkout (`MIA_HARNESS_COMMIT`, else
 `git rev-parse HEAD` in the tensorizers directory) and raises on a difference.
 `BufferDataset(..., allow_recipe_mismatch=True)` warns instead and records the checkout's commit in each sample's
-`meta["harness_commit"]`.
+`meta["harness_commit"]`. A dataset given no `tensorizers` reads with those of the installed harness, a release
+that is at no commit: it compares none, and refuses a buffer whose tensorizer that harness does not hold.
 
 **The split policy.** Each pool row of the plan carries `split = {policy, fractions, seed}`. A volume is cut
 once, along the axis that holds the most whole footprints of its record's crop (the box the coarsest level reads;
@@ -1468,16 +1469,21 @@ The `MiaBuffer` workflow runs these steps for a round; each can also be run by h
    configuration's harness pin) and the plan's hash (default: sha256 of the plan file's text). Unstaged records
    are listed as skipped, volumes the coarsest crop does not fit as refused. It then writes the `serving`
    event, without which buffer-api refuses consumers.
-5. **Consume.** In an environment with the harness importable (the mia-snippets `harness/` pixi env, with this
-   repository on `PYTHONPATH`), plus torch and muvit for training:
+5. **Consume.** In an environment of the trainer's own, with torch and muvit for training, where buffer-api
+   and the staged root are reachable: `pip install mia-buffers` brings the client and the harness with its
+   tensorizers (The packages on PyPI, below).
 
    ```python
    from mia_buffers.client import BufferDataset
 
-   URL, TENSORIZERS = "http://host:8765", "<mia-snippets checkout>"  # or export MIA_BUFFERS_TENSORIZERS
-   train_ds = BufferDataset(URL, "<id>", "train", n_samples=4000, tensorizers=TENSORIZERS)
-   val_ds = BufferDataset(URL, "<id>", "val", tensorizers=TENSORIZERS)
+   URL = "http://host:8765"
+   train_ds = BufferDataset(URL, "<id>", "train", n_samples=4000)
+   val_ds = BufferDataset(URL, "<id>", "val")
    ```
+
+   To read with a harness checkout (a tensorizer in work, a harness ahead of its release), run in the
+   mia-snippets `harness/` pixi env with this repository on `PYTHONPATH` and name the checkout:
+   `BufferDataset(..., tensorizers="<mia-snippets checkout>")`, or export `MIA_BUFFERS_TENSORIZERS`.
 
    `MuViTMAE2d(in_channels=train_ds.n_channels, levels=train_ds.levels, ...)` takes it as it is; the `DataLoader`
    takes `collate_fn=BufferDataset.collate`, because a buffer mixes datasets whose label layers differ and
@@ -1492,6 +1498,17 @@ The `MiaBuffer` workflow runs these steps for a round; each can also be run by h
    both opens one dataset for each: `BufferDataset(URL, "<id>", "train", n_samples=4000, dims=["3D"])`. Train
    then draws by weight among the volumes of those records, and a frozen list is read in its order with the
    others left out (`?dims=2D,3D` on `next` and `split/<name>`). `collate` says so when it is handed two sizes.
+
+**The packages on PyPI.** Two packages make a buffer readable without a checkout of either repository.
+`mia-harness` is the harness (mia-snippets `harness/`) with the repository's `tensorizers/` and `WITHDRAWN.yaml`
+copied in beside its modules where the release is built; it depends on what reading a staged pyramid needs, and
+its extra `stage` on what the `harness` command and the snippets need. `mia-buffers` is `client/pyproject.toml`
+here: a wheel of `mia_buffers/__init__.py` and `mia_buffers/client.py` alone, which depends on `mia-harness` and
+httpx. So those two modules import nothing else of this repository (`test_the_package_on_pypi_stands_alone`),
+and the package is never installed into an environment that runs this repository: its `mia_buffers` would hide
+the checkout's. Each repository's `publish` workflow builds its package when a GitHub release is published and
+uploads it under the release's tag as the version (`v2026.12.13` is `2026.12.13`); PyPI trusts the workflow, and
+neither repository stores a token. `client/README.md` is the page a trainer reads on PyPI.
 
 **Samples.** A volume's `samples` (from `stage.json`) register as candidates. Train draws a candidate by weight;
 val and test lists are drawn from the candidates without replacement, so a list can run out: the response says
