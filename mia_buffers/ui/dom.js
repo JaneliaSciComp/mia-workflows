@@ -193,8 +193,7 @@ const BAD = new Set([
 export const statePill = s => (s ? pill(s, GOOD.has(s) ? "pool" : BAD.has(s) ? "warn" : "") : "");
 // a subject's stage as a pill. A stage that shares its name with another thing's state says what the stage means.
 const STAGE_HELP = {
-  "review":
-    "The sample crops are ready for a verdict. While the status is working the crop judge is looking at them; otherwise they wait for a person to approve or reject them.",
+  "review": "The sample crops are ready and wait for a verdict.",
   "plan-review": "The plan is in the timeline and waits for an approval; no job has run yet.",
   "stopped": "The round stopped; the newest entry of the timeline says why.",
   "staged":
