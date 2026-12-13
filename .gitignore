@@ -7,6 +7,6 @@ autodev*.yaml
 mia_data.yaml
 mia_buffers.yaml
 mia.yaml
-# where a release of the client is built (.github/workflows/publish.yml)
+# where a release of the client is built (`pixi run pypi-build`)
 client/dist/
 client/LICENSE

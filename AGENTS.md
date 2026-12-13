@@ -313,7 +313,7 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
 - **The buffer client is a package of its own on PyPI.** `mia-buffers` (`client/pyproject.toml`) is
   `mia_buffers/__init__.py` and `mia_buffers/client.py` alone, with the harness (`mia-harness`) as its
   dependency: neither module imports another of this repository, and what a trainer's environment needs is a
-  dependency there, never one of the server's. A GitHub release publishes it under the release's tag.
+  dependency there, never one of the server's. `pixi run pypi-build` and `pixi run pypi-upload` publish it.
 - **Output of sandboxed jobs is untrusted.** Read it with `read_untrusted`, reduce it to a small typed result,
   `neutralize` it before posting to GitHub.
 - **The harness keeps promises to every dataset; a snippet knows one source** (mia-snippets SPEC §0). No agent can

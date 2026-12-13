@@ -130,13 +130,20 @@ goes on from `main`. The harness deploys first: a round pins the head of `harnes
 harness change comes after mia-snippets' `dev` is merged into the prod repository's `main` and pulled into prod's
 harness checkout ([`development.md`](development.md), Pull requests).
 
-A release is also what trainers install. Publishing the GitHub release of a tag uploads `mia-buffers`, the
-buffer client, to PyPI under the tag's version, and a GitHub release of mia-snippets uploads `mia-harness`, the
-harness with its tensorizers, the same way ([`development.md`](development.md), The packages on PyPI). The
-harness's release is published first whenever its reader or a tensorizer changed: a buffer made with a tensorizer
-that the newest `mia-harness` on PyPI lacks cannot be read by a `pip install`. Once per project, PyPI is told
-which workflow it trusts: on pypi.org, a trusted publisher naming the repository, the workflow `publish.yml` and
-the environment `pypi`.
+A release is also what trainers install: `mia-buffers`, the buffer client, on PyPI
+([`development.md`](development.md), The packages on PyPI). Before the pull request to `main` is opened, the
+`version` line of `client/pyproject.toml` is set to the tag the release will get, without the `v`. Once the tag
+is made, in a checkout at it:
+
+```
+pixi run pypi-build    # client/dist/mia_buffers-<version>-py3-none-any.whl
+pixi run pypi-upload   # twine: a PyPI token in ~/.pypirc, or TWINE_USERNAME=__token__ and TWINE_PASSWORD
+```
+
+PyPI takes a version once, so a second upload of one is refused. `mia-harness`, the harness with its
+tensorizers, is uploaded the same way from `harness/` of mia-snippets, and first whenever its reader or a
+tensorizer changed: a buffer made with a tensorizer that the newest `mia-harness` on PyPI lacks cannot be read
+by a `pip install`.
 
 What a user sees: buffer-api is away for the seconds between down and up, the page's buttons fail during them,
 running jobs run on, every workflow continues. A release whose `workflows.py` changed carries its
