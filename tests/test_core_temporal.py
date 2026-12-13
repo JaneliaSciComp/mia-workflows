@@ -11,14 +11,21 @@ from mia_core import temporal
 from mia_core.temporal import BEAT_TIMEOUT, DRAIN, heartbeats
 
 
+async def turns(count: int = 5) -> None:
+    """Let the event loop turn: a task that still beat at every turn would have beaten `count` times more."""
+    for _ in range(count):
+        await asyncio.sleep(0)
+
+
 async def test_an_activity_under_heartbeats_beats_while_it_runs_and_stops_when_it_ends(monkeypatch):
     """A worker that dies under a job submit is noticed at the heartbeat timeout, not at the submit's own ten
     minutes (2026-11-18: four datasets waited those out). The beats cover the whole activity and end with it."""
-    monkeypatch.setattr(temporal, "BEAT_S", 0.01)
+    monkeypatch.setattr(temporal, "BEAT_S", 0)  # a beat at every turn of the event loop
 
     @heartbeats
     async def submit(key: str) -> str:
-        await asyncio.sleep(0.05)
+        while len(beats) < 3:  # it runs for as long as three beats take
+            await asyncio.sleep(0)
         return f"job of {key}"
 
     env, beats = ActivityEnvironment(), []
@@ -26,11 +33,13 @@ async def test_an_activity_under_heartbeats_beats_while_it_runs_and_stops_when_i
     assert await env.run(submit, "crop-1") == "job of crop-1"
     during = len(beats)
     assert during >= 3
-    await asyncio.sleep(0.03)
+    await turns()
     assert len(beats) == during  # no beat outlives the activity
 
 
-async def test_an_activity_that_fails_under_heartbeats_stops_beating_and_raises():
+async def test_an_activity_that_fails_under_heartbeats_stops_beating_and_raises(monkeypatch):
+    monkeypatch.setattr(temporal, "BEAT_S", 0)  # a beat at every turn of the event loop
+
     @heartbeats
     async def submit() -> str:
         raise ValueError("refused")
@@ -43,7 +52,7 @@ async def test_an_activity_that_fails_under_heartbeats_stops_beating_and_raises(
         assert str(error) == "refused"
     else:
         raise AssertionError("the failure was swallowed")
-    await asyncio.sleep(0.01)
+    await turns()
     assert len(beats) <= 1  # it failed before the first beat, or right after it
 
 

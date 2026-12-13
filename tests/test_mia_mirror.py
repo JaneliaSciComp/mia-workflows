@@ -118,15 +118,11 @@ async def test_a_kick_during_a_pass_runs_another_pass():
 async def test_passes_run_one_at_a_time_on_the_mirror_queue_and_take_no_slot_of_the_rounds():
     """Incident 2026-11-16: 154 datasets started at once, and their mirrors, asleep in the GitHub throttle, held
     every activity slot of the worker their rounds needed."""
-    running, most = 0, 0
+    passes = []
 
     @activity.defn(name="mirror")
     async def mirror(kind: str, number: int) -> int:
-        nonlocal running, most
-        running += 1
-        most = max(most, running)
-        await asyncio.sleep(0.05)
-        running -= 1
+        passes.append(number)
         return 0
 
     env = await WorkflowEnvironment.start_time_skipping()
@@ -134,20 +130,22 @@ async def test_passes_run_one_at_a_time_on_the_mirror_queue_and_take_no_slot_of_
         queue = f"tq-{uuid.uuid4()}"
         # the workflows' worker has no mirror activity: a pass can only run on the mirror's queue
         workflows = Worker(env.client, task_queue=queue, workflows=[MiaMirror])
-        async with workflows, mirror_worker(env.client, f"{queue}-mirror", mirror):
+        mirrors = mirror_worker(env.client, f"{queue}-mirror", mirror)
+        assert mirrors.config()["max_concurrent_activities"] == 1  # one pass at a time
+        async with workflows, mirrors:
             handles = [
                 await env.client.start_workflow(
                     "MiaMirror", args=["dataset", number], id=f"mirror/dataset/{number}-{queue}", task_queue=queue
                 )
                 for number in range(6)
             ]
-            # The passes take real time and queue behind one slot. Waiting for a result lets the test server skip
-            # its clock to the next timer, and between two passes that is the workflows' own timeout.
+            # The passes queue behind one slot. Waiting for a result lets the test server skip its clock to the
+            # next timer, and between two passes that is the workflows' own timeout.
             with env.auto_time_skipping_disabled():
                 await asyncio.gather(*(handle.result() for handle in handles))
     finally:
         await env.shutdown()
-    assert most == 1
+    assert sorted(passes) == list(range(6))  # each ran, on the only queue that has the activity
 
 
 def test_the_mirror_writes_slowly_enough_to_stay_under_githubs_hourly_limit():

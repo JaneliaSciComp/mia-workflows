@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import sqlite3
+import threading
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -1678,9 +1679,19 @@ async def test_keep_heartbeats_through_a_long_step(acts, monkeypatch):
 
     monkeypatch.setattr(acts_module, "KEEPER_HEARTBEAT_S", 0.02)
     acts.registry = Registry("http://127.0.0.1:9")
-    monkeypatch.setattr(acts.registry, "sync_datasets", lambda: time.sleep(0.3) or {})
-    env, beats = ActivityEnvironment(), []
-    env.on_heartbeat = lambda *details: beats.append(details[0])
+    env, beats, enough = ActivityEnvironment(), [], threading.Event()
+
+    def beat(*details) -> None:
+        beats.append(details[0])
+        if beats.count("sync datasets") >= 4:
+            enough.set()
+
+    def slow_sync() -> dict:  # the step ends once the task behind it has beaten four times
+        assert enough.wait(10)
+        return {}
+
+    monkeypatch.setattr(acts.registry, "sync_datasets", slow_sync)
+    env.on_heartbeat = beat
     await env.run(acts.keep)
     assert beats[0] == "sync datasets" and beats.count("sync datasets") >= 4
 
