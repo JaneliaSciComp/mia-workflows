@@ -117,8 +117,8 @@ STAGE_SENTENCES = {
     "plan-review": "The plan is in the timeline; the round waits here for an approve, and no job has run yet.",
     "sourcing": "The pool's datasets are staged and registered with the buffer, several at a time.",
     "staged": (
-        "Enough has finished to decide and the board is in the timeline; the round waits for an approve. "
-        "Stage jobs may still run."
+        "Enough has finished to decide; the round waits for an approve. "
+        "The board in the timeline says what is on disk and what is still being staged."
     ),
 }
 PREP_STAGE_SENTENCES = {
