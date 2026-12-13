@@ -1,8 +1,8 @@
 # mia-buffers on PyPI: the consumer side alone, two modules of this repository's mia_buffers package.
-# Built as a wheel only (`pipx run build --wheel client`): the files are outside this directory.
+# Built as a wheel only (`pixi run pypi-build`): the files are outside this directory.
 [project]
 name = "mia-buffers"
-version = "0.0.0"  # a release on PyPI is named after its tag (.github/workflows/publish.yml)
+version = "2026.12.13"  # the release it is uploaded with: its tag without the v
 description = "Training data from MIA buffers: a PyTorch dataset of multi-scale microscopy crops"
 readme = "README.md"
 license = "BSD-3-Clause"

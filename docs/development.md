@@ -1506,9 +1506,9 @@ its extra `stage` on what the `harness` command and the snippets need. `mia-buff
 here: a wheel of `mia_buffers/__init__.py` and `mia_buffers/client.py` alone, which depends on `mia-harness` and
 httpx. So those two modules import nothing else of this repository (`test_the_package_on_pypi_stands_alone`),
 and the package is never installed into an environment that runs this repository: its `mia_buffers` would hide
-the checkout's. Each repository's `publish` workflow builds its package when a GitHub release is published and
-uploads it under the release's tag as the version (`v2026.12.13` is `2026.12.13`); PyPI trusts the workflow, and
-neither repository stores a token. `client/README.md` is the page a trainer reads on PyPI.
+the checkout's. In each repository `pixi run pypi-build` builds the package and `pixi run pypi-upload` uploads it
+with twine, under the version its `pyproject.toml` names (here `client/pyproject.toml`, in mia-snippets
+`harness/pyproject.toml`): the release's tag without the `v`. `client/README.md` is the page a trainer reads on PyPI.
 
 **Samples.** A volume's `samples` (from `stage.json`) register as candidates. Train draws a candidate by weight;
 val and test lists are drawn from the candidates without replacement, so a list can run out: the response says

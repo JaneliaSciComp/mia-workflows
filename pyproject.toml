@@ -74,8 +74,19 @@ zarr = "*"
 muvit = { git = "https://github.com/weigertlab/muvit" }
 mia-harness = { git = "https://github.com/JaneliaSciComp/mia-snippets", branch = "training-buffers", subdirectory = "harness" }
 
+[tool.pixi.feature.release.dependencies]
+python = "3.12.*"
+python-build = "*"
+twine = "*"
+
+[tool.pixi.feature.release.tasks]
+# mia-buffers on PyPI, the buffer client alone (client/pyproject.toml, whose `version` line names the release)
+pypi-build = "rm -rf client/dist && cp LICENSE client/LICENSE && python -m build --wheel client"
+pypi-upload = "twine upload client/dist/*"
+
 [tool.pixi.environments]
 default = { features = ["test"], solve-group = "default" }
+release = { features = ["release"], no-default-feature = true }  # `pixi run pypi-build`, `pixi run pypi-upload`
 notebook = { features = ["notebook"] }  # the demo notebook's kernel: `pixi run -e notebook python -m ipykernel install --user --name mia-buffers`
 
 [tool.pixi.tasks]
