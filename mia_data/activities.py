@@ -921,7 +921,8 @@ class Activities:
         view = sets_view(state, stage)  # which sets a verdict may name now: the page reads it with the stage
         for body, marker_text, sets in entries:
             marker = self.cfg.marker(marker_text)
-            said = {"error": state.error, "host_stop": state.host_stop, "waits_for": state.waits_for}
+            error = state.error if isinstance(state.error, str) else "TimeoutError"  # a timeout's kind
+            said = {"error": error, "host_stop": state.host_stop, "waits_for": state.waits_for}
             data = {"sets": view, **said, "fix_pr": state.fix_pr} if sets else None
             await self._post(issue, f"{body}\n{marker}", marker, round_id=round_id, stage=sets, data=data)
 
