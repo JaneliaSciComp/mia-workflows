@@ -148,7 +148,7 @@ class Plan:
             if row.notes:
                 rule += "; " + "; ".join(row.notes)
             splits = " / ".join(f"{name} {count}" for name, count in row.splits.items()) if row.in_pool else ""
-            weight = f"{row.weight:.3f}" if row.in_pool else ""
+            weight = f"{row.weight:.5f}" if row.in_pool else ""
             cells: list[object] = [
                 row.id,
                 "pool" if row.in_pool else "out",
@@ -164,13 +164,13 @@ class Plan:
                 splits,
                 _planned_cell(row),
                 _coverage_cell(row),
-                _human_bytes(row.planned_bytes) if row.in_pool else "",
+                human_bytes(row.planned_bytes) if row.in_pool else "",
             ]
             lines.append("| " + " | ".join(_cell(cell) for cell in cells) + " |")
         if pool:
             planned = sum(sum(row.planned.values()) for row in pool)
             requested = sum(self.crops.values())
-            total_bytes = _human_bytes(sum(row.planned_bytes for row in pool))
+            total_bytes = human_bytes(sum(row.planned_bytes for row in pool))
             lines += [
                 "",
                 f"planned {_up_to(pool[0].plan_rule)}{planned} of requested {requested} crops; "
@@ -232,7 +232,7 @@ def _coverage_cell(row: Row) -> str:
     return f"{sum(row.planned.values()) / row.positions:.2g}×"
 
 
-def _human_bytes(size: int) -> str:
+def human_bytes(size: int) -> str:
     value = float(size)
     for unit in ("B", "KB", "MB", "GB"):
         if value < 1000:
@@ -665,7 +665,7 @@ def build_plan(
         # the estimate leaves label arrays out and the stage job measures the real chunks: a warning, not an error
         warnings.append(
             f"{len(over)} dataset{'s are' if len(over) > 1 else ' is'} estimated over limits.stage_bytes "
-            f"({_human_bytes(int(stage_bytes))}) and may fail to stage: {_some(over)}; "
+            f"({human_bytes(int(stage_bytes))}) and may fail to stage: {_some(over)}; "
             "lower sampling.max_crops_per_dataset"
         )
     crops = dict(spec.sampling.crops)
