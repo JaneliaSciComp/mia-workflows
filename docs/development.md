@@ -39,7 +39,7 @@ sets `MIA_SERVICE` for you.
   its main queue, and `max_awaits` how many cluster jobs it waits for at once on its await queue; a service's block
   may set its own. A worker that waits for fewer jobs than its requests may run together (`max_concurrent_jobs` for
   each request in work) leaves slots reserved and idle, and one with few places for activities lets a slow one (a
-  job submit, a gallery's commits) hold up every round's next step.
+  job submit) hold up every round's next step.
 
 ## The four checks
 
@@ -1750,7 +1750,7 @@ sort. Then `issue` (a GitHub mark linking the issue; empty without one), then `a
 `files`. A registry number is never shown as `#<number>`: the thing's name links to its page.
 
 **A link to GitHub is the GitHub mark.** `link()` puts the mark before the text of any `https://github.com/` link
-(the catalog record, a round's crop gallery, a link in a timeline entry), and `ghIcon` is an issue: the mark
+(the catalog record, a link in a timeline entry), and `ghIcon` is an issue: the mark
 alone in a table, the mark and `#<issue>` on the subject's own page, with a tooltip saying that the issue is a
 copy of the timeline. No link to GitHub is spelled out in words.
 

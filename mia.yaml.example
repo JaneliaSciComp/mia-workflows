@@ -264,10 +264,10 @@ services:
       evidence_dir: /path/to/mia/work/_evidence        # = mia-data paths.work_root + /_evidence
 
   # mia-data: dataset to saved crops. `data_repo` names the dataset workflows (its name is in their ids and budget
-  # roots) and holds the galleries branch; no issue is written there (datasets are started and steered from the
-  # buffers page). `crops`: the round's set
+  # roots); nothing is written there (datasets are started and steered from the buffers page, which shows a
+  # round's crop pictures from its workspace under paths.work_root). `crops`: the round's set
   # (`per_round`, reviewed and, approved, saved) and the hand-run `test-pr` command's `test_per_round`.
-  # `gallery.branch` receives the crop galleries. `agent` is the match agent: its walltime is
+  # `agent` is the match agent: its walltime is
   # limits.job_walltime_min, and autodev's allow_hosts, extra_mounts and api_key_env are not accepted here. `evaluate` is a switch for the evaluate job after cropping; nothing runs behind it yet.
   mia-data:
     app: mia-data
@@ -277,7 +277,6 @@ services:
     crops:
       per_round: 16
       test_per_round: 4
-    gallery: {branch: galleries}
     agent:
       model: sonnet
       cpus: 1

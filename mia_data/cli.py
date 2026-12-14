@@ -306,7 +306,7 @@ async def run_test_pr(activities: Activities, pr: int, binding_file: Path, recor
         write_atomic(round_dir / "record.yaml", yaml.safe_dump(record, sort_keys=False))
         write_atomic(round_dir / "binding.yaml", text)
         write_atomic(round_dir / "pins.json", json.dumps(dataclasses.asdict(pins)))
-        verify, gallery, jobs = await run_crop_test(
+        verify, _, jobs = await run_crop_test(
             activities,
             issue=0,
             round_id=round_id,
@@ -323,8 +323,6 @@ async def run_test_pr(activities: Activities, pr: int, binding_file: Path, recor
                 f"Crop test of `{head}` with `{record_id}`: **{'passed' if passed else 'failed'}**, {summary}; "
                 f"the crop job fetched {verify.bytes_fetched} bytes.{note}",
                 *(f"- {line}" for line in failed_jobs + verify.errors),
-                "",
-                gallery.table if gallery else "",
             ]
         )
         marker = cfg.marker(f"test-pr {head}")

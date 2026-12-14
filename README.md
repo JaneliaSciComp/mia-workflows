@@ -32,8 +32,7 @@ page (*Start*), where its timeline is kept. On *Start*, a Claude agent in a clus
 sandbox matches the dataset to a reader snippet from [mia-snippets](https://github.com/JaneliaSciComp/mia-snippets)
 and writes a binding; plain harness jobs check it, cut the round's crops, verify them and show them on the
 dataset's page.
-A human approves on the dataset's page (*Approve*), and those crops are saved to shared storage and a
-`galleries` branch; or rejects (*Reject*) with feedback, which goes to the agent fixing the snippet (a new
+A human approves on the dataset's page (*Approve*), and those crops are saved to shared storage; or rejects (*Reject*) with feedback, which goes to the agent fixing the snippet (a new
 snippet's PR, which autodev writes, is merged only when its crops are approved). Every verdict is recorded as an
 assessment, and *Revoke*
 withdraws a prepared dataset later: nothing is deleted, the buffers that drew from it are degraded. A **judge**

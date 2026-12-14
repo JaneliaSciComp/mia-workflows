@@ -142,16 +142,6 @@ class FakeGH:
         self.removed.append((n, name))
         self.issues[n]["labels"] = [x for x in self.issues[n]["labels"] if x["name"] != name]
 
-    async def ensure_branch(self, branch):
-        pass
-
-    async def upsert_file(self, path, content, branch, message):
-        if path in self.files:
-            return False
-        self.files[path] = content
-        self.puts.append(path)
-        return True
-
 
 def registry_for(service) -> Registry:
     """A registry client whose requests go straight to `service.handle` (a `BufferService` in this process)."""

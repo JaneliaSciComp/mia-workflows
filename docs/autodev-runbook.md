@@ -157,8 +157,6 @@ names what is missing); P4 see the plan.
 1. `cp mia.yaml.example mia.yaml` (if you have not), fill in the shared paths, the `mia-data` block, `harness.dir` and a `github.token_file` (or app key).
    `paths.work_root` and `paths.storage_root` take a path or `{path, url}`; with a `url` (the folder in Fileglancer)
    the timeline entries link the round's workspace and the dataset's crops folder.
-   The data repo needs at least one commit on its default branch: the `galleries` branch is created through the
-   trees API, which answers 409 on an empty repo.
 2. `pixi run mia exec mia-data check` verifies repos, Temporal, csub, dirs and the harness pin (and that `cd harness
    && pixi install` was done in `harness.dir`). `mia exec mia-data check` and `mia exec mia-data test-pr` go
    through the mia-data broker while that service is running (`mia exec` sets `CSUB_TRANSPORT` and `CSUB_SOCKET`).

@@ -752,9 +752,19 @@ def test_a_file_inside_a_zip_links_to_the_zip() -> None:
 
 
 def test_a_rounds_crops_are_pictures_served_by_this_origin() -> None:
-    """A round's crops table names images in the gallery repo, which a browser cannot read: each one is shown from
-    buffer-api's own copy. Any other image is a link, never a picture loaded from somewhere else."""
+    """A round's crops table names its images by buffer-api's gallery route, or in an older entry by a file of
+    the gallery branch on GitHub: each one is shown from buffer-api's own route, whatever host the URL names.
+    Any other image is a link, never a picture loaded from somewhere else."""
     sha = "c" * 40
+    local = f"/gallery/i7-e99/{sha}/i7-e99-b0-000"
+    (served,) = rendered(
+        f"| raw | overlay |\n|---|---|\n| ![raw](http://svc:8765{local}/raw.png) | ![overlay](https://mia.example{local}/overlay.png) |\n"
+    )
+    for name in ("raw", "overlay"):
+        assert (
+            f'<img class="crop" src="{local}/{name}.png" loading="lazy" alt="{name} of crop i7-e99-b0-000">' in served
+        )
+    assert "svc" not in served and "mia.example" not in served
     gallery = f"https://github.com/o/data/blob/galleries/galleries/rec-1/i7-e99/{sha}/i7-e99-b0-000"
     table, other = rendered(
         "<details><summary>2 crops</summary>\n\n| raw | overlay | caption |\n|---|---|---|\n"
@@ -1633,7 +1643,7 @@ def test_a_subjects_page_says_where_it_stands_with_its_lifecycle_alone() -> None
     assert not has("subjectFacts") and not has("waiting on you") and not has('"workflow " +')
     assert not has("statePill(subject.status)") and not has('statePill(x.status), " ", x.stage')
     assert count("stagePill(x.stage)") == 3  # the requests (all, and a buffer's own) and Needs you
-    assert has("subjectLinks(subject, entries)")
+    assert has("subjectLinks(subject)")
 
 
 def test_a_lifecycle_marks_the_step_a_round_is_working_at() -> None:

@@ -207,19 +207,6 @@ async def test_ref_prs_and_files(gh):
 
 
 @respx.mock
-async def test_ensure_branch_noop_second_time(gh):
-    respx.get(f"{API}{R}/git/ref/heads/g").mock(
-        side_effect=[httpx.Response(404, json={}), httpx.Response(200, json={"object": {"sha": "c"}})]
-    )
-    respx.post(f"{API}{R}/git/trees").mock(return_value=httpx.Response(201, json={"sha": "t"}))
-    commits = respx.post(f"{API}{R}/git/commits").mock(return_value=httpx.Response(201, json={"sha": "c"}))
-    refs = respx.post(f"{API}{R}/git/refs").mock(return_value=httpx.Response(201, json={}))
-    assert await gh.ensure_branch("g") is True
-    assert await gh.ensure_branch("g") is False
-    assert commits.call_count == 1 and refs.call_count == 1
-
-
-@respx.mock
 async def test_a_branch_is_made_from_another_branchs_head_once(gh):
     respx.get(f"{API}{R}/git/ref/heads/mia/fix/rec-1").mock(
         side_effect=[httpx.Response(404, json={}), httpx.Response(200, json={"object": {"sha": "m"}})]
@@ -261,18 +248,6 @@ async def test_check_runs_of_a_commit(gh):
     runs = [{"name": "validate", "conclusion": "failure"}]
     respx.get(f"{API}{R}/commits/abc/check-runs").mock(return_value=httpx.Response(200, json={"check_runs": runs}))
     assert await gh.check_runs("abc") == runs
-
-
-@respx.mock
-async def test_upsert_file_skips_existing(gh):
-    respx.get(f"{API}{R}/contents/a/f.json").mock(
-        side_effect=[httpx.Response(404, json={}), httpx.Response(200, json={"sha": "x"})]
-    )
-    put = respx.put(f"{API}{R}/contents/a/f.json").mock(return_value=httpx.Response(201, json={}))
-    assert await gh.upsert_file("a/f.json", b"{}", "b", "m") is True
-    assert await gh.upsert_file("a/f.json", b"{}", "b", "m") is False
-    assert put.call_count == 1
-    assert json.loads(put.calls[0].request.content) == {"message": "m", "branch": "b", "content": "e30="}
 
 
 @respx.mock

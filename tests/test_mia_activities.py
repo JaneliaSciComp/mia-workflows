@@ -846,7 +846,7 @@ async def test_set_stage_appends_one_entry_per_stage_and_leaves_the_issue_alone(
     assert "<!-- x" not in bodies[2] and "host" in bodies[2]
     assert f"[Workspace](https://fg.example/work/issue-1/{ROUND})" in bodies[2]
     assert "**Totals:** 16 new" in bodies[1] and "[Crops](https://fg.example/crops/lm-human-rec-1)" in bodies[1]
-    assert "[Gallery](https://github.com/o/data/tree/galleries/galleries/rec-1/" + ROUND + ")" in bodies[1]
+    assert "Gallery" not in bodies[1]  # the round's pictures are in its timeline, from its workspace
     assert [x["name"] for x in t.data.issues[1]["labels"]] == ["data:new", "has-labels"]  # the label is the mirror's
     assert t.data.comments == {}
 
@@ -1389,15 +1389,17 @@ async def test_publish_gallery_verified_only(tmp_path):
         (vw / "preview" / c / "overlay.png").write_bytes(b"ov" + c.encode())
     (vw / "binding.yaml").write_text("record: rec-1\n")
     (vw / "verify.json").write_text("{}")
-    pre = f"galleries/rec-1/{ROUND}/{SNIP_SHA}"
-    t.data.files[f"{pre}/c1/raw.png"] = b"already there"
     g = await t.a.publish_gallery(1, ROUND, SNIP_SHA, str(cw), str(vw), verified)
-    assert g.prefix == pre
-    assert sorted(t.data.puts) == [
-        f"{pre}/{r}" for r in ("binding.yaml", "c1/overlay.png", "c2/overlay.png", "c2/raw.png", "verify.json")
-    ]
+    assert g.prefix == f"gallery/{ROUND}/{SNIP_SHA}"
+    # the pictures are named where buffer-api serves them from the jobs' workspaces: nothing goes to GitHub
+    assert g.urls["c2/overlay.png"] == f"{t.a.page_url}/gallery/{ROUND}/{SNIP_SHA}/c2/overlay.png"
+    assert sorted(g.urls) == ["c1/overlay.png", "c1/raw.png", "c2/overlay.png", "c2/raw.png"]
     rows = [ln for ln in g.table.splitlines() if ln.startswith("| ![raw]")]
-    assert len(rows) == 2 and all(ln.count("?raw=true") == 2 for ln in rows) and "c3" not in g.table
+    assert len(rows) == 2 and all(ln.count(f"{t.a.page_url}/gallery/") == 2 for ln in rows)
+    assert "c3" not in g.table and "github.com" not in g.table
+    (vw / "preview" / "c1" / "overlay.png").unlink()  # a picture the table would name is not there
+    with pytest.raises(ApplicationError, match="overlay.png"):
+        await t.a.publish_gallery(1, ROUND, SNIP_SHA, str(cw), str(vw), verified)
     assert "c2 · z=1 c=0 · (10, 5)" in rows[1] and "placed" not in g.table  # these crops do not say
 
 

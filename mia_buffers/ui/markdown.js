@@ -3,12 +3,14 @@ import { el, link, tipOn } from "./dom.js";
 
 // ---- a timeline entry's markdown: the subset a round writes, built as DOM nodes. Nothing here is ever parsed as
 // HTML (a body can carry text from a sandboxed job), and only an http(s) URL becomes a link.
-// A round's crops table names its images in the gallery repo on GitHub, which a browser cannot read. buffer-api
-// serves the same files from the round's workspace (`GET /gallery/…`), so such an image is a picture from this
-// origin, small in its table and at its own size in the tooltip while the pointer is on it. Any other image is a
-// link: the page loads nothing from a host a timeline body names.
+// A round's crops table names its images by buffer-api's gallery route (`<page>/gallery/<round>/<sha>/<crop>/…`),
+// or, in an entry written while galleries went to a branch on GitHub, by a file of that branch
+// (`…/galleries/<record>/<round>/<sha>/<crop>/…?raw=true`). Either names a file of the round's workspace, which
+// buffer-api serves (`GET /gallery/…`): the image is a picture from this origin, whatever host the URL names,
+// small in its table and at its own size in the tooltip while the pointer is on it. Any other image is a link:
+// the page loads nothing from a host a timeline body names.
 const GALLERY_IMAGE =
-  /^https:\/\/github\.com\/[^/]+\/[^/]+\/blob\/[^/]+\/galleries\/[^/]+\/(i\d+-e\d+)\/([0-9a-f]{40})\/([A-Za-z0-9_-][A-Za-z0-9._-]*)\/(raw|overlay)\.png\?raw=true$/;
+  /^https?:\/\/[^\s?#]+\/(?:gallery|galleries\/[^/]+)\/(i\d+-e\d+)\/([0-9a-f]{40})\/([A-Za-z0-9_-][A-Za-z0-9._-]*)\/(raw|overlay)\.png(?:\?raw=true)?$/;
 function cropImage(round, sha, crop, kind, look = "crop") {
   // kind: raw or overlay; look: the picture's classes
   const src = `/gallery/${round}/${sha}/${crop}/${kind}.png`;
@@ -32,7 +34,7 @@ function mdImage(alt, url) {
 // has its severity in that severity's colour, and its picture a border of the same; `ok` is plain. A note wraps.
 const FLAGGED = ["suspect", "bad"];
 const GALLERY_CROP =
-  /\/galleries\/[^/\s]+\/(i\d+-e\d+)\/([0-9a-f]{40})\/([A-Za-z0-9_-][A-Za-z0-9._-]*)\/raw\.png\?raw=true/g;
+  /\/(?:gallery|galleries\/[^/\s]+)\/(i\d+-e\d+)\/([0-9a-f]{40})\/([A-Za-z0-9_-][A-Za-z0-9._-]*)\/raw\.png(?:\?raw=true)?/g;
 export function cropsOf(text, crops) {
   for (const m of text.matchAll(GALLERY_CROP)) crops[m[3]] = { round: m[1], sha: m[2] };
   return crops;

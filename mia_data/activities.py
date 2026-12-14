@@ -68,7 +68,7 @@ from .fix import BRANCH as FIX_BRANCH
 from .fix import FIX_BYTES, FixRefused, NothingChanged, check_fix, pr_body, pr_title
 from .fix import FIXED_FILE as FIX_FILE
 from .fix import SOURCE_FILE as FIX_SOURCE
-from .gallery import crop_facts, crop_json, gallery_files, publish_gallery
+from .gallery import crop_facts, crop_json, gallery_files
 from .jobspec import (
     ADVICE_FILE,
     SHA_RE,
@@ -897,15 +897,11 @@ class Activities:
         if not round_id:
             await self._post(issue, "", "", stage=stage)
             return
-        gh = self.gh_data
         paths = self.cfg.paths
         links = {"Workspace": paths.link(self._round_workspace(issue, round_id))}
         if stage == "done":
             pins = self._pins(round_id)
             links["Crops"] = paths.link(self._dataset_dir(round_id, pins))
-            links["Gallery"] = (
-                f"https://github.com/{gh.repo}/tree/{self.cfg.gallery.branch}/galleries/{pins.record}/{round_id}"
-            )
         assert state is not None
         entries = stage_entries(
             "data",
@@ -1631,21 +1627,18 @@ class Activities:
     async def publish_gallery(
         self, issue: int, round_id: str, kind: str, crop_workspace: str, verify_workspace: str, verified: list[dict]
     ) -> GalleryResult:
-        """Publish raw.png + overlay.png of the verified crops, with the binding and verify report, under
-        galleries/<record>/<round>/<kind> (kind = the tested SHA) on the galleries branch; a test-pr round's go
-        under galleries/_test-pr/<record>/<pr>/<kind>. Returns the URLs and a crops table."""
+        """The crops table of the verified crops. Their pictures stay where the jobs wrote them, raw.png in the
+        crop job's workspace and overlay.png in the verify job's, and buffer-api serves them from there
+        (`GET /gallery/<round>/<kind>/<crop>/(raw|overlay).png`, kind = the tested SHA): the table names those
+        URLs, and nothing is copied or sent anywhere. A picture that is missing, or a raw.png that differs from
+        its verified checksum, fails here. Returns the URLs and the table."""
         if not SHA_RE.fullmatch(kind):
             raise ValueError(f"bad gallery kind {kind!r}")
         crop_dir = self._job_workspace(issue, round_id, crop_workspace)
         verify_dir = self._job_workspace(issue, round_id, verify_workspace)
-        record_id, test_pr = self._pins(round_id).record, TEST_PR_RE.fullmatch(round_id)
-        prefix = (
-            f"galleries/_test-pr/{record_id}/{test_pr.group(1)}/{kind}"
-            if test_pr
-            else f"galleries/{record_id}/{round_id}/{kind}"
-        )
+        prefix = f"gallery/{round_id}/{kind}"
         files = await asyncio.to_thread(gallery_files, crop_dir, verify_dir, verified)
-        urls = await publish_gallery(self.gh_data, self.cfg.gallery.branch, prefix, files)
+        urls = {rel: f"{self.page_url}/{prefix}/{rel}" for rel in files if rel.endswith(".png")}
         rows = []
         for crop in verified:
             crop_id = crop["crop_id"]

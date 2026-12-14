@@ -37,23 +37,14 @@ onScreen.refresh = () => {
   else onScreen.streams[onScreen.view]?.();
 };
 // Every link of a subject stands in the row under its name: its GitHub issue, and for a dataset its workflow in
-// Temporal and the crops of its newest round.
-function subjectLinks(subject, entries) {
+// Temporal.
+function subjectLinks(subject) {
   const repo = subject.kind === "dataset" ? S.meta.datasets_repo : S.meta.buffers_repo,
     out = [];
   if (subject.issue) out.push(ghIcon(repo, subject.issue, true) || `#${subject.issue}`);
   if (subject.kind === "dataset" && S.meta.datasets_workflow_url)
     out.push(
       link(S.meta.datasets_workflow_url + subject.number, "temporal", "this dataset's workflow in the Temporal UI"),
-    );
-  const round = [...entries].reverse().find(e => e.round)?.round;
-  if (subject.kind === "dataset" && round && repo && S.meta.gallery_branch)
-    out.push(
-      link(
-        `https://github.com/${repo}/tree/${S.meta.gallery_branch}/galleries/${subject.key}/${round}`,
-        "crops of this round",
-        "the crop gallery of this round, on GitHub",
-      ),
     );
   return out;
 }
@@ -232,7 +223,7 @@ export async function viewSubject(kind, key, refresh) {
     [...entries].reverse().map(e => e.stage),
     subject.phase === "working",
   );
-  const more = subjectLinks(subject, entries),
+  const more = subjectLinks(subject),
     row = links || (more.length ? el("div", { class: "links" }) : null);
   if (row) row.append(...more);
   const parts = [el("h2", {}, subject.name || key), row, flowRow(kind, flow)].filter(Boolean);

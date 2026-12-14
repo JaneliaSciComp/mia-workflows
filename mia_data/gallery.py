@@ -1,4 +1,5 @@
-"""Publishing crop thumbnails to the `galleries` branch of the data repo, so issue comments can show them."""
+"""A round's crop pictures: the files a crops table shows, read from the workspaces of the jobs that wrote them,
+and what each crop says of itself for the crop judge."""
 
 from __future__ import annotations
 
@@ -6,15 +7,11 @@ import hashlib
 import math
 import re
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 from mia_core.untrusted import loads, read_untrusted
 
 from .publish import MAX_FILE, check_crop_id
 from .status import PLACED
-
-if TYPE_CHECKING:
-    from autodev.github import GitHub
 
 
 def _read(workspace: Path, rel: str) -> bytes:
@@ -24,10 +21,10 @@ def _read(workspace: Path, rel: str) -> bytes:
 
 
 def gallery_files(crop_workspace: Path, verify_workspace: Path, verified: list[dict]) -> dict[str, bytes]:
-    """The files to publish, as relative path -> bytes: each verified crop's raw.png (from the crop job) and
+    """The files of a round's gallery, as relative path -> bytes: each verified crop's raw.png (from the crop job) and
     overlay.png (from the verify job's preview), plus the verify job's binding.yaml and verify.json.
 
-    `verified` is read_verify's crop list; a raw.png is published only if it still matches the verified checksum."""
+    `verified` is read_verify's crop list; a raw.png that no longer matches the verified checksum is an error."""
     out = {}
     for crop in verified:
         crop_id = check_crop_id(crop["crop_id"])
@@ -74,14 +71,3 @@ def crop_facts(crop_workspace: Path, verified: list[dict]) -> str:
             facts.append(f"raw values {ends[0]:g} to {ends[1]:g}{kind} stretched to black and white")
         lines.append(f"- `{crop['crop_id']}`" + (": " + "; ".join(facts) if facts else ""))
     return "\n".join(lines) or "(no verified crop)"
-
-
-async def publish_gallery(gh_data: GitHub, branch: str, prefix: str, files: dict[str, bytes]) -> dict[str, str]:
-    """Commit `files` under `prefix` on the gallery branch (files already there are left alone).
-
-    Returns rel -> https://github.com/<repo>/blob/<branch>/<prefix>/<rel>?raw=true, the URLs markdown can embed."""
-    # ponytail: PNGs on a branch are fine for a demo; move to real hosting before it reaches a few hundred MB
-    await gh_data.ensure_branch(branch)
-    for rel, data in files.items():
-        await gh_data.upsert_file(f"{prefix}/{rel}", data, branch, f"mia-data: {prefix}")
-    return {rel: f"https://github.com/{gh_data.repo}/blob/{branch}/{prefix}/{rel}?raw=true" for rel in files}

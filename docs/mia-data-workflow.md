@@ -27,7 +27,7 @@ flowchart TD
     match -->|matched| tcrop
     match -->|no snippet fits| dev
     tcrop -->|at least half verified| review["review"]
-    tcrop --> gallery[("galleries branch<br/>the round's PNGs")]
+    tcrop --> gallery[("the jobs' workspaces<br/>the round's PNGs")]
     review --> timeline
     review --> approve
     review --> reject
@@ -66,7 +66,6 @@ The pieces, and where they live:
 | buffer-api and its page | this repo (`mia_buffers/`) | the registry (each dataset's stage, timeline and actions), the action routes behind the page's buttons, and the page itself |
 | `autodev/` package | this repo | GitHub client and App auth, the csub job runner, the await-queue pattern; also the agent that writes new snippets |
 | snippets and harness | [mia-snippets](https://github.com/JaneliaSciComp/mia-snippets) | one small immutable reader per source format, and the `harness` CLI (`smoke`, `crop`, `verify`, `preview`) |
-| issue copies and galleries | [mia-workflow-data](https://github.com/JaneliaSciComp/mia-workflow-data) | one issue per dataset holding a copy of its timeline, written by the mirror and read by nothing; a `galleries` branch of PNGs for review |
 | catalog | [mia-agentic-search](https://github.com/AI-HHMI/mia-agentic-search) | dataset records on `main`; read-only here |
 | job submission | [csub](https://github.com/krokicki/csub) | submits each job to LSF through a broker that enforces the service account's policy: allowed hosts, roots, agents |
 | sandboxing | [agentic-sandbox](https://github.com/JaneliaSciComp/agentic-sandbox) | wraps the worker and every job: read-only code, read-write only its own directories, a network allowlist |
@@ -175,8 +174,9 @@ rather than duplicating them; then `harness verify` and `harness preview` in a s
 snippet code. Verify checks each crop is a square 16-bit PNG of the crop edge (256, or the image's own extent when
 it is smaller: a small dataset is cropped whole, never refused) with matching labels and writes overlay PNGs. At
 least half of the set must verify (verify exits 1 whenever one crop fails, so its report is the judge); fewer ends
-the round `failed` with nothing saved. The passing crops' `raw.png` and `overlay.png` are committed to the
-`galleries` branch of mia-workflow-data, and a timeline entry shows them with the binding and the agent's reasons.
+the round `failed` with nothing saved. The passing crops' `raw.png` and `overlay.png` stay in the workspaces of
+the jobs that wrote them, under the work root; buffer-api serves them from there (`GET /gallery/…`), and a timeline
+entry shows them with the binding and the agent's reasons.
 The stage is `review`, and the dataset is listed under *Needs human* on Overview.
 
 **The crop judge.** With `judge.crops.mode: shadow` or `active`, a second model looks at the same set before the
