@@ -83,6 +83,8 @@ ACTIONS = ("cancel", "stop", "go", "resume", "recheck")  # steps sent to buffer-
 STEP_WAIT_S = 2 * 3600  # a step that is still not possible after this long ends its case
 ROUND_ENDED_S = 600  # a job still alive this long after its round ended is left over
 RECENT_S = 86400  # how long after a round ended its jobs are looked for
+SLOT_ENDED_S = 900  # a job slot still held this long after its job ended is left over: its round closes it within 600
+KEY_RE = re.compile(r"mia-(\d+)-(i\d+-e\d+)-")  # what a round's job keys start with: its subject's number, its id
 ISSUE_RE = re.compile(r"mia-snippets issue #(\d+)")
 BRANCH_RE = re.compile(r"snippets/issue-(\d+)")
 OURS_RE = re.compile(r"<!-- mia-data: issue=(\d+) round=")  # the first line of a snippets issue a round opened
@@ -111,6 +113,7 @@ class Sweep:
         self.present: set[tuple[str, str]] = set()  # the left-over things this pass saw: (case kind, key)
         self.ran: set[str] = set()  # the kinds of left-over thing this pass looked for to its end
         self.refused: dict[str, float] | None = None  # job key -> when its budget last told it to wait for a slot
+        self.budgets: list[dict] | None = None  # every root's budget row, as this pass first read them
 
     async def _ask(self, call: Any, *args: Any, **fields: Any) -> Any:
         """A registry call, off the event loop (the client is synchronous)."""
@@ -152,6 +155,8 @@ class Sweep:
             await self._try("open runs", self._unrunnable())  # a worker on old code does not know every type
         for view in views:
             await self._try(view["key"], self._left_jobs(view))
+        if rules.mode == "act":
+            await self._try("job slots", self._left_slots())
         by_subject = {(view["kind"], view["number"]): view for view in views}
         if SNIPPETS not in skipped:
             await self._try("snippet work", self._left_snippets(by_subject))
@@ -277,10 +282,39 @@ class Sweep:
         if kind != "dataset" or not round_id:
             return None
         if self.refused is None:
-            budgets = await self._ask(self.registry.budgets)
+            budgets = await self._budgets()
             self.refused = {key: at for budget in budgets for key, at in (budget.get("waiting") or {}).items()}
         prefix = round_prefix(number, round_id)
         return max((at for key, at in self.refused.items() if key.startswith(prefix)), default=None)
+
+    async def _budgets(self) -> list[dict]:
+        if self.budgets is None:
+            self.budgets = await self._ask(self.registry.budgets)
+        return self.budgets
+
+    async def _left_slots(self) -> None:
+        """Job slots still held after their job ended. A round closes its job's reservation with a write it gives
+        up on after ten minutes, and a reservation left open counts against its request's `max_concurrent_jobs`
+        from then on. One whose job's record ended SLOT_ENDED_S ago is closed with what the record says the job
+        cost (none for a job that is no agent's: the reservation stands as the cost)."""
+        # ponytail: closes no slot whose job left no record or a record with no end, and counts no bytes the job
+        # fetched against `max_fetch_bytes`; ask the cluster by job id, and read the record's transfers, once
+        # either is seen to matter.
+        for budget in await self._budgets():
+            for key, held in budget["open"].items():
+                named = KEY_RE.match(key)
+                if named is None or self.now - held["at"] < SLOT_ENDED_S:
+                    continue
+                under = f"issue-{named[1]}/{named[2]}"
+                records = await asyncio.to_thread(round_records, self.cfg.paths.work_root, under)
+                record = next((record for record in records.values() if record.get("key") == key), {})
+                ended = _epoch(record.get("finished_at"))
+                if not ended or self.now - ended < SLOT_ENDED_S:
+                    continue
+                cost = (record.get("agent") or {}).get("cost_usd")
+                paid = None if cost is None else cost * self.cfg.autonomy.price_factor
+                await self._ask(self.registry.settle, budget["root"], key, usd=paid)
+                self.report["did"].append(f"{budget['root']}: closed the job slot of `{key}`, whose job has ended")
 
     async def _jobs(self, number: int, round_id: str | None) -> list[dict]:
         """The jobs of the round whose records have no end, each {address, job_id, live, state, submitted}. A
@@ -686,6 +720,10 @@ class Sweep:
             return await self._save(case, "gave-up")
         if not _acted(data) and timeline["subject"]["revision"] != data.get("revision"):  # since the pass began
             return await self._save(case, "resolved", "it moved on by itself")
+        if case["state"] == "open" and data.get("what") == "quiet" and self.working < self.rules.max_parallel:
+            # a round that was quiet when its case was opened is looked at again before the case takes a place
+            if sighting(await self._evidence(timeline, skipped), self.rules, self.now) is None:
+                return await self._save(case, "resolved", "it is at work")
         await self._work(case, timeline)
 
     async def _work(self, case: dict, timeline: dict | None) -> None:

@@ -1386,10 +1386,14 @@ over the whole installation; the rules it applies are pure functions in `mia_buf
    which the case links on Overview.
    Leftovers get cases of their own kind: `run` (an open run of a workflow type in no worker, `WORKFLOW_TYPES`),
    `job` (alive after its round ended), `snippets` (an open issue or pull request of ours nobody follows).
+   A job slot of a request that is still held `SLOT_ENDED_S` after its job's record ended gets no case: the
+   pass closes the reservation (`_left_slots`) and says so in its report.
 4. **Carrying cases on.** In `act` mode each open case does its remaining steps in order until one has to wait
    (it returns None and is tried at the next pass), one is refused (the case ends `gave-up` and says what it takes), or
    none is left (`waiting` for the outcome when a step started work, else `resolved`). `report` mode opens cases
-   and does nothing; at most `max_parallel` cases are in work. A case records a repair and nothing more: it ends
+   and does nothing; at most `max_parallel` cases are in work. An open case about a quiet round is checked against
+   the round's evidence once more when a place is free, and ends `resolved` where the round is at work. A case
+   records a repair and nothing more: it ends
    `resolved`, `dropped` (somebody acted) or `gave-up`, and a `gave-up` case about a subject records the revision
    the subject stood at (`ended_revision`), which is how long buffer-api shows it as the subject's `repair`. A
    left-over thing the agent gave up on is resolved once it is gone. A case that gives up while the subject has

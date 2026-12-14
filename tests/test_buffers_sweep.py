@@ -530,6 +530,27 @@ def test_a_job_left_alive_after_its_round_ended_is_killed(world):
     assert world.cases()[0]["state"] == "resolved"
 
 
+def test_a_job_slot_still_held_after_its_job_ended_is_closed(world):
+    """2026-12-13: with 600 rounds on one worker, the write that closes a job's reservation waited over ten minutes
+    for the worker 17 times and was given up. Each left one of its request's ten job slots taken, and the requests
+    ran at half their pace for a day."""
+    number = world.dataset(stage="done", run=False)
+    root, key, work_root = "o/buffers#7", job_key(number, f"i{number}-e1", "match", 1), world.cfg.paths.work_root
+    ledger = world.service.ledger
+    assert ledger.reserve(root, key, "match", 0.5, {"max_concurrent_jobs": 1})["ok"]
+    workspace = work_root / f"issue-{number}" / f"i{number}-e1" / "match-1"
+    workspace.mkdir(parents=True)
+    write_submitted(work_root, workspace, service="mia-data", key=key, job_id="77", request={})
+    world.sweep(0.5)  # the job has no end
+    assert ledger.budget(root)["running"] == 1
+    write_finished(work_root, workspace, job_id="77", outcome={"state": "DONE", "exit_code": 0})
+    world.sweep(0.1)  # it ended six minutes ago: its round may still close the slot itself
+    assert ledger.budget(root)["running"] == 1
+    report = world.sweep(0.5)
+    assert ledger.budget(root)["running"] == 0 and ledger.budget(root)["closed"] == [key]
+    assert report["did"] == [f"{root}: closed the job slot of `{key}`, whose job has ended"]
+
+
 def test_a_request_whose_datasets_are_all_prepared_is_told_to_look_again(world):
     number = act(world.service, "/prep", {"spec": PREP_TEXT})[1]["number"]
     world.temporal.runs[number] = dict(RUN)
@@ -932,6 +953,21 @@ def test_a_case_whose_diagnosis_ended_keeps_no_other_waiting(tmp_path, monkeypat
     world.answer({"diagnosis": "no labels", "cause": "data", "remedies": [], "needs": "drop it"})
     world.sweep()
     assert sorted(case["state"] for case in world.cases()) == ["gave-up", "working"] and len(world.submitted) == 2
+
+
+def test_a_case_about_a_round_that_is_at_work_again_ends_before_its_diagnosis(tmp_path, monkeypatch):
+    """2026-12-13: 291 rounds that waited for a job slot of their request each held an open case about being
+    quiet. Three at a time went to a paid diagnosis, which cancelled rounds that were not stuck, and the cases
+    of the datasets that were stopped waited behind them."""
+    world = World(tmp_path, monkeypatch, max_parallel=1)
+    for record in ("rec-a", "rec-b"):
+        world.dataset(record)
+    world.sweep()
+    (waiting,) = world.cases("open")  # the other case has the place and its diagnosis runs
+    world.job(waiting["number"])  # the round of the case that waits has a job by now
+    world.answer({"diagnosis": "no labels", "cause": "data", "remedies": [], "needs": "drop it"})
+    world.sweep()
+    assert sorted(case["state"] for case in world.cases()) == ["gave-up", "resolved"] and len(world.submitted) == 1
 
 
 class Policy:
