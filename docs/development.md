@@ -1347,8 +1347,9 @@ over the whole installation; the rules it applies are pure functions in `mia_buf
    given twice, no name of this installation's directories, hosts or round, the record unchanged in the
    catalog since the round read it) against the copy the round kept in its own directory, and files it:
    one branch `mia/fix/<record>` and so one open pull request per record, the commit the debugger's bytes.
-   An installation with `github.catalog_fixes` off checks and says what it would have proposed. The stop
-   that waits for the record then names the pull request in the subject's data (`fix_pr`), and its `record
+   An installation with `github.catalog_fixes` off checks and says what it would have proposed. A stop
+   of that round that waits for the record, the debugger's own or its match's, then names the pull request
+   in the subject's data (`fix_pr`), and its `record
    gap` case waits for the catalog instead of a person: `await_fix` until the pull request is merged, then
    `await_download` until the copy a round reads holds the fix (a downloaded dataset is read at the commit it
    was downloaded at), then a `go`. Each of the two looks at the catalog once a pass and ends the case for a

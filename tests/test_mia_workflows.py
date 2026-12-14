@@ -849,6 +849,18 @@ async def test_a_fix_found_in_passing_is_filed_and_the_round_goes_on(env):
     assert "**Debugger:** the host sent 30 KB/s\n\n**Proposed to the catalog:** [#12]" in found
 
 
+async def test_a_match_that_stops_on_the_record_names_the_fix_its_rounds_debugger_filed(env):
+    """Incident 2026-12-14, zenodo-18751261-xct-composite: the debugger filed the fix and let the round go on,
+    its match stopped on the record, and the dataset called for a person beside its open pull request."""
+    result = DebugResult("rerun", "the deposit has a new open version", "bind that one", fix=True)
+    m = Mocks(debug_cycles=1, outcome="blocked", debug_result=result, fix_result=FILED)
+    async with started(env, m, signal="restart") as h:
+        await run_again(env, h, m)
+        await idle(h, m, "blocked")
+    assert m.of("stage_fix")[-1] == ("blocked", 12) and m.of("stage_for")[-1] == ("blocked", "record")
+    assert {fix for _, fix in m.of("stage_fix")[:-1]} == {0}  # no other stage write names one
+
+
 async def test_a_refused_fix_leaves_the_stop_as_it_is_and_says_why(env):
     refused = FixResult(refused="no reason is given for `data.download_method`")
     m = Mocks(debug_cycles=1, states=CROP_FAILS, debug_result=RECORD_STOP, fix_result=refused)
