@@ -693,7 +693,7 @@ def test_a_timeline_entry_is_rendered_as_markdown() -> None:
         "**Stage:** `buffer:planning`\n\n**Folders:** [Workspace](https://files.example/w) · [Staged](https://files.example/s)\n\n"
         "<!-- mia-buffers: stage i1-e2 planning -->",
         "**Action:** `go` by `page`\n\n````yaml\nname: x\nselect:\n  paths: [datasets/**]\n```\n**not bold**\n````\n",
-        "1 in the pool.\n\n| id | weight |\n|---|---|\n| `rec-a` | 1.000 |\n| `rec-b` |  |\n\nafter",
+        "1 in the pool.\n\n| id | weight |\n|---|---:|\n| `rec-a` | 1.000 |\n| `rec-b` |  |\n\nafter",
         "## Why\nfirst line\nsecond *line*\n- one\n- two https://example.org/x\n\n> the masks\n> are shifted",
     )
     assert stage == (
@@ -707,10 +707,11 @@ def test_a_timeline_entry_is_rendered_as_markdown() -> None:
     )  # a fence closes only on one as long as it opened; nothing inside it is markdown
     assert plan == (
         '<p>1 in the pool.</p><div class="tablewrap"><table class="plain">'
-        "<thead><tr><th>id</th><th>weight</th></tr></thead>"
-        "<tbody><tr><td><code>rec-a</code></td><td>1.000</td></tr><tr><td><code>rec-b</code></td><td></td></tr></tbody>"
+        '<thead><tr><th>id</th><th class="num">weight</th></tr></thead>'
+        '<tbody><tr><td><code>rec-a</code></td><td class="num">1.000</td></tr>'
+        '<tr><td><code>rec-b</code></td><td class="num"></td></tr></tbody>'
         "</table></div><p>after</p>"
-    )
+    )  # a column whose rule ends in a colon is right-aligned
     assert notes == (
         "<h4>Why</h4><p>first line<br></br>second <em>line</em></p>"
         '<ul><li>one</li><li>two <a href="https://example.org/x" target="_blank" rel="noopener">https://example.org/x</a></li></ul>'

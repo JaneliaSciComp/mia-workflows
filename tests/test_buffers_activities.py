@@ -522,6 +522,7 @@ def test_plan_comment_says_dims_weight_and_bytes():
     rows = [{**row, "admitted": True, "fit": {"ok": True}} for row in rows]
     body = render_plan_comment({"spec_name": "s", "spec_hash": "h", "catalog_ref": REF, "rows": rows}, None)
     assert "| weight | splits: train / val / test | est. bytes |" in body  # the names once, a row its counts
+    assert "|---|---|---|---|---|---|---:|---|" in body  # the bytes are right-aligned
     assert "| `deep` | 3D |  |  | 0.00002 | 8 / 1 / 0 | 6.6 GB |  |" in body
     assert "| `flat` | 2D |  |  | 0.50000 |  | 80.2 MB |  |" in body
     assert "| `old` |  |  |  | 0.50000 |  |  |  |" in body

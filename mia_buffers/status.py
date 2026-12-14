@@ -56,7 +56,7 @@ def render_plan_comment(plan: dict, link: str | None, dropped: dict[str, str] | 
     names = " / ".join((pool[0].get("splits") or {}) if pool else {})
     table = [
         f"| id | dims | modality | voxel nm | weight | splits{f': {names}' if names else ''} | est. bytes | notes |",
-        "|---|---|---|---|---|---|---|---|",
+        "|---|---|---|---|---|---|---:|---|",  # the bytes are right-aligned
     ]
     budget = COMMENT_LIMIT - len("\n".join(head)) - len(tail) - 200
     truncated = False
