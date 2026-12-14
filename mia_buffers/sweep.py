@@ -33,7 +33,7 @@ from mia_core.registry import RegistryError
 from mia_core.untrusted import neutralize, write_atomic
 from mia_data import catalog
 from mia_data.activities import NO_COMMITS_RE
-from mia_data.models import REPAIR, REPAIR_ADVISED
+from mia_data.models import REPAIR, REPAIR_ADVISED, round_prefix
 
 from .diagnose import (
     QUESTION,
@@ -111,6 +111,7 @@ class Sweep:
         self.workers: dict = {}  # service -> {commit, at, since}
         self.present: set[tuple[str, str]] = set()  # the left-over things this pass saw: (case kind, key)
         self.ran: set[str] = set()  # the kinds of left-over thing this pass looked for to its end
+        self.refused: dict[str, float] | None = None  # job key -> when its budget last told it to wait for a slot
 
     async def _ask(self, call: Any, *args: Any, **fields: Any) -> Any:
         """A registry call, off the event loop (the client is synchronous)."""
@@ -260,6 +261,7 @@ class Sweep:
         if standing(view) == "working":
             item["run"] = await self._run(kind, number)
             item["jobs"] = await self._jobs(number, item["round"])
+            item["slot"] = await self._slot(kind, number, item["round"])
         if standing(view) == "working" or kind in ("prep", "dataset"):
             item["party"] = await self._party(item, skipped)
         item |= {"worker": self._worker(kind) or None, "retry_hours": self.rules.retry_hours}
@@ -269,6 +271,17 @@ class Sweep:
     async def _run(self, kind: str, number: int) -> dict | None:
         run = await self._ask(self.registry.run, kind, number)
         return run if run.get("status") else None
+
+    async def _slot(self, kind: str, number: int, round_id: str | None) -> float | None:
+        """When the budget of the dataset's request last refused a job of the round a slot (`max_concurrent_jobs`):
+        the round waits and asks again, with no job and no activity meanwhile. None when it was not, or got one."""
+        if kind != "dataset" or not round_id:
+            return None
+        if self.refused is None:
+            budgets = await self._ask(self.registry.budgets)
+            self.refused = {key: at for budget in budgets for key, at in (budget.get("waiting") or {}).items()}
+        prefix = round_prefix(number, round_id)
+        return max((at for key, at in self.refused.items() if key.startswith(prefix)), default=None)
 
     async def _jobs(self, number: int, round_id: str | None) -> list[dict]:
         """The jobs of the round whose records have no end, each {address, job_id, live, state, submitted}. A

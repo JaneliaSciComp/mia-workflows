@@ -20,6 +20,7 @@ from mia_buffers.ledger import Ledger
 from mia_buffers.sweep import run_sweep
 from mia_core.jobrecord import address, write_finished, write_submitted
 from mia_core.registry import Registry
+from mia_data.models import job_key
 from tests.test_buffers_api import CFG, PREP_TEXT, REF_A, SHAPE, SPEC_TEXT, Gateway, act, call, worker
 from tests.test_buffers_config import make_cfg
 
@@ -1117,6 +1118,23 @@ def test_a_case_that_holds_a_go_for_a_request_sends_it_a_resume(world):
 # --- the diagnosis (spec §4.6) ---
 
 QUIET = "at `developing`"  # a round that is open, with nothing going on and no rule that says why
+
+
+def test_a_round_that_waits_for_a_job_slot_of_its_request_gets_no_case(world):
+    """2026-12-13: with 161 datasets in a request of 20 job slots, the rounds that waited for one had no job and
+    no activity, so each got a case, and the diagnosis cancelled three of them as hung."""
+    number = world.dataset(stage="matching")
+    caps, ledger = {"max_concurrent_jobs": 1}, world.service.ledger
+    ledger.reserve("o/buffers#7", job_key(1, "i1-e1", "match", 1), "match", 0.5, caps)  # another round has the slot
+    refused = time.time() + 2.5 * HOURS
+    assert ledger.reserve("o/buffers#7", job_key(number, f"i{number}-e1", "match", 1), "match", 0.5, caps, refused)[
+        "wait"
+    ]
+    world.sweep(hours=3.0)  # the refusal is half an hour old: the round asks again
+    assert world.cases() == []
+    world.sweep(hours=4.1)  # it did not: nothing has asked for a slot for over an hour and a half
+    (case,) = world.cases()
+    assert case["rule"] == "diagnosis" and "at `matching`, told to wait for a job slot" in case["data"]["seen"]
 
 
 def test_what_no_rule_covers_is_diagnosed_and_only_the_menu_is_carried_out(world):

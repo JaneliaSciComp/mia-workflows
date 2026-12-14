@@ -12,6 +12,7 @@ from mia_core.hosts import covered
 from mia_data.models import RECORD, RERUNNERS
 
 from .config import RepairCfg
+from .models import MAX_POLL_MINUTES
 
 ALL_KINDS = ("dataset", "buffer", "prep")
 WORK_DIR = "repair"  # the directory of the work root that holds the diagnosis jobs' workspaces, and so their records
@@ -277,16 +278,21 @@ def standing(view: dict) -> str:
 
 def sighting(item: dict, cfg: RepairCfg, now: float) -> dict | None:
     """Whether the subject is stuck, and how: {what: quiet | stopped, rule, seen}; None when it is not. `item`
-    is the subject's evidence: {subject, entries, actions, run, jobs, party}. A rule of None is for the
-    diagnosis. A request is sighted only for what is wrong with its own run (none, a frozen one, an activity
+    is the subject's evidence: {subject, entries, actions, run, jobs, party, slot}. A rule of None is for the
+    diagnosis. A round that its request's budget refused a job slot (`slot`: when) asks again within
+    MAX_POLL_MINUTES, so its quiet time starts when that ask was due. A request is sighted only for what is wrong with its own run (none, a frozen one, an activity
     that keeps failing) or for datasets it has not noticed: what it waits for is its datasets' to repair."""
     subject, entries = item["subject"], item.get("entries") or []
     status, stage = standing(subject), subject["stage"]
     if status == "working":
         since = max((_at(entry) for entry in entries), default=subject.get("updated") or now)
+        where = f"at `{stage}` with no write for {_age(now - since)}"
+        if (refused := item.get("slot")) and refused + MAX_POLL_MINUTES * 60 > since:
+            since = refused + MAX_POLL_MINUTES * 60
+            where = f"at `{stage}`, told to wait for a job slot {_age(now - refused)} ago and not asking again"
         if now - since < cfg.quiet_minutes * 60:
             return None
-        return _quiet(item, f"at `{stage}` with no write for {_age(now - since)}")
+        return _quiet(item, where)
     if status == "stopped":
         stop = stop_entry(entries, stage)
         since = _at(stop) if stop else subject.get("updated") or now

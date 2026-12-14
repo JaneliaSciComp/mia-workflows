@@ -29,7 +29,7 @@ from autodev.cli import _client, _setup_logging, apply_schedule, run_checks
 from autodev.github import GitHub
 from mia_core.fs import require_local_dir, require_secret_file
 from mia_core.registry import report_worker
-from mia_core.temporal import DRAIN, until_stopped
+from mia_core.temporal import job_workers, until_stopped
 from mia_core.transfers import TRANSFERS_ENV
 
 from .config import EXTRA_LABELS, STAGES, load_config
@@ -396,7 +396,6 @@ async def cmd_test_pr(cfg: Config, args: argparse.Namespace) -> int:
 async def cmd_worker(cfg: Config, args: argparse.Namespace) -> int:
     """Run the Temporal workers until SIGTERM: one for workflows and short activities, one for the long-running
     job waits, one for the mirror's passes."""
-    from temporalio.worker import Worker
 
     from autodev.jobs import CsubJobs
 
@@ -420,22 +419,16 @@ async def cmd_worker(cfg: Config, args: argparse.Namespace) -> int:
     pages = {"dataset": dataset_page(cfg)}
     mirror_gh = _mirror_gh(cfg, clients[0])
     mirror = Mirror(mirror_gh, activities.registry, bot, labels, openers, pages)
-    main_worker = Worker(
+    main_worker, await_worker = job_workers(
         client,
-        task_queue=cfg.task_queue,
+        cfg.temporal,
+        cfg.task_queue,
+        cfg.await_queue,
         workflows=[MiaDataDataset, MiaDataPoll, MiaMirror],
         activities=activities.all(),
-        max_concurrent_activities=8,
-        graceful_shutdown_timeout=DRAIN,
+        watch=activities.await_job,
     )
     mirror_passes = mirror_worker(client, cfg.mirror_queue, mirror.mirror)
-    await_worker = Worker(
-        client,
-        task_queue=cfg.await_queue,
-        activities=[activities.await_job],
-        max_concurrent_activities=20,
-        graceful_shutdown_timeout=DRAIN,
-    )
     task = asyncio.current_task()
     assert task is not None  # we are inside the worker coroutine
     asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, task.cancel)
