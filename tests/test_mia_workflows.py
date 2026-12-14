@@ -15,7 +15,8 @@ from temporal_helpers import Held, settled
 from temporalio import activity, workflow
 from temporalio.api.enums.v1 import EventType
 from temporalio.client import WorkflowHistory
-from temporalio.exceptions import ApplicationError
+from temporalio.exceptions import ActivityError, ApplicationError, TimeoutType
+from temporalio.exceptions import TimeoutError as ActivityTimeout
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Replayer, UnsandboxedWorkflowRunner, Worker
 
@@ -46,7 +47,7 @@ from mia_data.models import (
     resume_step,
     sets_view,
 )
-from mia_data.workflows import MiaDataDataset
+from mia_data.workflows import MiaDataDataset, error_class
 
 SHA = "a" * 40
 PINS = Pins("rec-1", "c" * 40, SHA, "h" * 40, "sha256:x", root="o/data#7")
@@ -782,6 +783,23 @@ async def test_a_round_that_an_activitys_error_ended_says_the_errors_class_with_
     async with started(env, m) as h:
         await idle(h, m, "failed")
     assert m.of("stage_error") == [("matching", ""), ("failed", "")]
+
+
+def test_a_timed_out_activitys_class_is_text():
+    """Incident 2026-12-14, figshare-25352224-jrc-mus-pancreas-4: `publish_gallery` timed out, the round wrote
+    the timeout's kind, a number, as the error's class, and no worker could read that stage write."""
+    timed_out = ActivityError(
+        "timed out",
+        scheduled_event_id=1,
+        started_event_id=2,
+        identity="worker",
+        activity_type="publish_gallery",
+        activity_id="1",
+        retry_state=None,
+    )
+    timed_out.__cause__ = ActivityTimeout("timed out", type=TimeoutType.SCHEDULE_TO_CLOSE, last_heartbeat_details=[])
+    assert error_class(timed_out) == "TimeoutError"
+    assert error_class(ApplicationError("no such record", type="NoSuchRecord")) == "NoSuchRecord"
 
 
 async def test_a_stop_only_a_changed_record_lifts_says_so_with_its_stage(env):

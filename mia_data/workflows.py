@@ -148,7 +148,8 @@ def error_class(error: BaseException) -> str:
         return ""
     while isinstance(error, ActivityError) and error.cause:
         error = error.cause
-    return getattr(error, "type", None) or type(error).__name__
+    named = getattr(error, "type", None)  # an `ApplicationError` names its class; a timeout's `type` is its kind
+    return named if isinstance(named, str) and named else type(error).__name__
 
 
 def error_hosts(error: BaseException) -> list[str]:
