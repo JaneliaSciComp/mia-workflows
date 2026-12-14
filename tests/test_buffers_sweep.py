@@ -133,6 +133,8 @@ class Snippets:
     """The snippets repository: issues and pull requests by number (a pull request is also an issue), each a
     dict as GitHub returns it; comments by number."""
 
+    repo = "o/snippets"
+
     def __init__(self):
         self.issues, self.pulls, self.comments = {}, {}, {}
 
@@ -644,6 +646,17 @@ def test_a_merge_conflict_is_handed_to_autodev_as_a_revision(world):
     assert case["rule"] == "merge conflict" and world.snippets.comments[44][-1]["body"].startswith(
         "/revise Merge `main`"
     )
+
+
+def test_a_catalog_pull_request_a_round_links_is_not_taken_for_a_snippets_one(world):
+    """s-biad598-tara-oceans (2026-12-13): the round filed a fix of its record in passing and failed for another
+    reason. Its entry links the catalog's pull request; asked for that number, the snippets repository has no
+    such pull request, and the dataset got no case at any pass."""
+    number = world.dataset(run=False)
+    said = "**Proposed to the catalog:** [#3078](https://github.test/o/catalog/pull/3078): `shape`\n\n**failed**: match failed"
+    world.stage("dataset", number, "failed", said)
+    world.sweep()
+    assert [case["key"] for case in world.cases()] == ["rec-a"]
 
 
 def test_a_dataset_whose_pull_request_merged_after_it_stopped_is_run_again(world):

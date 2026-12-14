@@ -84,7 +84,6 @@ STEP_WAIT_S = 2 * 3600  # a step that is still not possible after this long ends
 ROUND_ENDED_S = 600  # a job still alive this long after its round ended is left over
 RECENT_S = 86400  # how long after a round ended its jobs are looked for
 ISSUE_RE = re.compile(r"mia-snippets issue #(\d+)")
-PULL_RE = re.compile(r"/pull/(\d+)")
 BRANCH_RE = re.compile(r"snippets/issue-(\d+)")
 OURS_RE = re.compile(r"<!-- mia-data: issue=(\d+) round=")  # the first line of a snippets issue a round opened
 VERSION_RE = re.compile(r"i(\d+)-e\d+")  # a buffer version's id: its round, i<its spec's number>-e<event>
@@ -326,11 +325,12 @@ class Sweep:
 
     async def _snippet_issue(self, item: dict) -> int | None:
         """The snippets issue the subject's last round waited on: the one its entries name, else the one behind
-        the pull request they link."""
+        the snippets pull request they link. An entry may link a pull request of the catalog too (a fix of the
+        record), so the link is read with its repository."""
         said = " ".join(entry.get("body") or "" for entry in item["entries"] if entry.get("round") == item["round"])
         if named := ISSUE_RE.findall(said):
             return int(named[-1])
-        if pulls := PULL_RE.findall(said):
+        if pulls := re.findall(rf"/{re.escape(self.activities.gh_snippets.repo)}/pull/(\d+)", said):
             pull = await self.activities.gh_snippets.get_pr(int(pulls[-1]))
             branch = BRANCH_RE.fullmatch((pull.get("head") or {}).get("ref") or "")
             return int(branch.group(1)) if branch else None
