@@ -122,6 +122,22 @@ def test_the_pages_buttons_call_action_routes_and_it_follows_the_stream() -> Non
     assert not has("innerHTML")  # timeline text is inserted as text, never parsed
 
 
+def test_the_stream_reloads_the_view_when_it_reconnects_and_not_when_it_first_opens() -> None:
+    """Boot loads the view itself; a stream that was lost may have missed a change, so its next open reloads."""
+    body = """
+    let stream, reloads = 0;
+    globalThis.EventSource = class { constructor() { stream = this; } };
+    globalThis.fetch = async () => ({ ok: true, text: async () => "{}" });
+    onScreen.refresh = () => { reloads += 1; };
+    followStream();
+    stream.onopen();
+    const first = reloads;
+    stream.onopen();
+    print([first, reloads]);
+    """
+    assert run_js(body, {"actions.js": "onScreen", "app.js": "followStream"}) == [0, 1]
+
+
 def test_page_holds_no_token_and_calls_only_known_hosts() -> None:
     assert not re.search(r"authorization|bearer", PAGE, re.I)
     assert not re.search(r"https?://\$\{", PAGE), "a host built from a template could be any host"
