@@ -25,7 +25,8 @@ def render_plan_comment(plan: dict, link: str | None, dropped: dict[str, str] | 
     """The plan as an issue comment: errors, warnings, the pool as a table (cut at COMMENT_LIMIT), a link to
     the browsable copy of plan.md and plan.json. Each row says the dataset's dimensionality and the estimate of
     what its crops stage (`planned_bytes`, uncompressed), and the lines above the table what a crop of each
-    dimensionality is and the estimate for the whole pool. `dropped` (record id -> reason) lists datasets that
+    dimensionality is and the estimate for the whole pool. The splits' names stand once, in the table's head:
+    every row of a plan has the same ones in the same order, and a row gives its counts alone. `dropped` (record id -> reason) lists datasets that
     left the pool during sourcing; they are kept out of the table and the count."""
     rows = plan.get("rows") or []
     dropped = dropped or {}
@@ -52,14 +53,15 @@ def render_plan_comment(plan: dict, link: str | None, dropped: dict[str, str] | 
     if dropped:
         head += ["**Dropped**", "", *(f"- `{safe_text(rid)}`: {safe_text(why)}" for rid, why in dropped.items()), ""]
     tail = render_links({"Full plan": link}) if link else ""
+    names = " / ".join((pool[0].get("splits") or {}) if pool else {})
     table = [
-        "| id | dims | modality | voxel nm | weight | splits | est. bytes | notes |",
+        f"| id | dims | modality | voxel nm | weight | splits{f': {names}' if names else ''} | est. bytes | notes |",
         "|---|---|---|---|---|---|---|---|",
     ]
     budget = COMMENT_LIMIT - len("\n".join(head)) - len(tail) - 200
     truncated = False
     for row in pool:
-        splits = " / ".join(f"{name} {count}" for name, count in (row.get("splits") or {}).items())
+        splits = " / ".join(str(count) for count in (row.get("splits") or {}).values())
         line = (
             f"| `{safe_text(row.get('id'))}` | {safe_text(row.get('dims') or '')} | "
             f"{safe_text(row.get('modality_group') or '')} | {_voxel(row)} | {float(row.get('weight') or 0):.5f} | "
