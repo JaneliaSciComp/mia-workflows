@@ -686,6 +686,10 @@ class Sweep:
             return await self._save(case, "gave-up")
         if not _acted(data) and timeline["subject"]["revision"] != data.get("revision"):  # since the pass began
             return await self._save(case, "resolved", "it moved on by itself")
+        if case["state"] == "open" and data.get("what") == "quiet" and self.working < self.rules.max_parallel:
+            # a round that was quiet when its case was opened is looked at again before the case takes a place
+            if sighting(await self._evidence(timeline, skipped), self.rules, self.now) is None:
+                return await self._save(case, "resolved", "it is at work")
         await self._work(case, timeline)
 
     async def _work(self, case: dict, timeline: dict | None) -> None:

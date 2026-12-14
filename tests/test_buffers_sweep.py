@@ -934,6 +934,21 @@ def test_a_case_whose_diagnosis_ended_keeps_no_other_waiting(tmp_path, monkeypat
     assert sorted(case["state"] for case in world.cases()) == ["gave-up", "working"] and len(world.submitted) == 2
 
 
+def test_a_case_about_a_round_that_is_at_work_again_ends_before_its_diagnosis(tmp_path, monkeypatch):
+    """2026-12-13: 291 rounds that waited for a job slot of their request each held an open case about being
+    quiet. Three at a time went to a paid diagnosis, which cancelled rounds that were not stuck, and the cases
+    of the datasets that were stopped waited behind them."""
+    world = World(tmp_path, monkeypatch, max_parallel=1)
+    for record in ("rec-a", "rec-b"):
+        world.dataset(record)
+    world.sweep()
+    (waiting,) = world.cases("open")  # the other case has the place and its diagnosis runs
+    world.job(waiting["number"])  # the round of the case that waits has a job by now
+    world.answer({"diagnosis": "no labels", "cause": "data", "remedies": [], "needs": "drop it"})
+    world.sweep()
+    assert sorted(case["state"] for case in world.cases()) == ["gave-up", "resolved"] and len(world.submitted) == 1
+
+
 class Policy:
     """buffer-api's host check over a csub policy that allows `allowed`."""
 
