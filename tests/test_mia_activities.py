@@ -1034,6 +1034,18 @@ async def test_set_stage_of_a_stop_with_an_unclear_record_still_comments(tmp_pat
     assert path == "/timeline/dataset/1" and entry["stage"] == "failed" and "why" in entry["body"]
 
 
+async def test_a_round_that_stops_before_it_is_pinned_still_writes_its_row(tmp_path):
+    """A round refused at admission (another record owns its folder) has no pins: without a row a preparation
+    request would read the dataset as unprepared and follow it for good."""
+    t = _setup(tmp_path)
+    t.a.registry.adopt_subject("dataset", 1, "rec-1")
+    assert t.ledger.dataset("rec-1") is None
+    await t.a.set_stage(1, "blocked", DatasetState(1, round_id=ROUND), "Conflict: its folder is another record's")
+    row = t.ledger.dataset("rec-1")
+    assert (row["state"], row["data_stage"], row["issue"]) == ("stopped", "blocked", 1)
+    assert not (t.cfg.paths.state_dir / "rounds" / ROUND / "pins.json").exists()
+
+
 async def test_set_stage_with_a_malformed_record_still_comments(tmp_path, caplog):
     t = _setup(tmp_path)
     t.data.issues[1]["labels"] = [{"name": "data:new"}]
