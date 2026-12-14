@@ -1727,14 +1727,11 @@ class BufferService:
         return found[0]
 
     def _changed(self, kind: str, number: int) -> None:
-        """Tell the page's stream and the subject's mirror that something was written."""
+        """Tell the page's stream that something was written. The mirror is off: no write kicks one."""
         self.changes.announce(kind, number)
-        if self.dispatcher is not None:
-            self.dispatcher.kick_mirror(kind, number)
 
     def kick_unmirrored(self) -> None:
-        """Kick the mirror of every subject with an entry not yet posted: run at start, so an entry appended just
-        before a crash, or while Temporal was away, is not left behind."""
+        """Kick the mirror of every subject with an entry not yet posted. Nothing calls it: the mirror is off."""
         if self.dispatcher is not None:
             for kind, number in self.ledger.unmirrored_subjects():
                 self.dispatcher.kick_mirror(kind, number)
@@ -2864,7 +2861,7 @@ class BufferService:
     def _gallery_png(
         self, issue: str, event: str, sha: str, crop_id: str, name: str, *, query: dict[str, str], body: bytes
     ) -> Response:
-        """A crop of a dataset round that has published nothing yet (one at review), from the round's workspace
+        """A crop picture of a dataset round, as its crops table names it, from the round's workspace
         under work_root: raw.png as its crop job at snippets commit `sha` wrote it, overlay.png as its verify job
         drew it, each from the newest attempt that has the file. The page shows them in the round's timeline."""
         if self.work_root is None:
@@ -3309,7 +3306,6 @@ class BufferService:
             "catalog_repo",
             "service_url",
             "datasets_workflow_url",
-            "gallery_branch",
             "version",
         )
         empty: dict[str, dict] = {"roots": {}, "quota": {}, "keeper": {}, "sourcing": {}}
@@ -3468,9 +3464,6 @@ def page_meta(cfg: Config) -> dict:
         "datasets_workflow_url": f"{ui_url.rstrip('/')}/namespaces/mia-data/workflows/{workflow_prefix}"
         if ui_url
         else None,
-        # ponytail: mia-data's gallery branch as this service's own config reads it (the default unless the
-        # shared section sets it); read services.<mia-data>.gallery.branch when a deployment renames it there
-        "gallery_branch": cfg.gallery.branch,
         "version": code_version(),
         "roots": {root: getattr(paths, f"{root}_url") for root in paths.ROOTS},
         "quota": cfg.quota.model_dump(),
@@ -3556,7 +3549,6 @@ def serve(cfg: Config) -> None:
         peeker=Peeker.from_config(cfg),
     )
     prepare_hosts(ledger, check, service)
-    service.kick_unmirrored()  # what a crash, or Temporal being away, left unposted
     # a request whose datasets settled with nobody telling it; beside the start, which Temporal being away must not hold
     threading.Thread(target=service.recheck_resting, daemon=True).start()
     threading.Thread(target=service.write_boards, daemon=True).start()  # what a board write that never arrived left

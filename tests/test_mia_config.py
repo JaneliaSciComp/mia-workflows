@@ -7,7 +7,7 @@ from mia_data.config import PROJECT_DIR, load_config
 
 def test_defaults(tmp_path):
     c = make_cfg(tmp_path)
-    assert c.crops.size == 256 and c.gallery.branch == "galleries"
+    assert c.crops.size == 256
 
 
 @pytest.mark.parametrize(

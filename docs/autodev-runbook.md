@@ -157,8 +157,6 @@ names what is missing); P4 see the plan.
 1. `cp mia.yaml.example mia.yaml` (if you have not), fill in the shared paths, the `mia-data` block, `harness.dir` and a `github.token_file` (or app key).
    `paths.work_root` and `paths.storage_root` take a path or `{path, url}`; with a `url` (the folder in Fileglancer)
    the timeline entries link the round's workspace and the dataset's crops folder.
-   The data repo needs at least one commit on its default branch: the `galleries` branch is created through the
-   trees API, which answers 409 on an empty repo.
 2. `pixi run mia exec mia-data check` verifies repos, Temporal, csub, dirs and the harness pin (and that `cd harness
    && pixi install` was done in `harness.dir`). `mia exec mia-data check` and `mia exec mia-data test-pr` go
    through the mia-data broker while that service is running (`mia exec` sets `CSUB_TRANSPORT` and `CSUB_SOCKET`).
@@ -171,9 +169,7 @@ names what is missing); P4 see the plan.
    `mia restart mia-data` (needed after a config change; a worker is stopped, never killed, and hands its running
    activities back to Temporal, so rounds in flight go on with the next worker). `mia down` with no service stops
    everything, Temporal last; naming a service never touches Temporal.
-4. `pixi run mia exec mia-data init-labels` creates the `data:*` stage labels the mirror sets. Datasets are
-   started from the buffers page (*Start*); an issue, a copy of the dataset's timeline, appears in the data repo
-   the first time its dataset has something to say.
+4. Datasets are started from the buffers page (*Start*), which keeps each one's timeline; no issue is written.
 5. `pixi run mia exec mia-data test-pr <pr> --binding <file> --record <id>` (all required) runs the crop check on a snippet PR's
    head with that binding and catalog record, and reports on the PR.
 6. Buttons on a dataset's page: *Start* starts a round; *Approve* saves the crops under review (and merges

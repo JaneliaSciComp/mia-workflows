@@ -1,7 +1,7 @@
 """mia-data configuration: the service's block of mia.yaml, with a few environment-variable overrides.
 
-mia-data works with three GitHub repositories: the data repo (one issue per dataset, the mirror's copy of its
-timeline, and the galleries branch), the snippets repo (mia-snippets, the loader code) and the catalog repo
+mia-data names three GitHub repositories: the data repo (its name is in the dataset workflows' ids and budget
+roots; nothing is written there), the snippets repo (mia-snippets, the loader code) and the catalog repo
 (mia-agentic-search, the dataset records and download state). Secrets come only from the environment,
 ./.env and key files, never from the YAML.
 """
@@ -191,10 +191,6 @@ class PathsCfg(BaseModel):
         return None
 
 
-class GalleryCfg(BaseModel):
-    branch: str = "galleries"
-
-
 class CropsCfg(BaseModel):
     size: int = 256
     per_round: int = 16
@@ -243,7 +239,6 @@ class Config(BaseModel):
     autonomy: AutonomyCfg = AutonomyCfg()
     judge: JudgeCfg = JudgeCfg()
     paths: PathsCfg
-    gallery: GalleryCfg = GalleryCfg()
     crops: CropsCfg = CropsCfg()
     limits: LimitsCfg = LimitsCfg()
     agent: AgentCfg = AgentCfg()

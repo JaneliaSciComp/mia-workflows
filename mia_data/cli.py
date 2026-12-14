@@ -68,14 +68,6 @@ def _gh(cfg: Config, repo: str, tokens: Callable[[], str | None] | None = None) 
     return GitHub(repo, tokens or token_fn(cfg), api_url=cfg.github.api_url)
 
 
-def _mirror_gh(cfg: Config, gh: GitHub) -> GitHub:
-    """The mirror's own client for `gh`'s repository: it writes slowly, and a rate limit it meets holds the
-    mirror alone."""
-    from .mirror import WRITE_GAP_S
-
-    return GitHub(gh.repo, gh.tokens, api_url=cfg.github.api_url, writes_per_second=1 / WRITE_GAP_S)
-
-
 def _wanted_hosts(cfg: Config) -> list[str]:
     """Every host a mia-data job may need: package indexes and the data hosts."""
     return [*cfg.network.package_hosts, *DATA_HOSTS]
@@ -314,7 +306,7 @@ async def run_test_pr(activities: Activities, pr: int, binding_file: Path, recor
         write_atomic(round_dir / "record.yaml", yaml.safe_dump(record, sort_keys=False))
         write_atomic(round_dir / "binding.yaml", text)
         write_atomic(round_dir / "pins.json", json.dumps(dataclasses.asdict(pins)))
-        verify, gallery, jobs = await run_crop_test(
+        verify, _, jobs = await run_crop_test(
             activities,
             issue=0,
             round_id=round_id,
@@ -331,8 +323,6 @@ async def run_test_pr(activities: Activities, pr: int, binding_file: Path, recor
                 f"Crop test of `{head}` with `{record_id}`: **{'passed' if passed else 'failed'}**, {summary}; "
                 f"the crop job fetched {verify.bytes_fetched} bytes.{note}",
                 *(f"- {line}" for line in failed_jobs + verify.errors),
-                "",
-                gallery.table if gallery else "",
             ]
         )
         marker = cfg.marker(f"test-pr {head}")
@@ -395,12 +385,12 @@ async def cmd_test_pr(cfg: Config, args: argparse.Namespace) -> int:
 
 async def cmd_worker(cfg: Config, args: argparse.Namespace) -> int:
     """Run the Temporal workers until SIGTERM: one for workflows and short activities, one for the long-running
-    job waits, one for the mirror's passes."""
+    job waits, one that ends the mirror runs still open (`mirror_off`)."""
 
     from autodev.jobs import CsubJobs
 
     from .activities import Activities
-    from .mirror import Mirror, dataset_issue, dataset_page, mirror_worker
+    from .mirror import mirror_off, mirror_worker
     from .workflows import MiaDataDataset, MiaDataPoll, MiaMirror
 
     client = await _client(cfg)
@@ -414,11 +404,6 @@ async def cmd_worker(cfg: Config, args: argparse.Namespace) -> int:
         client=client,
         catalog_writer=writer,
     )
-    # the dataset issues' mirror (spec webapp-actions §7)
-    labels, openers = {"dataset": (cfg.label, STAGES)}, {"dataset": dataset_issue(cfg, clients[2])}
-    pages = {"dataset": dataset_page(cfg)}
-    mirror_gh = _mirror_gh(cfg, clients[0])
-    mirror = Mirror(mirror_gh, activities.registry, bot, labels, openers, pages)
     main_worker, await_worker = job_workers(
         client,
         cfg.temporal,
@@ -428,7 +413,7 @@ async def cmd_worker(cfg: Config, args: argparse.Namespace) -> int:
         activities=activities.all(),
         watch=activities.await_job,
     )
-    mirror_passes = mirror_worker(client, cfg.mirror_queue, mirror.mirror)
+    mirror_passes = mirror_worker(client, cfg.mirror_queue, mirror_off)
     task = asyncio.current_task()
     assert task is not None  # we are inside the worker coroutine
     asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, task.cancel)
@@ -450,7 +435,7 @@ async def cmd_worker(cfg: Config, args: argparse.Namespace) -> int:
         log.info("worker shutting down")
     finally:
         report.cancel()
-        for gh in (*clients, mirror_gh, *([writer] if writer else [])):
+        for gh in (*clients, *([writer] if writer else [])):
             await gh.aclose()
     return 0
 
