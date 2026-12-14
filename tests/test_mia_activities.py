@@ -11,6 +11,7 @@ import pytest
 import yaml
 from autodev_helpers import GIT_ID, run_git
 from mia_helpers import FakeGH, make_cfg, registry_for
+from temporalio.converter import DataConverter
 from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment
 from test_autodev_agent import FakeCsub
@@ -929,6 +930,19 @@ async def test_set_stage_says_the_class_of_the_error_that_ended_the_round(tmp_pa
     state.error = ""
     await t.a.set_stage(1, "matching", state)  # the next stage write unsays it
     assert t.ledger.subject("dataset", "rec-1")["data"]["error"] == ""
+
+
+async def test_a_stage_write_that_carries_a_timeouts_kind_is_read_and_says_a_timeout(tmp_path):
+    """Incident 2026-12-14, 147 datasets at `testing`: their rounds' stage writes carried a timeout's kind, the
+    number 3, as the error's class, and are in their histories so. A worker reads such a write and says
+    `TimeoutError`."""
+    converter = DataConverter.default.payload_converter
+    [state] = converter.from_payloads(converter.to_payloads([{"issue": 1, "error": 3}]), [DatasetState | None])
+    t = _setup(tmp_path)
+    state.round_id, state.pins = ROUND, await t.a.admit(1, "99")
+    t.a.registry.adopt_subject("dataset", 1, "rec-1")
+    await t.a.set_stage(1, "failed", state, "timed out")
+    assert t.ledger.subject("dataset", "rec-1")["data"]["error"] == "TimeoutError"
 
 
 async def test_the_stage_write_carries_the_hosts_of_a_stop(tmp_path):

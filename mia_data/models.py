@@ -167,7 +167,9 @@ class DatasetState:
     pass_jobs: list[str] = field(default_factory=list)  # workspaces of the jobs the open pass submitted
     result: str = ""  # what the open pass found
     result_binding: bool = False  # whether its result entry shows the round's binding
-    error: str = ""  # the class of the activity error the stage being written ends the round on, if one does
+    # the class of the activity error the stage being written ends the round on, if one does; a state in a
+    # recorded history may carry a timeout's kind, a number, in its place (`set_stage` writes `TimeoutError`)
+    error: str | int = ""
     waits_for: str = ""  # what outside a round the stop being written waits for (`WAITS_FOR`), if the round knows
     fix_pr: int = 0  # the catalog pull request that proposes the record's fix, when that stop waits for one
     waiting_since: str | None = None  # when the round last heard from autodev while it waits for it (ISO time)
