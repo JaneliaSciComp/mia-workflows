@@ -1392,8 +1392,11 @@ over the whole installation; the rules it applies are pure functions in `mia_buf
 4. **Carrying cases on.** In `act` mode each open case does its remaining steps in order until one has to wait
    (it returns None and is tried at the next pass), one is refused (the case ends `gave-up` and says what it takes), or
    none is left (`waiting` for the outcome when a step started work, else `resolved`). `report` mode opens cases
-   and does nothing; at most `max_parallel` cases are in work. An open case about a quiet round is checked against
-   the round's evidence once more when a place is free, and ends `resolved` where the round is at work. A case
+   and does nothing; at most `max_parallel` cases are in work. A case whose next step waits for a clock or the
+   catalog, or only says what a person has to do, holds none of those places (`PLACELESS` in
+   `mia_buffers/sweep.py`), and takes one when the step after it is the agent's own to do. An open case about a
+   quiet round is checked against the round's evidence once more when a place is free, and ends `resolved`
+   where the round is at work. A case
    records a repair and nothing more: it ends
    `resolved`, `dropped` (somebody acted) or `gave-up`, and a `gave-up` case about a subject records the revision
    the subject stood at (`ended_revision`), which is how long buffer-api shows it as the subject's `repair`. A

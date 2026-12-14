@@ -131,7 +131,9 @@ class Sweep:
         if any(finding["id"] == "temporal" for finding in findings):
             return await self._done()
         self.cases = await self._ask(registry.cases, days=CASE_DAYS)
-        self.working = sum(case["state"] == "working" and not _outside(case["data"]) for case in self.cases)
+        self.working = sum(
+            case["state"] == "working" and not _placeless(case["data"].get("plan") or []) for case in self.cases
+        )
         views = [view for kind in ALL_KINDS for view in await self._ask(registry.subjects, kind)]
         evidence: list[dict] = []
         again = {(view["kind"], view["number"]): case for view in views if (case := self._given_up(view))}
@@ -730,9 +732,10 @@ class Sweep:
         """Do the case's remaining steps in order until one has to wait, one fails, or none is left."""
         data = case["data"]
         # a place for cases in work: taken here if not held, given back at the end. A case whose next step waits
-        # for the catalog holds none, and takes one when what follows that step is the agent's own to do.
-        held = case["state"] == "working" and not _outside(data)
-        if case["state"] == "open" and not _outside(data):
+        # for a clock or the catalog, or only ends it, holds none (`PLACELESS`), and takes one when what follows
+        # that step is the agent's own to do.
+        held = case["state"] == "working" and not _placeless(data["plan"])
+        if case["state"] == "open" and not _placeless(data["plan"]):
             if self.working >= self.rules.max_parallel:
                 return
             self.working += 1
@@ -783,11 +786,11 @@ class Sweep:
             if step["do"] in OUTSIDE_STEPS:  # the catalog has answered: nothing is asked of it any more
                 data.pop("awaits", None)
                 data.pop("needs", None)
-                if not held and not _outside({"plan": data["plan"][1:]}):
-                    if self.working >= self.rules.max_parallel:
-                        break  # the step stays the case's next: it waits here for a place, to the next pass
-                    self.working += 1
-                    held = True
+            if not held and not _placeless(data["plan"][1:]):
+                if self.working >= self.rules.max_parallel:
+                    break  # the step stays the case's next: it waits here for a place, to the next pass
+                self.working += 1
+                held = True
             data["steps"].append({**step, "at": self.now, "result": result})
             data["plan"].pop(0)
             data.pop("waiting", None)
@@ -812,7 +815,7 @@ class Sweep:
         if state == "gave-up" and not told:
             await self._say(case, f"could not repair this: {data['needs']}", "needs")
         await self._save(case, state, note)
-        if held and state != "working":
+        if held and (state != "working" or _placeless(data["plan"])):
             self.working -= 1
 
     async def _outcome(self, case: dict, view: dict) -> None:
@@ -1230,13 +1233,14 @@ class Refused(Exception):
 
 # steps that change no subject
 QUIET_STEPS = ("wait", "needs", "diagnose", "await_autodev", "report_defect", "leave", *OUTSIDE_STEPS)
+# steps that take no place among the cases in work: nothing runs for them and the agent asks nothing of anyone
+PLACELESS = ("wait", "needs", "leave", *OUTSIDE_STEPS)
 
 
-def _outside(data: dict) -> bool:
-    """Whether the next step of a case's plan waits for the catalog: such a case is in nobody's hands here,
-    and takes no place among the cases in work."""
-    plan: list[dict] = data.get("plan") or []
-    return bool(plan) and plan[0]["do"] in OUTSIDE_STEPS
+def _placeless(plan: list[dict]) -> bool:
+    """Whether a case with these steps left takes no place among the cases in work: none is left, or the next
+    one waits for a clock or the catalog, or only ends the case."""
+    return not plan or plan[0]["do"] in PLACELESS
 
 
 def _acted(data: dict) -> bool:

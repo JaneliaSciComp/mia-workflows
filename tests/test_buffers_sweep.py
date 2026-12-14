@@ -970,6 +970,37 @@ def test_a_case_about_a_round_that_is_at_work_again_ends_before_its_diagnosis(tm
     assert sorted(case["state"] for case in world.cases()) == ["gave-up", "resolved"] and len(world.submitted) == 1
 
 
+def test_a_case_that_waits_for_a_clock_takes_no_place(tmp_path, monkeypatch):
+    """2026-12-14: three cases that waited twelve hours before their resume held every place, and 88 cases
+    behind them took no step for up to 17 hours."""
+    world = World(tmp_path, monkeypatch, max_parallel=1)
+    waits = world.dataset("rec-a", run=False)
+    world.stage("dataset", waits, "failed", "fetch failed: read timed out after 300 s")
+    world.sweep(3.0)
+    assert world.cases()[0]["state"] == "working"  # its two hours began
+    world.dataset("rec-b")  # one that is diagnosed
+    world.sweep(4.0)
+    assert len(world.submitted) == 1  # the place went to the diagnosis: a wait for a clock holds none
+    world.sweep(5.5)
+    assert repair_actions(world, waits) == []  # the two hours are over: its resume waits for the place
+    world.answer({"diagnosis": "no labels", "cause": "data", "remedies": [], "needs": "drop it"})
+    world.sweep(5.6)
+    world.sweep(5.7)
+    assert repair_actions(world, waits) == ["resume"]
+
+
+def test_a_case_that_only_says_what_is_needed_waits_for_no_place(tmp_path, monkeypatch):
+    """2026-12-14: 17 of the cases that waited for a place had only to say what their dataset's record lacks."""
+    world = World(tmp_path, monkeypatch, max_parallel=1)
+    world.dataset("rec-a")  # one that is diagnosed
+    world.sweep()
+    assert len(world.submitted) == 1  # its diagnosis runs and holds the place
+    told = world.dataset("rec-b", run=False)
+    world.stage("dataset", told, "blocked", "no class is named", waits_for="record")
+    world.sweep()
+    assert {case["number"]: case["state"] for case in world.cases()}[told] == "gave-up"
+
+
 class Policy:
     """buffer-api's host check over a csub policy that allows `allowed`."""
 
