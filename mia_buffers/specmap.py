@@ -60,6 +60,7 @@ class Facts:
     download_host: str | None
     doi: str | None
     folder: str | None = None  # mia-data's dataset folder; None where mia-data could not place the dataset
+    label_dtypes: tuple[str | None, ...] = ()  # of each label array the record lists, with or without a shape
 
     @property
     def largest_raw(self) -> ArrayFacts | None:
@@ -105,7 +106,8 @@ def facts(path: str, record: dict) -> Facts:
     imaging = record.get("imaging") or {}
     data = record.get("data") or {}
     annotations = record.get("annotations") or {}
-    arrays = [array for entry in (record.get("technical") or {}).get("arrays") or [] if (array := array_facts(entry))]
+    entries = (record.get("technical") or {}).get("arrays") or []
+    arrays = [array for entry in entries if (array := array_facts(entry))]
     modalities = list(imaging.get("modality") or [])
     url = data.get("download_url")
     record_id = record.get("id") or path.rsplit("/", 1)[-1].removesuffix(".yaml")
@@ -133,4 +135,5 @@ def facts(path: str, record: dict) -> Facts:
         download_host=urlparse(url).hostname if url else None,
         doi=record.get("doi"),
         folder=folder,
+        label_dtypes=tuple(entry.get("dtype") for entry in entries if entry.get("role") == "label"),
     )

@@ -219,7 +219,24 @@ def test_the_bytes_estimate_counts_the_planes_of_a_crop(spec):
     flat = build_plan(spec_with(spec, **MIXED), "h", None, records(), planes=True).rows_by_id[HEMIBRAIN]
     crops = sum(deep.planned.values())
     assert deep.planned == flat.planned and crops == sum(deep.plan_rule["samples"].values())
-    assert deep.planned_bytes == 3 * crops * 4 * 256**2 * 32 * 1 == 32 * flat.planned_bytes  # levels, chunks, depth
+    voxel = 1 + 8 + 8  # the raw's uint8 and the record's two uint64 label arrays
+    assert deep.planned_bytes == 3 * crops * 4 * 256**2 * 32 * voxel == 32 * flat.planned_bytes  # levels, chunks, depth
+
+
+def test_the_bytes_estimate_counts_the_label_arrays(spec):
+    """Stage jobs of 2026-12-14 refused five records as over the cap that the plan had put under it: hemibrain
+    at 485 GB against an estimate of 29 GB, which counted its uint8 raw and neither of its uint64 labels."""
+
+    def planned(labels: dict[str, list[int]] | None) -> tuple[int, int]:
+        row = build_plan(spec_with(spec, **MIXED), "h", None, records(), labels=labels).rows_by_id[HEMIBRAIN]
+        return row.planned_bytes, 3 * sum(row.planned.values()) * 4 * 256**2 * 32
+
+    by_record, chunks = planned(None)  # no binding known: every label array the record lists
+    assert by_record == chunks * (1 + 8 + 8)
+    assert planned({HEMIBRAIN: [1]})[0] == chunks * (1 + 8)  # the binding pairs one label with its raw
+    assert planned({HEMIBRAIN: [3]})[0] == chunks * (1 + 8 + 8 + 8)  # one more than the record lists: its widest
+    over = build_plan(spec_with(spec, **MIXED), "h", None, records(), stage_bytes=chunks * 2).warnings
+    assert any("limits.stage_bytes" in warning and HEMIBRAIN in warning for warning in over)
 
 
 def test_valid_2d_plan(spec_2d):
@@ -464,8 +481,9 @@ def test_planned_is_the_share_a_record_can_supply(plan_2d, spec_2d):
     }
     # up to 4 chunks per crop per level, never more than the record's whole pyramids (25 planes of 2048², 3 channels)
     crops = sum(u937.planned.values())
-    whole = int(25 * 2048 * 2048 * 3 * 2 * (1 + 1 / 4 + 1 / 16))
-    assert u937.planned_bytes == min(3 * crops * 4 * 256 * 256 * 3 * 2, whole)
+    voxel = 3 * 2 + 2 + 2 + 1  # three uint16 channels and the record's label arrays: two uint16, one uint8
+    whole = int(25 * 2048 * 2048 * voxel * (1 + 1 / 4 + 1 / 16))
+    assert u937.planned_bytes == min(3 * crops * 4 * 256 * 256 * voxel, whole)
     assert plan_2d.valid
 
 

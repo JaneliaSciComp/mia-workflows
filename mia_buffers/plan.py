@@ -40,6 +40,7 @@ UNKNOWN_SHAPE_NOTE = "unknown shape: planned counts assume the full request"
 ITEMSIZE = {"uint8": 1, "int8": 1, "uint16": 2, "int16": 2, "float16": 2, "bfloat16": 2, "uint32": 4, "int32": 4}
 ITEMSIZE |= {"float32": 4, "uint64": 8, "int64": 8, "float64": 8}
 DEFAULT_ITEMSIZE = 2
+LABEL_ITEMSIZE = 8  # of a label array whose type the record does not say: the widest a stage job writes
 
 
 @dataclass(frozen=True)
@@ -453,7 +454,16 @@ def plan_digest(rule: dict) -> str:
     return hashlib.sha256(json.dumps(rule, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def _planned(row: Row, f: Facts, rule: dict) -> tuple[dict[str, float], int, bool]:
+def _label_bytes(f: Facts, labels: list[int] | None) -> int:
+    """The bytes the label arrays staged beside one raw array hold per voxel: as many arrays as the binding pairs
+    with the raw array that has most (`labels`), or as the record lists when no binding says, taken from the
+    record's widest label types down; an array beyond those the record lists counts as its widest."""
+    sizes = sorted((ITEMSIZE.get(dtype or "", LABEL_ITEMSIZE) for dtype in f.label_dtypes), reverse=True)
+    count = max(labels) if labels else len(sizes)
+    return sum((sizes + [sizes[0] if sizes else LABEL_ITEMSIZE] * count)[:count])
+
+
+def _planned(row: Row, f: Facts, rule: dict, labels: list[int] | None = None) -> tuple[dict[str, float], int, bool]:
     """Expected crops per split, an estimate of their staged bytes, and whether an array had no shape.
 
     The harness stages `samples[split]` crops when a volume of the record gives the split a range and none
@@ -464,8 +474,9 @@ def _planned(row: Row, f: Facts, rule: dict) -> tuple[dict[str, float], int, boo
     split, picked by fraction: a chance of `1 - (1 - fraction) ** volumes`. An array under the footprint holds no
     crop. The planner counts t × z planes while the harness counts z only.
 
-    The bytes: up to 4 chunks per plane of a crop per level, each patch² × channels × itemsize, and never more
-    than the whole pyramids of the record when every array has a shape."""
+    The bytes: up to 4 chunks per plane of a crop per level, each patch² × the bytes of a voxel (the raw's
+    channels × itemsize and its labels, `_label_bytes` of `labels`), and never more than the whole pyramids of the
+    record when every array has a shape."""
     samples: dict[str, int] = rule["samples"]
     coarsest = max(rule["levels"])
     depth = (rule.get("size") or {}).get("z", 1)  # planes of a crop; a deep crop's levels scale z too
@@ -478,6 +489,7 @@ def _planned(row: Row, f: Facts, rule: dict) -> tuple[dict[str, float], int, boo
     certain: set[str] = set()  # splits a volume surely has a range for
     loose = 0  # volumes that go whole to one split
     whole, itemsize, unknown = 0.0, 0, False
+    label_bytes = _label_bytes(f, labels)
     for array in f.raw_arrays:
         array_itemsize = ITEMSIZE.get(array.dtype or "", DEFAULT_ITEMSIZE)
         itemsize = max(itemsize, array_itemsize)
@@ -485,7 +497,8 @@ def _planned(row: Row, f: Facts, rule: dict) -> tuple[dict[str, float], int, boo
             unknown = True
             continue
         planes = array.planes if (f.dims or "").startswith("3D") else _depth_2d(f, array)  # per item
-        pixels = f.n_items * planes * array.extent_y * array.extent_x * array.channels * array_itemsize
+        voxel = array.channels * array_itemsize + label_bytes
+        pixels = f.n_items * planes * array.extent_y * array.extent_x * voxel
         whole += pixels * sum(1 / factor ** (3 if depth > 1 else 2) for factor in rule["levels"])
         extents = {"z": (array.extent_z or planes) if depth > 1 else planes, "y": array.extent_y, "x": array.extent_x}
         if any(extents[axis] < footprint[axis] for axis in footprint):
@@ -504,7 +517,7 @@ def _planned(row: Row, f: Facts, rule: dict) -> tuple[dict[str, float], int, boo
             chance = 1 - (1 - fractions.get(name, 0.0)) ** loose
         expected[name] = count * chance
     crops = sum(round(value) for value in expected.values())
-    chunk = 4 * rule["patch"] ** 2 * depth * (row.channels or 1) * (itemsize or 1)
+    chunk = 4 * rule["patch"] ** 2 * depth * ((row.channels or 1) * (itemsize or 1) + label_bytes)
     planned_bytes = len(rule["levels"]) * crops * chunk
     return expected, planned_bytes if unknown else min(planned_bytes, int(whole)), unknown
 
@@ -583,7 +596,8 @@ def build_plan(
     `stage_bytes` (the deployment's cap on one staged artifact), rows estimated over it are a warning. With
     `bound` (`bound_shapes` of the dataset rows), a record is also fitted against the arrays its binding reads,
     and one that gives no shape is planned from them (`with_measured`);
-    with `labels` (`bound_labels` of them), against the labels a `labelled` filter needs."""
+    with `labels` (`bound_labels` of them), against the labels a `labelled` filter needs, and its bytes count
+    the labels its binding pairs with a raw array."""
     all_facts: list[Facts] = []
     rows: list[Row] = []
     for path, record in sorted(records, key=lambda item: item[0]):
@@ -647,7 +661,8 @@ def build_plan(
                 row.splits = split_counts(row.n_items, spec.splits.fractions)
             row.plan_rule = plan_rule(row, spec, planes)
             row.plan_digest = plan_digest(row.plan_rule)
-            expected, row.planned_bytes, unknown = _planned(row, facts_by_id[row.id], row.plan_rule)
+            bound_to = (labels or {}).get(row.id)
+            expected, row.planned_bytes, unknown = _planned(row, facts_by_id[row.id], row.plan_rule, bound_to)
             row.planned = {name: round(value) for name, value in expected.items()}
             for name, value in expected.items():
                 pool_expected[name] = pool_expected.get(name, 0.0) + value
@@ -662,7 +677,7 @@ def build_plan(
         warnings.append(CONTENT_HASH_WARNING)
     over = sorted(row.id for row in pool if stage_bytes is not None and row.planned_bytes > stage_bytes)
     if over and stage_bytes is not None:
-        # the estimate leaves label arrays out and the stage job measures the real chunks: a warning, not an error
+        # the estimate is an upper bound and the stage job measures the real chunks: a warning, not an error
         warnings.append(
             f"{len(over)} dataset{'s are' if len(over) > 1 else ' is'} estimated over limits.stage_bytes "
             f"({human_bytes(int(stage_bytes))}) and may fail to stage: {_some(over)}; "
