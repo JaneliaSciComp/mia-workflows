@@ -2979,6 +2979,25 @@ def test_one_dataset_with_everything_known_about_it(tmp_path):
     assert gone["record"] is None and gone["row"]["in_catalog"] is False and gone["dataset"]["state"] == "stopped"
 
 
+def test_one_datasets_row_is_the_row_the_list_has_for_it(tmp_path):
+    """A dataset's page asks for one row: the same one the Datasets list builds, without building the list."""
+    s = catalog_service(tmp_path)
+    call(s, "PUT", f"/datasets/{U937}", payload={"state": "prepared", "issue": 9, "binding_hash": "b" * 64})
+    call(s, "PUT", f"/assets/raw/{U937}", payload={"state": "ready", "bytes": 10})
+    call(s, "PUT", "/assets/staged/a1", payload={"state": "ready", "record": U937, "levels_key": "p256"})
+    call(s, "PUT", "/assets/staged/a2", payload={"state": "ready", "record": ONE_CH})
+    call(s, "PUT", "/buffers/i5-e6", payload=CFG)
+    call(s, "PUT", f"/buffers/i5-e6/datasets/{U937}", payload={"status": "servable"})
+    call(s, "PUT", "/subjects/dataset/9", payload={"key": U937, "stage": "review"})
+    call(s, "PUT", "/subjects/dataset/11", payload={"key": "rec-gone", "stage": "blocked"})
+    call(s, "PUT", "/datasets/rec-gone", payload={"state": "stopped"})  # the registry knows it, the catalog does not
+    ref, rows = s._dataset_rows()
+    assert {U937, ONE_CH, "rec-gone"} <= {row["id"] for row in rows}
+    for row in rows:
+        assert s._dataset_rows(row["id"]) == (ref, [row]), row["id"]
+    assert s._dataset_rows("no-such-record") == (ref, [])
+
+
 def test_one_datasets_page_reads_the_open_cases_no_more_often_with_more_requests(tmp_path, monkeypatch):
     """A dataset's page is one read of the holds and the cases, however many requests there are."""
     s = catalog_service(tmp_path)
