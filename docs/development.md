@@ -1065,8 +1065,8 @@ default `limits.job_bytes`) on the uncompressed bytes of the artifact it plans t
 **How many crops, and where.** The spec's `sampling.crops` is the buffer's distinct crops per split. A dataset's
 count in a split is its weight's share of that, at least 1, rounded up to a power of two and at most
 `sampling.max_crops_per_dataset` (`plan.crops_for`; the count is the plan rule's `samples`). One artifact must stay
-under `limits.stage_bytes`: the round's plan warns of a dataset whose estimate (raw arrays only) is over it, and a
-stage job over it fails with `plan exceeds stage cap`. The stage job shares the record's count among its volumes
+under `limits.stage_bytes`: the round's plan warns of a dataset whose estimate (its raw array and the label
+arrays staged beside it) is over it, and a stage job over it fails with `plan exceeds stage cap`. The stage job shares the record's count among its volumes
 in proportion to the room each holds in the split (the footprints of its range times those across the other
 axes), and places every crop at random: a position whose coarsest footprint lies inside the volume and, along
 the volume's cut axis, inside the split's range. Crops of a split may overlap, but a position drawn
