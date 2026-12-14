@@ -1386,6 +1386,8 @@ over the whole installation; the rules it applies are pure functions in `mia_buf
    which the case links on Overview.
    Leftovers get cases of their own kind: `run` (an open run of a workflow type in no worker, `WORKFLOW_TYPES`),
    `job` (alive after its round ended), `snippets` (an open issue or pull request of ours nobody follows).
+   A job slot of a request that is still held `SLOT_ENDED_S` after its job's record ended gets no case: the
+   pass closes the reservation (`_left_slots`) and says so in its report.
 4. **Carrying cases on.** In `act` mode each open case does its remaining steps in order until one has to wait
    (it returns None and is tried at the next pass), one is refused (the case ends `gave-up` and says what it takes), or
    none is left (`waiting` for the outcome when a step started work, else `resolved`). `report` mode opens cases
