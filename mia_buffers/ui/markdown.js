@@ -154,6 +154,8 @@ export function markdown(text, crops, skip) {
         out.push(el("details", {}, el("summary", {}, ...mdInline(m[1])), ...markdown(folded.join("\n"), crops)));
     } else if (tableAt(i)) {
       const rows = [];
+      // a column whose rule ends in a colon (`---:`) is right-aligned, as in an issue comment
+      const right = texts(lines[i + 1]).map(mark => /^-+:$/.test(mark));
       for (i += 2; i < lines.length && lines[i].includes("|"); i++) rows.push(lines[i]);
       if (skip?.has("table")) continue;
       // a judge's findings: folded like a crops table, each finding with the overlay of the crop it names
@@ -166,6 +168,7 @@ export function markdown(text, crops, skip) {
       const marked = row =>
         cells(row).map((cell, n) => (n === 1 && flag(row) ? [el("span", { class: flag(row) }, ...cell)] : cell));
       const head = [...(pictured ? [["overlay"]] : []), ...cells(line)];
+      const aligned = n => (right[n - (pictured ? 1 : 0)] ? { class: "num" } : {});
       const body = rows.map(row => [...(pictured ? [picture(row)] : []), ...marked(row)]);
       const table = el(
         "div",
@@ -173,7 +176,7 @@ export function markdown(text, crops, skip) {
         el(
           "table",
           { class: "plain" },
-          el("thead", {}, el("tr", {}, ...head.map(cell => el("th", {}, ...cell)))),
+          el("thead", {}, el("tr", {}, ...head.map((cell, n) => el("th", aligned(n), ...cell)))),
           el(
             "tbody",
             {},
@@ -181,7 +184,9 @@ export function markdown(text, crops, skip) {
               el(
                 "tr",
                 {},
-                ...row.map((cell, n) => el("td", judged && n === row.length - 1 ? { class: "wrap" } : {}, ...cell)),
+                ...row.map((cell, n) =>
+                  el("td", judged && n === row.length - 1 ? { class: "wrap" } : aligned(n), ...cell),
+                ),
               ),
             ),
           ),
