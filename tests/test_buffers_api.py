@@ -2979,6 +2979,26 @@ def test_one_dataset_with_everything_known_about_it(tmp_path):
     assert gone["record"] is None and gone["row"]["in_catalog"] is False and gone["dataset"]["state"] == "stopped"
 
 
+def test_one_datasets_page_reads_the_open_cases_no_more_often_with_more_requests(tmp_path, monkeypatch):
+    """A dataset's page is one read of the holds and the cases, however many requests there are."""
+    s = catalog_service(tmp_path)
+    reads = []
+    cases = s.ledger.cases
+    monkeypatch.setattr(s.ledger, "cases", lambda *args, **kwargs: reads.append(1) or cases(*args, **kwargs))
+
+    def reads_of_a_page() -> int:
+        reads.clear()
+        assert call(s, "GET", f"/catalog/datasets/{U937}")[0] == 200
+        return len(reads)
+
+    spec = {"schema_version": 1, "kind": "preparation", "catalog": {"repo": "o/c", "ref": REF_A}, "records": [U937]}
+    s.ledger.create_subject("prep", None, data={"spec": yaml.safe_dump(spec)})
+    with_one = reads_of_a_page()
+    for _ in range(3):
+        s.ledger.create_subject("prep", None, data={"spec": yaml.safe_dump(spec)})
+    assert reads_of_a_page() == with_one
+
+
 def test_the_datasets_list_shows_who_moves_a_dataset_that_is_neither_prepared_nor_revoked(tmp_path):
     """spec overview §3.4: the row says what holds of the data; the list, its filter and its counts show
     `prepared`, `revoked`, `shelved` and `unprepared` as they are and for every other dataset its subject's

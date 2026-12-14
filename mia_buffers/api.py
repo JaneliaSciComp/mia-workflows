@@ -1421,10 +1421,14 @@ class BufferService:
         if row is None:
             raise HttpError(404, f"no dataset {record}")
         found = self.ledger.record(ref, record)
+        holds, repairs = self.ledger.shelved(), self._repairs()
         requests = [
-            {name: request[name] for name in ("key", "number", "stage", "status", "updated")}
-            for request in map(self._subject_view, self.ledger.find_subjects(kind="prep"))
-            if record in _prep_records(request)
+            {name: view[name] for name in ("key", "number", "stage", "status", "updated")}
+            for view in (
+                self._subject_view(request, holds, repairs)
+                for request in self.ledger.find_subjects(kind="prep")
+                if record in _prep_records(request)
+            )
         ]  # ponytail: reads every request; an index of request -> records when there are thousands
         subject = self.ledger.subject("dataset", record)
         raw = self.ledger.assets("raw", record=None)
@@ -1439,7 +1443,7 @@ class BufferService:
                 "raw_asset": next((asset for asset in raw if asset["key"] == record and asset["data"]), None),
                 "staged_assets": self.ledger.assets("staged", record=record),
                 "requests": requests,
-                "subject": self._subject_view(subject) if subject else None,
+                "subject": self._subject_view(subject, holds, repairs) if subject else None,
             },
             {},
         )
