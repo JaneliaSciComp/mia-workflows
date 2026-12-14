@@ -509,6 +509,24 @@ def test_plan_comment_lists_dropped_records():
     assert "**Dropped**" not in render_plan_comment(plan, None)
 
 
+def test_plan_comment_says_dims_weight_and_bytes():
+    """A pool row names its dimensionality, its weight to five places and the estimate of what it stages; the
+    lines above the table say what a crop of each dimensionality is and the estimate for the pool."""
+    rule = {"patch": 256, "size": {"z": 32}}
+    rows = [
+        {"id": "deep", "dims": "3D", "weight": 0.00002, "planned_bytes": 6_600_000_000, "plan_rule": rule},
+        {"id": "flat", "dims": "2D", "weight": 0.5, "planned_bytes": 80_200_000, "plan_rule": {"patch": 256}},
+        {"id": "old", "weight": 0.5},  # a plan.json written before rows held a rule or an estimate
+    ]
+    rows = [{**row, "admitted": True, "fit": {"ok": True}} for row in rows]
+    body = render_plan_comment({"spec_name": "s", "spec_hash": "h", "catalog_ref": REF, "rows": rows}, None)
+    assert "| `deep` | 3D |  |  | 0.00002 |  | 6.6 GB |  |" in body
+    assert "| `flat` | 2D |  |  | 0.50000 |  | 80.2 MB |  |" in body
+    assert "| `old` |  |  |  | 0.50000 |  |  |  |" in body
+    assert "Crops 2D: 256 × 256 · 3D: 32 × 256 × 256. An estimated 6.7 GB to stage in all, uncompressed." in body
+    assert "Crops" not in render_plan_comment({"spec_name": "s", "spec_hash": "h", "rows": rows[2:]}, None)
+
+
 # -- the dataset hand-off
 
 
