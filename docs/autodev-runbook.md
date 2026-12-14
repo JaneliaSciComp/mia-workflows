@@ -171,9 +171,7 @@ names what is missing); P4 see the plan.
    `mia restart mia-data` (needed after a config change; a worker is stopped, never killed, and hands its running
    activities back to Temporal, so rounds in flight go on with the next worker). `mia down` with no service stops
    everything, Temporal last; naming a service never touches Temporal.
-4. `pixi run mia exec mia-data init-labels` creates the `data:*` stage labels the mirror sets. Datasets are
-   started from the buffers page (*Start*); an issue, a copy of the dataset's timeline, appears in the data repo
-   the first time its dataset has something to say.
+4. Datasets are started from the buffers page (*Start*), which keeps each one's timeline; no issue is written.
 5. `pixi run mia exec mia-data test-pr <pr> --binding <file> --record <id>` (all required) runs the crop check on a snippet PR's
    head with that binding and catalog record, and reports on the PR.
 6. Buttons on a dataset's page: *Start* starts a round; *Approve* saves the crops under review (and merges

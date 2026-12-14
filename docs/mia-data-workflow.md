@@ -391,7 +391,6 @@ can ask the workflow to act, and cannot write what a workflow found.
 pixi run mia exec mia-data check    # repos, Temporal, csub policy, directories, harness pin
 pixi run mia up                     # Temporal, then every service in mia.yaml; or: mia up mia-data
 pixi run mia ps | logs mia-data -f | attach mia-data | down mia-data | restart mia-data
-pixi run mia exec mia-data init-labels   # the stage labels the mirror sets on the issue copies
 ```
 
 `mia pause` stops every round at its next job (after `mia resume`, press the button again); every job is first

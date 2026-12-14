@@ -1727,14 +1727,11 @@ class BufferService:
         return found[0]
 
     def _changed(self, kind: str, number: int) -> None:
-        """Tell the page's stream and the subject's mirror that something was written."""
+        """Tell the page's stream that something was written. The mirror is off: no write kicks one."""
         self.changes.announce(kind, number)
-        if self.dispatcher is not None:
-            self.dispatcher.kick_mirror(kind, number)
 
     def kick_unmirrored(self) -> None:
-        """Kick the mirror of every subject with an entry not yet posted: run at start, so an entry appended just
-        before a crash, or while Temporal was away, is not left behind."""
+        """Kick the mirror of every subject with an entry not yet posted. Nothing calls it: the mirror is off."""
         if self.dispatcher is not None:
             for kind, number in self.ledger.unmirrored_subjects():
                 self.dispatcher.kick_mirror(kind, number)
@@ -3556,7 +3553,6 @@ def serve(cfg: Config) -> None:
         peeker=Peeker.from_config(cfg),
     )
     prepare_hosts(ledger, check, service)
-    service.kick_unmirrored()  # what a crash, or Temporal being away, left unposted
     # a request whose datasets settled with nobody telling it; beside the start, which Temporal being away must not hold
     threading.Thread(target=service.recheck_resting, daemon=True).start()
     threading.Thread(target=service.write_boards, daemon=True).start()  # what a board write that never arrived left

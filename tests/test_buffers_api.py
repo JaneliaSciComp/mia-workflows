@@ -1535,7 +1535,7 @@ def test_a_stage_and_an_entry_are_written_read_and_mirrored_back(tmp_path):
     assert call(s, "POST", "/timeline/dataset/234", payload=entry)[1]["entry"]["seq"] == 1  # a retry appends nothing
     status, out, _ = call(s, "POST", "/timeline/dataset/234", payload={"stage": "review"})  # a stage with no text
     assert (out["subject"]["stage"], out["entry"]) == ("review", None)
-    assert kicks.kicked == [("dataset", 234)] * 3  # every write: the label follows the stage
+    assert kicks.kicked == []  # the mirror is off: a write kicks none
     status, out, _ = call(s, "GET", "/timeline/dataset/234")
     assert status == 200 and out["subject"]["key"] == "rec-a" and [row["seq"] for row in out["entries"]] == [1]
     assert call(s, "PUT", "/timeline/dataset/234/1", payload={"comment_url": "https://x/c"})[0] == 200
@@ -1778,7 +1778,7 @@ def test_a_first_go_creates_the_dataset_subject_and_starts_its_workflow(tmp_path
     assert [entry["body"] for entry in timeline["entries"]] == ["**Action:** `go` by `page`"]
     assert timeline["entries"][0]["marker"] == f"<!-- mia: action {action['id']} -->"
     assert [row["id"] for row in timeline["actions"]] == [action["id"]]
-    assert gateway.kicked == [("dataset", subject["number"])]  # the mirror opens the issue
+    assert gateway.kicked == []  # the mirror is off: no issue is opened
     # a double click, or a retry after a lost answer: the same key is the same action and starts nothing
     assert act(s, "/datasets/rec-a/actions", {"action": "go", "key": "click-1"})[1]["id"] == action["id"]
     assert len(gateway.sent) == 1

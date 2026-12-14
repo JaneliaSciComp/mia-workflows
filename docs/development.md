@@ -62,7 +62,7 @@ suppressing: a `type: ignore` or `noqa` comment needs a reason next to it, and s
 |---|---|
 | `mia_core/` | what every package shares: the `mia.yaml` loader and shared config models (`config.py`), the host-local-disk and secret-file checks (`fs.py`), the lock directory (`locks.py`), the worker-side client of buffer-api's registry (`registry.py`), the untrusted-output helpers (`untrusted.py`), the record every job leaves and its transfer rows (`jobrecord.py`, `transfers.py`), the generated csub policy (`hosts.py`), the pause switch (`autonomy.py`), what a worker says of its code and how it stops (`checkout.py`, `temporal.py`), and the judge (`judge/`: the acceptance policy, the verdict schema, the evidence builder, the prompts, the comment, `mia judge eval`). Imports no application package; every package may import it |
 | `autodev/` | the issue → PR loop. Also home to the pieces the others reuse: the GitHub client (`github.py`), auth (`auth.py`), the csub job runner (`jobs.py`), git operations (`gitops.py`), and the Temporal connection and logging (`cli.py`) |
-| `mia_data/` | the dataset → crops loop (`MiaDataDataset`), the poll of snippet PRs, and the mirror that copies timelines to GitHub issues (`mirror.py`). Imports from `autodev`, never the other way round |
+| `mia_data/` | the dataset → crops loop (`MiaDataDataset`), the poll of snippet PRs, and the mirror that copied timelines to GitHub issues (`mirror.py`, switched off). Imports from `autodev`, never the other way round |
 | `mia_buffers/` | training buffers: the `MiaBuffer` workflow (a spec → plan → sourcing → staged → serving), `MiaPrep` (a preparation request), `MiaCacheKeeper` and `MiaRepair` (the repair agent: `sweep.py`, `repair.py`, `diagnose.py`); the planner (`mia-buffers plan`); buffer-api (`mia-buffers serve`: the sampler, the SQLite ledger, the registry, the action routes and the page under `ui/`); `mia-buffers register` (plan + staged volumes → a buffer); and `mia_buffers.client.BufferDataset` (a MuViT dataset over a buffer). Imports from `mia_data` and `autodev`, never the other way round |
 | `mia_ops/` | `pixi run mia`: the services manifest (`mia.yaml`), the Temporal and app-service recipes under tmux and agentic-sandbox, and `mia exec` for app commands |
 | `tests/` | one `test_<package>_<module>.py` per module; `autodev_helpers.py` and `mia_helpers.py` build configs and fake repos; `fixtures/` holds recorded workflow histories and sample catalog data |
@@ -151,7 +151,7 @@ what the page shows as waiting on a person, so it may not lag the round. With bu
 and Temporal retries it.
 
 **A round writes the registry, never its issue; nothing reads an issue.** Stages, comments and refusals are
-timeline entries (`Activities._post`); the `MiaMirror` workflow copies them to GitHub. No label, comment, body,
+timeline entries (`Activities._post`), and nothing copies them to GitHub (the mirror is off, below). No label, comment, body,
 close or reopen of a data or buffers issue is input, and a new feature gets an action route and a button, never a
 label. autodev and the snippets repo stay on GitHub.
 
@@ -521,7 +521,11 @@ be written alone (`write_sets`): that moves nothing, so the revision stays and a
 unanswered. `GET /timeline/<kind>/<number>` (read) answers `{subject, entries, actions, cases}`: the subject's actions, and
 every repair case about it, whatever its state, with its job records.
 
-Every write kicks the subject's **mirror**: buffer-api starts the `MiaMirror` workflow (id
+**The mirror is off.** buffer-api kicks no mirror, and each worker runs `mirror_off` on its mirror queue in place
+of `Mirror.mirror`: a pass posts nothing and reaches no GitHub repository, a `MiaMirror` run that is still open
+ends, and no issue is opened, commented on or labelled. The rest of this paragraph is what the code does once a
+worker registers `Mirror.mirror` and buffer-api's `_changed` kicks again. Every write kicks the subject's
+**mirror**: buffer-api starts the `MiaMirror` workflow (id
 `mirror/<kind>/<number>`), or signals it when it runs. The mirror opens the subject's GitHub issue when it has
 none, posts each entry not yet posted as a comment, in order, once (the entry's marker is in the comment, so a
 pass that died before its write-back, `PUT /timeline/<kind>/<number>/<seq>`, finds its comment again), then

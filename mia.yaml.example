@@ -263,8 +263,9 @@ services:
       # `<evidence_dir>/issue-<n>/` is mounted read-only into the agent job of snippets issue n
       evidence_dir: /path/to/mia/work/_evidence        # = mia-data paths.work_root + /_evidence
 
-  # mia-data: dataset to saved crops. `data_repo` receives one issue per dataset, a copy of its timeline that the
-  # system writes and nothing reads (datasets are started and steered from the buffers page). `crops`: the round's set
+  # mia-data: dataset to saved crops. `data_repo` names the dataset workflows (its name is in their ids and budget
+  # roots) and holds the galleries branch; no issue is written there (datasets are started and steered from the
+  # buffers page). `crops`: the round's set
   # (`per_round`, reviewed and, approved, saved) and the hand-run `test-pr` command's `test_per_round`.
   # `gallery.branch` receives the crop galleries. `agent` is the match agent: its walltime is
   # limits.job_walltime_min, and autodev's allow_hosts, extra_mounts and api_key_env are not accepted here. `evaluate` is a switch for the evaluate job after cropping; nothing runs behind it yet.
@@ -284,8 +285,9 @@ services:
       path_prepend: []
     # evaluate: {enabled: false}
 
-  # mia-buffers: training buffers. `buffers_repo` receives one issue per buffer spec and per preparation request,
-  # a copy of its timeline (they are created and run on the page); `datasets_repo` is mia-data's issue repo.
+  # mia-buffers: training buffers. `buffers_repo` names the buffer and request workflows (its name is in their ids
+  # and budget roots; they are created and run on the page, and no issue is written); `datasets_repo` is mia-data's
+  # `data_repo`.
   # `sourcing`: stage jobs in flight per buffer (`parallel`), of those on any one host a dataset's files are on
   # (`per_source`), and the tensorizer under <harness.dir>/tensorizers/.
   mia-buffers:

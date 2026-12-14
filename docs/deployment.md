@@ -54,8 +54,8 @@ clients only read, so nothing needs group write: clone and install a release und
 directory belongs to a group, keep what a timer runs on the host's own disk.
 
 **GitHub.** Everything an installation writes on GitHub is its own: autodev's `snippets` deployment answers every
-`snippets:go` label on `github.snippets_repo`, the mirror finds a subject's issue by `<deployment>: subject` in
-`github.data_repo` and `buffers_repo`, and this repository's own `autodev` service polls its issues. Two
+`snippets:go` label on `github.snippets_repo`, the crop galleries go to a branch of
+`github.data_repo` (no issue is written there or in `buffers_repo`), and this repository's own `autodev` service polls its issues. Two
 installations on one repo would both answer. Dev points at repos of its own for all of these (a fork of mia-snippets,
 a dev datasets repo, a dev buffers repo); `catalog_repo` stays shared, and is only read unless the installation
 sets `github.catalog_fixes: true`, which lets it open pull requests there with fixes of records (it needs the App

@@ -485,18 +485,13 @@ export function timelineCard(entries, skips, actions, cases) {
     "div",
     { class: "card" },
     el("h2", {}, "Timeline"),
-    el(
-      "div",
-      { class: "sub" },
-      "What was asked and what each round did, newest first: a round opens on a click. The issue on GitHub is a copy of this.",
-    ),
+    el("div", { class: "sub" }, "What was asked and what each round did, newest first: a round opens on a click."),
   );
   log.rows = new Map();
   // entries are read oldest first, so a judge's findings get the pictures of the crops table before them, and shown
   // newest first; of the folds an entry wrote (crops tables, judges' findings) only the newest starts open
   const crops = {};
   const body = (entry, text = entry.body) => markdown(text, cropsOf(entry.body, crops), skips?.(entry));
-  const mirrored = shown => (shown.every(entry => entry.mirrored_at) ? "" : " · not on GitHub yet");
   const drawn = row => {
     const shown = entriesOf(row);
     let node;
@@ -523,7 +518,6 @@ export function timelineCard(entries, skips, actions, cases) {
           " · ",
           el("b", {}, "Repair agent"),
           ` · ${found.problem} · ${found.status}`,
-          mirrored(shown),
         ),
         el("div", { class: "md" }, ...said.filter(Boolean).map(words => el("p", {}, ...mdInline(words)))),
         el("details", { class: "whole" }, el("summary", {}, "the whole case"), caseDetail(found)),
@@ -532,7 +526,7 @@ export function timelineCard(entries, skips, actions, cases) {
       node = el(
         "div",
         { class: "entry" },
-        el("div", { class: "at" }, when(shown[0].at), mirrored(shown)),
+        el("div", { class: "at" }, when(shown[0].at)),
         el("div", { class: "md" }, ...body(shown[0])),
       );
     else {
@@ -556,7 +550,6 @@ export function timelineCard(entries, skips, actions, cases) {
           help ? tipOn(stage, [{ b: row.stage, t: help }]) : stage,
           asked ? ` (${asked.action} by ${asked.actor})` : "",
           result ? ` → ${ended ? ended + " " : ""}after ${took(start.at, result.at)}` : "",
-          mirrored(shown),
         ),
         el("div", { class: "md" }, ...body(main, lead)),
         rest
