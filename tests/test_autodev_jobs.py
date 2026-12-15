@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 from test_autodev_agent import FakeCsub
 
-from autodev.jobs import CsubJobs, JobSpec
+from autodev.jobs import BROKER_CALLS, CsubJobs, JobSpec
 from mia_core import jobrecord
 from mia_data.crop_test import describe_failure
 from mia_data.models import JobDone
@@ -333,3 +333,77 @@ async def test_a_job_found_again_keeps_the_minutes_before_it_was_found(tmp_path,
     job_id = await jobs.submit("k1", JobSpec("j", "true", str(ws), 10, allow_hosts=["a.org"]))  # found, not sent
     await jobs.wait(job_id, str(ws), lambda state: None)
     assert fake.submitted == [] and len(_record(root, "r1/stage-1")["transfers"]) == 1
+
+
+class ManyJobs:
+    """A cluster of several jobs: each status call is kept, and answers for every job it names with the state
+    of that call (the last state from then on)."""
+
+    def __init__(self, states=("RUN", "DONE"), error=None):
+        self.states, self.calls, self.error = list(states), [], error
+
+    def status(self, ids):
+        self.calls.append(sorted(ids))
+        if self.error:
+            raise self.error
+        state = self.states.pop(0) if len(self.states) > 1 else self.states[0]
+        return [SimpleNamespace(job_id=job, state=state, exit_code=0, terminal=state == "DONE") for job in ids]
+
+
+async def test_jobs_waited_for_at_once_share_each_status_call(tmp_path):
+    """Incident 2026-12-14: 147 rounds each asked the broker for their own job's status and for a submit, and
+    the broker's socket refused what it had no place for."""
+    cluster = ManyJobs()
+    jobs = _jobs(tmp_path, cluster)
+    outcomes = await asyncio.gather(*(jobs.wait(job, str(tmp_path / job), lambda state: None) for job in "abc"))
+    assert [outcome.state for outcome in outcomes] == ["DONE"] * 3
+    assert cluster.calls == [["a", "b", "c"], ["a", "b", "c"]]  # one call per poll, never one per job
+
+
+async def test_a_status_call_that_fails_fails_the_waits_it_was_for(tmp_path):
+    jobs = _jobs(tmp_path, ManyJobs(error=OSError("broker down")))
+    waits = (jobs.wait(job, str(tmp_path / job), lambda state: None) for job in "ab")
+    failures = await asyncio.gather(*waits, return_exceptions=True)
+    assert [str(failure) for failure in failures] == ["broker down"] * 2
+
+
+async def test_a_cancelled_wait_leaves_the_others_their_poll(tmp_path):
+    sleeping, wake = asyncio.Event(), asyncio.Event()
+
+    async def sleep(seconds):
+        sleeping.set()
+        await wake.wait()
+
+    jobs = CsubJobs("dep", tmp_path / "ids", client_factory=lambda: ManyJobs(), sleep=sleep)
+    first, second = (asyncio.ensure_future(jobs.wait(job, str(tmp_path / job), lambda state: None)) for job in "ab")
+    await sleeping.wait()  # both jobs run, and both waits sleep until the poll they share
+    first.cancel()
+    wake.set()
+    assert (await second).state == "DONE"
+    assert first.cancelled()
+
+
+def test_a_job_runner_has_few_calls_at_the_broker_at_once(tmp_path):
+    entered, go, counting = threading.Semaphore(0), threading.Event(), threading.Lock()
+    inside = peak = 0
+
+    def probe():
+        nonlocal inside, peak
+        with counting:
+            inside += 1
+            peak = max(peak, inside)
+        entered.release()
+        assert go.wait(10)
+        with counting:
+            inside -= 1
+
+    client = _jobs(tmp_path, SimpleNamespace(probe=probe, session="dep")).client
+    callers = [threading.Thread(target=client.probe) for _ in range(3 * BROKER_CALLS)]
+    for caller in callers:
+        caller.start()
+    for _ in range(BROKER_CALLS):
+        assert entered.acquire(timeout=10)
+    go.set()  # the calls at the broker answer, and the ones that waited take their turn
+    for caller in callers:
+        caller.join(10)
+    assert peak == BROKER_CALLS and client.session == "dep"
