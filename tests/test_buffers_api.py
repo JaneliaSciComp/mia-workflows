@@ -985,6 +985,7 @@ def test_meta_route(tmp_path):
     from mia_buffers.api import page_meta
 
     cfg = make_cfg(tmp_path, paths={"staged_root": {"path": str(tmp_path / "staged"), "url": "https://fg/staged"}})
+    linked = make_cfg(tmp_path, harness={"dir": {"path": str(tmp_path / "harness"), "url": "https://fg/snippets"}})
     meta = page_meta(cfg)
     assert set(meta) == set(empty) and meta["buffers_repo"] == cfg.github.buffers_repo
     assert (meta["datasets_repo"], meta["catalog_repo"]) == (cfg.github.datasets_repo, cfg.github.catalog_repo)
@@ -1001,8 +1002,13 @@ def test_meta_route(tmp_path):
         "storage_root": None,
         "raw_root": None,
         "staged_root": "https://fg/staged",
+        "harness_dir": None,
     }
-    assert meta["root_paths"] == {root: str(getattr(cfg.paths, root)) for root in meta["roots"]}
+    places = {root: str(getattr(cfg.paths, root)) for root in cfg.paths.ROOTS}
+    assert meta["root_paths"] == {**places, "harness_dir": str(tmp_path / "harness")}
+    # `harness.dir` as {path, url}: the checkout is where it was, and the page gets its URL
+    assert linked.harness.dir == cfg.harness.dir and page_meta(linked)["roots"]["harness_dir"] == "https://fg/snippets"
+    assert page_meta(linked)["root_paths"] == meta["root_paths"]
     assert meta["root_paths"]["staged_root"] == str(tmp_path / "staged")
     assert meta["quota"] == {"raw_bytes": 0, "staged_bytes": 0, "headroom_bytes": 200e9, "hold_hours": 48}
     assert meta["keeper"] == {"minutes": 30, "catalog_sync_hours": 24}

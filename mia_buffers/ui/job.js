@@ -225,8 +225,8 @@ function transfersCard(record) {
 }
 
 function browse(path, meta) {
-  // a directory as a link into the file browser when it is under a root `/meta` gives a place and a URL for
-  // (the deepest such root: the raw cache is under the work root), else its path as text
+  // a directory as a link into the file browser when it is under a root, or the harness checkout, that `/meta`
+  // gives a place and a URL for (the deepest such: the raw cache is under the work root), else its path as text
   const places = part(meta.root_paths),
     urls = part(meta.roots),
     at = text(path);
