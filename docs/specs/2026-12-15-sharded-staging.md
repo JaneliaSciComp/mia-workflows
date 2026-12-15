@@ -1,6 +1,6 @@
 # MIA: staged chunks are kept in shards, written by appending — Spec
 
-**Status:** draft v0.4 · 2026-12-15 · every decision taken (§9), not approved, nothing built in the harness;
+**Status:** v0.4 · approved 2026-12-15 · every decision taken (§9), nothing built in the harness;
 a mockup of the layout was checked in Neuroglancer (§8, step 1). An amendment of the
 [crops of every dimensionality](2026-12-08-crop-dimensions.md) spec (§5.6 "What is staged", its chunk layout,
 and decision 5) and of the [sparse staging](2026-11-01-sparse-ome-zarr-0.6-staging.md) spec (§2.3 "Chunks",
