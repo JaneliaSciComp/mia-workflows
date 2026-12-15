@@ -3449,8 +3449,9 @@ def backup_forever(ledger: Ledger, directory: Path, minutes: int, stop: threadin
 
 def page_meta(cfg: Config) -> dict:
     """What the page reads from mia.yaml (`GET /meta`): the repos, the service URL, the Temporal UI prefix of a
-    dataset's workflow (append the issue number; None without `temporal.ui_url`), each root's browser URL (None when
-    unset) and its place on disk (so the page can link a directory a job's record names), the quota, the keeper's cadence, the stage jobs a round runs at once, whether hosts are approved
+    dataset's workflow (append the issue number; None without `temporal.ui_url`), the browser URL (None when unset)
+    and the place on disk of each root and of the harness checkout (so the page can link a directory a job's record
+    names), the quota, the keeper's cadence, the stage jobs a round runs at once, whether hosts are approved
     automatically (`network.auto_approve`), each kind's lifecycle line and the code this process started on
     (`mia_core.checkout.code_version`)."""
     github, paths, ui_url = cfg.github, cfg.paths, cfg.temporal.ui_url
@@ -3465,8 +3466,11 @@ def page_meta(cfg: Config) -> dict:
         if ui_url
         else None,
         "version": code_version(),
-        "roots": {root: getattr(paths, f"{root}_url") for root in paths.ROOTS},
-        "root_paths": {root: str(getattr(paths, root)) for root in paths.ROOTS},
+        "roots": {**{root: getattr(paths, f"{root}_url") for root in paths.ROOTS}, "harness_dir": cfg.harness.dir_url},
+        "root_paths": {
+            **{root: str(getattr(paths, root)) for root in paths.ROOTS},
+            "harness_dir": str(cfg.harness.dir),
+        },
         "quota": cfg.quota.model_dump(),
         "keeper": cfg.keeper.model_dump(),
         "sourcing": {"parallel": cfg.sourcing.parallel, "per_source": cfg.sourcing.per_source},

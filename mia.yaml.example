@@ -77,8 +77,12 @@ paths:
     url: https://fileglancer.example.org/browse/TBD/mia/staged
 
 # The mia-snippets checkout the jobs run (`harness`). A round pins its commit and pixi.lock digest at admission.
+# `dir` is a path, or {path, url} with the Fileglancer (or other browser) URL of that checkout, so a job's page
+# can link it.
 harness:
-  dir: /path/to/mia-snippets-checkout
+  dir:
+    path: /path/to/mia-snippets-checkout
+    url: https://fileglancer.example.org/browse/TBD/mia-snippets-checkout
 
 # Per job: what one csub job may read, write and run for. `job_bytes` caps what a crop or stage job transfers
 # from a dataset's source (a stage reads what its planned crops touch, and takes a file whole only where its
