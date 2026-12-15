@@ -476,6 +476,19 @@ def test_shortfall_names_short_and_unstaged_volumes():
     assert shortfall(report) == (
         " Short of its plan: v0.zarr val 0 of 4 (labelled 2000); v1.zarr train 96 of 128 (labelled 1490, content 3)."
     )
+    cut = {
+        "path": "v3.zarr",
+        "selection": {
+            "train": {**selection(1024, 300, labelled=400), "ended": "byte_cap"},
+            "val": {**selection(128, 0), "ended": "byte_cap"},
+        },
+    }
+    assert shortfall({"volumes": [cut]}) == (
+        " Short of its plan: v3.zarr train 300 of 1024 (labelled 400, ended at the job's byte cap); "
+        "v3.zarr val 0 of 128 (ended at the job's byte cap)."
+    )
+    odd = {"path": "v3.zarr", "selection": {"train": {**selection(4, 1), "ended": "<b>"}}}
+    assert shortfall({"volumes": [odd]}) == ""  # an `ended` that is not a word says nothing
     again = {"path": "v1.zarr", "selection": {"val": selection(4, 1, content=9)}}  # one name, said twice
     assert shortfall({"volumes": [again, report["volumes"][1]]}).count("v1.zarr") == 2
     hostile = {"path": "v1.zarr](http://x)", "selection": {"<b>": selection(4, 1, **{"[x](y)": 3})}}
