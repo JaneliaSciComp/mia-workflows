@@ -37,23 +37,14 @@ onScreen.refresh = () => {
   else onScreen.streams[onScreen.view]?.();
 };
 // Every link of a subject stands in the row under its name: its GitHub issue, and for a dataset its workflow in
-// Temporal and the crops of its newest round.
-function subjectLinks(subject, entries) {
+// Temporal.
+function subjectLinks(subject) {
   const repo = subject.kind === "dataset" ? S.meta.datasets_repo : S.meta.buffers_repo,
     out = [];
   if (subject.issue) out.push(ghIcon(repo, subject.issue, true) || `#${subject.issue}`);
   if (subject.kind === "dataset" && S.meta.datasets_workflow_url)
     out.push(
       link(S.meta.datasets_workflow_url + subject.number, "temporal", "this dataset's workflow in the Temporal UI"),
-    );
-  const round = [...entries].reverse().find(e => e.round)?.round;
-  if (subject.kind === "dataset" && round && repo && S.meta.gallery_branch)
-    out.push(
-      link(
-        `https://github.com/${repo}/tree/${S.meta.gallery_branch}/galleries/${subject.key}/${round}`,
-        "crops of this round",
-        "the crop gallery of this round, on GitHub",
-      ),
     );
   return out;
 }
@@ -232,7 +223,7 @@ export async function viewSubject(kind, key, refresh) {
     [...entries].reverse().map(e => e.stage),
     subject.phase === "working",
   );
-  const more = subjectLinks(subject, entries),
+  const more = subjectLinks(subject),
     row = links || (more.length ? el("div", { class: "links" }) : null);
   if (row) row.append(...more);
   const parts = [el("h2", {}, subject.name || key), row, flowRow(kind, flow)].filter(Boolean);
@@ -485,18 +476,13 @@ export function timelineCard(entries, skips, actions, cases) {
     "div",
     { class: "card" },
     el("h2", {}, "Timeline"),
-    el(
-      "div",
-      { class: "sub" },
-      "What was asked and what each round did, newest first: a round opens on a click. The issue on GitHub is a copy of this.",
-    ),
+    el("div", { class: "sub" }, "What was asked and what each round did, newest first: a round opens on a click."),
   );
   log.rows = new Map();
   // entries are read oldest first, so a judge's findings get the pictures of the crops table before them, and shown
   // newest first; of the folds an entry wrote (crops tables, judges' findings) only the newest starts open
   const crops = {};
   const body = (entry, text = entry.body) => markdown(text, cropsOf(entry.body, crops), skips?.(entry));
-  const mirrored = shown => (shown.every(entry => entry.mirrored_at) ? "" : " · not on GitHub yet");
   const drawn = row => {
     const shown = entriesOf(row);
     let node;
@@ -523,7 +509,6 @@ export function timelineCard(entries, skips, actions, cases) {
           " · ",
           el("b", {}, "Repair agent"),
           ` · ${found.problem} · ${found.status}`,
-          mirrored(shown),
         ),
         el("div", { class: "md" }, ...said.filter(Boolean).map(words => el("p", {}, ...mdInline(words)))),
         el("details", { class: "whole" }, el("summary", {}, "the whole case"), caseDetail(found)),
@@ -532,7 +517,7 @@ export function timelineCard(entries, skips, actions, cases) {
       node = el(
         "div",
         { class: "entry" },
-        el("div", { class: "at" }, when(shown[0].at), mirrored(shown)),
+        el("div", { class: "at" }, when(shown[0].at)),
         el("div", { class: "md" }, ...body(shown[0])),
       );
     else {
@@ -556,7 +541,6 @@ export function timelineCard(entries, skips, actions, cases) {
           help ? tipOn(stage, [{ b: row.stage, t: help }]) : stage,
           asked ? ` (${asked.action} by ${asked.actor})` : "",
           result ? ` → ${ended ? ended + " " : ""}after ${took(start.at, result.at)}` : "",
-          mirrored(shown),
         ),
         el("div", { class: "md" }, ...body(main, lead)),
         rest

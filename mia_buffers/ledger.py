@@ -1147,6 +1147,7 @@ class Ledger:
             "running": 0,
             "open": {},
             "closed": [],
+            "waiting": {},
             "epochs": 1,
         }
 
@@ -1177,7 +1178,9 @@ class Ledger:
         """Charge a job to its root before it launches: {ok, reason, wait, usage}. The check and the add are one
         transaction; a known reservation id (a retry) answers ok without charging again. A root with nothing running
         whose epoch is older than `max_days` starts a fresh one (counters reset): the caps bound an episode of work,
-        and a request busy for `max_days` straight is the runaway they stop."""
+        and a request busy for `max_days` straight is the runaway they stop. A job told to wait is noted in the row's
+        `waiting` with the time, until it is reserved or refused for good: its round has nothing else to show for
+        the wait."""
         now = time.time() if now is None else now
         with self._transaction() as db:
             stored = db.execute("SELECT data FROM budgets WHERE root = ?", (root,)).fetchone()
@@ -1187,6 +1190,10 @@ class Ledger:
             if "max_days" in caps and not row["open"] and (now - row["since"]) / 86400 > caps["max_days"]:
                 row = {**self._fresh_budget(root, now), "epochs": int(row.get("epochs", 1)) + 1}
             reason, wait = self._over_caps(row, usd, caps, now)
+            waiting = row.setdefault("waiting", {})  # a row written before the note has none
+            waiting.pop(reservation_id, None)
+            if wait:
+                waiting[reservation_id] = now
             if not reason:
                 row["open"][reservation_id] = {"kind": kind, "usd": usd, "at": now}
                 row["reserved_usd"] += usd

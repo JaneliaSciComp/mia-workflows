@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from mia_buffers.models import StagedSummary
+from mia_buffers.plan import crop_text, human_bytes
 from mia_data.status import render_links, safe_text
 
 COMMENT_LIMIT = 60_000  # GitHub allows 65,536 characters; leave room for the marker and links
@@ -22,8 +23,11 @@ def _voxel(row: dict) -> str:
 
 def render_plan_comment(plan: dict, link: str | None, dropped: dict[str, str] | None = None) -> str:
     """The plan as an issue comment: errors, warnings, the pool as a table (cut at COMMENT_LIMIT), a link to
-    the browsable copy of plan.md and plan.json. `dropped` (record id -> reason) lists datasets that left the
-    pool during sourcing; they are kept out of the table and the count."""
+    the browsable copy of plan.md and plan.json. Each row says the dataset's dimensionality and the estimate of
+    what its crops stage (`planned_bytes`, uncompressed), and the lines above the table what a crop of each
+    dimensionality is and the estimate for the whole pool. The splits' names stand once, in the table's head:
+    every row of a plan has the same ones in the same order, and a row gives its counts alone. `dropped` (record id -> reason) lists datasets that
+    left the pool during sourcing; they are kept out of the table and the count."""
     rows = plan.get("rows") or []
     dropped = dropped or {}
     pool = [row for row in rows if _in_pool(row) and row.get("id") not in dropped]
@@ -34,6 +38,14 @@ def render_plan_comment(plan: dict, link: str | None, dropped: dict[str, str] | 
         f"{len(pool)} in the pool of {plan.get('n_seen', len(rows))} seen.",  # older plan.json: every record is a row
         "",
     ]
+    crops = sorted({(row.get("dims") or "", crop_text(row["plan_rule"])) for row in pool if row.get("plan_rule")})
+    if crops:
+        staged = human_bytes(sum(int(row.get("planned_bytes") or 0) for row in pool))
+        head += [
+            f"Crops {' · '.join(f'{dims}: {crop}' for dims, crop in crops)}. "
+            f"An estimated {staged} to stage in all, uncompressed.",
+            "",
+        ]
     if plan.get("errors"):
         head += ["**Errors**", "", *(f"- {safe_text(error)}" for error in plan["errors"]), ""]
     if plan.get("warnings"):
@@ -41,14 +53,20 @@ def render_plan_comment(plan: dict, link: str | None, dropped: dict[str, str] | 
     if dropped:
         head += ["**Dropped**", "", *(f"- `{safe_text(rid)}`: {safe_text(why)}" for rid, why in dropped.items()), ""]
     tail = render_links({"Full plan": link}) if link else ""
-    table = ["| id | modality | voxel nm | weight | splits | notes |", "|---|---|---|---|---|---|"]
+    names = " / ".join((pool[0].get("splits") or {}) if pool else {})
+    table = [
+        f"| id | dims | modality | voxel nm | weight | splits{f': {names}' if names else ''} | est. bytes | notes |",
+        "|---|---|---|---|---|---|---:|---|",  # the bytes are right-aligned
+    ]
     budget = COMMENT_LIMIT - len("\n".join(head)) - len(tail) - 200
     truncated = False
     for row in pool:
-        splits = " / ".join(f"{name} {count}" for name, count in (row.get("splits") or {}).items())
+        splits = " / ".join(str(count) for count in (row.get("splits") or {}).values())
         line = (
-            f"| `{safe_text(row.get('id'))}` | {safe_text(row.get('modality_group') or '')} | {_voxel(row)} | "
-            f"{float(row.get('weight') or 0):.3f} | {splits} | {safe_text('; '.join(row.get('notes') or []))} |"
+            f"| `{safe_text(row.get('id'))}` | {safe_text(row.get('dims') or '')} | "
+            f"{safe_text(row.get('modality_group') or '')} | {_voxel(row)} | {float(row.get('weight') or 0):.5f} | "
+            f"{splits} | {human_bytes(int(row['planned_bytes'])) if row.get('planned_bytes') else ''} | "
+            f"{safe_text('; '.join(row.get('notes') or []))} |"
         )
         if budget - len(line) - 1 < 0:
             truncated = True

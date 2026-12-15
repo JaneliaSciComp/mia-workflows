@@ -969,7 +969,6 @@ def test_meta_route(tmp_path):
         "catalog_repo": None,
         "service_url": None,
         "datasets_workflow_url": None,
-        "gallery_branch": None,
         "version": None,
         "roots": {},
         "quota": {},
@@ -1535,7 +1534,7 @@ def test_a_stage_and_an_entry_are_written_read_and_mirrored_back(tmp_path):
     assert call(s, "POST", "/timeline/dataset/234", payload=entry)[1]["entry"]["seq"] == 1  # a retry appends nothing
     status, out, _ = call(s, "POST", "/timeline/dataset/234", payload={"stage": "review"})  # a stage with no text
     assert (out["subject"]["stage"], out["entry"]) == ("review", None)
-    assert kicks.kicked == [("dataset", 234)] * 3  # every write: the label follows the stage
+    assert kicks.kicked == []  # the mirror is off: a write kicks none
     status, out, _ = call(s, "GET", "/timeline/dataset/234")
     assert status == 200 and out["subject"]["key"] == "rec-a" and [row["seq"] for row in out["entries"]] == [1]
     assert call(s, "PUT", "/timeline/dataset/234/1", payload={"comment_url": "https://x/c"})[0] == 200
@@ -1778,7 +1777,7 @@ def test_a_first_go_creates_the_dataset_subject_and_starts_its_workflow(tmp_path
     assert [entry["body"] for entry in timeline["entries"]] == ["**Action:** `go` by `page`"]
     assert timeline["entries"][0]["marker"] == f"<!-- mia: action {action['id']} -->"
     assert [row["id"] for row in timeline["actions"]] == [action["id"]]
-    assert gateway.kicked == [("dataset", subject["number"])]  # the mirror opens the issue
+    assert gateway.kicked == []  # the mirror is off: no issue is opened
     # a double click, or a retry after a lost answer: the same key is the same action and starts nothing
     assert act(s, "/datasets/rec-a/actions", {"action": "go", "key": "click-1"})[1]["id"] == action["id"]
     assert len(gateway.sent) == 1
@@ -2977,6 +2976,45 @@ def test_one_dataset_with_everything_known_about_it(tmp_path):
     call(s, "PUT", "/datasets/rec-gone", payload={"state": "stopped"})
     gone = call(s, "GET", "/catalog/datasets/rec-gone")[1]
     assert gone["record"] is None and gone["row"]["in_catalog"] is False and gone["dataset"]["state"] == "stopped"
+
+
+def test_one_datasets_row_is_the_row_the_list_has_for_it(tmp_path):
+    """A dataset's page asks for one row: the same one the Datasets list builds, without building the list."""
+    s = catalog_service(tmp_path)
+    call(s, "PUT", f"/datasets/{U937}", payload={"state": "prepared", "issue": 9, "binding_hash": "b" * 64})
+    call(s, "PUT", f"/assets/raw/{U937}", payload={"state": "ready", "bytes": 10})
+    call(s, "PUT", "/assets/staged/a1", payload={"state": "ready", "record": U937, "levels_key": "p256"})
+    call(s, "PUT", "/assets/staged/a2", payload={"state": "ready", "record": ONE_CH})
+    call(s, "PUT", "/buffers/i5-e6", payload=CFG)
+    call(s, "PUT", f"/buffers/i5-e6/datasets/{U937}", payload={"status": "servable"})
+    call(s, "PUT", "/subjects/dataset/9", payload={"key": U937, "stage": "review"})
+    call(s, "PUT", "/subjects/dataset/11", payload={"key": "rec-gone", "stage": "blocked"})
+    call(s, "PUT", "/datasets/rec-gone", payload={"state": "stopped"})  # the registry knows it, the catalog does not
+    ref, rows = s._dataset_rows()
+    assert {U937, ONE_CH, "rec-gone"} <= {row["id"] for row in rows}
+    for row in rows:
+        assert s._dataset_rows(row["id"]) == (ref, [row]), row["id"]
+    assert s._dataset_rows("no-such-record") == (ref, [])
+
+
+def test_one_datasets_page_reads_the_open_cases_no_more_often_with_more_requests(tmp_path, monkeypatch):
+    """A dataset's page is one read of the holds and the cases, however many requests there are."""
+    s = catalog_service(tmp_path)
+    reads = []
+    cases = s.ledger.cases
+    monkeypatch.setattr(s.ledger, "cases", lambda *args, **kwargs: reads.append(1) or cases(*args, **kwargs))
+
+    def reads_of_a_page() -> int:
+        reads.clear()
+        assert call(s, "GET", f"/catalog/datasets/{U937}")[0] == 200
+        return len(reads)
+
+    spec = {"schema_version": 1, "kind": "preparation", "catalog": {"repo": "o/c", "ref": REF_A}, "records": [U937]}
+    s.ledger.create_subject("prep", None, data={"spec": yaml.safe_dump(spec)})
+    with_one = reads_of_a_page()
+    for _ in range(3):
+        s.ledger.create_subject("prep", None, data={"spec": yaml.safe_dump(spec)})
+    assert reads_of_a_page() == with_one
 
 
 def test_the_datasets_list_shows_who_moves_a_dataset_that_is_neither_prepared_nor_revoked(tmp_path):

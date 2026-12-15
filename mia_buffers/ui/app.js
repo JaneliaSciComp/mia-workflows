@@ -65,14 +65,17 @@ async function checkHealth() {
   onScreen.health = health;
   onScreen.streams[onScreen.view]?.();
 }
-function followStream() {
-  // told what changed, the page refetches it; a lost stream reconnects by itself
+export function followStream() {
+  // told what changed, the page refetches it; a lost stream reconnects by itself, and what it may have missed
+  // while it was away is read then: boot loads the view, so the first open reads nothing
   const stream = new EventSource("/stream");
-  let timer = 0;
+  let timer = 0,
+    opened = false;
   const refresh = onScreen.refresh;
   stream.onopen = () => {
     checkHealth();
-    refresh();
+    if (opened) refresh();
+    opened = true;
   };
   stream.onmessage = e => {
     let change;

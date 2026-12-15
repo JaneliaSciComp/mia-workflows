@@ -148,7 +148,8 @@ def error_class(error: BaseException) -> str:
         return ""
     while isinstance(error, ActivityError) and error.cause:
         error = error.cause
-    return getattr(error, "type", None) or type(error).__name__
+    named = getattr(error, "type", None)  # an `ApplicationError` names its class; a timeout's `type` is its kind
+    return named if isinstance(named, str) and named else type(error).__name__
 
 
 def error_hosts(error: BaseException) -> list[str]:
@@ -231,6 +232,7 @@ class MiaDataDataset:
         self.failure: str | None = None  # why the round just failed, while its debugging cycle is still to run
         self.stopped_as = "failed"  # ... and the stage it rests at if that cycle cannot run it again
         self.stopped_for = ""  # ... and what outside a round that stop waits for (`WAITS_FOR`)
+        self.filed_fix = 0  # the pull request that holds the record fix of this round's debugger (0: none)
 
     @workflow.signal
     def go(self, event: LabelEvent) -> None:
@@ -690,17 +692,17 @@ class MiaDataDataset:
         error: str = "",
         hosts: Sequence[str] = (),
         waits_for: str = "",
-        fix_pr: int = 0,
     ) -> None:
         """End the round in a dataset stage, then refuse whatever queued up while it ran. Never raises.
         `error`: the class of the activity error that ended it; `hosts`: the hosts it stopped on (a job was
-        refused them); `waits_for`: what outside a round the stop waits for (`WAITS_FOR`); `fix_pr`: the pull
-        request that proposes the record's fix to the catalog, for a stop that takes no debugging cycle. The
-        repair agent reads the stop by these, never by `detail`.
+        refused them); `waits_for`: what outside a round the stop waits for (`WAITS_FOR`). A stop that waits
+        for the record names the pull request that holds the fix of the round's debugger (`filed_fix`),
+        whichever step stopped. The repair agent reads the stop by these, never by `detail`.
 
         A round that failed, or that stopped on a `question` a debugger may answer (spec advice-step §3.2), goes
         to `debugging` instead while a debugging cycle is left (`debug`: unless the caller rules that out):
         `_guard` then runs `_debug`, which ends in a new round or in a stop stage."""
+        fix_pr = self.filed_fix if waits_for == RECORD else 0
         if (stage == "failed" or question) and debug and await self._debuggable():
             self.failure, self.stopped_as, self.stopped_for = detail, stage, waits_for
             # the dataset is at `debugging` first: the stop says what it waits for if the cycle starts no round
@@ -764,7 +766,7 @@ class MiaDataDataset:
 
         # ponytail: the debugger and the match are one step for a resume (`resume_step`: `match`), so a round
         # resumed there pays the debugger again; a result of its own on the state when that cost matters."""
-        state = self.state
+        state, self.filed_fix = self.state, 0
         workspace = await self._act(
             "prepare_advise", state.issue, state.round_id, state.pins, state.attempt, seconds=600, result_type=str
         )
@@ -774,13 +776,11 @@ class MiaDataDataset:
         result = await self._act(
             "read_debug", state.issue, state.round_id, workspace, seconds=300, result_type=DebugResult
         )
-        proposed, fix_pr = await self._proposed(result, workspace)
+        proposed = await self._proposed(result, workspace)
         if result.outcome == "blocked":
             needs = f"\n\n**What it needs:** {result.advice}" if result.advice else ""
             found = "\n\n".join(part for part in (f"**Debugger:** {result.diagnosis}{needs}", proposed) if part)
-            await self._finish(
-                "blocked", found, debug=False, hosts=result.hosts, waits_for=result.waits_for, fix_pr=fix_pr
-            )
+            await self._finish("blocked", found, debug=False, hosts=result.hosts, waits_for=result.waits_for)
             return True
         if result.outcome == "failed":
             why = result.diagnosis if job_succeeded(job) else describe_failure("debug", job)
@@ -789,15 +789,15 @@ class MiaDataDataset:
             self._found("\n\n".join(part for part in (f"**Debugger:** {result.diagnosis}", proposed) if part))
         return False
 
-    async def _proposed(self, result: DebugResult, workspace: str) -> tuple[str, int]:
+    async def _proposed(self, result: DebugResult, workspace: str) -> str:
         """Have the fix the debugger left for the dataset's catalog record checked and filed (`propose_fix`; spec
-        record-fixes §5.4). Returns the line the round says about it ("" for none) and, for a stop that waits
-        for the record, the pull request it waits for (0: none). A stop that waits for the record and left no
-        fix is looked at too: the fix an earlier round proposed may still be open. Never raises: a fix that
-        could not be looked at leaves the round as it is."""
+        record-fixes §5.4). Returns the line the round says about it ("" for none) and keeps the pull request
+        that holds it (`filed_fix`) for a stop of this round that waits for the record. A stop that waits for
+        the record and left no fix is looked at too: the fix an earlier round proposed may still be open.
+        Never raises: a fix that could not be looked at leaves the round as it is."""
         waits = result.outcome == "blocked" and result.waits_for == RECORD
         if not (result.fix or waits) or not workflow.patched("propose-fix"):
-            return "", 0
+            return ""
         state = self.state
         try:
             fix = await self._act(
@@ -810,8 +810,9 @@ class MiaDataDataset:
                 result_type=FixResult,
             )
         except ActivityError as error:
-            return f"**The fix for the catalog was not looked at:** {error_message(error)}", 0
-        return fix_line(fix), fix.pr if waits and fix.filed else 0
+            return f"**The fix for the catalog was not looked at:** {error_message(error)}"
+        self.filed_fix = fix.pr if fix.filed else 0
+        return fix_line(fix)
 
     def _found_too(self, text: str, binding: bool = False) -> None:
         """What the open pass found besides what it has found already (the debugger's diagnosis before a match)."""

@@ -29,6 +29,8 @@ temporal:
   state_dir: /scratch/mia/temporal
   address: localhost:7233
   poll_minutes: 2
+  # max_activities: 32   # activities a worker runs at once; one that publishes or submits holds a place meanwhile
+  # max_awaits: 100      # cluster jobs a worker waits for at once: at least the jobs its requests may run together
   # ui_url: https://host.example.org:8443   # the Temporal web UI; the buffers page links each dataset's workflow
 
 # GitHub: who the services act as, and the repos every service reads. `auth: token` runs as you with
@@ -261,10 +263,11 @@ services:
       # `<evidence_dir>/issue-<n>/` is mounted read-only into the agent job of snippets issue n
       evidence_dir: /path/to/mia/work/_evidence        # = mia-data paths.work_root + /_evidence
 
-  # mia-data: dataset to saved crops. `data_repo` receives one issue per dataset, a copy of its timeline that the
-  # system writes and nothing reads (datasets are started and steered from the buffers page). `crops`: the round's set
+  # mia-data: dataset to saved crops. `data_repo` names the dataset workflows (its name is in their ids and budget
+  # roots); nothing is written there (datasets are started and steered from the buffers page, which shows a
+  # round's crop pictures from its workspace under paths.work_root). `crops`: the round's set
   # (`per_round`, reviewed and, approved, saved) and the hand-run `test-pr` command's `test_per_round`.
-  # `gallery.branch` receives the crop galleries. `agent` is the match agent: its walltime is
+  # `agent` is the match agent: its walltime is
   # limits.job_walltime_min, and autodev's allow_hosts, extra_mounts and api_key_env are not accepted here. `evaluate` is a switch for the evaluate job after cropping; nothing runs behind it yet.
   mia-data:
     app: mia-data
@@ -274,7 +277,6 @@ services:
     crops:
       per_round: 16
       test_per_round: 4
-    gallery: {branch: galleries}
     agent:
       model: sonnet
       cpus: 1
@@ -282,8 +284,9 @@ services:
       path_prepend: []
     # evaluate: {enabled: false}
 
-  # mia-buffers: training buffers. `buffers_repo` receives one issue per buffer spec and per preparation request,
-  # a copy of its timeline (they are created and run on the page); `datasets_repo` is mia-data's issue repo.
+  # mia-buffers: training buffers. `buffers_repo` names the buffer and request workflows (its name is in their ids
+  # and budget roots; they are created and run on the page, and no issue is written); `datasets_repo` is mia-data's
+  # `data_repo`.
   # `sourcing`: stage jobs in flight per buffer (`parallel`), of those on any one host a dataset's files are on
   # (`per_source`), and the tensorizer under <harness.dir>/tensorizers/.
   mia-buffers:

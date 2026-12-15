@@ -122,6 +122,22 @@ def test_the_pages_buttons_call_action_routes_and_it_follows_the_stream() -> Non
     assert not has("innerHTML")  # timeline text is inserted as text, never parsed
 
 
+def test_the_stream_reloads_the_view_when_it_reconnects_and_not_when_it_first_opens() -> None:
+    """Boot loads the view itself; a stream that was lost may have missed a change, so its next open reloads."""
+    body = """
+    let stream, reloads = 0;
+    globalThis.EventSource = class { constructor() { stream = this; } };
+    globalThis.fetch = async () => ({ ok: true, text: async () => "{}" });
+    onScreen.refresh = () => { reloads += 1; };
+    followStream();
+    stream.onopen();
+    const first = reloads;
+    stream.onopen();
+    print([first, reloads]);
+    """
+    assert run_js(body, {"actions.js": "onScreen", "app.js": "followStream"}) == [0, 1]
+
+
 def test_page_holds_no_token_and_calls_only_known_hosts() -> None:
     assert not re.search(r"authorization|bearer", PAGE, re.I)
     assert not re.search(r"https?://\$\{", PAGE), "a host built from a template could be any host"
@@ -677,7 +693,7 @@ def test_a_timeline_entry_is_rendered_as_markdown() -> None:
         "**Stage:** `buffer:planning`\n\n**Folders:** [Workspace](https://files.example/w) · [Staged](https://files.example/s)\n\n"
         "<!-- mia-buffers: stage i1-e2 planning -->",
         "**Action:** `go` by `page`\n\n````yaml\nname: x\nselect:\n  paths: [datasets/**]\n```\n**not bold**\n````\n",
-        "1 in the pool.\n\n| id | weight |\n|---|---|\n| `rec-a` | 1.000 |\n| `rec-b` |  |\n\nafter",
+        "1 in the pool.\n\n| id | weight |\n|---|---:|\n| `rec-a` | 1.000 |\n| `rec-b` |  |\n\nafter",
         "## Why\nfirst line\nsecond *line*\n- one\n- two https://example.org/x\n\n> the masks\n> are shifted",
     )
     assert stage == (
@@ -691,10 +707,11 @@ def test_a_timeline_entry_is_rendered_as_markdown() -> None:
     )  # a fence closes only on one as long as it opened; nothing inside it is markdown
     assert plan == (
         '<p>1 in the pool.</p><div class="tablewrap"><table class="plain">'
-        "<thead><tr><th>id</th><th>weight</th></tr></thead>"
-        "<tbody><tr><td><code>rec-a</code></td><td>1.000</td></tr><tr><td><code>rec-b</code></td><td></td></tr></tbody>"
+        '<thead><tr><th>id</th><th class="num">weight</th></tr></thead>'
+        '<tbody><tr><td><code>rec-a</code></td><td class="num">1.000</td></tr>'
+        '<tr><td><code>rec-b</code></td><td class="num"></td></tr></tbody>'
         "</table></div><p>after</p>"
-    )
+    )  # a column whose rule ends in a colon is right-aligned
     assert notes == (
         "<h4>Why</h4><p>first line<br></br>second <em>line</em></p>"
         '<ul><li>one</li><li>two <a href="https://example.org/x" target="_blank" rel="noopener">https://example.org/x</a></li></ul>'
@@ -735,9 +752,19 @@ def test_a_file_inside_a_zip_links_to_the_zip() -> None:
 
 
 def test_a_rounds_crops_are_pictures_served_by_this_origin() -> None:
-    """A round's crops table names images in the gallery repo, which a browser cannot read: each one is shown from
-    buffer-api's own copy. Any other image is a link, never a picture loaded from somewhere else."""
+    """A round's crops table names its images by buffer-api's gallery route, or in an older entry by a file of
+    the gallery branch on GitHub: each one is shown from buffer-api's own route, whatever host the URL names.
+    Any other image is a link, never a picture loaded from somewhere else."""
     sha = "c" * 40
+    local = f"/gallery/i7-e99/{sha}/i7-e99-b0-000"
+    (served,) = rendered(
+        f"| raw | overlay |\n|---|---|\n| ![raw](http://svc:8765{local}/raw.png) | ![overlay](https://mia.example{local}/overlay.png) |\n"
+    )
+    for name in ("raw", "overlay"):
+        assert (
+            f'<img class="crop" src="{local}/{name}.png" loading="lazy" alt="{name} of crop i7-e99-b0-000">' in served
+        )
+    assert "svc" not in served and "mia.example" not in served
     gallery = f"https://github.com/o/data/blob/galleries/galleries/rec-1/i7-e99/{sha}/i7-e99-b0-000"
     table, other = rendered(
         "<details><summary>2 crops</summary>\n\n| raw | overlay | caption |\n|---|---|---|\n"
@@ -1616,7 +1643,7 @@ def test_a_subjects_page_says_where_it_stands_with_its_lifecycle_alone() -> None
     assert not has("subjectFacts") and not has("waiting on you") and not has('"workflow " +')
     assert not has("statePill(subject.status)") and not has('statePill(x.status), " ", x.stage')
     assert count("stagePill(x.stage)") == 3  # the requests (all, and a buffer's own) and Needs you
-    assert has("subjectLinks(subject, entries)")
+    assert has("subjectLinks(subject)")
 
 
 def test_a_lifecycle_marks_the_step_a_round_is_working_at() -> None:

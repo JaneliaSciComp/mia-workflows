@@ -193,16 +193,14 @@ const BAD = new Set([
 export const statePill = s => (s ? pill(s, GOOD.has(s) ? "pool" : BAD.has(s) ? "warn" : "") : "");
 // a subject's stage as a pill. A stage that shares its name with another thing's state says what the stage means.
 const STAGE_HELP = {
-  "review":
-    "The sample crops are ready for a verdict. While the status is working the crop judge is looking at them; otherwise they wait for a person to approve or reject them.",
+  "review": "The sample crops are ready and wait for a verdict.",
   "plan-review": "The plan is in the timeline and waits for an approval; no job has run yet.",
   "stopped": "The round stopped; the newest entry of the timeline says why.",
   "staged":
-    "Enough has finished to decide and the step lists what is on disk; the round waits for Approve. Stage jobs may still run: their datasets join as they land.",
+    "Enough has finished to decide; the round waits for Approve. The step lists what is on disk and what is still being staged.",
   "requested": "The request's datasets are handed to the preparation pipeline; it follows them until each has settled.",
   "cancelled": "A person cancelled the round.",
-  "failed":
-    "A step of the round failed; the newest entry of the timeline says which and why. Running it again may be all it needs.",
+  "failed": "A step of the round failed; the newest entry of the timeline says which and why.",
   "blocked":
     "The round stopped until a person decides or changes something; the newest entry of the timeline says what.",
 };

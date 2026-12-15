@@ -33,7 +33,7 @@ from mia_core.registry import RegistryError
 from mia_core.untrusted import neutralize, write_atomic
 from mia_data import catalog
 from mia_data.activities import NO_COMMITS_RE
-from mia_data.models import REPAIR, REPAIR_ADVISED
+from mia_data.models import REPAIR, REPAIR_ADVISED, round_prefix
 
 from .diagnose import (
     QUESTION,
@@ -83,8 +83,9 @@ ACTIONS = ("cancel", "stop", "go", "resume", "recheck")  # steps sent to buffer-
 STEP_WAIT_S = 2 * 3600  # a step that is still not possible after this long ends its case
 ROUND_ENDED_S = 600  # a job still alive this long after its round ended is left over
 RECENT_S = 86400  # how long after a round ended its jobs are looked for
+SLOT_ENDED_S = 900  # a job slot still held this long after its job ended is left over: its round closes it within 600
+KEY_RE = re.compile(r"mia-(\d+)-(i\d+-e\d+)-")  # what a round's job keys start with: its subject's number, its id
 ISSUE_RE = re.compile(r"mia-snippets issue #(\d+)")
-PULL_RE = re.compile(r"/pull/(\d+)")
 BRANCH_RE = re.compile(r"snippets/issue-(\d+)")
 OURS_RE = re.compile(r"<!-- mia-data: issue=(\d+) round=")  # the first line of a snippets issue a round opened
 VERSION_RE = re.compile(r"i(\d+)-e\d+")  # a buffer version's id: its round, i<its spec's number>-e<event>
@@ -111,6 +112,8 @@ class Sweep:
         self.workers: dict = {}  # service -> {commit, at, since}
         self.present: set[tuple[str, str]] = set()  # the left-over things this pass saw: (case kind, key)
         self.ran: set[str] = set()  # the kinds of left-over thing this pass looked for to its end
+        self.refused: dict[str, float] | None = None  # job key -> when its budget last told it to wait for a slot
+        self.budgets: list[dict] | None = None  # every root's budget row, as this pass first read them
 
     async def _ask(self, call: Any, *args: Any, **fields: Any) -> Any:
         """A registry call, off the event loop (the client is synchronous)."""
@@ -128,7 +131,9 @@ class Sweep:
         if any(finding["id"] == "temporal" for finding in findings):
             return await self._done()
         self.cases = await self._ask(registry.cases, days=CASE_DAYS)
-        self.working = sum(case["state"] == "working" and not _outside(case["data"]) for case in self.cases)
+        self.working = sum(
+            case["state"] == "working" and not _placeless(case["data"].get("plan") or []) for case in self.cases
+        )
         views = [view for kind in ALL_KINDS for view in await self._ask(registry.subjects, kind)]
         evidence: list[dict] = []
         again = {(view["kind"], view["number"]): case for view in views if (case := self._given_up(view))}
@@ -152,6 +157,8 @@ class Sweep:
             await self._try("open runs", self._unrunnable())  # a worker on old code does not know every type
         for view in views:
             await self._try(view["key"], self._left_jobs(view))
+        if rules.mode == "act":
+            await self._try("job slots", self._left_slots())
         by_subject = {(view["kind"], view["number"]): view for view in views}
         if SNIPPETS not in skipped:
             await self._try("snippet work", self._left_snippets(by_subject))
@@ -260,6 +267,7 @@ class Sweep:
         if standing(view) == "working":
             item["run"] = await self._run(kind, number)
             item["jobs"] = await self._jobs(number, item["round"])
+            item["slot"] = await self._slot(kind, number, item["round"])
         if standing(view) == "working" or kind in ("prep", "dataset"):
             item["party"] = await self._party(item, skipped)
         item |= {"worker": self._worker(kind) or None, "retry_hours": self.rules.retry_hours}
@@ -269,6 +277,46 @@ class Sweep:
     async def _run(self, kind: str, number: int) -> dict | None:
         run = await self._ask(self.registry.run, kind, number)
         return run if run.get("status") else None
+
+    async def _slot(self, kind: str, number: int, round_id: str | None) -> float | None:
+        """When the budget of the dataset's request last refused a job of the round a slot (`max_concurrent_jobs`):
+        the round waits and asks again, with no job and no activity meanwhile. None when it was not, or got one."""
+        if kind != "dataset" or not round_id:
+            return None
+        if self.refused is None:
+            budgets = await self._budgets()
+            self.refused = {key: at for budget in budgets for key, at in (budget.get("waiting") or {}).items()}
+        prefix = round_prefix(number, round_id)
+        return max((at for key, at in self.refused.items() if key.startswith(prefix)), default=None)
+
+    async def _budgets(self) -> list[dict]:
+        if self.budgets is None:
+            self.budgets = await self._ask(self.registry.budgets)
+        return self.budgets
+
+    async def _left_slots(self) -> None:
+        """Job slots still held after their job ended. A round closes its job's reservation with a write it gives
+        up on after ten minutes, and a reservation left open counts against its request's `max_concurrent_jobs`
+        from then on. One whose job's record ended SLOT_ENDED_S ago is closed with what the record says the job
+        cost (none for a job that is no agent's: the reservation stands as the cost)."""
+        # ponytail: closes no slot whose job left no record or a record with no end, and counts no bytes the job
+        # fetched against `max_fetch_bytes`; ask the cluster by job id, and read the record's transfers, once
+        # either is seen to matter.
+        for budget in await self._budgets():
+            for key, held in budget["open"].items():
+                named = KEY_RE.match(key)
+                if named is None or self.now - held["at"] < SLOT_ENDED_S:
+                    continue
+                under = f"issue-{named[1]}/{named[2]}"
+                records = await asyncio.to_thread(round_records, self.cfg.paths.work_root, under)
+                record = next((record for record in records.values() if record.get("key") == key), {})
+                ended = _epoch(record.get("finished_at"))
+                if not ended or self.now - ended < SLOT_ENDED_S:
+                    continue
+                cost = (record.get("agent") or {}).get("cost_usd")
+                paid = None if cost is None else cost * self.cfg.autonomy.price_factor
+                await self._ask(self.registry.settle, budget["root"], key, usd=paid)
+                self.report["did"].append(f"{budget['root']}: closed the job slot of `{key}`, whose job has ended")
 
     async def _jobs(self, number: int, round_id: str | None) -> list[dict]:
         """The jobs of the round whose records have no end, each {address, job_id, live, state, submitted}. A
@@ -313,11 +361,12 @@ class Sweep:
 
     async def _snippet_issue(self, item: dict) -> int | None:
         """The snippets issue the subject's last round waited on: the one its entries name, else the one behind
-        the pull request they link."""
+        the snippets pull request they link. An entry may link a pull request of the catalog too (a fix of the
+        record), so the link is read with its repository."""
         said = " ".join(entry.get("body") or "" for entry in item["entries"] if entry.get("round") == item["round"])
         if named := ISSUE_RE.findall(said):
             return int(named[-1])
-        if pulls := PULL_RE.findall(said):
+        if pulls := re.findall(rf"/{re.escape(self.activities.gh_snippets.repo)}/pull/(\d+)", said):
             pull = await self.activities.gh_snippets.get_pr(int(pulls[-1]))
             branch = BRANCH_RE.fullmatch((pull.get("head") or {}).get("ref") or "")
             return int(branch.group(1)) if branch else None
@@ -673,15 +722,20 @@ class Sweep:
             return await self._save(case, "gave-up")
         if not _acted(data) and timeline["subject"]["revision"] != data.get("revision"):  # since the pass began
             return await self._save(case, "resolved", "it moved on by itself")
+        if case["state"] == "open" and data.get("what") == "quiet" and self.working < self.rules.max_parallel:
+            # a round that was quiet when its case was opened is looked at again before the case takes a place
+            if sighting(await self._evidence(timeline, skipped), self.rules, self.now) is None:
+                return await self._save(case, "resolved", "it is at work")
         await self._work(case, timeline)
 
     async def _work(self, case: dict, timeline: dict | None) -> None:
         """Do the case's remaining steps in order until one has to wait, one fails, or none is left."""
         data = case["data"]
         # a place for cases in work: taken here if not held, given back at the end. A case whose next step waits
-        # for the catalog holds none, and takes one when what follows that step is the agent's own to do.
-        held = case["state"] == "working" and not _outside(data)
-        if case["state"] == "open" and not _outside(data):
+        # for a clock or the catalog, or only ends it, holds none (`PLACELESS`), and takes one when what follows
+        # that step is the agent's own to do.
+        held = case["state"] == "working" and not _placeless(data["plan"])
+        if case["state"] == "open" and not _placeless(data["plan"]):
             if self.working >= self.rules.max_parallel:
                 return
             self.working += 1
@@ -732,11 +786,11 @@ class Sweep:
             if step["do"] in OUTSIDE_STEPS:  # the catalog has answered: nothing is asked of it any more
                 data.pop("awaits", None)
                 data.pop("needs", None)
-                if not held and not _outside({"plan": data["plan"][1:]}):
-                    if self.working >= self.rules.max_parallel:
-                        break  # the step stays the case's next: it waits here for a place, to the next pass
-                    self.working += 1
-                    held = True
+            if not held and not _placeless(data["plan"][1:]):
+                if self.working >= self.rules.max_parallel:
+                    break  # the step stays the case's next: it waits here for a place, to the next pass
+                self.working += 1
+                held = True
             data["steps"].append({**step, "at": self.now, "result": result})
             data["plan"].pop(0)
             data.pop("waiting", None)
@@ -761,7 +815,7 @@ class Sweep:
         if state == "gave-up" and not told:
             await self._say(case, f"could not repair this: {data['needs']}", "needs")
         await self._save(case, state, note)
-        if held and state != "working":
+        if held and (state != "working" or _placeless(data["plan"])):
             self.working -= 1
 
     async def _outcome(self, case: dict, view: dict) -> None:
@@ -1179,13 +1233,14 @@ class Refused(Exception):
 
 # steps that change no subject
 QUIET_STEPS = ("wait", "needs", "diagnose", "await_autodev", "report_defect", "leave", *OUTSIDE_STEPS)
+# steps that take no place among the cases in work: nothing runs for them and the agent asks nothing of anyone
+PLACELESS = ("wait", "needs", "leave", *OUTSIDE_STEPS)
 
 
-def _outside(data: dict) -> bool:
-    """Whether the next step of a case's plan waits for the catalog: such a case is in nobody's hands here,
-    and takes no place among the cases in work."""
-    plan: list[dict] = data.get("plan") or []
-    return bool(plan) and plan[0]["do"] in OUTSIDE_STEPS
+def _placeless(plan: list[dict]) -> bool:
+    """Whether a case with these steps left takes no place among the cases in work: none is left, or the next
+    one waits for a clock or the catalog, or only ends the case."""
+    return not plan or plan[0]["do"] in PLACELESS
 
 
 def _acted(data: dict) -> bool:

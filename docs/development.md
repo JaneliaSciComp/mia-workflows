@@ -35,6 +35,11 @@ sets `MIA_SERVICE` for you.
   `max_concurrent_jobs`, `max_days`). `max_usd` is money paid: an agent job is reserved at its per-run cap and
   settled at the cost Claude Code reports for it (`JobDone.cost_usd`, list price), both times
   `autonomy.price_factor`; a job whose cost nobody read keeps its reservation as its cost.
+- **A worker's own limits are in `temporal`.** `max_activities` is how many activities a worker runs at once on
+  its main queue, and `max_awaits` how many cluster jobs it waits for at once on its await queue; a service's block
+  may set its own. A worker that waits for fewer jobs than its requests may run together (`max_concurrent_jobs` for
+  each request in work) leaves slots reserved and idle, and one with few places for activities lets a slow one (a
+  job submit) hold up every round's next step.
 
 ## The four checks
 
@@ -57,7 +62,7 @@ suppressing: a `type: ignore` or `noqa` comment needs a reason next to it, and s
 |---|---|
 | `mia_core/` | what every package shares: the `mia.yaml` loader and shared config models (`config.py`), the host-local-disk and secret-file checks (`fs.py`), the lock directory (`locks.py`), the worker-side client of buffer-api's registry (`registry.py`), the untrusted-output helpers (`untrusted.py`), the record every job leaves and its transfer rows (`jobrecord.py`, `transfers.py`), the generated csub policy (`hosts.py`), the pause switch (`autonomy.py`), what a worker says of its code and how it stops (`checkout.py`, `temporal.py`), and the judge (`judge/`: the acceptance policy, the verdict schema, the evidence builder, the prompts, the comment, `mia judge eval`). Imports no application package; every package may import it |
 | `autodev/` | the issue → PR loop. Also home to the pieces the others reuse: the GitHub client (`github.py`), auth (`auth.py`), the csub job runner (`jobs.py`), git operations (`gitops.py`), and the Temporal connection and logging (`cli.py`) |
-| `mia_data/` | the dataset → crops loop (`MiaDataDataset`), the poll of snippet PRs, and the mirror that copies timelines to GitHub issues (`mirror.py`). Imports from `autodev`, never the other way round |
+| `mia_data/` | the dataset → crops loop (`MiaDataDataset`), the poll of snippet PRs, and the mirror that copied timelines to GitHub issues (`mirror.py`, switched off). Imports from `autodev`, never the other way round |
 | `mia_buffers/` | training buffers: the `MiaBuffer` workflow (a spec → plan → sourcing → staged → serving), `MiaPrep` (a preparation request), `MiaCacheKeeper` and `MiaRepair` (the repair agent: `sweep.py`, `repair.py`, `diagnose.py`); the planner (`mia-buffers plan`); buffer-api (`mia-buffers serve`: the sampler, the SQLite ledger, the registry, the action routes and the page under `ui/`); `mia-buffers register` (plan + staged volumes → a buffer); and `mia_buffers.client.BufferDataset` (a MuViT dataset over a buffer). Imports from `mia_data` and `autodev`, never the other way round |
 | `mia_ops/` | `pixi run mia`: the services manifest (`mia.yaml`), the Temporal and app-service recipes under tmux and agentic-sandbox, and `mia exec` for app commands |
 | `tests/` | one `test_<package>_<module>.py` per module; `autodev_helpers.py` and `mia_helpers.py` build configs and fake repos; `fixtures/` holds recorded workflow histories and sample catalog data |
@@ -146,7 +151,7 @@ what the page shows as waiting on a person, so it may not lag the round. With bu
 and Temporal retries it.
 
 **A round writes the registry, never its issue; nothing reads an issue.** Stages, comments and refusals are
-timeline entries (`Activities._post`); the `MiaMirror` workflow copies them to GitHub. No label, comment, body,
+timeline entries (`Activities._post`), and nothing copies them to GitHub (the mirror is off, below). No label, comment, body,
 close or reopen of a data or buffers issue is input, and a new feature gets an action route and a button, never a
 label. autodev and the snippets repo stay on GitHub.
 
@@ -191,7 +196,8 @@ to that requester, whose root travels in the `go` it sent. Before every job the 
 `reserve` (the job key is the reservation id, so a retry charges once) against the caps in `autonomy.root`; after
 the job, `settle` records what it cost and fetched (a job whose cost is unknown is charged its reservation). A
 refusal names the root, the cap and the usage and ends the round (mia-data) or fails that dataset alone
-(mia-buffers); the concurrency cap alone makes the job wait (`poll_minutes`, doubling to 30) and ask again. The
+(mia-buffers); the concurrency cap alone makes the job wait (`poll_minutes`, doubling to 30) and ask again, and
+the budget row notes the job in `waiting` with the time of the refusal until it is reserved. The
 caps bound an episode of work: a root with nothing running whose budget is older than `max_days` starts a fresh
 epoch at its next job, while one busy for `max_days` straight is stopped. `mia pause` stops every round at its
 next job with "paused by the operator"; a buffer round met mid-sourcing leaves its datasets `pending`, not failed.
@@ -515,7 +521,11 @@ be written alone (`write_sets`): that moves nothing, so the revision stays and a
 unanswered. `GET /timeline/<kind>/<number>` (read) answers `{subject, entries, actions, cases}`: the subject's actions, and
 every repair case about it, whatever its state, with its job records.
 
-Every write kicks the subject's **mirror**: buffer-api starts the `MiaMirror` workflow (id
+**The mirror is off.** buffer-api kicks no mirror, and each worker runs `mirror_off` on its mirror queue in place
+of `Mirror.mirror`: a pass posts nothing and reaches no GitHub repository, a `MiaMirror` run that is still open
+ends, and no issue is opened, commented on or labelled. The rest of this paragraph is what the code does once a
+worker registers `Mirror.mirror` and buffer-api's `_changed` kicks again. Every write kicks the subject's
+**mirror**: buffer-api starts the `MiaMirror` workflow (id
 `mirror/<kind>/<number>`), or signals it when it runs. The mirror opens the subject's GitHub issue when it has
 none, posts each entry not yet posted as a comment, in order, once (the entry's marker is in the comment, so a
 pass that died before its write-back, `PUT /timeline/<kind>/<number>/<seq>`, finds its comment again), then
@@ -1059,8 +1069,8 @@ default `limits.job_bytes`) on the uncompressed bytes of the artifact it plans t
 **How many crops, and where.** The spec's `sampling.crops` is the buffer's distinct crops per split. A dataset's
 count in a split is its weight's share of that, at least 1, rounded up to a power of two and at most
 `sampling.max_crops_per_dataset` (`plan.crops_for`; the count is the plan rule's `samples`). One artifact must stay
-under `limits.stage_bytes`: the round's plan warns of a dataset whose estimate (raw arrays only) is over it, and a
-stage job over it fails with `plan exceeds stage cap`. The stage job shares the record's count among its volumes
+under `limits.stage_bytes`: the round's plan warns of a dataset whose estimate (its raw array and the label
+arrays staged beside it) is over it, and a stage job over it fails with `plan exceeds stage cap`. The stage job shares the record's count among its volumes
 in proportion to the room each holds in the split (the footprints of its range times those across the other
 axes), and places every crop at random: a position whose coarsest footprint lies inside the volume and, along
 the volume's cut axis, inside the split's range. Crops of a split may overlap, but a position drawn
@@ -1319,8 +1329,10 @@ over the whole installation; the rules it applies are pure functions in `mia_buf
 2. **Evidence.** For every subject that has been `working` for `quiet_minutes` or `stopped` for `stopped_minutes`
    and has no case of its present revision: its timeline and actions, its run (`GET /run/<kind>/<number>?detail=1`: run
    id, a workflow task that keeps failing, pending activities), the jobs of its round whose record has no end
-   (`mia_core.jobrecord.open_records`, each asked of the cluster by id), and the party it waits for (the snippets issue
-   of a dataset in the develop path, a request's datasets). A stopped subject whose last case gave up is read once more
+   (`mia_core.jobrecord.open_records`, each asked of the cluster by id), the party it waits for (the snippets issue
+   of a dataset in the develop path, a request's datasets), and for a dataset when its request's budget last told a
+   job of the round to wait for a slot (`waiting` in the budget rows): such a round has no job and no activity, and
+   its quiet time starts when its next ask was due. A stopped subject whose last case gave up is read once more
    when its worker runs a commit none of its cases was opened or looked at under (`_given_up`; a case keeps the worker's
    commit as `commit`, a second look as `looked`): a new case is opened only where the stop was the worker's own and the
    worker's code is newer than the stop (the rule `fixed since`), so a fault the agent could not repair is run again
@@ -1339,8 +1351,9 @@ over the whole installation; the rules it applies are pure functions in `mia_buf
    given twice, no name of this installation's directories, hosts or round, the record unchanged in the
    catalog since the round read it) against the copy the round kept in its own directory, and files it:
    one branch `mia/fix/<record>` and so one open pull request per record, the commit the debugger's bytes.
-   An installation with `github.catalog_fixes` off checks and says what it would have proposed. The stop
-   that waits for the record then names the pull request in the subject's data (`fix_pr`), and its `record
+   An installation with `github.catalog_fixes` off checks and says what it would have proposed. A stop
+   of that round that waits for the record, the debugger's own or its match's, then names the pull request
+   in the subject's data (`fix_pr`), and its `record
    gap` case waits for the catalog instead of a person: `await_fix` until the pull request is merged, then
    `await_download` until the copy a round reads holds the fix (a downloaded dataset is read at the commit it
    was downloaded at), then a `go`. Each of the two looks at the catalog once a pass and ends the case for a
@@ -1378,10 +1391,17 @@ over the whole installation; the rules it applies are pure functions in `mia_buf
    which the case links on Overview.
    Leftovers get cases of their own kind: `run` (an open run of a workflow type in no worker, `WORKFLOW_TYPES`),
    `job` (alive after its round ended), `snippets` (an open issue or pull request of ours nobody follows).
+   A job slot of a request that is still held `SLOT_ENDED_S` after its job's record ended gets no case: the
+   pass closes the reservation (`_left_slots`) and says so in its report.
 4. **Carrying cases on.** In `act` mode each open case does its remaining steps in order until one has to wait
    (it returns None and is tried at the next pass), one is refused (the case ends `gave-up` and says what it takes), or
    none is left (`waiting` for the outcome when a step started work, else `resolved`). `report` mode opens cases
-   and does nothing; at most `max_parallel` cases are in work. A case records a repair and nothing more: it ends
+   and does nothing; at most `max_parallel` cases are in work. A case whose next step waits for a clock or the
+   catalog, or only says what a person has to do, holds none of those places (`PLACELESS` in
+   `mia_buffers/sweep.py`), and takes one when the step after it is the agent's own to do. An open case about a
+   quiet round is checked against the round's evidence once more when a place is free, and ends `resolved`
+   where the round is at work. A case
+   records a repair and nothing more: it ends
    `resolved`, `dropped` (somebody acted) or `gave-up`, and a `gave-up` case about a subject records the revision
    the subject stood at (`ended_revision`), which is how long buffer-api shows it as the subject's `repair`. A
    left-over thing the agent gave up on is resolved once it is gone. A case that gives up while the subject has
@@ -1730,7 +1750,7 @@ sort. Then `issue` (a GitHub mark linking the issue; empty without one), then `a
 `files`. A registry number is never shown as `#<number>`: the thing's name links to its page.
 
 **A link to GitHub is the GitHub mark.** `link()` puts the mark before the text of any `https://github.com/` link
-(the catalog record, a round's crop gallery, a link in a timeline entry), and `ghIcon` is an issue: the mark
+(the catalog record, a link in a timeline entry), and `ghIcon` is an issue: the mark
 alone in a table, the mark and `#<issue>` on the subject's own page, with a tooltip saying that the issue is a
 copy of the timeline. No link to GitHub is spelled out in words.
 

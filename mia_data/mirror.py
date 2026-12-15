@@ -5,9 +5,10 @@ issue: the mirror opens one, with a first line that names the subject so an issu
 found again. Each timeline entry becomes one comment, in order, once: the entry's marker is in the comment, so a
 pass that died between posting and writing back finds its comment again. The stage label follows the subject's
 stage. Nothing here is read back as input.
-The workflow that runs this (`MiaMirror`) is in `workflows.py`; each worker process runs the activity for its
-kinds on a task queue of its own (`mirror_worker`), one pass at a time, through a GitHub client that writes
-slowly (`WRITE_GAP_S`): the issue may be hours behind, and no round's activity waits behind a pass."""
+The workflow that runs this (`MiaMirror`) is in `workflows.py`.
+
+The mirror is off: buffer-api kicks no mirror, and each worker runs `mirror_off` on its mirror queue
+(`mirror_worker`) in place of `Mirror.mirror`, so no issue is opened and no comment or label is written."""
 
 from __future__ import annotations
 
@@ -81,6 +82,13 @@ def mirror_worker(client: Client, task_queue: str, mirror: Callable[..., Awaitab
     return Worker(
         client, task_queue=task_queue, activities=[mirror], max_concurrent_activities=1, graceful_shutdown_timeout=DRAIN
     )
+
+
+@activity.defn(name="mirror")
+async def mirror_off(kind: str, number: int) -> int:
+    """The `mirror` activity the workers run: the mirror is off, so a pass posts nothing and reaches no GitHub
+    repository, and a `MiaMirror` run that is still open ends."""
+    return 0
 
 
 class Mirror:

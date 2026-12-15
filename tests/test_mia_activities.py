@@ -11,6 +11,7 @@ import pytest
 import yaml
 from autodev_helpers import GIT_ID, run_git
 from mia_helpers import FakeGH, make_cfg, registry_for
+from temporalio.converter import DataConverter
 from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment
 from test_autodev_agent import FakeCsub
@@ -846,7 +847,7 @@ async def test_set_stage_appends_one_entry_per_stage_and_leaves_the_issue_alone(
     assert "<!-- x" not in bodies[2] and "host" in bodies[2]
     assert f"[Workspace](https://fg.example/work/issue-1/{ROUND})" in bodies[2]
     assert "**Totals:** 16 new" in bodies[1] and "[Crops](https://fg.example/crops/lm-human-rec-1)" in bodies[1]
-    assert "[Gallery](https://github.com/o/data/tree/galleries/galleries/rec-1/" + ROUND + ")" in bodies[1]
+    assert "Gallery" not in bodies[1]  # the round's pictures are in its timeline, from its workspace
     assert [x["name"] for x in t.data.issues[1]["labels"]] == ["data:new", "has-labels"]  # the label is the mirror's
     assert t.data.comments == {}
 
@@ -929,6 +930,19 @@ async def test_set_stage_says_the_class_of_the_error_that_ended_the_round(tmp_pa
     state.error = ""
     await t.a.set_stage(1, "matching", state)  # the next stage write unsays it
     assert t.ledger.subject("dataset", "rec-1")["data"]["error"] == ""
+
+
+async def test_a_stage_write_that_carries_a_timeouts_kind_is_read_and_says_a_timeout(tmp_path):
+    """Incident 2026-12-14, 147 datasets at `testing`: their rounds' stage writes carried a timeout's kind, the
+    number 3, as the error's class, and are in their histories so. A worker reads such a write and says
+    `TimeoutError`."""
+    converter = DataConverter.default.payload_converter
+    [state] = converter.from_payloads(converter.to_payloads([{"issue": 1, "error": 3}]), [DatasetState | None])
+    t = _setup(tmp_path)
+    state.round_id, state.pins = ROUND, await t.a.admit(1, "99")
+    t.a.registry.adopt_subject("dataset", 1, "rec-1")
+    await t.a.set_stage(1, "failed", state, "timed out")
+    assert t.ledger.subject("dataset", "rec-1")["data"]["error"] == "TimeoutError"
 
 
 async def test_the_stage_write_carries_the_hosts_of_a_stop(tmp_path):
@@ -1032,6 +1046,18 @@ async def test_set_stage_of_a_stop_with_an_unclear_record_still_comments(tmp_pat
     )
     (path, entry) = seen[1]
     assert path == "/timeline/dataset/1" and entry["stage"] == "failed" and "why" in entry["body"]
+
+
+async def test_a_round_that_stops_before_it_is_pinned_still_writes_its_row(tmp_path):
+    """A round refused at admission (another record owns its folder) has no pins: without a row a preparation
+    request would read the dataset as unprepared and follow it for good."""
+    t = _setup(tmp_path)
+    t.a.registry.adopt_subject("dataset", 1, "rec-1")
+    assert t.ledger.dataset("rec-1") is None
+    await t.a.set_stage(1, "blocked", DatasetState(1, round_id=ROUND), "Conflict: its folder is another record's")
+    row = t.ledger.dataset("rec-1")
+    assert (row["state"], row["data_stage"], row["issue"]) == ("stopped", "blocked", 1)
+    assert not (t.cfg.paths.state_dir / "rounds" / ROUND / "pins.json").exists()
 
 
 async def test_set_stage_with_a_malformed_record_still_comments(tmp_path, caplog):
@@ -1377,15 +1403,17 @@ async def test_publish_gallery_verified_only(tmp_path):
         (vw / "preview" / c / "overlay.png").write_bytes(b"ov" + c.encode())
     (vw / "binding.yaml").write_text("record: rec-1\n")
     (vw / "verify.json").write_text("{}")
-    pre = f"galleries/rec-1/{ROUND}/{SNIP_SHA}"
-    t.data.files[f"{pre}/c1/raw.png"] = b"already there"
     g = await t.a.publish_gallery(1, ROUND, SNIP_SHA, str(cw), str(vw), verified)
-    assert g.prefix == pre
-    assert sorted(t.data.puts) == [
-        f"{pre}/{r}" for r in ("binding.yaml", "c1/overlay.png", "c2/overlay.png", "c2/raw.png", "verify.json")
-    ]
+    assert g.prefix == f"gallery/{ROUND}/{SNIP_SHA}"
+    # the pictures are named where buffer-api serves them from the jobs' workspaces: nothing goes to GitHub
+    assert g.urls["c2/overlay.png"] == f"{t.a.page_url}/gallery/{ROUND}/{SNIP_SHA}/c2/overlay.png"
+    assert sorted(g.urls) == ["c1/overlay.png", "c1/raw.png", "c2/overlay.png", "c2/raw.png"]
     rows = [ln for ln in g.table.splitlines() if ln.startswith("| ![raw]")]
-    assert len(rows) == 2 and all(ln.count("?raw=true") == 2 for ln in rows) and "c3" not in g.table
+    assert len(rows) == 2 and all(ln.count(f"{t.a.page_url}/gallery/") == 2 for ln in rows)
+    assert "c3" not in g.table and "github.com" not in g.table
+    (vw / "preview" / "c1" / "overlay.png").unlink()  # a picture the table would name is not there
+    with pytest.raises(ApplicationError, match="overlay.png"):
+        await t.a.publish_gallery(1, ROUND, SNIP_SHA, str(cw), str(vw), verified)
     assert "c2 · z=1 c=0 · (10, 5)" in rows[1] and "placed" not in g.table  # these crops do not say
 
 

@@ -28,13 +28,11 @@ known gaps: [`docs/autodev-runbook.md`](docs/autodev-runbook.md). Design rationa
 
 mia-data is a dataset → binding → crops → human approval → saved crops loop. Each dataset that
 [mia-agentic-search](https://github.com/AI-HHMI/mia-agentic-search) has catalogued is started from the buffers
-page (*Start*); its issue in [mia-workflow-data](https://github.com/JaneliaSciComp/mia-workflow-data) is a
-copy of its timeline that the system writes and nothing reads. On *Start*, a Claude agent in a cluster
+page (*Start*), where its timeline is kept. On *Start*, a Claude agent in a cluster
 sandbox matches the dataset to a reader snippet from [mia-snippets](https://github.com/JaneliaSciComp/mia-snippets)
 and writes a binding; plain harness jobs check it, cut the round's crops, verify them and show them on the
 dataset's page.
-A human approves on the dataset's page (*Approve*), and those crops are saved to shared storage and a
-`galleries` branch; or rejects (*Reject*) with feedback, which goes to the agent fixing the snippet (a new
+A human approves on the dataset's page (*Approve*), and those crops are saved to shared storage; or rejects (*Reject*) with feedback, which goes to the agent fixing the snippet (a new
 snippet's PR, which autodev writes, is merged only when its crops are approved). Every verdict is recorded as an
 assessment, and *Revoke*
 withdraws a prepared dataset later: nothing is deleted, the buffers that drew from it are degraded. A **judge**
@@ -58,8 +56,7 @@ step: [`docs/mia-data-workflow.md`](docs/mia-data-workflow.md). Design: [`docs/s
 
 mia-buffers is a buffer spec → plan → staged pyramids → served crops loop, with no agent in it. A spec (which
 datasets by catalog fields, patch size and pyramid levels, splits, weighting, how many crops the buffer holds) is
-created and run on the buffers page (*Create buffer*, *Run*); its issue in
-[mia-buffers](https://github.com/JaneliaSciComp/mia-buffers) is a copy of its timeline. On *Run* the worker plans it
+created and run on the buffers page (*Create buffer*, *Run*). On *Run* the worker plans it
 against the catalog at a pinned commit and the registry's **prepared** datasets, then sources every dataset of the
 pool in parallel: a harness job reads from the source what the planned samples touch (a file its reader must
 take whole lands in a shared raw cache, one writer per record) and

@@ -20,6 +20,7 @@ from mia_buffers.ledger import Ledger
 from mia_buffers.sweep import run_sweep
 from mia_core.jobrecord import address, write_finished, write_submitted
 from mia_core.registry import Registry
+from mia_data.models import job_key
 from tests.test_buffers_api import CFG, PREP_TEXT, REF_A, SHAPE, SPEC_TEXT, Gateway, act, call, worker
 from tests.test_buffers_config import make_cfg
 
@@ -131,6 +132,8 @@ class Catalog:
 class Snippets:
     """The snippets repository: issues and pull requests by number (a pull request is also an issue), each a
     dict as GitHub returns it; comments by number."""
+
+    repo = "o/snippets"
 
     def __init__(self):
         self.issues, self.pulls, self.comments = {}, {}, {}
@@ -527,6 +530,27 @@ def test_a_job_left_alive_after_its_round_ended_is_killed(world):
     assert world.cases()[0]["state"] == "resolved"
 
 
+def test_a_job_slot_still_held_after_its_job_ended_is_closed(world):
+    """2026-12-13: with 600 rounds on one worker, the write that closes a job's reservation waited over ten minutes
+    for the worker 17 times and was given up. Each left one of its request's ten job slots taken, and the requests
+    ran at half their pace for a day."""
+    number = world.dataset(stage="done", run=False)
+    root, key, work_root = "o/buffers#7", job_key(number, f"i{number}-e1", "match", 1), world.cfg.paths.work_root
+    ledger = world.service.ledger
+    assert ledger.reserve(root, key, "match", 0.5, {"max_concurrent_jobs": 1})["ok"]
+    workspace = work_root / f"issue-{number}" / f"i{number}-e1" / "match-1"
+    workspace.mkdir(parents=True)
+    write_submitted(work_root, workspace, service="mia-data", key=key, job_id="77", request={})
+    world.sweep(0.5)  # the job has no end
+    assert ledger.budget(root)["running"] == 1
+    write_finished(work_root, workspace, job_id="77", outcome={"state": "DONE", "exit_code": 0})
+    world.sweep(0.1)  # it ended six minutes ago: its round may still close the slot itself
+    assert ledger.budget(root)["running"] == 1
+    report = world.sweep(0.5)
+    assert ledger.budget(root)["running"] == 0 and ledger.budget(root)["closed"] == [key]
+    assert report["did"] == [f"{root}: closed the job slot of `{key}`, whose job has ended"]
+
+
 def test_a_request_whose_datasets_are_all_prepared_is_told_to_look_again(world):
     number = act(world.service, "/prep", {"spec": PREP_TEXT})[1]["number"]
     world.temporal.runs[number] = dict(RUN)
@@ -643,6 +667,17 @@ def test_a_merge_conflict_is_handed_to_autodev_as_a_revision(world):
     assert case["rule"] == "merge conflict" and world.snippets.comments[44][-1]["body"].startswith(
         "/revise Merge `main`"
     )
+
+
+def test_a_catalog_pull_request_a_round_links_is_not_taken_for_a_snippets_one(world):
+    """s-biad598-tara-oceans (2026-12-13): the round filed a fix of its record in passing and failed for another
+    reason. Its entry links the catalog's pull request; asked for that number, the snippets repository has no
+    such pull request, and the dataset got no case at any pass."""
+    number = world.dataset(run=False)
+    said = "**Proposed to the catalog:** [#3078](https://github.test/o/catalog/pull/3078): `shape`\n\n**failed**: match failed"
+    world.stage("dataset", number, "failed", said)
+    world.sweep()
+    assert [case["key"] for case in world.cases()] == ["rec-a"]
 
 
 def test_a_dataset_whose_pull_request_merged_after_it_stopped_is_run_again(world):
@@ -920,6 +955,52 @@ def test_a_case_whose_diagnosis_ended_keeps_no_other_waiting(tmp_path, monkeypat
     assert sorted(case["state"] for case in world.cases()) == ["gave-up", "working"] and len(world.submitted) == 2
 
 
+def test_a_case_about_a_round_that_is_at_work_again_ends_before_its_diagnosis(tmp_path, monkeypatch):
+    """2026-12-13: 291 rounds that waited for a job slot of their request each held an open case about being
+    quiet. Three at a time went to a paid diagnosis, which cancelled rounds that were not stuck, and the cases
+    of the datasets that were stopped waited behind them."""
+    world = World(tmp_path, monkeypatch, max_parallel=1)
+    for record in ("rec-a", "rec-b"):
+        world.dataset(record)
+    world.sweep()
+    (waiting,) = world.cases("open")  # the other case has the place and its diagnosis runs
+    world.job(waiting["number"])  # the round of the case that waits has a job by now
+    world.answer({"diagnosis": "no labels", "cause": "data", "remedies": [], "needs": "drop it"})
+    world.sweep()
+    assert sorted(case["state"] for case in world.cases()) == ["gave-up", "resolved"] and len(world.submitted) == 1
+
+
+def test_a_case_that_waits_for_a_clock_takes_no_place(tmp_path, monkeypatch):
+    """2026-12-14: three cases that waited twelve hours before their resume held every place, and 88 cases
+    behind them took no step for up to 17 hours."""
+    world = World(tmp_path, monkeypatch, max_parallel=1)
+    waits = world.dataset("rec-a", run=False)
+    world.stage("dataset", waits, "failed", "fetch failed: read timed out after 300 s")
+    world.sweep(3.0)
+    assert world.cases()[0]["state"] == "working"  # its two hours began
+    world.dataset("rec-b")  # one that is diagnosed
+    world.sweep(4.0)
+    assert len(world.submitted) == 1  # the place went to the diagnosis: a wait for a clock holds none
+    world.sweep(5.5)
+    assert repair_actions(world, waits) == []  # the two hours are over: its resume waits for the place
+    world.answer({"diagnosis": "no labels", "cause": "data", "remedies": [], "needs": "drop it"})
+    world.sweep(5.6)
+    world.sweep(5.7)
+    assert repair_actions(world, waits) == ["resume"]
+
+
+def test_a_case_that_only_says_what_is_needed_waits_for_no_place(tmp_path, monkeypatch):
+    """2026-12-14: 17 of the cases that waited for a place had only to say what their dataset's record lacks."""
+    world = World(tmp_path, monkeypatch, max_parallel=1)
+    world.dataset("rec-a")  # one that is diagnosed
+    world.sweep()
+    assert len(world.submitted) == 1  # its diagnosis runs and holds the place
+    told = world.dataset("rec-b", run=False)
+    world.stage("dataset", told, "blocked", "no class is named", waits_for="record")
+    world.sweep()
+    assert {case["number"]: case["state"] for case in world.cases()}[told] == "gave-up"
+
+
 class Policy:
     """buffer-api's host check over a csub policy that allows `allowed`."""
 
@@ -1117,6 +1198,23 @@ def test_a_case_that_holds_a_go_for_a_request_sends_it_a_resume(world):
 # --- the diagnosis (spec §4.6) ---
 
 QUIET = "at `developing`"  # a round that is open, with nothing going on and no rule that says why
+
+
+def test_a_round_that_waits_for_a_job_slot_of_its_request_gets_no_case(world):
+    """2026-12-13: with 161 datasets in a request of 20 job slots, the rounds that waited for one had no job and
+    no activity, so each got a case, and the diagnosis cancelled three of them as hung."""
+    number = world.dataset(stage="matching")
+    caps, ledger = {"max_concurrent_jobs": 1}, world.service.ledger
+    ledger.reserve("o/buffers#7", job_key(1, "i1-e1", "match", 1), "match", 0.5, caps)  # another round has the slot
+    refused = time.time() + 2.5 * HOURS
+    assert ledger.reserve("o/buffers#7", job_key(number, f"i{number}-e1", "match", 1), "match", 0.5, caps, refused)[
+        "wait"
+    ]
+    world.sweep(hours=3.0)  # the refusal is half an hour old: the round asks again
+    assert world.cases() == []
+    world.sweep(hours=4.1)  # it did not: nothing has asked for a slot for over an hour and a half
+    (case,) = world.cases()
+    assert case["rule"] == "diagnosis" and "at `matching`, told to wait for a job slot" in case["data"]["seen"]
 
 
 def test_what_no_rule_covers_is_diagnosed_and_only_the_menu_is_carried_out(world):

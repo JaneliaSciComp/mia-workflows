@@ -62,11 +62,7 @@ async def test_test_pr_passes(tmp_path, capsys):
     assert _events(log) == [(SNIP_SHA, "pending"), "crop", "verify", (SNIP_SHA, "success")]
     [c] = t.snip.comments[PR]
     assert log[-1][4] == c["html_url"] and f"<!-- mia-data: test-pr {SNIP_SHA} -->" in c["body"]
-    assert "1 of 1 crops verified" in c["body"] and "?raw=true" in c["body"]
-    pre = f"galleries/_test-pr/rec-1/{PR}/{SNIP_SHA}"
-    assert sorted(t.data.puts) == [
-        f"{pre}/{r}" for r in ("binding.yaml", "c1/overlay.png", "c1/raw.png", "verify.json")
-    ]
+    assert "1 of 1 crops verified" in c["body"] and "![" not in c["body"]  # no picture GitHub could not load
     crop = t.csub.submitted[0]
     assert f"--n 4 --seed test-pr-{PR}-{SNIP_SHA}" in crop["command"]
     assert crop["cwd"].startswith(str(t.cfg.paths.work_root / "test-pr" / str(PR) / SNIP_SHA))
@@ -93,7 +89,7 @@ async def test_test_pr_verify_fails(tmp_path):
     t, log, b = _run(tmp_path, verify_ok=False)
     assert await run_test_pr(t.a, PR, b, "rec-1") == 1
     assert _events(log) == [(SNIP_SHA, "pending"), "crop", "verify", (SNIP_SHA, "failure")]
-    assert "overlay empty" in t.snip.comments[PR][0]["body"] and t.data.puts == []
+    assert "overlay empty" in t.snip.comments[PR][0]["body"]
 
 
 async def test_test_pr_head_moved(tmp_path, capsys):

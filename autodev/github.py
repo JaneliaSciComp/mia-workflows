@@ -421,36 +421,6 @@ class GitHub:
         )
         return response.content if response else None
 
-    async def ensure_branch(self, branch: str) -> bool:
-        """Create `branch` from an orphan commit if missing. Returns True if created."""
-        if await self.request("GET", f"/repos/{self.repo}/git/ref/heads/{branch}", ok404=True):
-            return False
-        tree = (
-            await self.request(
-                "POST",
-                f"/repos/{self.repo}/git/trees",
-                json={
-                    "tree": [
-                        {
-                            "path": "README.md",
-                            "mode": "100644",
-                            "type": "blob",
-                            "content": "mia-data galleries, written by the worker.\n",
-                        }
-                    ]
-                },
-            )
-        ).json()["sha"]
-        commit = (
-            await self.request(
-                "POST",
-                f"/repos/{self.repo}/git/commits",
-                json={"message": "mia-data: initialize galleries branch", "tree": tree, "parents": []},
-            )
-        ).json()["sha"]
-        await self.request("POST", f"/repos/{self.repo}/git/refs", json={"ref": f"refs/heads/{branch}", "sha": commit})
-        return True
-
     async def branch_from(self, branch: str, base: str) -> bool:
         """Create `branch` at the head of `base` if missing. Returns True if created."""
         if await self.request("GET", f"/repos/{self.repo}/git/ref/heads/{branch}", ok404=True):
@@ -477,21 +447,3 @@ class GitHub:
     async def check_runs(self, sha: str) -> list[dict]:
         """The check runs of a commit: what the repository's workflows reported on it."""
         return (await self.request("GET", f"/repos/{self.repo}/commits/{sha}/check-runs")).json()["check_runs"]
-
-    async def file_exists(self, path: str, ref: str) -> bool:
-        return (
-            await self.request("GET", f"/repos/{self.repo}/contents/{path}", params={"ref": ref}, ok404=True)
-            is not None
-        )
-
-    async def upsert_file(self, path: str, content: bytes, branch: str, message: str) -> bool:
-        """Commit `content` at `path` unless the file already exists there. Returns True if committed."""
-        async with self._commit_lock:
-            if await self.file_exists(path, branch):
-                return False
-            await self.request(
-                "PUT",
-                f"/repos/{self.repo}/contents/{path}",
-                json={"message": message, "branch": branch, "content": base64.b64encode(content).decode()},
-            )
-            return True

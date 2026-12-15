@@ -171,9 +171,8 @@ def report_code(registry: Registry | None, task_queue: str, work_root: Path) -> 
 async def cmd_worker(cfg: Config, args: argparse.Namespace) -> int:
     """Run the Temporal worker until SIGTERM: one worker for workflows and short activities, one for the
     long-running job waits."""
-    from temporalio.worker import Worker
 
-    from mia_core.temporal import DRAIN, until_stopped
+    from mia_core.temporal import job_workers, until_stopped
 
     from .activities import Activities
     from .agent import AgentJobs
@@ -195,20 +194,14 @@ async def cmd_worker(cfg: Config, args: argparse.Namespace) -> int:
     )
     activities = Activities(cfg, gh, mirror, AgentJobs(cfg), bot, client)
     task_queue = cfg.task_queue
-    main_worker = Worker(
+    main_worker, await_worker = job_workers(
         client,
-        task_queue=task_queue,
+        cfg.temporal,
+        task_queue,
+        f"{task_queue}-await",
         workflows=[IssueWorkflow, PollWorkflow],
         activities=activities.all(),
-        max_concurrent_activities=8,
-        graceful_shutdown_timeout=DRAIN,
-    )
-    await_worker = Worker(
-        client,
-        task_queue=f"{task_queue}-await",
-        activities=[activities.await_agent],
-        max_concurrent_activities=20,
-        graceful_shutdown_timeout=DRAIN,
+        watch=activities.await_agent,
     )
     task = asyncio.current_task()
     assert task is not None  # we are inside the worker coroutine

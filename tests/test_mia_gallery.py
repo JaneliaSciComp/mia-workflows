@@ -2,28 +2,7 @@ import hashlib
 
 import pytest
 
-from mia_data.gallery import gallery_files, publish_gallery
-
-
-class FakeGH:
-    repo = "o/data"
-
-    def __init__(self, existing=()):
-        self.existing, self.calls, self.puts = set(existing), [], []
-
-    async def ensure_branch(self, branch):
-        self.calls.append(("ensure_branch", branch))
-
-    async def file_exists(self, path, ref):
-        return path in self.existing
-
-    async def upsert_file(self, path, content, branch, message):
-        self.calls.append(("upsert_file", path, message))
-        if await self.file_exists(path, branch):
-            return False
-        self.puts.append(path)
-        self.existing.add(path)
-        return True
+from mia_data.gallery import gallery_files
 
 
 def _tree(tmp_path, ids=("c1", "c2")):
@@ -62,15 +41,3 @@ def test_gallery_files_refuse_symlinks(tmp_path):
     (vw / "preview").symlink_to(tmp_path / "elsewhere")  # a job pointing its output outside its workspace
     with pytest.raises(ValueError, match="overlay.png"):
         gallery_files(cw, vw, verified)
-
-
-async def test_publish_gallery(tmp_path):
-    pre = "galleries/rec/i1-e2/abc"
-    gh = FakeGH(existing={f"{pre}/c1/raw.png"})
-    files = {"c1/raw.png": b"1", "c1/overlay.png": b"2", "binding.yaml": b"3"}
-    urls = await publish_gallery(gh, "galleries", pre, files)
-    assert [c for c in gh.calls if c[0] == "ensure_branch"] == [("ensure_branch", "galleries")]
-    assert sorted(gh.puts) == [f"{pre}/binding.yaml", f"{pre}/c1/overlay.png"]
-    assert all(c[2] == f"mia-data: {pre}" for c in gh.calls if c[0] == "upsert_file")
-    assert urls["c1/raw.png"] == f"https://github.com/o/data/blob/galleries/{pre}/c1/raw.png?raw=true"
-    assert set(urls) == set(files) and all(u.endswith("?raw=true") for u in urls.values())

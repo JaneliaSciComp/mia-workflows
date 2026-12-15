@@ -81,3 +81,30 @@ def test_an_activity_heartbeats_exactly_when_its_workflow_gives_it_a_heartbeat_t
         called = set(re.findall(r'_act\(\s*"(\w+)",(?:(?!_act\().)*?beats=True', source, re.S))
         beating = {name for name in dir(activities) if getattr(getattr(activities, name), "beats", False)}
         assert called == beating and called, package
+
+
+async def test_a_services_workers_run_as_many_at_once_as_the_temporal_settings_say():
+    """2026-12-13: a worker with eight activities at once had all eight publishing galleries while 117 others
+    waited, and watched 20 jobs while its requests were allowed 40. The two numbers are settings."""
+    from temporalio import activity
+    from temporalio.testing import WorkflowEnvironment
+
+    from mia_core.config import TemporalCfg
+    from mia_core.temporal import job_workers
+
+    @activity.defn(name="set_stage")
+    async def set_stage() -> None: ...
+
+    @activity.defn(name="await_job")
+    async def await_job() -> None: ...
+
+    assert (TemporalCfg().max_activities, TemporalCfg().max_awaits) == (32, 100)
+    env = await WorkflowEnvironment.start_time_skipping()
+    try:
+        settings = TemporalCfg(max_activities=3, max_awaits=5)
+        main, awaits = job_workers(env.client, settings, "tq", "tq-await", activities=[set_stage], watch=await_job)
+        assert (main.task_queue, main.config()["max_concurrent_activities"]) == ("tq", 3)
+        assert (awaits.task_queue, awaits.config()["max_concurrent_activities"]) == ("tq-await", 5)
+        assert main.config()["graceful_shutdown_timeout"] == awaits.config()["graceful_shutdown_timeout"] == DRAIN
+    finally:
+        await env.shutdown()

@@ -15,7 +15,8 @@ from temporal_helpers import Held, settled
 from temporalio import activity, workflow
 from temporalio.api.enums.v1 import EventType
 from temporalio.client import WorkflowHistory
-from temporalio.exceptions import ApplicationError
+from temporalio.exceptions import ActivityError, ApplicationError, TimeoutType
+from temporalio.exceptions import TimeoutError as ActivityTimeout
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Replayer, UnsandboxedWorkflowRunner, Worker
 
@@ -46,7 +47,7 @@ from mia_data.models import (
     resume_step,
     sets_view,
 )
-from mia_data.workflows import MiaDataDataset
+from mia_data.workflows import MiaDataDataset, error_class
 
 SHA = "a" * 40
 PINS = Pins("rec-1", "c" * 40, SHA, "h" * 40, "sha256:x", root="o/data#7")
@@ -784,6 +785,23 @@ async def test_a_round_that_an_activitys_error_ended_says_the_errors_class_with_
     assert m.of("stage_error") == [("matching", ""), ("failed", "")]
 
 
+def test_a_timed_out_activitys_class_is_text():
+    """Incident 2026-12-14, figshare-25352224-jrc-mus-pancreas-4: `publish_gallery` timed out, the round wrote
+    the timeout's kind, a number, as the error's class, and no worker could read that stage write."""
+    timed_out = ActivityError(
+        "timed out",
+        scheduled_event_id=1,
+        started_event_id=2,
+        identity="worker",
+        activity_type="publish_gallery",
+        activity_id="1",
+        retry_state=None,
+    )
+    timed_out.__cause__ = ActivityTimeout("timed out", type=TimeoutType.SCHEDULE_TO_CLOSE, last_heartbeat_details=[])
+    assert error_class(timed_out) == "TimeoutError"
+    assert error_class(ApplicationError("no such record", type="NoSuchRecord")) == "NoSuchRecord"
+
+
 async def test_a_stop_only_a_changed_record_lifts_says_so_with_its_stage(env):
     """Incident 2026-12-08, marburg-macrophage-cells: the repair agent looked for a record's stop in the first
     words of what the round wrote, and a debugger's paragraph stood before them. The round says it as data."""
@@ -847,6 +865,18 @@ async def test_a_fix_found_in_passing_is_filed_and_the_round_goes_on(env):
     assert len(m.of("propose_fix")) == 1 and {fix for _, fix in m.of("stage_fix")} == {0}  # nothing waits
     found = [r for r in m.of("result") if r[0] == "matching"][1][1]
     assert "**Debugger:** the host sent 30 KB/s\n\n**Proposed to the catalog:** [#12]" in found
+
+
+async def test_a_match_that_stops_on_the_record_names_the_fix_its_rounds_debugger_filed(env):
+    """Incident 2026-12-14, zenodo-18751261-xct-composite: the debugger filed the fix and let the round go on,
+    its match stopped on the record, and the dataset called for a person beside its open pull request."""
+    result = DebugResult("rerun", "the deposit has a new open version", "bind that one", fix=True)
+    m = Mocks(debug_cycles=1, outcome="blocked", debug_result=result, fix_result=FILED)
+    async with started(env, m, signal="restart") as h:
+        await run_again(env, h, m)
+        await idle(h, m, "blocked")
+    assert m.of("stage_fix")[-1] == ("blocked", 12) and m.of("stage_for")[-1] == ("blocked", "record")
+    assert {fix for _, fix in m.of("stage_fix")[:-1]} == {0}  # no other stage write names one
 
 
 async def test_a_refused_fix_leaves_the_stop_as_it_is_and_says_why(env):
