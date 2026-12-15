@@ -1,7 +1,9 @@
 # MIA: crops of every dimensionality — Spec
 
-**Status:** approved by the user 2026-12-12 · step 1 (z) built, not merged or run live; step 2 (t) not
-built. Asked for by the user (2026-12-08) after a
+**Status:** approved by the user 2026-12-12 · step 1 (z) built and on the development installation since
+2026-12-12, its live check (§8) not yet run; step 2 (t) not built. The chunk layout of §5.6 and decision 5
+are amended by the [sharded staging](2026-12-15-sharded-staging.md) spec (a draft). Asked for by the user
+(2026-12-08) after a
 buffer defined with a 32-plane 3D patch staged single planes. The requirement, from the user (2026-12-12):
 
 > 3D has multiscale, the same way 2D does. Everything works the same way in all dimensional cases, each higher
