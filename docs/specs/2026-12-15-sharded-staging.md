@@ -259,6 +259,34 @@ compare values.
 5. It reaches prod as every harness change does (AGENTS.md: A harness change reaches prod through dev's fork),
    before a release of this repository that needs it.
 
+### 8.1 Checked by hand ahead of the rollout (2026-12-15)
+
+The harness is built on a branch of the snippets `dev` (`sharded-staging`) and no installation runs it yet.
+With that branch, outside the installation:
+
+- The metadata of an array the harness creates is, key for key, that of the mockup opened in Neuroglancer.
+- `harness stage` and `harness check-stage`, run by hand on a copy of the cached files of a record that a
+  round staged the same day under version 2 (32-plane crops, levels 1 and 2, one label), pass. Beside the
+  volume the harness of version 2 writes from the same inputs: the same samples, the same crop boxes byte for
+  byte, every array's values and written chunks equal, 55 files where version 2 writes 3,751, and 59 s where
+  version 2 takes 81 s on the same host.
+- One crop of 256 planes off the chunk grid (1,024 chunks, 98 MB of 16-bit noise), written to the shared file
+  system by the stage writer: 4 files in 2.0 s, read back by zarr in 0.2 s, every value equal.
+- The harness of staging version 2 raises `NotStaged` for a sample of a sharded volume; the branch reads it.
+- Samples per second of one process over the shared file system, every planned sample of an artifact located
+  and read at each of its levels, raw and labels, through the branch's reader. The files had been read
+  shortly before, so both columns have the client's cache on their side:
+
+  | crops | voxels read per sample | a file per chunk | shards |
+  | --- | --- | --- | --- |
+  | planes, three levels, three channels and a label | 1 M | 28 to 30 | 29 to 32 |
+  | 32 planes, two levels, a label | 8 M | 3.0 to 4.0 | 11.7 |
+  | 256 planes, one level, five labels | 101 M | 0.33 to 0.42 | 1.2 |
+
+Still owed from step 4, through the installation: a record of 256-plane crops staged from its source by a
+round (its version 2 job took 477 s), the definition that mixes 2D and 3D records, and Neuroglancer on a
+volume a round staged.
+
 ## 9. Decisions
 
 **The user's (2026-12-15):**
