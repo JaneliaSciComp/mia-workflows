@@ -1,7 +1,9 @@
 # MIA: crops of every dimensionality — Spec
 
 **Status:** approved by the user 2026-12-12 · step 1 (z) built and on the development installation since
-2026-12-12, its live check (§8) not yet run; step 2 (t) not built. The chunk layout of §5.6 and decision 5
+2026-12-12; its live check ran 2026-12-15 and deep crops stage, check and serve, with two points that do
+not hold as worded and the crop boxes not looked at (§8, Run on 2026-12-15); step 2 (t) not built. The
+chunk layout of §5.6 and decision 5
 are amended by the [sharded staging](2026-12-15-sharded-staging.md) spec (a draft). Asked for by the user
 (2026-12-08) after a
 buffer defined with a 32-plane 3D patch staged single planes. The requirement, from the user (2026-12-12):
@@ -486,6 +488,26 @@ and with `limits.stage_bytes` as it is. Then:
   the stage job transferred (its record's `transfers`) beside the bytes it staged. The two say whether the
   slow side is the source or the trainer's reads, and decide whether the chunk depth of §5.6 is built before a
   large deep buffer is staged.
+
+Run on 2026-12-15, on the development installation: one buffer of three 2D and three 3D datasets at 32 planes
+with `levels: [1, 2]`, one of a single 3D dataset at 256 planes with `levels: [1]`, and a 2D-only buffer of the
+same three 2D datasets, started after the first.
+
+- Every dataset staged and `check-stage` passed, with no sample missing from the coverage and no mismatch in
+  the geometry check. A peek draws. The crop boxes were not opened in a viewer.
+- A `BufferDataset` yields `img (2, 1, 32, 256, 256)` for `dims=["3D"]`, `img (2, 1, 1, 256, 256)` for
+  `dims=["2D"]` with a `pixel_size` of 0 along z, and `img (1, 1, 256, 256, 256)` from the 256-plane buffer.
+- The record of one wide image served train, val and test, and so did a volume 552 planes deep, cut along z.
+  **The thin 3D datasets did not**: their volumes hold fewer than three footprints along every axis, so each
+  volume went whole to one split, and of two such datasets one got train crops only and one no val.
+- **The 2D-only buffer found one of the three 2D artifacts and staged the other two again.** Their share of
+  the crops differs in the smaller pool, and the crop count is in the plan digest (§5.3 leaves that as it is).
+  The one whose count was the same was found and no job ran for it.
+- One process, first read: 6.7 samples a second from the 2D records, 3.3 at 32 planes, 0.28 at 256 planes,
+  where the dataset has five label layers and a sample opens about 6,000 chunk files.
+- The 256-plane stage job, for 12 crops: 477 s, 2 GB of memory, 1.8 GB transferred, 852 MB staged in 26,490
+  chunk files. The slow side is the trainer's reads, which is what the
+  [sharded staging](2026-12-15-sharded-staging.md) spec is for.
 
 **Step 2: t.** What time adds to step 1, each an item of its own:
 
