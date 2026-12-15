@@ -521,11 +521,13 @@ def test_plan_comment_says_dims_weight_and_bytes():
     ]
     rows = [{**row, "admitted": True, "fit": {"ok": True}} for row in rows]
     body = render_plan_comment({"spec_name": "s", "spec_hash": "h", "catalog_ref": REF, "rows": rows}, None)
-    assert "| weight | splits: train / val / test | est. bytes |" in body  # the names once, a row its counts
-    assert "|---|---|---|---|---|---|---:|---|" in body  # the bytes are right-aligned
-    assert "| `deep` | 3D |  |  | 0.00002 | 8 / 1 / 0 | 6.6 GB |  |" in body
-    assert "| `flat` | 2D |  |  | 0.50000 |  | 80.2 MB |  |" in body
-    assert "| `old` |  |  |  | 0.50000 |  |  |  |" in body
+    assert (
+        "| weight | splits: train / val / test | est. bytes | est. read |" in body
+    )  # the names once, a row its counts
+    assert "|---|---|---|---|---|---|---:|---:|---|" in body  # the bytes are right-aligned
+    assert "| `deep` | 3D |  |  | 0.00002 | 8 / 1 / 0 | 6.6 GB |  |  |" in body  # a plan from before `source_bytes`
+    assert "| `flat` | 2D |  |  | 0.50000 |  | 80.2 MB |  |  |" in body
+    assert "| `old` |  |  |  | 0.50000 |  |  |  |  |" in body
     assert "Crops 2D: 256 × 256 · 3D: 32 × 256 × 256. An estimated 6.7 GB to stage in all, uncompressed." in body
     assert "Crops" not in render_plan_comment({"spec_name": "s", "spec_hash": "h", "rows": rows[2:]}, None)
 

@@ -223,6 +223,29 @@ def test_the_bytes_estimate_counts_the_planes_of_a_crop(spec):
     assert deep.planned_bytes == 3 * crops * 4 * 256**2 * 32 * voxel == 32 * flat.planned_bytes  # levels, chunks, depth
 
 
+def test_the_source_estimate_counts_the_chunks_a_crops_write_reads(spec):
+    """The stage job of a 3D dataset on 2026-12-14 met the job's 50 GB byte cap with nothing written: its plan had
+    estimated 32 GB to stage, and nothing had estimated what staging reads, whole chunks of the 8 nm source around
+    every crop at every level."""
+    deep = build_plan(spec_with(spec, **MIXED), "h", None, records()).rows_by_id[HEMIBRAIN]
+    flat = build_plan(spec_with(spec, **MIXED), "h", None, records(), planes=True).rows_by_id[HEMIBRAIN]
+    voxel = 1 + 8 + 8
+    chunk = 4 * 256**2 * voxel
+    assert deep.source_bytes == sum(deep.planned.values()) * chunk * 32 * (1 + 2**3 + 4**3)  # levels scale z too
+    assert flat.source_bytes == sum(flat.planned.values()) * chunk * (1 + 2**2 + 4**2)
+    assert 3 * deep.source_bytes == 73 * deep.planned_bytes and flat.source_bytes == 7 * flat.planned_bytes
+
+
+def test_a_dataset_estimated_to_read_over_the_job_cap_is_a_plan_warning(spec_2d, plan_2d):
+    assert not any("limits.job_bytes" in warning for warning in plan_2d.warnings)  # no cap given: nothing to say
+    tight = build_plan(spec_2d, "h", None, records(), job_bytes=1)
+    over = [warning for warning in tight.warnings if "limits.job_bytes" in warning]
+    assert len(over) == 1 and over[0].startswith("2 datasets are estimated to read more than limits.job_bytes (1 B)")
+    assert BCSS in over[0] and U937 in over[0] and "may stage fewer crops than planned" in over[0]
+    assert tight.valid  # a warning: the stage job writes the crops it kept within the cap
+    assert not any("limits.job_bytes" in w for w in build_plan(spec_2d, "h", None, records(), job_bytes=1e18).warnings)
+
+
 def test_the_bytes_estimate_counts_the_label_arrays(spec):
     """Stage jobs of 2026-12-14 refused five records as over the cap that the plan had put under it: hemibrain
     at 485 GB against an estimate of 29 GB, which counted its uint8 raw and neither of its uint64 labels."""
@@ -573,7 +596,8 @@ def test_the_plan_table_shows_each_datasets_crops_and_coverage(plan_2d, spec_2d)
     cell = " · ".join(f"{name} {row.planned[name]}" for name in spec_2d.sampling.crops)
     coverage = sum(row.planned.values()) / row.positions
     assert f"| {cell} | {coverage:.2g}× |" in md
-    assert "| split preview | crops | coverage | est. bytes |" in md
+    assert "| split preview | crops | coverage | est. bytes | est. read |" in md
+    assert "uncompressed, at most ~" in md and "read from the sources" in md
     planned = sum(sum(r.planned.values()) for r in plan_2d.rows if r.in_pool)
     assert f"planned {planned} of requested {sum(spec_2d.sampling.crops.values())} crops; ~" in md
     assert "expectation over each record's items" in md

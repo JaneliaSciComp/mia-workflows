@@ -218,7 +218,9 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   (`_source_slot_first` in `mia_buffers/workflows.py`). Hand-run harness commands bypass it.
 - **A buffer reads what its crops touch.** No job of a buffer round downloads a record or a file ahead of its
   reads: the stage job is online and its readers decide (`io.open` by range, `io.fetch` whole), within
-  `limits.job_bytes`. `check_quota` looks at what the raw cache holds, never at a record's size upstream, and the
+  `limits.job_bytes`: what writing a kept crop reads is read when the crop is kept, so a stage that reaches the
+  cap writes the crops it kept and never fails for it. The plan estimates what a dataset's crops read (`est. read`,
+  whole chunks around each crop at every level, uncompressed) and warns of one over the cap. `check_quota` looks at what the raw cache holds, never at a record's size upstream, and the
   raw quota is where staging waits and the keeper evicts, not a ceiling (one record's path and the caps:
   `docs/development.md`, Sourcing on demand). A raw cache on disk is `ready` whatever it holds (`raw_asset`): the
   record's lock, not the row, says a job is writing. Anything new that transfers data is sized by what the planned
@@ -266,9 +268,9 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   into sourcing.
   `sampling.filters` (`content`, `labelled`) are tested by the stage job on each draw, the labels over its whole
   footprint (the coarsest level's box) before the raw's full-resolution box; a rejected draw is drawn again until
-  the count or 2000 rejections in a row. The plan's crops are then an upper bound (`up to`), stage.json's
-  `selection` says what was kept, registration scales a short volume's weight by staged / wanted, and the
-  record's servable line names the shortfall. A new filter is a function in the harness's `filters.py` and an
+  the count, 2000 rejections in a row or the job's byte cap. The plan's crops are then an upper bound (`up to`),
+  stage.json's `selection` says what was kept and what ended the draws (`ended: byte_cap`), registration scales a
+  short volume's weight by staged / wanted, and the record's servable line names the shortfall. A new filter is a function in the harness's `filters.py` and an
   entry of the grammar (`mia_buffers/spec.py`); it adds no planner estimate and hands no share to another volume.
 - **A buffer never asks mia-data for a dataset; a preparation request does.** `MiaBuffer` fails an unprepared
   record; `MiaPrep` sends each dataset a `go` through buffer-api (worker token, the request's root, a key per
