@@ -181,30 +181,35 @@ def check_sample(value: object, channels: int) -> str | None:
 SELECTION_NAMES = 8  # the most splits a selection, and reasons a split, may name
 SHORT_SHOWN = 20  # the most volume splits `shortfall` names; the rest are counted
 NAME_RE = re.compile(r"[a-z][a-z0-9_]{0,31}")  # a split, or why a draw was rejected: "repeat" or a filter's name
+ENDED = {"byte_cap": "ended at the job's byte cap"}  # a selection's `ended`, as the timeline says it
 
 
-def _selection(entry: object, key: str) -> tuple[str, dict[str, tuple[int, int, dict[str, int]]]] | None:
+def _selection(entry: object, key: str) -> tuple[str, dict[str, tuple[int, int, dict[str, int], str | None]]] | None:
     """A stage.json entry's volume directory (under `key`) and its `selection` as {split: (wanted, staged,
-    {reason: rejected draws})}, or None when the entry has no selection or any of it is not what the harness
-    writes. It is a job's file: the names become timeline text and the counts a weight."""
+    {reason: rejected draws}, what ended the draws early or None)}, or None when the entry has no selection or any
+    of it is not what the harness writes. It is a job's file: the names become timeline text and the counts a
+    weight."""
     name = entry.get(key) if isinstance(entry, dict) else None
     selection = entry.get("selection") if isinstance(entry, dict) else None
     if not (isinstance(name, str) and len(name) <= 64 and VOLUME_PATH_RE.fullmatch(name)):
         return None
     if not (isinstance(selection, dict) and len(selection) <= SELECTION_NAMES):
         return None
-    counts: dict[str, tuple[int, int, dict[str, int]]] = {}
+    counts: dict[str, tuple[int, int, dict[str, int], str | None]] = {}
     for split, found in selection.items():
         if not (isinstance(split, str) and NAME_RE.fullmatch(split) and isinstance(found, dict)):
             return None
         wanted, staged, rejected = found.get("wanted"), found.get("staged"), found.get("rejected")
         if not (type(wanted) is int and type(staged) is int and 0 <= staged <= wanted and isinstance(rejected, dict)):
             return None
+        ended = found.get("ended")
+        if ended is not None and not (isinstance(ended, str) and NAME_RE.fullmatch(ended)):
+            return None
         if len(rejected) > SELECTION_NAMES or not all(
             isinstance(why, str) and NAME_RE.fullmatch(why) and type(n) is int and n >= 0 for why, n in rejected.items()
         ):
             return None
-        counts[split] = (wanted, staged, dict(rejected))
+        counts[split] = (wanted, staged, dict(rejected), ended)
     return name, counts
 
 
@@ -219,17 +224,19 @@ def staged_share(volume: object) -> float:
 def shortfall(report: dict) -> str:
     """` Short of its plan: v0.zarr val 0 of 4 (labelled 2000); …`, to follow the line that says a record is
     servable: each volume and split of the record's stage.json that staged fewer crops than its rule asked for,
-    the volumes that kept none (`unstaged`) included, with the rejected draws by reason. "" when none is short."""
+    the volumes that kept none (`unstaged`) included, with the rejected draws by reason and what ended the draws
+    early (`ENDED`). "" when none is short."""
     found = []
     for key, name in (("volume", "unstaged"), ("path", "volumes")):
         listed = report.get(name)
         found += [_selection(entry, key) for entry in (listed if isinstance(listed, list) else [])]
     short = []
     for volume, counts in sorted((entry for entry in found if entry), key=lambda entry: entry[0]):
-        for split, (wanted, staged, rejected) in counts.items():
+        for split, (wanted, staged, rejected, ended) in counts.items():
             if staged < wanted:
-                why = ", ".join(f"{reason} {count}" for reason, count in rejected.items())
-                short.append(f"{volume} {split} {staged} of {wanted}" + (f" ({why})" if why else ""))
+                reasons = [f"{reason} {count}" for reason, count in rejected.items()]
+                reasons += [ENDED.get(ended, f"ended: {ended}")] if ended else []
+                short.append(f"{volume} {split} {staged} of {wanted}" + (f" ({', '.join(reasons)})" if reasons else ""))
     more = [f"and {len(short) - SHORT_SHOWN} more"] if len(short) > SHORT_SHOWN else []
     return text(f" Short of its plan: {'; '.join(short[:SHORT_SHOWN] + more)}.", 2000) if short else ""
 
