@@ -1718,7 +1718,9 @@ Each tab is one kind of thing, and each thing has one page:
   name, no symlink is followed, and a file over 16 MB is refused. The view shows how the job ended and what it
   used, what it fetched from each host (the record's transfer rows: a row per host with its rates, the host's
   minutes folded), an agent's prompt and conversation (the prompt, the thinking and each tool call folded), the
-  script, what the cluster was asked and what csub answered, and the ends of stdout and stderr. A record holds
+  script, the directories the job was given and csub's own of the job (one under a root that `/meta` gives a
+  place and a browser URL for is a link into the file browser), what the cluster was asked and what csub
+  answered, and the ends of stdout and stderr; a finished job that printed nothing says so. A record holds
   what a job printed, so all of it is text: none is read as HTML or as markdown. A job without a record is a
   404, and the view says so; no tab lists jobs.
 - **Cache** reads `/assets/raw|staged`, `/locks`, `/keeper` and the quotas from `/meta`.

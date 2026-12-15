@@ -2616,6 +2616,67 @@ def test_a_jobs_record_shows_what_it_fetched_per_host_and_minute() -> None:
     assert "Transfers" not in bare["text"]
 
 
+def test_a_finished_job_that_printed_nothing_says_so() -> None:
+    """A record whose job ended holds the ends of its stdout and stderr: with both empty the Output card says that
+    the job printed nothing. A record without them (the job's end was not recorded) has no Output card."""
+    silent, running = run_js(
+        JOB_SHOWN + "print(input.map(record => shownOf(el('div', {}, ...jobView(record, 'a/b')))));",
+        {"dom.js": "el", "job.js": "jobView"},
+        [{"outcome": {"state": "EXIT"}, "logs": {"stdout": "", "stderr": ""}}, {"request": {"cpus": 1}}],
+    )
+    assert "<h2>Output</h2>" in silent["html"]
+    assert "No output: the job printed nothing to stdout or stderr." in silent["text"]
+    assert "Output" not in running["text"]
+
+
+def test_a_jobs_record_links_its_directories() -> None:
+    """The directories a job was given and csub's own of the job are a card. One under a root that `/meta` gives a
+    place and a URL for is a link into the file browser (the deepest such root, each segment encoded); any other is
+    its path as text, and the Cluster card does not repeat them."""
+    meta = {
+        "roots": {"work_root": "https://fg/work/", "raw_root": "https://fg/cache", "staged_root": None},
+        "root_paths": {"work_root": "/shared/work", "raw_root": "/shared/work/_cache", "staged_root": "/shared/staged"},
+    }
+    mounts = [
+        {"path": "/shared/work/issue-12/i12-e345/stage-x", "mode": "rw"},
+        {"path": "/shared/work/_cache/ds a", "mode": "rw"},
+        {"path": "/shared/work", "mode": "ro"},
+        {"path": "/shared/staged/p256/ds-a", "mode": "rw"},  # a root with a place and no URL
+        {"path": "/shared/workshop", "mode": "ro"},  # beside a root, not under it
+        {"path": PLANTED, "mode": "ro"},
+    ]
+    logs_dir = "/shared/work/issue-12/i12-e345/stage-x/.csub/jobs/777"
+    silent = {
+        "request": {"cpus": 1, "mounts": mounts[:1]},
+        "submit": {"queue": "local", "mounts": mounts, "job_dir": logs_dir},
+    }
+    shown = (
+        "print(input.records.map(record => { const root = el('div', {}, ...jobView(record, 'a/b', null, input.meta));"
+        " return { ...shownOf(root), links: walk(root).filter(node => node.tag === 'a')"
+        ".map(a => [a.attrs.href, textOf(a)]) }; }));"
+    )
+    full, asked, running = run_js(
+        JOB_SHOWN + shown,
+        {"dom.js": "el", "job.js": "jobView"},
+        {"meta": meta, "records": [silent, {"request": {"mounts": mounts[:1]}}, {"submit": {"queue": "local"}}]},
+    )
+    assert full["links"] == [
+        ["https://fg/work/issue-12/i12-e345/stage-x", mounts[0]["path"]],
+        ["https://fg/cache/ds%20a", "/shared/work/_cache/ds a"],
+        ["https://fg/work", "/shared/work"],
+        ["https://fg/work/issue-12/i12-e345/stage-x/.csub/jobs/777", logs_dir],
+    ]
+    assert "<h2>Directories</h2>" in full["html"] and "script" not in full["tags"]
+    for path in ("/shared/staged/p256/ds-a", "/shared/workshop", PLANTED.replace("<", "&lt;")):
+        assert f"<dt>r{'w' if 'staged' in path else 'o'}</dt><dd>{path}</dd>" in full["html"], path
+    assert "<dt>csub</dt><dd><a " in full["html"]
+    assert "<dt>mounts</dt>" not in full["html"] and "<dt>job_dir</dt>" not in full["html"]  # said once
+    assert "<dt>cpus</dt><dd>1</dd>" in full["html"] and "<dt>queue</dt><dd>local</dd>" in full["html"]
+    # with no answer from csub the card holds what was asked for; a record that names no directory has no card
+    assert asked["links"] == [["https://fg/work/issue-12/i12-e345/stage-x", mounts[0]["path"]]]
+    assert "Directories" not in running["text"]
+
+
 def test_a_jobs_record_is_read_from_its_address_and_a_job_without_one_says_so() -> None:
     """`#job/<address>` is the whole remainder after `#job/`, slashes and all, and the page reads `/jobs/<address>`
     (a read route); a 404 is a job that left no record. A round's job links the subject its round is of: the

@@ -971,6 +971,7 @@ def test_meta_route(tmp_path):
         "datasets_workflow_url": None,
         "version": None,
         "roots": {},
+        "root_paths": {},
         "quota": {},
         "keeper": {},
         "sourcing": {},
@@ -1001,6 +1002,8 @@ def test_meta_route(tmp_path):
         "raw_root": None,
         "staged_root": "https://fg/staged",
     }
+    assert meta["root_paths"] == {root: str(getattr(cfg.paths, root)) for root in meta["roots"]}
+    assert meta["root_paths"]["staged_root"] == str(tmp_path / "staged")
     assert meta["quota"] == {"raw_bytes": 0, "staged_bytes": 0, "headroom_bytes": 200e9, "hold_hours": 48}
     assert meta["keeper"] == {"minutes": 30, "catalog_sync_hours": 24}
     assert call(BufferService(Ledger(tmp_path / "m.sqlite"), meta=meta), "GET", "/meta")[1] == meta
