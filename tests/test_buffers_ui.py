@@ -2616,6 +2616,19 @@ def test_a_jobs_record_shows_what_it_fetched_per_host_and_minute() -> None:
     assert "Transfers" not in bare["text"]
 
 
+def test_a_finished_job_that_printed_nothing_says_so() -> None:
+    """A record whose job ended holds the ends of its stdout and stderr: with both empty the Output card says that
+    the job printed nothing. A record without them (the job's end was not recorded) has no Output card."""
+    silent, running = run_js(
+        JOB_SHOWN + "print(input.map(record => shownOf(el('div', {}, ...jobView(record, 'a/b')))));",
+        {"dom.js": "el", "job.js": "jobView"},
+        [{"outcome": {"state": "EXIT"}, "logs": {"stdout": "", "stderr": ""}}, {"request": {"cpus": 1}}],
+    )
+    assert "<h2>Output</h2>" in silent["html"]
+    assert "No output: the job printed nothing to stdout or stderr." in silent["text"]
+    assert "Output" not in running["text"]
+
+
 def test_a_jobs_record_is_read_from_its_address_and_a_job_without_one_says_so() -> None:
     """`#job/<address>` is the whole remainder after `#job/`, slashes and all, and the page reads `/jobs/<address>`
     (a read route); a 404 is a job that left no record. A round's job links the subject its round is of: the

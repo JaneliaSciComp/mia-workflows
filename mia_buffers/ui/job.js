@@ -6,6 +6,7 @@ import { api, banner } from "./api.js";
 
 const STILL_RUNNING = "This job is still running, or its end was not recorded.";
 const NO_RECORD = "No record for this job."; // a job that ran before records were kept has none
+const NO_OUTPUT = "No output: the job printed nothing to stdout or stderr.";
 const PREVIEW_CHARS = 120; // how much of a tool call's input its one line shows
 const TRANSFERS_SUB =
   "What the job fetched from each host, as its harness counted it per clock minute (UTC). A minute with no " +
@@ -268,12 +269,13 @@ export function jobView(record, address, subject) {
         answerRows.length ? el("div", { class: "sub" }, "What csub answered when it was submitted.") : null,
         answerRows.length ? kv(answerRows) : null,
       ),
-    outputs.length &&
-      card(
-        "Output",
-        "The end of what the job printed.",
-        ...outputs.flatMap(stream => [el("div", { class: "sub" }, stream), block(logs[stream])]),
-      ),
+    outputs.length
+      ? card(
+          "Output",
+          "The end of what the job printed.",
+          ...outputs.flatMap(stream => [el("div", { class: "sub" }, stream), block(logs[stream])]),
+        )
+      : "logs" in whole && card("Output", null, el("div", { class: "empty" }, NO_OUTPUT)),
   ].filter(Boolean);
 }
 
