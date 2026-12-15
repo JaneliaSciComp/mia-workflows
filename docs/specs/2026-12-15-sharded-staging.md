@@ -1,13 +1,15 @@
 # MIA: staged chunks are kept in shards, written by appending — Spec
 
-**Status:** draft v0.1 · 2026-12-15 · not approved, nothing built. An amendment of the
+**Status:** draft v0.3 · 2026-12-15 · not approved, nothing built in the harness; a mockup of the layout
+exists (§8, step 1). An amendment of the
 [crops of every dimensionality](2026-12-08-crop-dimensions.md) spec (§5.6 "What is staged", its chunk layout,
 and decision 5) and of the [sparse staging](2026-11-01-sparse-ome-zarr-0.6-staging.md) spec (§2.3 "Chunks",
 §4.1 the writer, §4.2 the reader's check for a missing chunk, §6 coverage). Everything else in both stands.
 Asked for by the user (2026-12-15): the first buffer for pre-training is to hold crops of 256 × 256 × 256
 voxels, the user asked whether Zarr v3 sharding would make fewer files, then whether a shard can be appended
-to, and then for this amendment "for sharded staging with the appending writer". That choice is the user's;
-what is marked *call* is the author's, and §9 lists what is still to decide.
+to, and then for this amendment "for sharded staging with the appending writer". That choice is the user's,
+and so are three more of the same day (§9); what is marked *call* is the author's, and §9 lists what is still to
+decide.
 
 ## 1. Intent
 
@@ -68,12 +70,16 @@ gives each chunk's offset and length.
 - Chunks deeper than a plane. With shards the reason for them is gone.
 - Placing crops on the chunk grid. A crop still touches up to four chunks per plane, so up to four times its
   own voxels are staged, as today.
-- Converting volumes that are staged. A record is staged again by the next round of a buffer that holds it.
-- The size limits and the quota a 256³ buffer needs, and the choices of the designer's `z patch` field, which
-  stops at 64. Both are needed for that buffer and are separate changes.
+- Converting volumes that are staged. A record is staged again, from its source, by the next round of a
+  buffer that holds it.
+- The size limits and the quota a 256³ buffer needs. They are needed for that buffer and are a separate
+  change.
 - A shard's extent along time. Step 2 of the crops spec decides it when it adds the axis.
 
 **Anti-goals**
+
+- A conversion in the system (the user's, §9). Neither the harness nor a worker gets a way to make a
+  version 3 volume from a version 2 one: no option, no command, no step of a round.
 
 - A second way to say that a chunk is missing. The shard's index is the only place that says it; no list of
   written chunks is kept beside the volume.
@@ -101,14 +107,26 @@ gives each chunk's offset and length.
   sharding codec around them, so its metadata says both the chunk shape and the shard shape, and any Zarr v3
   reader finds the chunks.
 - **A shard holds 64 planes by 4 × 4 chunks of one channel** (*call*, §9): 1,024 chunks, whose index is
-  16 KB. Along a level that scales z, 64 of that level's own planes. An array that has fewer chunks than that
-  along an axis has a shard as long as the array there, so the single plane of a 2D image has a shard of
-  1 × 4 × 4 chunks and a small index.
+  16 KB. Written out, in the order the arrays keep their axes (c, z, y, x; an array has only those it needs)
+  and for the patch of 256:
+
+  | | c | z | y | x | holds |
+  | --- | --- | --- | --- | --- | --- |
+  | a chunk, in voxels | 1 | 1 | 256 | 256 | one plane of 256 × 256, as today |
+  | a shard, in chunks | 1 | 64 | 4 | 4 | 1,024 chunks |
+  | a shard, in voxels | 1 | 64 | 1,024 | 1,024 | a slab 64 planes thick and 1,024 × 1,024 across, one file |
+
+  In the array's metadata the shard is the outer `chunk_shape`, `[64, 1024, 1024]` for a single-channel
+  stack, and the chunk is the sharding codec's `chunk_shape`, `[1, 256, 256]`. So "4 × 4 × 64" counts chunks (x, y, z), never
+  voxels. A 256³ crop is 256 chunks along z and up to 2 × 2 across, so it lies in 4 or 5 slabs along z.
+- Along a level that scales z, a shard is 64 of that level's own planes. An array that has fewer chunks than
+  that along an axis has a shard as long as the array there, so the single plane of a 2D image has a shard of
+  1 × 4 × 4 chunks and a small index, and a stack 314 × 344 across has shards of 64 × 512 × 512 voxels.
 - A shard file holds only the chunks that were planned. A shard none of whose chunks was planned has no file.
 - A 256 × 256 × 256 crop touches 4 or 5 shards along z and 1, 2 or 4 across the plane: between 4 and 20 files
   per level and channel, about 8 for a crop placed at random, where it touches up to 1,024 today. A plane crop
   touches 1, 2 or 4 files where it touches 4.
-- **Every staged array is laid out this way** (*call*, §9): raw and labels, every level, every dimensionality.
+- **Every staged array is laid out this way** (the user's, §9): raw and labels, every level, every dimensionality.
   There is one writer and one layout, and a plane crop is the case of a crop one plane deep.
 - The codecs are named when the array is created and are the ones arrays have today: little-endian bytes,
   then zstd at level 0. The index is at the end of the shard, as little-endian 64-bit pairs followed by a
@@ -218,9 +236,13 @@ compare values.
 
 ## 8. Rollout
 
-1. **Before the build:** one staged volume copied into shards with the appending writer and opened in
-   Neuroglancer with its crop boxes. Neuroglancer reads Zarr v3 shards as far as the author knows; this has
-   not been checked here, and a viewer that cannot open a staged volume would be a reason to stop.
+1. **Before the build:** staged volumes copied into shards and opened in Neuroglancer with their crop boxes.
+   Neuroglancer reads Zarr v3 shards as far as the author knows; this has not been checked here, and a viewer
+   that cannot open a staged volume would be a reason to stop. The copies are made by a script kept beside
+   them (`to_shards.py`: a chunk file of today is a shard's chunk byte for byte, so it appends the files and
+   writes the indexes), which also reads both layouts through zarr and compares every value. The script is
+   for the mockup and is no part of the harness or of this repository. They are in a folder of their own outside the installation's roots, which Fileglancer
+   serves: nothing registers them and no buffer reads them.
 2. **The harness**, built on a branch of the snippets `dev`, merged there, then into the fork's `main`, and
    the installation's harness checkout pulled. No worker is stopped: a round runs the harness it pinned, from
    its own snapshot, so a round in flight finishes under version 2 and a round admitted afterwards pins 3.
@@ -239,16 +261,19 @@ compare values.
 
 ## 9. Decisions
 
-**The user's (2026-12-15):** staged chunks are kept in Zarr v3 shards, and the stage job writes a shard by
-appending.
+**The user's (2026-12-15):**
+
+- Staged chunks are kept in Zarr v3 shards, and the stage job writes a shard by appending.
+- Every volume is laid out in shards, 2D included: one layout and one writer.
+- Neuroglancer is checked on a mockup of the layout before the build (step 1 of §8).
+- No conversion of staged volumes is built into the system: "it has to be done outside the system, or not at
+  all". The spec takes "not at all": every record is staged again from its source. A conversion outside the
+  system would have to write, by hand, the record a stage job and its check leave (`stage.json`: the artifact
+  id, the hashes of the arrays' metadata, the check's result) for a round to take the artifact it finds.
 
 **For the user** (the author's default in bold):
 
-1. **Which volumes are laid out in shards.** **Every volume**: one layout and one writer, and every record
-   is staged again on its buffer's next round, 2D included. Or only records whose crop is deeper than a
-   plane: 2D volumes keep their artifacts, and the harness writes two layouts.
-2. **The size of a shard.** **64 planes by 4 × 4 chunks**: about 8 files for a 256³ crop, a 16 KB index. Or
-   256 planes by 4 × 4: about 3 files, a 64 KB index that every read of a plane crop from a stack also pays.
-   Changing it later stages every volume again.
-3. **Whether Neuroglancer is checked before the build** (step 1 of §8). **Yes**: it costs an hour and a
-   viewer that cannot open the volumes would change the plan.
+2. **The size of a shard.** **64 planes by 4 × 4 chunks**, a slab of 64 × 1,024 × 1,024 voxels (z, y, x):
+   about 8 files for a 256³ crop, a 16 KB index. Or 256 planes by 4 × 4, a block of 256 × 1,024 × 1,024
+   voxels: about 3 files, a 64 KB index that every read of a plane crop from a stack also pays. Changing it
+   later stages every volume again.
