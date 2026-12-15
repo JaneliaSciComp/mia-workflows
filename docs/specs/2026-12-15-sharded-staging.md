@@ -1,15 +1,14 @@
 # MIA: staged chunks are kept in shards, written by appending — Spec
 
-**Status:** draft v0.3 · 2026-12-15 · not approved, nothing built in the harness; a mockup of the layout
-exists (§8, step 1). An amendment of the
+**Status:** v0.4 · approved 2026-12-15 · every decision taken (§9), nothing built in the harness;
+a mockup of the layout was checked in Neuroglancer (§8, step 1). An amendment of the
 [crops of every dimensionality](2026-12-08-crop-dimensions.md) spec (§5.6 "What is staged", its chunk layout,
 and decision 5) and of the [sparse staging](2026-11-01-sparse-ome-zarr-0.6-staging.md) spec (§2.3 "Chunks",
 §4.1 the writer, §4.2 the reader's check for a missing chunk, §6 coverage). Everything else in both stands.
 Asked for by the user (2026-12-15): the first buffer for pre-training is to hold crops of 256 × 256 × 256
 voxels, the user asked whether Zarr v3 sharding would make fewer files, then whether a shard can be appended
 to, and then for this amendment "for sharded staging with the appending writer". That choice is the user's,
-and so are three more of the same day (§9); what is marked *call* is the author's, and §9 lists what is still to
-decide.
+and so are the others of the same day (§9); what is marked *call* is the author's.
 
 ## 1. Intent
 
@@ -106,7 +105,7 @@ gives each chunk's offset and length.
 - A level's array keeps its chunks of one plane of `patch × patch`, one channel. It declares the Zarr v3
   sharding codec around them, so its metadata says both the chunk shape and the shard shape, and any Zarr v3
   reader finds the chunks.
-- **A shard holds 64 planes by 4 × 4 chunks of one channel** (*call*, §9): 1,024 chunks, whose index is
+- **A shard holds 64 planes by 4 × 4 chunks of one channel** (the user's, §9): 1,024 chunks, whose index is
   16 KB. Written out, in the order the arrays keep their axes (c, z, y, x; an array has only those it needs)
   and for the patch of 256:
 
@@ -236,13 +235,14 @@ compare values.
 
 ## 8. Rollout
 
-1. **Before the build:** staged volumes copied into shards and opened in Neuroglancer with their crop boxes.
-   Neuroglancer reads Zarr v3 shards as far as the author knows; this has not been checked here, and a viewer
-   that cannot open a staged volume would be a reason to stop. The copies are made by a script kept beside
-   them (`to_shards.py`: a chunk file of today is a shard's chunk byte for byte, so it appends the files and
-   writes the indexes), which also reads both layouts through zarr and compares every value. The script is
-   for the mockup and is no part of the harness or of this repository. They are in a folder of their own outside the installation's roots, which Fileglancer
-   serves: nothing registers them and no buffer reads them.
+1. **Before the build (done 2026-12-15):** two staged volumes, one of 256-plane crops at one level and one
+   of 32-plane crops at two levels, were copied into shards and the user opened the copy in Neuroglancer. It
+   works. A volume with one level loads very slowly, since there is no coarser level to show first, which the
+   user accepts. The copies were made by a script kept beside them (`to_shards.py`: a chunk file of today is
+   a shard's chunk byte for byte, so it appends the files and writes the indexes), which also read both
+   layouts through zarr and found every value equal. The script is for the mockup and is no part of the
+   harness or of this repository. The copies are in a folder of their own outside the installation's roots,
+   which Fileglancer serves: nothing registers them and no buffer reads them.
 2. **The harness**, built on a branch of the snippets `dev`, merged there, then into the fork's `main`, and
    the installation's harness checkout pulled. No worker is stopped: a round runs the harness it pinned, from
    its own snapshot, so a round in flight finishes under version 2 and a round admitted afterwards pins 3.
@@ -265,15 +265,13 @@ compare values.
 
 - Staged chunks are kept in Zarr v3 shards, and the stage job writes a shard by appending.
 - Every volume is laid out in shards, 2D included: one layout and one writer.
-- Neuroglancer is checked on a mockup of the layout before the build (step 1 of §8).
+- Neuroglancer is checked on a mockup of the layout before the build (step 1 of §8): checked, it works.
 - No conversion of staged volumes is built into the system: "it has to be done outside the system, or not at
   all". The spec takes "not at all": every record is staged again from its source. A conversion outside the
   system would have to write, by hand, the record a stage job and its check leave (`stage.json`: the artifact
   id, the hashes of the arrays' metadata, the check's result) for a round to take the artifact it finds.
+- A shard is 64 planes by 4 × 4 chunks, a slab of 64 × 1,024 × 1,024 voxels (z, y, x): about 8 files for a
+  256³ crop, a 16 KB index. The other choice was 256 planes by 4 × 4: about 3 files, and a 64 KB index that
+  every read of a plane crop from a stack would also pay. Changing it later stages every volume again.
 
-**For the user** (the author's default in bold):
-
-2. **The size of a shard.** **64 planes by 4 × 4 chunks**, a slab of 64 × 1,024 × 1,024 voxels (z, y, x):
-   about 8 files for a 256³ crop, a 16 KB index. Or 256 planes by 4 × 4, a block of 256 × 1,024 × 1,024
-   voxels: about 3 files, a 64 KB index that every read of a plane crop from a stack also pays. Changing it
-   later stages every volume again.
+Nothing is left to decide.
