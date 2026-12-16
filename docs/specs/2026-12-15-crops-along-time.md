@@ -224,9 +224,9 @@ Nothing here is new in kind: each line is the crops spec's rule with t let in.
 
 ### 5.4 Where the crops fall
 
-Where crops fall is the [crop placement](2026-12-15-crop-placement.md) spec's: a crop starts on the grid of its
-footprint along y and x, and the crops of an array whose reads cost a plane are drawn unit by unit, each unit
-until every position of it was drawn. That rule names no dimension. Along time it reads as follows.
+Where crops fall is the [crop placement](2026-12-15-crop-placement.md) spec's: of an array whose reads cost a
+plane, as many units are chosen at random as the crops need, each giving as many crops as it holds footprints,
+and the crops are placed at random inside them. That rule names no dimension. Along time it reads as follows.
 
 - **A frame is a unit as a plane is.** `access` has the value `frame` (§5.1), beside the three of today:
 
@@ -236,9 +236,9 @@ until every position of it was drawn. That rule names no dimension. Along time i
   | `frame` | the frame the box lies in | a volume file per time point, taken whole |
 
 - **A unit is one index along some axes: t and z for a plane, t for a frame.** Along those a start is drawn
-  and kept, in the volume's one order of starts, and the positions of the grid on that unit are drawn each
-  once. A crop of several frames, or one deeper than a unit, lies on a run of units, and the run is filled as
-  one.
+  and kept, in the volume's one order of starts, and the crops of that unit are placed at random along the
+  other axes. A crop of several frames, or one deeper than a unit, lies on a run of units, and the run is
+  filled as one.
 - **An array of `chunk` or `file` access is drawn from every frame**, each crop by itself, as it is drawn from
   every plane.
 
@@ -248,8 +248,8 @@ until every position of it was drawn. That rule names no dimension. Along time i
   | a series, a volume file of 100 × 2,048 × 2,048 per time point | 32 planes | 16 | 4 files |
   | a movie, a file per frame of 512 × 512 | one frame | 1 | 64 frames, each used whole |
 
-- **Under a filter a frame is left when each of its positions was tested**, as a plane is, and the volume's
-  draws end as that spec says.
+- **Under a filter a frame is given up as a plane is**, after the run of rejected draws that spec names, and
+  the volume's draws end as it says.
 - **An artifact has one list of candidates, in every buffer.** The placement is the same in every job of
   one binding (the rule, the shape, the access: §5.1). Where the draws end is not: at the byte cap a job
   that fetches its files keeps fewer crops than one that finds them in the raw cache, and a series stored
@@ -396,8 +396,7 @@ No workflow issues other commands.
   frames.
 - A sample of several frames has a start along t at every level, the same one, and a `centre_nm` of space
   alone.
-- Under `labelled`, a frame without annotation is left after one test of each of its positions and the next
-  one gives the crops.
+- Under `labelled`, a frame without annotation is left and the next one gives the crops.
 - The reader was asked for no unit that holds no kept crop, a filter's tests aside (counted in the reads).
 - A crop of eight frames that ends at the last frame of a series, at levels 1 and 2: it stages, passes
   `check-stage`, and reads back the same eight frames at both levels.
@@ -492,8 +491,8 @@ The user's (2026-12-15, "the defaults are fine"), each with what it was chosen o
 What the design costs, as far as it is known:
 
 - **Fewer frames.** Under §5.4 a series stored a file per frame gives its crops from few frames, and the
-  crops of one frame lie side by side. A series whose content changes over time is covered less evenly than
-  one read by range.
+  crops of one frame overlap. A series whose content changes over time is covered less evenly than one read
+  by range.
 - **A unit without content costs its transfer.** A filter learns that a frame holds no annotation after the
   frame was fetched.
 - **Frames read one at a time.** A source whose chunks span several frames is fetched and decoded once per
