@@ -1,12 +1,14 @@
 # MIA: crops along time — Spec
 
-**Status:** draft v0.1 · 2026-12-15 · not approved, nothing built. Asked for by the user (2026-12-15): the
+**Status:** draft v0.2 · 2026-12-15 · not approved, nothing built. Asked for by the user (2026-12-15): the
 [crops of every dimensionality](2026-12-08-crop-dimensions.md) spec "is a bit old", and a new spec is to take
 into account what has been done since. This spec is the whole of that spec's step 2 (time), written against the
 system as it stands, and it replaces the four lines of step 2 there. Everything else in that spec stands: the
 model of a crop, the levels, the one cut of a volume, the tensor. It also decides what the
-[sharded staging](2026-12-15-sharded-staging.md) spec left to it, a shard's extent along time. What is marked
-*call* is the author's, and §9 lists what the user has to decide.
+[sharded staging](2026-12-15-sharded-staging.md) spec left to it, a shard's extent along time. It also says
+where crops fall when a read brings in a whole plane, frame or file (§5.4), which the user asked for when the
+draft was discussed. What is marked *call* is the author's, §9 lists what the user has to decide and §10 what
+the design costs.
 
 ## 1. Intent
 
@@ -51,6 +53,10 @@ What exists, with what was built since the crops spec was approved on 2026-12-12
   crops cover on each plane. A stage ends its draws at the job's byte cap and writes the crops it kept
   (`selection.ended`), and the plan estimates what staging each dataset reads from its source and warns over
   `limits.job_bytes`.
+- **Every crop is placed by itself, at random along every axis** (`plan.select_samples`), so the plane crops
+  of a stack come from about as many planes as there are crops. An array says what a read costs (`access`:
+  `chunk`, `plane`, `file`), and a reader of a file per plane reports `plane`: any box costs its plane. The
+  placement does not read it, so 64 plane crops of such a stack transfer about 64 files.
 - **The designer** has a `z patch` field (1 to 256) and no field for time. The plan's table names each
   dataset's dimensionality and what it stages.
 - **A trainer** installs `mia-buffers` from PyPI, which reads through `mia-harness`, and names the
@@ -70,8 +76,10 @@ long along time, where it can be cut.
 - A block that names `t` gives crops of that many consecutive frames, the same frames at every level.
 - What holds along z holds along t: the fit, the weight, the cut into splits, the coverage and geometry
   checks, the filters, the checks of a registered volume, the tensor's axis.
-- A record without a time axis is what it is today in every respect: its rule, its plan digest, its artifact
-  id inputs, its tensor.
+- What a stage transfers follows what its crops use. Where a read brings in a whole plane, frame or file,
+  crops are drawn together until it is used, along z as along t (§5.4).
+- A record without a time axis keeps its rule, its plan digest, its artifact id inputs and its tensor. Where
+  its crops fall changes only for an array whose reads cost a plane.
 - A time series that is prepared today keeps serving the time point it presents until it is prepared again.
 
 **Non-goals**
@@ -85,6 +93,8 @@ long along time, where it can be cut.
   (decision 6).
 - Crops of several frames in dataset preparation. The crops a dataset's round saves for review, and the crop
   judge, stay 2D pictures, now drawn from any frame.
+- The plan's estimate of what a stage transfers from a source whose reads cost a plane or a frame. The
+  estimate counts chunks, as today: a prepared row does not hold its arrays' `access`.
 - The size limits and the quota of a buffer of large crops. Frames multiply what the 256³ buffer already
   needs, and that is a separate change, as the sharded staging spec says.
 
@@ -109,6 +119,9 @@ long along time, where it can be cut.
 | Shards along time | A shard holds frames and planes, 8 × 64 × 4 × 4 chunks | A 128 KB index, which every sample's check and every read of a chunk pays. |
 | | One frame a shard everywhere | A 2D movie would be a file per frame again. |
 | | **64 chunks along the axis before y: z where the array has one, else t** | Chosen. A shard stays 1,024 chunks, and a movie is laid out as a stack is. |
+| Where crops fall when a read costs a whole plane, frame or file | Every crop by itself, as today | 64 crops of a series stored a file per frame transfer about 60 files. |
+| | A fixed number of frames or planes | Refused by the user: the number has to follow how much a file holds. Eight frames are too many where a frame holds 64 crops and too few where it holds one. |
+| | **To a density: a unit is drawn from until it gave as many crops as it holds footprints** | Chosen. One rule for a file per plane and a file per frame, read from what the array already says a read costs. |
 | What the pin says | A second file in the harness that names the axes it reads | Two things a round reads from its pin where the staging version already says what a harness can stage. |
 | | **Staging version 4** | Chosen, with the cost that ids change; the rollout puts it out with version 3 so a record is staged again once (§8, decision 4). |
 
@@ -123,6 +136,9 @@ long along time, where it can be cut.
   frame. Several files stacked along t are the reader's `urls`, as a file per plane is today.
 - **A region names one frame.** The harness passes `t` as an index, never a slice, and a box of planes, rows
   and columns within that frame. A reader's `access` says what a read costs within a frame, as today.
+- **`access` has one value more, `frame`**: any box costs its frame, every plane of one time point. A reader
+  that takes a volume file per time point whole says so; a reader of a file per frame of a movie says
+  `plane`, as a reader of a file per plane does. On an array without t, `frame` reads as `file`.
 - A label paired with a raw that has time has the same frames: `smoke` refuses a label whose extent differs
   along any axis but c, t included.
 - `voxel_size_nm` stays a size per axis of space. Time has no entry and is not asked for one.
@@ -169,12 +185,56 @@ Nothing here is new in kind: each line is the crops spec's rule with t let in.
   each other, as neighbouring planes are, and a run keeps them in one split.
 - **The estimates multiply by the frames**: the staged bytes of a dataset (`plan._planned`) and the bytes
   its stage job reads from the source both take the crop's size along t. A reader that takes a file per
-  frame transfers a file for every frame a crop touches; the job's byte cap ends the draws there, as built.
+  frame transfers a file for every frame its crops lie in, which §5.4 keeps few; the job's byte cap ends the
+  draws there, as built.
 - **The pin says whether a round reads time** (`jobspec`, beside `plane_round`): a round pinned to a harness
   of a staging version below 4 treats every record as it is treated today. A record whose row has a t is
   out of its plan (`the round's harness reads no time axis`), and no rule of it has a size along t.
 
-### 5.4 The sample
+### 5.4 Where the crops fall
+
+The rule is about what a read costs. It names no dimension, and it holds along z as along t.
+
+- **An array says the unit a read brings in** (`access`):
+
+  | `access` | a read of any box costs | who says so |
+  | --- | --- | --- |
+  | `chunk` | about the box | a chunked store, a file read by range |
+  | `plane` | the plane the box lies in | a file per plane, a file per frame of a movie, a page that is compressed whole |
+  | `frame` | the frame the box lies in | a volume file per time point, taken whole |
+  | `file` | the array | one file, taken whole |
+
+- **A unit's density** is the crops drawn from it divided by the footprints it holds side by side inside its
+  split's range. It is the measure the weight counts (`positions`), taken of one unit.
+- **The draws fill a unit to a density of 1 before they open another.** A unit is one index along some
+  axes: t and z for a plane, t for a frame. Along those a start is drawn and kept, and the draws go on along
+  the other axes as today, until the unit gave as many crops as it holds footprints. Then the next start is drawn. A crop
+  that is deeper than one unit along such an axis, 32 planes of a file per plane, lies on a run of units,
+  and the run is filled as one.
+- **An array of `chunk` or `file` access is drawn from as today**, every crop by itself along every axis: a
+  read costs what it asks for, or there is one unit and nothing to choose.
+
+  | array | crop, at levels 1 and 2 | a unit holds | 64 crops read |
+  | --- | --- | --- | --- |
+  | a movie, a file per frame of 2,048 × 2,048 | one frame of 256 × 256 | 16 | 4 frames, where a frame per crop reads about 60 |
+  | a series, a volume file of 100 × 2,048 × 2,048 per time point | 32 planes | 16 | 4 files |
+  | a stack, a file per plane of 2,048 × 2,048 | one plane | 16 | 4 planes, where a plane per crop reads about 47 of 100 |
+  | the same stack | 32 planes | 16 in a run of 64 planes | 4 runs |
+  | a movie, a file per frame of 512 × 512 | one frame | 1 | 64 frames, each used whole |
+
+- **A volume's starts come in one order**, drawn from the seed, the record and the volume, and neither from
+  the split nor from the count. A split takes the starts of that order that lie in its range. So splits cut
+  along another axis read the same units, and a larger count reads the units of a smaller one and then more:
+  what one round left in the raw cache serves the next.
+- **Under a filter a unit is left when it gave its crops, or when it gives none.** *Call:* it gives none
+  after a run of rejected draws eight times the footprints it holds. The run goes on into the next unit, and
+  the volume's draws end as today: at the count, at 2,000 rejections in a row, at the byte cap, and now also
+  when no start is left.
+- **The stage job places the crops, as today**, and reads `access` from the array it opened. `stage.json`
+  records the access the placement used. The plan and buffer-api's checks of a registered volume are not
+  changed by it: a crop still lies inside its volume and its split's range.
+
+### 5.5 The sample
 
 A crop of one frame from a series names its frame where a plane crop names its plane, and a crop of several
 frames has a centre and a start along t before the other axes:
@@ -193,7 +253,7 @@ frames has a centre and a start along t before the other axes:
 - buffer-api's checks of a registered volume hold for t as written: every candidate has its row's size, and
   every level of it lies inside the volume and inside its split's range along the cut axis.
 
-### 5.5 What is staged
+### 5.6 What is staged
 
 - **The staged arrays have the axes t, c, z, y, x**, those the source has, in that order. The time axis is
   `{"name": "t", "type": "time"}` with no unit, a scale of 1 and, as translation, the first frame the level
@@ -218,7 +278,7 @@ frames has a centre and a start along t before the other axes:
   version changes because it is what a round's pin says about its harness (§5.3), and the guard test gains a
   case with a time axis.
 
-### 5.6 The tensor and the client
+### 5.7 The tensor and the client
 
 - `read_stack` reads `(C, [T,] [D,] P, P)` per level with the axes the sample is deep along, and `muvit-nd`
   gives it the buffer's axes: `img (L, C, T, D, P, P)` for t, z, y, x, `bbox (L, 2, 4)`, `pixel_size (L, 4)`,
@@ -233,7 +293,7 @@ frames has a centre and a start along t before the other axes:
 - `mia-harness` and `mia-buffers` get a release each, and the client names that harness as its lowest: an
   older harness refuses an array with a t axis.
 
-### 5.7 The page
+### 5.8 The page
 
 - The designer gets a `t patch` field beside `z patch` (1, 2, 4, 8, 16, 32; 1 at first), shown when `2D+t`
   or `3D+t` is selected, and writes it into those blocks. At 1 it writes no `t`, so the definitions it
@@ -248,17 +308,19 @@ frames has a centre and a start along t before the other axes:
 | binding and its hash | unchanged | unchanged | new: one array with t |
 | rule and plan digest | unchanged | unchanged | new where the block names `t`; else the rule of today |
 | crops | as today | from its one time point | from any frame; of several frames where the block says so |
+| where its crops fall | gathered by unit where a read costs a plane (§5.4); else as today | the same | gathered by unit where a read costs a plane or a frame |
 | under a block that names `t` | as today | out of the plan, with the reason | in, where the series is long enough |
 | staged volumes | staged again once, by the staging version | the same | staged from the source, the series as one volume |
 | tensor | as today | as today | a t axis where the buffer has one |
 
 | where | changes | stays |
 | --- | --- | --- |
-| harness `api.py`, snippets `SPEC.md` §2 | axes from `tczyx`; a region names one frame | every merged snippet |
+| harness `api.py`, snippets `SPEC.md` §2 | axes from `tczyx`; a region names one frame; the access `frame` | every merged snippet |
 | harness `run.py`, `verify.py`, `describe.py` | a frame beside the plane in a saved crop | the 2D pictures, the judge's input |
-| harness `pyramid.py`, `shard.py` | a t axis in the staged arrays and the reader; the shard's rule of §5.5; the writer reads by frame | the layout of an array without t |
+| harness `pyramid.py`, `shard.py` | a t axis in the staged arrays and the reader; the shard's rule of §5.6; the writer reads by frame | the layout of an array without t |
 | harness `stage.py`, `boxes.py`, `png.py` | frames in the filters' reads; the `t` property of a box; the middle frame of a picture | the plan, the checks |
-| harness `plan.py`, `tensorize.py`, `tensor_api.py`, `muvit-nd` | nothing but what the tests of §7 find | written for a size per axis |
+| harness `plan.py` | the draws by unit (§5.4) | the cut, the footprint, the levels: written for a size per axis |
+| harness `tensorize.py`, `tensor_api.py`, `muvit-nd` | nothing but what the tests of §7 find | written for a size per axis |
 | harness `STAGE_VERSION` and its guard | 4; a case with time | |
 | new snippets | one per format a series is read from, written by the developer agent as rounds ask | |
 | `mia_buffers/spec.py`, `plan.py`, `jobspec.py` | `DEEP_AXES`; the fit and the estimates along t; what the pin says | the grammar, the levels, the cut |
@@ -284,6 +346,14 @@ No workflow issues other commands.
 - Splits: a series longer along t than along any other axis is cut along t; no crop of one split shares a
   voxel of a frame with a crop of another, at any level.
 - `labelled` keeps a crop whose only annotation is in its last frame.
+- Where crops fall: the plane crops of a `plane`-access stack lie on as many planes as the count divided by
+  the footprints of a plane, rounded up, and the crops of a `frame`-access series on that many frames; a crop
+  of 32 planes of such a stack lies on runs of planes. The samples of a `chunk`-access and of a `file`-access
+  array are the ones drawn today (the pinned outputs).
+- A larger count reads the units of a smaller one and then more; two splits cut along y read the same planes.
+- Under `labelled`, a unit without annotation is left and the next one gives the crops; a volume with none
+  ends at 2,000 rejections in a row.
+- The reader was asked for no unit that holds no kept crop, a filter's tests aside (counted in the reads).
 - `muvit-nd` on the axes t, z, y, x: a crop of several frames gives the described shapes, with its first and
   last frame in `bbox`; a 3D crop of one frame is one voxel along t with its frame in the sample's metadata;
   a record without time has `bbox` 0 to 0 and `pixel_size` 0 there. On the axes z, y, x and y, x it gives what it gives today, value for value.
@@ -325,7 +395,9 @@ No workflow issues other commands.
      frames other than the first among the samples, and `img (2, C, 8, 32, 256, 256)` from the second;
    - the 12 series that were not restarted serve their one time point under the first definition and are
      out of the plan under the second, with the reason;
-   - the bytes the stage job transferred beside the bytes it staged, for a series whose frames are files;
+   - the bytes the stage job transferred beside the bytes it staged, for a series whose frames are files, and
+     the files it fetched beside its crops divided by the footprints of a frame;
+   - the same for a stack stored a file per plane under a plane block, beside what its last stage fetched;
    - Neuroglancer opens a staged series and steps through its frames.
 6. It reaches prod as every harness change does, before a release of this repository that needs it.
 
@@ -334,6 +406,10 @@ No workflow issues other commands.
 Carried from the crops spec (the user's, 2026-12-12) and not reopened: a patch block is the size of its
 dimensionality's crops; a record without an axis is one voxel along it; levels never scale time; one cut of a
 volume along the axis with the most room; a consumer names the dimensionalities it draws.
+
+The user's, from the discussion of this draft (2026-12-15): crops are gathered where a read costs a file;
+how many files are read follows a density and never a fixed count; a stack stored a file per plane has the
+rule a series has, because the rule is about files and not about dimensions.
 
 **For the user** (the author's default in bold):
 
@@ -356,3 +432,42 @@ volume along the axis with the most room; a consumer names the dimensionalities 
 6. **The series that are prepared.** **A person restarts each from its page** (14 on the development
    installation). Or a preparation request may restart prepared datasets, which is a change to what a request
    does.
+7. **The density a unit is filled to.** **1**: a unit gives as many crops as it holds footprints side by
+   side. Crops placed at random then overlap, and cover about two thirds of the unit. Or a lower one, 0.5 for
+   twice the units and less overlap, or a number a definition sets.
+8. **Which arrays the rule holds for.** **Those whose reads cost a plane or a frame, by the array's
+   `access`**: a file per plane, a file per frame, and also one file whose pages are compressed whole, where
+   a crop costs its page as it would cost a file. The harness needs nothing new from a reader but `frame`.
+   Or only arrays made of several files: a reader then also has to say where its files end, and a compressed
+   page keeps a plane per crop.
+
+## 10. Costs
+
+What the design costs, as far as it is known:
+
+- **Fewer frames and planes.** Under §5.4 a series stored a file per frame gives its crops from few frames,
+  and the crops of one frame overlap. A series whose content changes over time is covered less evenly than
+  one read by range.
+- **A unit without content costs its transfer.** A filter learns that a frame holds no annotation after the
+  frame was fetched.
+- **The placement reads a fact the artifact id does not hold.** `access` is what the opened array reports,
+  and a reader may report another one for a file the raw cache already holds. An artifact is saved once, so
+  it has one placement; one that is evicted and staged again may get another under the same id. What that
+  does to a buffer's frozen lists is to be settled before the build.
+- **Frames read one at a time.** A source whose chunks span several frames is fetched and decoded once per
+  frame of a crop, unless its reader keeps what it decoded.
+- **A series outweighs a volume.** Under a block of one frame a series of 450 frames weighs 450 times its
+  one time point, and its frames are near copies. A definition balances that with `weighting.over`; the
+  default does not.
+- **Splits cut along time share a scene.** Validation frames show the field of view the training frames
+  show, later.
+- **Nothing checks that a reader's t is time.** The crops a round saves and the crop judge stay 2D, so a
+  reader that presents planes as frames passes, as two bindings of today do the reverse.
+- **`centre_nm` holds a frame number along t** (the call of §5.5): one name for two units. The other way is
+  a `centre_nm` of space alone, the start along t saying where the crop lies.
+- **The shards wait for time**, or every record is staged twice (decision 4).
+- **Every prepared series takes a round, and most a new reader**, each a job of the developer agent.
+- **Every buffer loses its frozen evaluation lists** when its volumes are staged again, as with any change
+  of the staging version.
+- **The code that names t has not run with it.** §6 counts on the tests finding little.
+- **Not tried:** Neuroglancer on a staged array with a time axis.
