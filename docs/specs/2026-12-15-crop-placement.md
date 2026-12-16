@@ -1,13 +1,12 @@
 # MIA: a stage reads its crops' own voxels, and crops are gathered where a read costs a file — Spec
 
-**Status:** v0.4 · 2026-12-15 · v0.3 approved 2026-12-15, nothing built. v0.4 takes in a review of four findings,
-each of which held against the code: the reader places a sample by its descriptor's starts (§5.1); an array read
-by whole planes keeps its one read per plane, at the draw as at the write (§5.1); the placement reads the access
-a dataset was prepared with, since a reader may report another from one job to the next (§5.2); and units are
-gone through again when crops are still owed (§5.3). The last two are the author's calls and wait for approval
-(§9). Asked for by the user (2026-12-15): everything
-that changes what a stage writes for a record that is prepared today goes into one staging version, so that every
-record is staged again once, and this spec is that version's second item beside
+**Status:** v0.4 · approved 2026-12-15 · every decision taken (§9), nothing built. v0.4 takes in a review of
+four findings, each of which held against the code: the reader places a sample by its descriptor's starts
+(§5.1); an array read by whole planes keeps its one read per plane, at the draw as at the write (§5.1); the
+placement reads the access a dataset was prepared with, since a reader may report another from one job to the
+next (§5.2); and units are gone through again when crops are still owed (§5.3). Asked for by the user
+(2026-12-15): everything that changes what a stage writes for a record that is prepared today goes into one
+staging version, so that every record is staged again once, and this spec is that version's second item beside
 [sharded staging](2026-12-15-sharded-staging.md). v0.2 takes out the grid v0.1 placed crops on: crops are placed
 at random, which the user ruled on 2026-11-15 and again on this draft. v0.3 says how overlapping crops are
 read and written (§5.1). The rule for gathering is the user's as
@@ -157,7 +156,7 @@ every check stay as they are.
   `tiff-zip-member` says `file` for a deflated member it has to fetch, and `plane` when an offline job finds
   the extracted member in the cache (`io.open`). Placed by what the array reports, one artifact could hold
   other crops in a second build with no cap met.
-- **So the placement reads the access the dataset was prepared with** (*call*). The round that saves a
+- **So the placement reads the access the dataset was prepared with.** The round that saves a
   binding keeps each raw array's `access` on the prepared row, beside its shapes
   (`mia_data.publish.prepared_row`, from the crop job's report, whose `source_shapes` gain it). The rule
   names the raws to gather: those whose row says `plane` and that hold more than one plane (`plan_rule`).
@@ -186,7 +185,7 @@ every check stay as they are.
 - **Under a filter the number of units is not known ahead.** A unit gives crops until it gave as many as it
   holds, or until it gives none: after a run of rejected draws eight times the footprints it holds.
   Then the next unit of the order is opened. A draw in a unit that is already fetched transfers nothing.
-- **When every unit gave its crops and more are owed, the order is gone through again** (*call*), each unit
+- **When every unit gave its crops and more are owed, the order is gone through again**, each unit
   giving as many more, at other random places. A plane of 300 × 300 holds one footprint of 256 and 2,025
   places for it; owed 64 crops it gives them, as it does today, where a rule that stopped at what a unit
   holds would give one. The density says how many units a count is spread over, never how few crops a volume
@@ -305,17 +304,15 @@ with a short selection and no filter gets its weight scaled.
   eight, a plane that holds 16 crops and where 3 in 100 placements pass is left by mistake about once in
   fifty times (2026-12-15).
 
-**The author's, awaiting approval (v0.4):**
-
 - The placement reads the access the dataset was prepared with, carried in the rule. Not what the opened
   array reports, which a merged reader can change between two jobs of one artifact; and not a sentence in
   the snippets SPEC, which no merged reader would follow. The price: a dataset prepared before this is
-  gathered only once it is prepared again.
+  gathered only once it is prepared again (2026-12-15).
 - Units are gone through again when crops are still owed. Not a volume that gives only what its units hold
-  side by side, which would take crops from small volumes that give them today.
+  side by side, which would take crops from small volumes that give them today (2026-12-15).
 - The reader takes a sample's starts from its descriptor, an array read by whole planes keeps its reads, and
   a short volume always keeps its selection: each is what the code has to do for §5.1 and §5.3 to hold, and
-  none is a choice.
+  none is a choice (2026-12-15).
 
 ## 10. Costs
 
