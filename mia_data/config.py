@@ -217,7 +217,19 @@ class LimitsCfg(BaseModel):
 
 
 class HarnessCfg(BaseModel):
+    """`dir` takes a path, or `{path, url}` where `url` is where a browser (Fileglancer) shows that checkout; a
+    job's page then links it."""
+
     dir: Path  # a checkout of the harness repo with its pixi environment installed
+    dir_url: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _flatten(cls, data):
+        """Accept `{path, url}` for `dir` and split it into the `dir` and `dir_url` fields."""
+        if isinstance(data, dict) and isinstance(value := data.get("dir"), dict):
+            data = {**data, "dir": value.get("path"), "dir_url": value.get("url")}
+        return data
 
 
 class NetworkCfg(BaseModel):

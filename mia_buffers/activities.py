@@ -598,7 +598,17 @@ class Activities:
         stage_bytes = self.cfg.limits.stage_bytes or self.cfg.limits.job_bytes
         planes = plane_round(pins.stage_version)  # the pinned harness says what the round can be asked
         plan = await asyncio.to_thread(
-            build_plan, spec, pins.spec_hash, ref, records, prepared, stage_bytes, bound, labels, planes
+            build_plan,
+            spec,
+            pins.spec_hash,
+            ref,
+            records,
+            prepared,
+            stage_bytes,
+            bound,
+            labels,
+            planes,
+            self.cfg.limits.job_bytes,
         )
         plan.tensorizer = tensorizer = PLANE_TENSORIZER if planes else self.cfg.sourcing.tensorizer
         manifest = self.cfg.harness.dir / "tensorizers" / tensorizer / "tensorizer.yaml"

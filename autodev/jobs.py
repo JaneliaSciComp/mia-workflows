@@ -35,6 +35,8 @@ log = logging.getLogger(__name__)
 
 JOB_KEY_RE = re.compile(r"[A-Za-z0-9._-]{1,120}")
 REASON_CHARS = 200  # LSF's reason for ending a job is one line; this much of it is kept
+BROKER_CALLS = 8  # calls a job runner has at the broker at once: its socket holds 16 more and refuses the rest
+STATUS_IDS = 1000  # job ids csub takes in one status request
 
 
 @dataclass
@@ -65,6 +67,25 @@ def csub_client(session: str) -> csub.Client:
     return csub.Client(load_client_config().with_(session=session))
 
 
+class Gated:
+    """A csub client that has at most `BROKER_CALLS` calls at the broker at once; the others wait their turn
+    here. The broker answers one request at a time and refuses a connection its socket has no place for."""
+
+    def __init__(self, client: Any):
+        self._client, self._gate = client, threading.BoundedSemaphore(BROKER_CALLS)
+
+    def __getattr__(self, name: str) -> Any:
+        found = getattr(self._client, name)
+        if not callable(found):
+            return found
+
+        def call(*args: Any, **kwargs: Any) -> Any:
+            with self._gate:
+                return found(*args, **kwargs)
+
+        return call
+
+
 class CsubJobs:
     """Submit-once job runner. Job ids are remembered as `<key>.id` files in `id_dir`; with `work_root`, every
     job whose workspace is under it leaves a record in `<work_root>/_jobs`."""
@@ -80,7 +101,10 @@ class CsubJobs:
     ):
         self.session, self.id_dir, self.work_root = session, Path(id_dir), work_root
         self._factory = client_factory or (lambda: csub_client(session))
-        self._client = None
+        self._client: Gated | None = None
+        self._asked: dict[str, list[asyncio.Future]] = {}  # per job id, the waits that asked for its status
+        self._asking: asyncio.Future | None = None  # the task that answers them (`_ask`)
+        self._poll: asyncio.Future | None = None  # the poll every waiting job sleeps until (`_next_poll`)
         self._submitting: dict[str, threading.Lock] = {}  # per job key: see `_submit_once`
         self._sleep, self._poll_s = sleep, poll_s
         # Given a record's address, the rows of the transfers its job made and the service; a worker sets it.
@@ -88,9 +112,9 @@ class CsubJobs:
 
     @property
     def client(self) -> Any:
-        """The csub client, created on first use."""
+        """The csub client, created on first use; every call to the broker goes through its gate."""
         if self._client is None:
-            self._client = self._factory()
+            self._client = Gated(self._factory())
         return self._client
 
     async def submit(self, key: str, spec: JobSpec | Callable[[], JobSpec | Awaitable[JobSpec]]) -> str:
@@ -164,6 +188,43 @@ class CsubJobs:
             )
         return job_id
 
+    async def _status(self, job_id: str) -> Any:
+        """The job's status as csub gives it, None when LSF knows no such job. Jobs that are asked about at the
+        same time share one call to the broker (`_ask`)."""
+        asked: asyncio.Future = asyncio.get_running_loop().create_future()
+        self._asked.setdefault(job_id, []).append(asked)
+        if self._asking is None or self._asking.done():
+            self._asking = asyncio.ensure_future(self._ask())
+        return await asked
+
+    async def _ask(self) -> None:
+        """Answer every wait that asked for a job's status, with one status call for `STATUS_IDS` jobs; what is
+        asked while a call is out goes with the next. A call that fails fails the waits it was for."""
+        while self._asked:
+            asked, self._asked = self._asked, {}
+            ids, found, failure = list(asked), {}, None
+            try:
+                for start in range(0, len(ids), STATUS_IDS):
+                    for status in await asyncio.to_thread(self.client.status, ids[start : start + STATUS_IDS]):
+                        found[status.job_id] = status
+            except Exception as error:
+                failure = error
+            for job_id, waits in asked.items():
+                for wait in waits:
+                    if wait.done():  # its activity was cancelled while the call was out
+                        continue
+                    if failure is None:
+                        wait.set_result(found.get(job_id))
+                    else:
+                        wait.set_exception(failure)
+
+    async def _next_poll(self) -> None:
+        """Sleep until the next poll, which every job being waited for shares: they wake together, and so ask
+        for their statuses together. A job that begins to be waited for is asked about at once and joins."""
+        if self._poll is None or self._poll.done():
+            self._poll = asyncio.ensure_future(self._sleep(self._poll_s))
+        await asyncio.shield(self._poll)  # a wait that is cancelled leaves the others their poll
+
     def _keep_records_apart(self, key: str, spec: JobSpec) -> None:
         """Refuse a job that could write the job records: one whose workspace or read-write mount is the records
         directory, lies in it, or contains it."""
@@ -181,9 +242,8 @@ class CsubJobs:
         The script writes its exit code to `exit_code` in the workspace; that file settles the outcome when
         LSF has already forgotten the job. A heartbeat that raises `LockLost` kills the job before the error
         propagates: the lock it ran under is gone, so nothing it writes from here on is ours."""
-        # ponytail: one csub status call per job per poll; batch across jobs if many run at once.
         while True:
-            status = next(iter(await asyncio.to_thread(self.client.status, [job_id])), None)
+            status = await self._status(job_id)
             state = status.state if status else "UNKNOWN"
             try:
                 heartbeat(state)
@@ -192,7 +252,7 @@ class CsubJobs:
                 raise
             if status is None or status.terminal:
                 break
-            await self._sleep(self._poll_s)
+            await self._next_poll()
         raw = (read_untrusted(Path(workspace), "exit_code", 64) or "").strip()
         try:
             file_code = int(raw) if raw.isascii() else None

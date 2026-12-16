@@ -1064,7 +1064,13 @@ samples touch, with its derivation recorded in the Zarr's attributes; `check-sta
 schemas. The job's reservation is settled once, after its report is read, with the report's `bytes_fetched` (a
 failed report's too) and with 0 when there is no report. Two byte caps reach the job: `MIA_HARNESS_JOB_BYTES`
 (`limits.job_bytes`) on what it transfers from the source, and `MIA_HARNESS_STAGE_BYTES` (`limits.stage_bytes`,
-default `limits.job_bytes`) on the uncompressed bytes of the artifact it plans to write.
+default `limits.job_bytes`) on the uncompressed bytes of the artifact it plans to write. The stage job reads what
+writing a kept crop will read as soon as the crop is kept, so the job's byte cap is met on a draw: the volume's
+draws end there, the crops kept are written, and the volume's `selection` says `ended: byte_cap`; a stage that kept
+nothing before the cap fails naming it. A write reads whole chunks around a crop at every level, up to 2 × 2 chunks
+of (patch × factor)² raw pixels per plane, so a crop reads several times its footprint from the source: the round's
+plan estimates this per dataset (`est. read`, uncompressed, beside `est. bytes` for what is written) and warns of a
+dataset estimated over `limits.job_bytes`.
 
 **How many crops, and where.** The spec's `sampling.crops` is the buffer's distinct crops per split. A dataset's
 count in a split is its weight's share of that, at least 1, rounded up to a power of two and at most
@@ -1089,15 +1095,17 @@ the plan rule only when it is not empty, so a definition without filters keeps i
 job can test a crop: it tests each draw, the labels over its whole footprint (the coarsest level's box, so
 annotation anywhere in the crop counts and its finest level may hold none) before the raw's full-resolution box,
 and draws again until
-the split's count is kept or 2000 draws in a row were rejected (`plan.GIVE_UP` in the harness; a repeated
-position is one). So with filters a dataset's planned crops are the most it can stage, and the plan says `up to`.
+the split's count is kept, 2000 draws in a row were rejected (`plan.GIVE_UP` in the harness; a repeated
+position is one) or the job's byte cap is reached. So with filters a dataset's planned crops are the most it can
+stage, and the plan says `up to`.
 Rejected draws are read within `limits.job_bytes` like every other read of the job. `stage.json` gives each
-volume's `selection` (per split: wanted, staged, draws, rejected by reason) and lists a raw that kept nothing
+volume's `selection` (per split: wanted, staged, draws, rejected by reason, and `ended` where the draws ended early)
+and lists a raw that kept nothing
 under `unstaged`, with its planes; it is not written, and its planes still count when registration shares the
 record's weight among its volumes. A record that kept nothing at all fails its stage job, naming the filters.
 Registration multiplies a volume's weight by staged / wanted (`register.staged_share`), so a crop of a short
 volume is served about as often as any other, and the timeline line that says a record is servable names what
-came up short (`register.shortfall`). Nothing is handed to another volume or record.
+came up short and what ended the draws (`register.shortfall`). Nothing is handed to another volume or record.
 
 **An artifact id is a recipe hash** (`jobspec.artifact_id`): binding hash, levels key, voxel size, the harness's
 staging version and plan digest. A pyramid on disk is reused only when all of them match. The staging version is
@@ -1718,7 +1726,9 @@ Each tab is one kind of thing, and each thing has one page:
   name, no symlink is followed, and a file over 16 MB is refused. The view shows how the job ended and what it
   used, what it fetched from each host (the record's transfer rows: a row per host with its rates, the host's
   minutes folded), an agent's prompt and conversation (the prompt, the thinking and each tool call folded), the
-  script, what the cluster was asked and what csub answered, and the ends of stdout and stderr. A record holds
+  script, the directories the job was given and csub's own of the job (one under a root or the harness
+  checkout, where `/meta` gives it a place and a browser URL, is a link into the file browser), what the cluster was asked and what csub
+  answered, and the ends of stdout and stderr; a finished job that printed nothing says so. A record holds
   what a job printed, so all of it is text: none is read as HTML or as markdown. A job without a record is a
   404, and the view says so; no tab lists jobs.
 - **Cache** reads `/assets/raw|staged`, `/locks`, `/keeper` and the quotas from `/meta`.

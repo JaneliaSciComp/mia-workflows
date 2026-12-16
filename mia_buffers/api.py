@@ -804,6 +804,7 @@ class BufferService:
         dispatcher: Any = None,
         hosts: HostCheck | None = None,
         peeker: Any = None,
+        job_bytes: float | None = None,
     ):
         self.ledger = ledger
         self.peeker = peeker  # draws a peek's crop (`peek.Peeker`, or a test's stand-in); None: no harness, no peek
@@ -823,6 +824,7 @@ class BufferService:
         self.locks = locks  # the workers' lock files, shown read-only; None shows none
         self.archive_dir = archive_dir  # a retire writes the buffer's draws here; None keeps them (a dev service)
         self.meta = meta  # what the page needs from mia.yaml (page_meta); None answers nulls
+        self.job_bytes = job_bytes  # limits.job_bytes: the designer's plan warns of a dataset estimated to read more
         self.ui_dir = ui_dir  # the page's files; None serves no page
         self.changes = Changes()  # every write to a subject is announced here; `GET /stream` follows it
         # (kind, number) -> (the action sent to its workflow, when): there until the workflow writes anything.
@@ -2935,7 +2937,14 @@ class BufferService:
                 raise HttpError(409, f"catalog ref {ref} is not synced; run: mia-buffers catalog sync --ref {ref}")
             prepared = {record for record, state in states.items() if state == "prepared"}
             plan = build_plan(
-                spec, spec_text_hash(text), ref, records, prepared=prepared, bound=bound, labels=labels
+                spec,
+                spec_text_hash(text),
+                ref,
+                records,
+                prepared=prepared,
+                bound=bound,
+                labels=labels,
+                job_bytes=self.job_bytes,
             ).to_dict(states)
             self._last_plan = (key, plan)
         if parsed.page is None:
@@ -3308,7 +3317,7 @@ class BufferService:
             "datasets_workflow_url",
             "version",
         )
-        empty: dict[str, dict] = {"roots": {}, "quota": {}, "keeper": {}, "sourcing": {}}
+        empty: dict[str, dict] = {"roots": {}, "root_paths": {}, "quota": {}, "keeper": {}, "sourcing": {}}
         return 200, {**dict.fromkeys(names), **empty, "auto_approve": False, "lines": LINES}, {}
 
     def _usage(self, buffer: str, *, query: dict[str, str], body: bytes) -> Response:
@@ -3449,8 +3458,9 @@ def backup_forever(ledger: Ledger, directory: Path, minutes: int, stop: threadin
 
 def page_meta(cfg: Config) -> dict:
     """What the page reads from mia.yaml (`GET /meta`): the repos, the service URL, the Temporal UI prefix of a
-    dataset's workflow (append the issue number; None without `temporal.ui_url`), each root's browser URL (None when
-    unset), the quota, the keeper's cadence, the stage jobs a round runs at once, whether hosts are approved
+    dataset's workflow (append the issue number; None without `temporal.ui_url`), the browser URL (None when unset)
+    and the place on disk of each root and of the harness checkout (so the page can link a directory a job's record
+    names), the quota, the keeper's cadence, the stage jobs a round runs at once, whether hosts are approved
     automatically (`network.auto_approve`), each kind's lifecycle line and the code this process started on
     (`mia_core.checkout.code_version`)."""
     github, paths, ui_url = cfg.github, cfg.paths, cfg.temporal.ui_url
@@ -3465,7 +3475,11 @@ def page_meta(cfg: Config) -> dict:
         if ui_url
         else None,
         "version": code_version(),
-        "roots": {root: getattr(paths, f"{root}_url") for root in paths.ROOTS},
+        "roots": {**{root: getattr(paths, f"{root}_url") for root in paths.ROOTS}, "harness_dir": cfg.harness.dir_url},
+        "root_paths": {
+            **{root: str(getattr(paths, root)) for root in paths.ROOTS},
+            "harness_dir": str(cfg.harness.dir),
+        },
         "quota": cfg.quota.model_dump(),
         "keeper": cfg.keeper.model_dump(),
         "sourcing": {"parallel": cfg.sourcing.parallel, "per_source": cfg.sourcing.per_source},
@@ -3543,6 +3557,7 @@ def serve(cfg: Config) -> None:
         locks=LockDir(cfg.paths.local_root / "locks"),
         archive_dir=cfg.paths.state_dir / "archive",
         meta=page_meta(cfg),
+        job_bytes=cfg.limits.job_bytes,
         ui_dir=Path(__file__).parent / "ui",
         dispatcher=dispatcher_for(cfg),
         hosts=check,

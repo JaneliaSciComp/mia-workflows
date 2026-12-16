@@ -1,11 +1,16 @@
 // A job's record (`#job/<address>`): what ran and how it ended, an agent's prompt and conversation, the script,
-// what the cluster was asked and what it answered, and the ends of stdout and stderr. A record holds what a
-// sandboxed job printed: every value of it is inserted as a text node, never parsed as HTML or as markdown.
-import { $, ago, card, el, fmtBytes, KIND_WORDS, kv, num, SUBJECT_HASH } from "./dom.js";
-import { api, banner } from "./api.js";
+// the directories it was given, what the cluster was asked and what it answered, and the ends of stdout and
+// stderr. A record holds what a sandboxed job printed: every value of it is inserted as a text node, never
+// parsed as HTML or as markdown.
+import { $, ago, card, el, fmtBytes, KIND_WORDS, kv, link, num, SUBJECT_HASH } from "./dom.js";
+import { api, banner, S } from "./api.js";
 
 const STILL_RUNNING = "This job is still running, or its end was not recorded.";
 const NO_RECORD = "No record for this job."; // a job that ran before records were kept has none
+const NO_OUTPUT = "No output: the job printed nothing to stdout or stderr.";
+const DIRECTORIES_SUB =
+  "The directories the job was given, each with what it could do there (rw: read and write, ro: read), and " +
+  "csub's own directory of the job, which holds its script, stdout and stderr.";
 const PREVIEW_CHARS = 120; // how much of a tool call's input its one line shows
 const TRANSFERS_SUB =
   "What the job fetched from each host, as its harness counted it per clock minute (UTC). A minute with no " +
@@ -219,6 +224,29 @@ function transfersCard(record) {
   );
 }
 
+function browse(path, meta) {
+  // a directory as a link into the file browser when it is under a root, or the harness checkout, that `/meta`
+  // gives a place and a URL for (the deepest such: the raw cache is under the work root), else its path as text
+  const places = part(meta.root_paths),
+    urls = part(meta.roots),
+    at = text(path);
+  const [under] = Object.keys(places)
+    .filter(root => shown(urls[root]) && shown(places[root]) && (at + "/").startsWith(places[root] + "/"))
+    .sort((one, other) => places[other].length - places[one].length);
+  if (!under) return at;
+  const below = at.slice(places[under].length).split("/").map(encodeURIComponent).join("/"); // "" or "/…"
+  return link(text(urls[under]).replace(/\/$/, "") + below, at, "Opens this directory in the file browser.");
+}
+
+function directoriesCard(record, meta) {
+  // the mounts csub answered with (what was asked for when the record has no answer), then csub's directory
+  const submit = part(record.submit);
+  const mounts = [submit.mounts, part(record.request).mounts].find(Array.isArray) || [];
+  const found = [...mounts.map(part).map(mount => [text(mount.mode ?? ""), mount.path]), ["csub", submit.job_dir]];
+  const lines = found.filter(([, path]) => shown(path)).map(([what, path]) => [what, browse(path, meta)]);
+  return lines.length ? card("Directories", DIRECTORIES_SUB, kv(lines)) : null;
+}
+
 export function subjectOf(record, address) {
   // whose round a job ran in, from its address (`issue-<number>/<round>/…`): mia-data's rounds are a dataset's,
   // of the others an `i…` round is a buffer spec's and a `p…` round a preparation request's. null: no round's job
@@ -228,14 +256,17 @@ export function subjectOf(record, address) {
   return { kind, number: Number(named[1]) };
 }
 
-export function jobView(record, address, subject) {
-  // the nodes of a record's page, top to bottom; `subject` ({kind, key}) is whose round the job ran in, linked
+export function jobView(record, address, subject, meta = {}) {
+  // the nodes of a record's page, top to bottom; `subject` ({kind, key}) is whose round the job ran in, linked;
+  // `meta` is what `/meta` answered: its roots turn the job's directories into links
   const whole = part(record),
     logs = part(whole.logs),
     agent = whole.agent ? part(whole.agent) : null;
-  const { name, command, ...asked } = part(whole.request);
+  // the mounts and csub's directory are the Directories card's
+  const { name, command, mounts: _asked, ...asked } = part(whole.request);
+  const { mounts: _given, job_dir: _logs, ...answered } = part(whole.submit);
   const askedRows = rows(asked),
-    answerRows = rows(part(whole.submit));
+    answerRows = rows(answered);
   const outputs = ["stdout", "stderr"].filter(stream => shown(logs[stream]));
   return [
     el("h2", {}, shown(name) ? text(name) : lastOf(address)),
@@ -259,6 +290,7 @@ export function jobView(record, address, subject) {
         ...(Array.isArray(agent.turns) ? agent.turns : []).map(turnNode),
       ),
     shown(command) && card("Script", null, block(command)),
+    directoriesCard(whole, meta),
     (askedRows.length || answerRows.length) &&
       card(
         "Cluster",
@@ -268,12 +300,13 @@ export function jobView(record, address, subject) {
         answerRows.length ? el("div", { class: "sub" }, "What csub answered when it was submitted.") : null,
         answerRows.length ? kv(answerRows) : null,
       ),
-    outputs.length &&
-      card(
-        "Output",
-        "The end of what the job printed.",
-        ...outputs.flatMap(stream => [el("div", { class: "sub" }, stream), block(logs[stream])]),
-      ),
+    outputs.length
+      ? card(
+          "Output",
+          "The end of what the job printed.",
+          ...outputs.flatMap(stream => [el("div", { class: "sub" }, stream), block(logs[stream])]),
+        )
+      : "logs" in whole && card("Output", null, el("div", { class: "empty" }, NO_OUTPUT)),
   ].filter(Boolean);
 }
 
@@ -300,7 +333,7 @@ export async function viewJob(address) {
     }
   }
   if (location.hash !== hash) return; // the reader moved on while this loaded
-  if (!failure) return root.replaceChildren(...jobView(record, address, subject));
+  if (!failure) return root.replaceChildren(...jobView(record, address, subject, S.meta));
   if (failure.status !== 404) banner(`GET /jobs/${address} → ${failure.status || "network error"}: ${failure.message}`);
   root.replaceChildren(
     el("h2", {}, lastOf(address)),
