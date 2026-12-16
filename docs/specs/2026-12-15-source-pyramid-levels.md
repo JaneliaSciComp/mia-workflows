@@ -1,9 +1,9 @@
 # MIA: a coarse level is read from the source's own pyramid — Spec
 
-**Status:** v0.3 · approved 2026-12-15 · decisions 1 to 5 taken, 6 open (§10), nothing built. v0.3 takes in a
-review: the harness checks a declared scale against the finest on real data, since the geometry check cannot
-(§5.3); a batch is admitted by the blocks it has to fetch, not by its logical length (§5.8); a reader that uses
-`read_many` runs on a harness without it (§5.8); and a source's kernel can reach past a split's boundary (§5.5). The question is the user's
+**Status:** v0.3 · approved 2026-12-15 · decisions 1 to 5 taken, 6 open (§10), nothing built. v0.3 takes in a review:
+the harness checks a declared scale against the finest on real data, since the geometry check cannot (§5.3); a batch
+is admitted by the blocks it has to fetch, not by its logical length (§5.8); a reader that uses `read_many` runs on a
+harness without it (§5.8); and a source's kernel can reach past a split's boundary (§5.5). The question is the user's
 (2026-12-15), after a stage job of 32-plane crops met its byte cap with nothing written: what would best move the
 project toward a buffer of 256³ crops from large volumes. This spec holds the two answers that no other spec owns: a
 staged level is read from the scale the source already stores, and the harness fetches several reads at once. What the
