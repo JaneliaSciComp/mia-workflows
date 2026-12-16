@@ -1,6 +1,8 @@
 # MIA: a coarse level is read from the source's own pyramid — Spec
 
-**Status:** v0.3 · approved 2026-12-15 · every decision taken (§10), nothing built. v0.3 takes in a review: the
+**Status:** v0.4 · approved 2026-12-15 · every decision taken (§10), nothing built. v0.4 takes no staging version
+(§5.6, decision 4, the user's of 2026-12-15): only a reader that declares its scales is read otherwise, and such a
+reader reaches a dataset through a new binding, which names a new artifact by itself. v0.3 takes in a review: the
 harness checks a declared scale against the finest on real data, since the geometry check cannot (§5.3); a batch is
 admitted by the blocks it has to fetch, not by its logical length (§5.8); a reader that uses `read_many` runs on a
 harness without it (§5.8); and a source's kernel can reach past a split's boundary (§5.5). The question is the user's
@@ -8,9 +10,10 @@ harness without it (§5.8); and a source's kernel can reach past a split's bound
 project toward a buffer of 256³ crops from large volumes. This spec holds the two answers that no other spec owns: a
 staged level is read from the scale the source already stores, and the harness fetches several reads at once. What the
 other specs under way own is named and not repeated: shards for the trainer's reads (`2026-12-15-sharded-staging.md`),
-the crop's axes and the time axis (`2026-12-08-crop-dimensions.md`, `2026-12-15-crops-along-time.md`), and what a read
-costs, the plan's `est. time` and the stage job's derived limits (`2026-12-15-read-cost.md`). The choices that were
-the author's are marked *call* and decided in §10.
+the crop's axes and the time axis (`2026-12-08-crop-dimensions.md`, `2026-12-15-crops-along-time.md`), where crops
+fall and the chunks read around them (`2026-12-15-crop-placement.md`), and what a read costs, the plan's `est. time`
+and the stage job's derived limits (`2026-12-15-read-cost.md`). The choices that were the author's are marked *call*
+and decided in §10.
 
 ## 1. Intent
 
@@ -80,7 +83,7 @@ Goals:
 
 Non-goals:
 
-- Writing only a crop's box instead of whole chunks around it (§8).
+- The whole chunks read around a crop: the crop placement spec.
 - Fewer rejected draws where labels are sparse (§8).
 - A faster trainer: that is the sharded staging spec.
 - A level resampled to isotropic voxels: the crops spec rules it out.
@@ -99,9 +102,8 @@ Anti-goals:
 
 **A. Read as now, write less.** Writing only the crop's box saves up to four times the bytes, but two crops
 that share a chunk would both write into it, and the shard writer refuses a second write of a chunk by
-design. Placing crops on the coarsest level's chunk grid removes the padding without a merge, but quantises
-placement to 1,024 voxels, which is fine for an 80,000-voxel volume and not for a 1,500-pixel image, and
-changes every plan digest. Neither touches the 10 to 24 times of the coarse levels. Left for later (§8).
+design. Placing crops on the grid of their footprint removes the padding without a merge, and is the crop
+placement spec's (`2026-12-15-crop-placement.md`). Neither touches the 10 to 24 times of the coarse levels.
 
 **B. Test the `labelled` filter on a coarse scale.** Up to 64 times fewer bytes per draw. The filter asks
 whether any voxel of the footprint is annotated, and a coarse segmentation made by mode or by stride erases
@@ -203,15 +205,22 @@ cost this spec leaves standing, and it is measured before it is designed (§8).
   few voxels wide at that level. Provenance says which levels came from a source scale, so the trace is
   known where it exists. It is accepted (decision 6).
 
-### 5.6 The staging version
+### 5.6 No staging version
 
-The coarse levels' voxels change for every volume whose reader offers a scale, so the staging version
-changes and every volume restages. Sharded staging is version 3 and the time axis takes 4 and rolls out
-with it; this spec takes the next staging version at the time it merges, and the guard test
-(`test_stage_version.py`) gains a case with an offered scale. The artifact id takes the staging version,
-so a volume staged under a version before this one is staged again by the next round that holds it; the
-development installation restages with each version, which is cheap, and the production installation
-restages once if the versions reach it in one harness release (§11).
+The staging version says what a stage writes for the same binding and rule, and this spec changes that for no
+binding that exists. A merged reader offers no scale and is never changed, so a volume bound to one is written
+voxel for voxel as before. A reader that declares its scales is a new snippet, a dataset reaches it through a new
+binding, and the binding's hash is in the artifact id (`jobspec.artifact_id`): that dataset's volumes are staged
+again, and no other. So the staging version stays, and no volume is staged again for this spec that is not read
+otherwise.
+
+- The per-level record of §5.5 is written where a level was read from a source scale, and nowhere else, so a
+  volume whose reader offers none carries the metadata it carries today.
+- The guard test (`test_stage_version.py`) keeps its digest, which is taken on a reader that offers no scale.
+  A second case, on the test reader with an offered scale, pins what a level read from a scale holds, beside
+  it.
+- Whether a round's pinned harness reads scales is asked of its snapshot, as its staging version is
+  (`jobspec.stage_version`); what in a snapshot says so is left to the builder.
 
 ### 5.7 What the plan knows
 
@@ -221,8 +230,8 @@ the bytes are the chunk's over the product of s. The round that saves a binding 
 row, the scales its reader offered when the arrays were described (the harness's `describe` reads them from
 the opened array), so that the plan estimates from them without opening a source
 (`mia_data.publish.prepared_row`, and the plan's `with_measured`). A row with no scales is estimated as
-today. The staging version a round pins says whether the harness reads scales at all: under a version before
-this one the estimate is the finest scale's, whatever the row offers.
+today. The harness a round pins says whether scales are read at all (§5.6): under one that does not read them
+the estimate is the finest scale's, whatever the row offers.
 
 ### 5.8 Several reads at once
 
@@ -260,15 +269,15 @@ every request; the answers come in the order asked.
 - **Harness (mia-snippets):** `Array.scales` in `api.py` and SPEC §2; the check of a scale against the finest
   in `smoke`, `crop` and `stage`; the choice per level and the reads in the scale's index space in
   `pyramid.py` and `stage.py`; provenance per level; the geometry check from the same scale; `describe`
-  reports the scales; `io.read_many` admitted by missing blocks; the staging version and its guard case. The
+  reports the scales; `io.read_many` admitted by missing blocks; the guard's second case. The
   transport's other behaviours, the meter and `check-stage` are unchanged.
 - **Snippets:** the four pyramid-format reader families declare their scales, each through the normal path
   (a new reader, a new binding through a dataset round), and a reader that uses `read_many` reads one at a
   time without it; every merged reader is unchanged and read as now.
 - **mia-workflows:** the prepared row carries the scales a reader offered; the plan's `est. read` uses them
-  under a staging version that reads them; the timeline's provenance names the scale per level.
-- **Unchanged:** the stage tables, the statuses, the plan digest, the cut into splits, how a round is
-  resumed or restarted, the repair agent's rules, the `labelled` filter's answer for every draw.
+  under a pinned harness that reads them; the timeline's provenance names the scale per level.
+- **Unchanged:** the stage tables, the statuses, the staging version, the plan digest, the cut into splits, how
+  a round is resumed or restarted, the repair agent's rules, the `labelled` filter's answer for every draw.
 
 ## 7. Build order
 
@@ -278,10 +287,10 @@ every request; the answers come in the order asked.
    (`Array.axes` ⊆ `tczyx`), and autodev's prompts cite the section: the two are written as one revision
    where the time axis is still open when this is built, so that readers are changed once; otherwise this
    one is the next revision.
-3. **The harness**, after sharded staging has merged onto the snippets `dev`: the choice per level, the
-   reads, the check of a scale against the finest, provenance, the geometry check, `describe`, the guard
-   case and the staging version. About 200 to 300 lines with tests, on the local test reader, which gains an
-   offered scale with a landmark, a shifted one of the same shape, and an odd edge.
+3. **The harness:** the choice per level, the reads, the check of a scale against the finest, provenance, the
+   geometry check, `describe`, and the guard's second case. About 200 to 300 lines with tests, on the local
+   test reader, which gains an offered scale with a landmark, a shifted one of the same shape, and an odd
+   edge.
 4. **The precomputed reader declares its scales**, and the dataset whose stage job met the cap is re-bound
    to it by a dataset round on the development installation. Under the read cost spec this is a rework for
    cost (its §5.7): the round probes the old binding and the new one in one job and reports what the
@@ -295,26 +304,23 @@ every request; the answers come in the order asked.
 - **A kernel the reader declares.** No format states its downsampling kernel, so a scale's declaration does
   not carry one; if one day a format does, the harness can keep that scale away from a split's boundary.
 
-- **Writing only the crop's box**, or placing crops on the coarsest level's chunk grid (§4 A): a spec of its
-  own after this one is measured; it may turn out not to be needed.
 - **Draws aimed at labels.** Datasets with sparse annotations spend thousands of draws per kept crop, and each
-  draw reads the label's whole footprint at full resolution. The design changes how samples are drawn and so
-  every plan digest; it is measured first (§9) and specified apart.
+  draw reads the label's whole footprint at full resolution. The design changes how samples are drawn, which
+  is a staging version of its own; it is measured first (§9) and specified apart.
 - **Raising the connection count** beyond four.
 - **A filter on a coarse scale.** Refused (§4 B), not deferred.
 
 ## 9. What to measure before promoting
 
 One program on the development installation, each run a buffer round with the same seed, so that the draws
-are the same, and the job's cache empty each time. The first half is owed already: sharded staging's rollout
-step 4 and the crops spec's §8 live check, under version 3. This spec adds, under the version before it and
-then under its own:
+are the same, and the job's cache empty each time. This spec adds, with the binding a dataset has and then
+with the one it is re-bound to:
 
 - the re-bound dataset of §7 step 4, 64 crops of 256³ at levels 1, 2 and 4: all 64 kept, bytes fetched and
   logical voxel bytes reported apart, requests and seconds per crop, `check-stage` passing. Targets: under
   four times the written bytes fetched, under a minute per crop.
-- one sparse-label dataset with the `labelled` filter: the same draws accepted and rejected under both
-  versions, which is the check that the filter did not change, and the count of draws per kept crop, which
+- one sparse-label dataset with the `labelled` filter: the same draws accepted and rejected with both
+  bindings, which is the check that the filter did not change, and the count of draws per kept crop, which
   is the number the next spec starts from.
 - with the read cost spec's step 2 in place, the rework's own comparison of the two bindings in one job
   gives the per-crop numbers; before it, the job record and the host meter give them per job.
@@ -330,8 +336,9 @@ is every planned crop kept.
    and provenance says so.
 2. The transport gains `read_many`, one addition to the closed list; four connections, unchanged.
 3. The `labelled` filter stays exact, and its per-draw cost is measured before it is designed.
-4. This spec's harness reaches the production installation in one harness release with sharded staging and
-   the time axis, so that every volume restages once.
+4. This spec takes no staging version: a volume is staged again when its dataset is re-bound to a reader that
+   declares its scales, and for no other reason. Its harness is released when it is ready, with no other
+   harness work waiting for it or waited for.
 5. The first milestone is the re-bound dataset on the development installation (§7 step 4), before the other
    reader families.
 6. A level taken from a source scale may carry, at a split's boundary, a trace of the neighbouring range a
@@ -339,10 +346,9 @@ is every planned crop kept.
 
 ## 11. Rollout
 
-The harness deploys first, as every harness change, after sharded staging and in the release that carries
-it to the production installation (decision 4). A round pinned to a harness before this one plans and
-stages as it does today, and its estimate is the finest scale's. No serving version is touched: every
-volume is staged again by the next round of a buffer that holds it, under the new artifact id. A reader
-that declares its scales reaches a dataset through a new binding, so the volumes of the four formats gain
-the saving as their datasets are re-bound, the one of §7 step 4 first; until then they stage under the new
-version from the finest scale, as now. Nothing stored is rewritten and nothing is converted.
+The harness deploys first, as every harness change, and when it is ready (decision 4). A round pinned to a
+harness before this one plans and stages as it does today, and its estimate is the finest scale's. No serving
+version is touched and no volume is staged again for the harness alone: the staging version stays (§5.6). A
+reader that declares its scales reaches a dataset through a new binding, so the volumes of the four formats
+are staged again, and gain the saving, as their datasets are re-bound, the one of §7 step 4 first; until then
+a round that holds them takes the pyramids it finds. Nothing stored is rewritten and nothing is converted.
