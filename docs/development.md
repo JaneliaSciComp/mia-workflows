@@ -933,8 +933,9 @@ for a plane crop, so a plane rule keeps its digest), and its levels key names it
 record of a buffer that also holds deeper crops shares its pyramid with a buffer of planes. A level scales z as
 it scales y and x where the crop is deeper than a plane, and never time; a record under the footprint along any
 axis is out of the plan (`footprint z 128 exceeds 96`), as is one whose block asks for several frames, since
-every reader presents one time point. Chunks are one plane, so a deep crop touches up to four chunks per plane,
-level and channel.
+every reader presents one time point. Chunks are one plane, kept in shards: a shard is one file of 64 planes by
+4 × 4 chunks of one channel, so a crop of 256 planes lies in 4 to 20 files per level and channel and a plane crop
+in 1, 2 or 4. A shard's index says which of its chunks were staged.
 
 **The pin says what a round can be asked.** A round pins its harness, and with it a staging version, when it is
 admitted. One pinned to a harness that stages plane crops only (`jobspec.plane_round`) is a plane round at every
