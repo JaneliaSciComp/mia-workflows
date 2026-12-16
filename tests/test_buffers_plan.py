@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from mia_buffers.jobspec import parts_round
 from mia_buffers.plan import (
     NO_LABELLED_FIT,
     NO_LABELS,
@@ -13,11 +14,13 @@ from mia_buffers.plan import (
     UNKNOWN_SHAPE_NOTE,
     Fit,
     Plan,
+    bound_access,
     bound_labels,
     bound_shapes,
     build_plan,
     crops_for,
     fit,
+    gathered,
     plan_digest,
     positions,
     split_counts,
@@ -133,6 +136,38 @@ def test_bound_shapes_and_labels_take_the_rows_that_have_them():
     assert bound_labels(rows) == {"a": [0, 0]}
 
 
+def test_bound_access_takes_the_rows_that_have_it():
+    rows = [{"id": "a", "raw_access": ["plane"]}, {"id": "b", "raw_access": None}, {"id": "c"}]
+    assert bound_access(rows) == {"a": ["plane"]}
+
+
+def test_the_arrays_to_gather_are_those_a_read_of_costs_a_plane_and_that_hold_several():
+    stack, image, volume = {"z": 40, "y": 600, "x": 700}, {"y": 600, "x": 700}, {"z": 40, "c": 2, "y": 9, "x": 9}
+    assert gathered([stack, image, volume], ["plane", "plane", "plane"]) == [0, 2]  # one plane: nothing to choose
+    assert gathered([stack, stack, stack], ["chunk", "plane", "file"]) == [1]
+    assert gathered([stack], None) == [] and gathered(None, ["plane"]) == []  # a row prepared before access was kept
+    assert gathered([stack, stack], ["plane"]) == []  # not one per array: the row says nothing
+
+
+def test_a_rule_names_the_arrays_to_gather_only_where_the_row_says_plane(spec_2d):
+    """A dataset whose prepared row says a read costs a plane is staged from as few planes as hold its crops; a row
+    without an access, and a round pinned to a harness that knows no such rule, give the rule there was before."""
+    plain = build_plan(spec_2d, "h", None, records()).rows_by_id[U937]
+    assert "gather" not in plain.plan_rule
+    stack = {U937: [{"z": 4941, "c": 3, "y": 2240, "x": 2240}]}
+    rows = build_plan(spec_2d, "h", None, records(), bound=stack, access={U937: ["plane"]}).rows_by_id
+    assert rows[U937].plan_rule == {**plain.plan_rule, "gather": [0]} and rows[U937].plan_digest != plain.plan_digest
+    assert "gather" not in rows[BCSS].plan_rule  # another dataset's row changes nothing here
+    for same in (
+        build_plan(spec_2d, "h", None, records(), bound=stack),  # no access on the row
+        build_plan(spec_2d, "h", None, records(), bound=stack, access={U937: ["chunk"]}),
+        build_plan(spec_2d, "h", None, records(), bound=stack, access={U937: ["plane"]}, parts=False),
+        build_plan(spec_2d, "h", None, records(), access={U937: ["plane"]}),  # no shape: nothing says it is a stack
+    ):
+        assert same.rows_by_id[U937].plan_rule == plain.plan_rule
+        assert same.rows_by_id[U937].plan_digest == plain.plan_digest
+
+
 def test_bound_shapes_takes_the_rows_that_have_them():
     rows = [{"id": "a", "raw_shapes": [{"y": 8, "x": 8}]}, {"id": "b", "raw_shapes": None}, {"id": "c"}]
     assert bound_shapes(rows) == {"a": [{"y": 8, "x": 8}]}
@@ -226,14 +261,28 @@ def test_the_bytes_estimate_counts_the_planes_of_a_crop(spec):
 def test_the_source_estimate_counts_the_chunks_a_crops_write_reads(spec):
     """The stage job of a 3D dataset on 2026-12-14 met the job's 50 GB byte cap with nothing written: its plan had
     estimated 32 GB to stage, and nothing had estimated what staging reads, whole chunks of the 8 nm source around
-    every crop at every level."""
-    deep = build_plan(spec_with(spec, **MIXED), "h", None, records()).rows_by_id[HEMIBRAIN]
-    flat = build_plan(spec_with(spec, **MIXED), "h", None, records(), planes=True).rows_by_id[HEMIBRAIN]
+    every crop at every level. A round pinned to a harness that reads whole chunks is estimated so."""
+    whole = {"parts": False}
+    deep = build_plan(spec_with(spec, **MIXED), "h", None, records(), **whole).rows_by_id[HEMIBRAIN]
+    flat = build_plan(spec_with(spec, **MIXED), "h", None, records(), planes=True, **whole).rows_by_id[HEMIBRAIN]
     voxel = 1 + 8 + 8
     chunk = 4 * 256**2 * voxel
     assert deep.source_bytes == sum(deep.planned.values()) * chunk * 32 * (1 + 2**3 + 4**3)  # levels scale z too
     assert flat.source_bytes == sum(flat.planned.values()) * chunk * (1 + 2**2 + 4**2)
     assert 3 * deep.source_bytes == 73 * deep.planned_bytes and flat.source_bytes == 7 * flat.planned_bytes
+
+
+def test_the_source_estimate_counts_a_crops_own_voxels(spec):
+    """A stage reads the box of each crop at each level: a quarter of the four chunks around it. What it stages
+    is still counted in chunks."""
+    for planes in (False, True):  # a deep rule and a plane one
+        row = build_plan(spec_with(spec, **MIXED), "h", None, records(), planes=planes).rows_by_id[HEMIBRAIN]
+        old = build_plan(spec_with(spec, **MIXED), "h", None, records(), planes=planes, parts=False)
+        assert 4 * row.source_bytes == old.rows_by_id[HEMIBRAIN].source_bytes
+        assert row.planned_bytes == old.rows_by_id[HEMIBRAIN].planned_bytes
+    box = 256**2 * (1 + 8 + 8)
+    assert row.source_bytes == sum(row.planned.values()) * box * (1 + 2**2 + 4**2)
+    assert parts_round("4") and not any(parts_round(version) for version in ("", "1", "2", "3"))
 
 
 def test_a_dataset_estimated_to_read_over_the_job_cap_is_a_plan_warning(spec_2d, plan_2d):
@@ -630,6 +679,20 @@ def test_plan_digest_with_filters_golden():
         "filters": FILTERS,
     }
     assert plan_digest(rule) == "543be40667f56b2ed78ee2da2472d6bf56a12649a3711589d3db493e1d5dbc5d"
+
+
+def test_plan_digest_with_gather_golden():
+    """The cross-repo pin: the harness's PlanRule.digest() of the same rule that gathers its first raw gives this hex."""
+    rule = {
+        "seed": 0,
+        "patch": 256,
+        "levels": [1, 2, 4],
+        "samples": {"train": 1000, "val": 20, "test": 20},
+        "split": {"policy": "fractions", "fractions": {"train": 0.8, "val": 0.1, "test": 0.1}, "seed": 0},
+        "channel_recipe": None,
+        "gather": [0],
+    }
+    assert plan_digest(rule) == "830dd7d1617b56c48cfce4b6a0f64088d75641919256389ca766deaddbd83433"
 
 
 def test_a_rule_has_filters_only_when_the_definition_does(spec_2d):

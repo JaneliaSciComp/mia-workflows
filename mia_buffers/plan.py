@@ -275,6 +275,23 @@ def bound_shapes(rows: list[dict]) -> dict[str, list[dict[str, int]]]:
     return {row["id"]: row["raw_shapes"] for row in rows if row.get("raw_shapes")}
 
 
+def bound_access(rows: list[dict]) -> dict[str, list[str]]:
+    """Record id -> what a read of each array its binding reads costs (`chunk`, `plane`, `file`), for the dataset
+    rows that say it (`raw_access`, what the opened arrays reported to mia-data's crop job)."""
+    return {row["id"]: row["raw_access"] for row in rows if row.get("raw_access")}
+
+
+def gathered(shapes: list[dict[str, int]] | None, access: list[str] | None) -> list[int]:
+    """The arrays of a binding whose crops a stage gathers on planes chosen at random, by their place in the
+    binding: those a read of costs the plane it lies in (`plane`) and that hold more than one plane. None for a
+    dataset whose row says no access, which was prepared before a crop job reported one: its crops are placed
+    each by itself."""
+    if not shapes or not access or len(shapes) != len(access):
+        return []
+    held = zip(shapes, access, strict=True)
+    return [index for index, (shape, word) in enumerate(held) if word == "plane" and shape.get("z", 1) > 1]
+
+
 def bound_labels(rows: list[dict]) -> dict[str, list[int]]:
     """Record id -> how many label arrays its binding pairs with each array it reads, for the dataset rows that
     say them (`raw_labels`, read from the binding)."""
@@ -428,12 +445,13 @@ def crops_for(weight: float, total: int, cap: int) -> int:
     return min(1 << (share - 1).bit_length(), cap)
 
 
-def plan_rule(row: Row, spec: Spec, planes: bool = False) -> dict:
+def plan_rule(row: Row, spec: Spec, planes: bool = False, gather: Sequence[int] = ()) -> dict:
     """The rule the harness's `PlanRule` mirrors, same keys and value types: `samples` is the record's crops per
     split, its weight's share of the buffer's (`crops_for`). `filters` is there only when the definition has some,
-    and `size` (the crop's voxels along the axes beyond y and x) only for a crop deeper than a plane, so a rule
-    without them keeps its digest. With `planes` (a round whose harness stages plane crops only) no rule has a
-    size."""
+    `size` (the crop's voxels along the axes beyond y and x) only for a crop deeper than a plane, and `gather`
+    (`gathered`: the arrays whose crops are taken from as few planes as hold them) only when it names one, so a
+    rule without them keeps its digest. With `planes` (a round whose harness stages plane crops only) no rule has
+    a size."""
     patch = spec.patch_for("2D") or {}  # the served config.patch: the square edge every block shares
     sampling = spec.sampling
     filters = {"filters": [entry.model_dump() for entry in sampling.filters]} if sampling.filters else {}
@@ -449,6 +467,7 @@ def plan_rule(row: Row, spec: Spec, planes: bool = False) -> dict:
         "channel_recipe": row.channel_recipe,
         **filters,
         **({"size": size} if size else {}),
+        **({"gather": [int(index) for index in gather]} if gather else {}),
     }
 
 
@@ -467,7 +486,7 @@ def _label_bytes(f: Facts, labels: list[int] | None) -> int:
 
 
 def _planned(
-    row: Row, f: Facts, rule: dict, labels: list[int] | None = None
+    row: Row, f: Facts, rule: dict, labels: list[int] | None = None, parts: bool = True
 ) -> tuple[dict[str, float], int, int, bool]:
     """Expected crops per split, an estimate of their staged bytes, one of the source bytes staging them reads, and
     whether an array had no shape.
@@ -482,9 +501,11 @@ def _planned(
 
     The bytes: up to 4 chunks per plane of a crop per level, each patch² × the bytes of a voxel (the raw's
     channels × itemsize and its labels, `_label_bytes` of `labels`), and never more than the whole pyramids of the
-    record when every array has a shape. The source bytes: those chunks are read from the source whole, at level
-    `factor` a chunk of (patch × factor)² raw pixels per raw plane and `factor` raw planes per plane of a deep crop,
-    uncompressed; never more than the whole arrays. The stage job's reads count against `limits.job_bytes`."""
+    record when every array has a shape. The source bytes: the voxels the crop covers at each level, at level
+    `factor` a box of (patch × factor)² raw pixels per raw plane and `factor` raw planes per plane of a deep crop,
+    uncompressed; never more than the whole arrays. Without `parts` (a round whose harness reads whole chunks,
+    `jobspec.parts_round`) the four chunks are read whole, four times that. The stage job's reads count against
+    `limits.job_bytes`."""
     samples: dict[str, int] = rule["samples"]
     coarsest = max(rule["levels"])
     depth = (rule.get("size") or {}).get("z", 1)  # planes of a crop; a deep crop's levels scale z too
@@ -528,7 +549,8 @@ def _planned(
     crops = sum(round(value) for value in expected.values())
     chunk = 4 * rule["patch"] ** 2 * depth * ((row.channels or 1) * (itemsize or 1) + label_bytes)
     planned_bytes = len(rule["levels"]) * crops * chunk
-    source_bytes = crops * chunk * sum(factor ** (3 if depth > 1 else 2) for factor in rule["levels"])
+    read = chunk // 4 if parts else chunk  # per plane of a crop at a level: its own patch², or its four chunks
+    source_bytes = crops * read * sum(factor ** (3 if depth > 1 else 2) for factor in rule["levels"])
     if not unknown:
         planned_bytes, source_bytes = min(planned_bytes, int(whole)), min(source_bytes, int(arrays_whole))
     return expected, planned_bytes, source_bytes, unknown
@@ -601,6 +623,8 @@ def build_plan(
     labels: dict[str, list[int]] | None = None,
     planes: bool = False,
     job_bytes: float | None = None,
+    access: dict[str, list[str]] | None = None,
+    parts: bool = True,
 ) -> Plan:
     """Fit, weigh and split the records the spec admits. With `planes` (a round whose pinned harness stages plane
     crops only) every crop is a plane and the buffer's axes are y, x, whatever the definition's sizes.
@@ -610,7 +634,9 @@ def build_plan(
     `bound` (`bound_shapes` of the dataset rows), a record is also fitted against the arrays its binding reads,
     and one that gives no shape is planned from them (`with_measured`);
     with `labels` (`bound_labels` of them), against the labels a `labelled` filter needs, and its bytes count
-    the labels its binding pairs with a raw array."""
+    the labels its binding pairs with a raw array. With `access` (`bound_access` of them) a rule names the arrays
+    whose crops are gathered (`gathered`). Without `parts` (a round whose pinned harness reads whole chunks,
+    `jobspec.parts_round`) no rule gathers, and a stage is estimated to read the chunks around its crops."""
     all_facts: list[Facts] = []
     rows: list[Row] = []
     for path, record in sorted(records, key=lambda item: item[0]):
@@ -672,11 +698,12 @@ def build_plan(
                 row.splits = {name: (row.n_items if name == "test" else 0) for name in spec.splits.fractions}
             else:
                 row.splits = split_counts(row.n_items, spec.splits.fractions)
-            row.plan_rule = plan_rule(row, spec, planes)
+            gather = gathered((bound or {}).get(row.id), (access or {}).get(row.id)) if parts else []
+            row.plan_rule = plan_rule(row, spec, planes, gather)
             row.plan_digest = plan_digest(row.plan_rule)
             bound_to = (labels or {}).get(row.id)
             expected, row.planned_bytes, row.source_bytes, unknown = _planned(
-                row, facts_by_id[row.id], row.plan_rule, bound_to
+                row, facts_by_id[row.id], row.plan_rule, bound_to, parts
             )
             row.planned = {name: round(value) for name, value in expected.items()}
             for name, value in expected.items():

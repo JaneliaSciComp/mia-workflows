@@ -1700,7 +1700,8 @@ class Activities:
             tmp_max_age_s=2 * (timeout.total_seconds() if timeout else 3600),
             binding=Path(binding) if binding else None,
             previews=previews,
-            shapes=crop_publish.raw_shapes(_job_json(crop_dir, "crops/report.json")),
+            shapes=crop_publish.raw_shapes(report := _job_json(crop_dir, "crops/report.json")),
+            access=crop_publish.raw_access(report),
         )
         if revoked:  # a new publication repairs a revocation (spec autonomous-gates §6.5)
             (dataset_dir / REVOKED_FILE).unlink(missing_ok=True)
