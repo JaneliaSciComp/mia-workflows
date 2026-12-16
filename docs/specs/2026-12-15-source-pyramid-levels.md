@@ -1,13 +1,14 @@
 # MIA: a coarse level is read from the source's own pyramid — Spec
 
-**Status:** v0.1 · 2026-12-15 · draft, not approved. The question is the user's (2026-12-15), after a stage job
+**Status:** v0.2 · approved 2026-12-15 · every decision taken (§10), nothing built. The question is the user's
+(2026-12-15), after a stage job
 of 32-plane crops met its byte cap with nothing written: what would best move the project toward a buffer of
 256³ crops from large volumes. This spec holds the two answers that no other spec owns: a staged level is read
 from the scale the source already stores, and the harness fetches several reads at once. What the other specs
 under way own is named and not repeated: shards for the trainer's reads (`2026-12-15-sharded-staging.md`), the
 crop's axes and the time axis (`2026-12-08-crop-dimensions.md`, `2026-12-15-crops-along-time.md`), and what a
-read costs, the plan's `est. time` and the stage job's derived limits (`2026-12-15-read-cost.md`). Choices that
-are the author's and open to the user are marked *call* and gathered in §10.
+read costs, the plan's `est. time` and the stage job's derived limits (`2026-12-15-read-cost.md`). The choices
+that were the author's are marked *call* and decided in §10.
 
 ## 1. Intent
 
@@ -274,20 +275,18 @@ then under its own:
 A fast, valid short volume is recovery and not evidence that the requested buffer is feasible: the criterion
 is every planned crop kept.
 
-## 10. Decisions for the user (defaults in bold)
+## 10. Decisions
 
-1. **A level taken from the source's scale carries the source's downsampling** (the data its own viewers
-   show; provenance says so) / the harness reduces from the finest scale as today, and this spec is not
-   built.
-2. **The transport gains `read_many`**, one addition to the closed list, four connections unchanged / no
-   addition, and chunked readers go on one request at a time.
-3. **The `labelled` filter stays exact** and its per-draw cost is measured before it is designed / the filter
-   reads the coarsest offered scale of the label.
-4. **This spec's harness reaches the production installation in one harness release with sharded staging
-   and the time axis**, so that every volume restages once / it follows in a release of its own, and the
-   volumes restage twice.
-5. **The first milestone is the re-bound dataset on the development installation** (§7 step 4), before the
-   other reader families / the four families first, then the datasets as they come.
+**The user's (2026-12-15):**
+
+1. A level taken from the source's scale carries the source's downsampling: the data its own viewers show,
+   and provenance says so.
+2. The transport gains `read_many`, one addition to the closed list; four connections, unchanged.
+3. The `labelled` filter stays exact, and its per-draw cost is measured before it is designed.
+4. This spec's harness reaches the production installation in one harness release with sharded staging and
+   the time axis, so that every volume restages once.
+5. The first milestone is the re-bound dataset on the development installation (§7 step 4), before the other
+   reader families.
 
 ## 11. Rollout
 
