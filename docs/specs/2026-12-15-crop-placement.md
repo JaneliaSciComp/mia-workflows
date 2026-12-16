@@ -1,10 +1,11 @@
 # MIA: a stage reads its crops' own voxels, and crops are gathered where a read costs a file — Spec
 
-**Status:** draft v0.2 · 2026-12-15 · not approved, nothing built. Asked for by the user (2026-12-15): everything
+**Status:** draft v0.3 · 2026-12-15 · not approved, nothing built. Asked for by the user (2026-12-15): everything
 that changes what a stage writes for a record that is prepared today goes into one staging version, so that every
 record is staged again once, and this spec is that version's second item beside
 [sharded staging](2026-12-15-sharded-staging.md). v0.2 takes out the grid v0.1 placed crops on: crops are placed
-at random, which the user ruled on 2026-11-15 and again on this draft. The rule for gathering is the user's as
+at random, which the user ruled on 2026-11-15 and again on this draft. v0.3 says how overlapping crops are
+read and written (§5.1). The rule for gathering is the user's as
 they put it on 2026-12-15: from the crops a volume owes and the crops a file holds, as many files as are needed
 are chosen at random, and the crops are placed at random inside them. It was §5.4 of the
 [crops along time](2026-12-15-crops-along-time.md) draft and is written here without time. What is marked *call*
@@ -104,17 +105,22 @@ every check stay as they are.
 
 ### 5.1 A chunk holds what its crops cover
 
-- **The plan names, for each chunk, the rectangle its crops cover** (`plan.stage_plan`): the rows and columns
-  of the chunk that lie in a crop's box at that level, as one rectangle that spans every crop touching the
-  chunk. For a chunk one crop touches that is the crop's part of it, and the four rectangles of a crop are
-  its box.
-- **The writer reads that rectangle from the source and no more** (`chunk_cut`, which gives the rectangle
-  where it gives the whole chunk today), and writes the chunk once: the rectangle's voxels, and the fill
-  value beside them. The reads at a draw (`_ahead`) and the box read of a `plane` array follow the same
-  function, as they do today, so they shrink with it and need no rule of their own.
-- **Where two crops share a chunk** the rectangle spans both, so it may hold voxels neither crop covers:
-  never more than the chunk, which is what is read today.
-- **Nothing serves the fill.** A sample's box lies in its chunks' rectangles by construction; the reader
+- **Every crop of a volume is drawn before a chunk of it is written.** The stage draws all crops of a volume,
+  testing and fetching each as it is kept, and writes the volume afterwards (`stage`: `_plan_volume`, then
+  `_write_volume`). So the plan knows, for each chunk, every crop that touches it.
+- **The plan names, for each chunk, the part of it each of its crops covers** (`plan.stage_plan`): the rows
+  and columns of the chunk that lie in that crop's box at that level. The parts of one crop, over its four
+  chunks, are its box.
+- **The writer reads those parts from the source and no more** (`chunk_cut`, which gives a part where it
+  gives the whole chunk today), and writes the chunk once: every part's voxels, and the fill value beside
+  them.
+- **The reads at a draw are the crop's own parts** (`_ahead`), whatever other crops are kept before or after
+  it. So the writer asks for exactly what the draws fetched, and a stage that ended its draws at the byte
+  cap writes what it kept with nothing left to fetch, as it does today.
+- **Where two crops overlap**, the voxels they share are asked for once per crop and transferred once: the
+  second read is served from the job's blocks, which the byte cap does not count. In the chunk they are
+  the same voxels, written once.
+- **Nothing serves the fill.** A sample's box is its parts by construction; the reader
   serves a sample's box (`Pyramid.locate`, `read`), buffer-api hands out registered candidates only, and the
   geometry check rereads samples. A chunk that was not planned is still told apart by its shard's index.
 - **The intensity sample is drawn from what crops cover** (`intensity_sample`), so that no fill enters a
@@ -181,9 +187,9 @@ every check stay as they are.
 
 | where | changes | stays |
 | --- | --- | --- |
-| harness `plan.py` | `stage_plan`: a chunk's rectangle; `select_samples`: the units of a `plane` array and their order | `split_ranges`, `footprint`, `level_start`, `share_out`, the draws of a `chunk` or `file` array |
-| harness `pyramid.py` | `chunk_cut` gives the rectangle; the writer puts it into a chunk of fill | `chunk_blocks`, `read_run`, the shards, the reader, the metadata |
-| harness `stage.py` | the array's `access` is given to the draws and written to `stage.json`; the intensity sample | the filters, the reads ahead of a draw, the byte cap, the geometry check |
+| harness `plan.py` | `stage_plan`: the parts of a chunk its crops cover; `select_samples`: the units of a `plane` array and their order | `split_ranges`, `footprint`, `level_start`, `share_out`, the draws of a `chunk` or `file` array |
+| harness `pyramid.py` | `chunk_cut` gives a crop's part; the writer puts the parts into a chunk of fill | `chunk_blocks`, `read_run`, the shards, the reader, the metadata |
+| harness `stage.py` | the reads at a draw are the crop's parts; the array's `access` is given to the draws and written to `stage.json`; the intensity sample | the filters, the byte cap, the geometry check |
 | harness `STAGE_VERSION` and its guard | 4, with the new digest; a case of `plane` access | |
 | snippets `SPEC.md` | §2: `access` is a fact of the source, the same in every job; what a planned chunk holds | every merged snippet |
 | `mia_buffers/plan.py`, `jobspec.py` | the estimate of read bytes, by the pinned staging version | positions, weights, `crops_for`, the rule and its digest, the staged bytes |
@@ -198,7 +204,10 @@ In the harness, each named after what it holds:
 
 - A stage of crops placed at random asks the source for the voxels of their boxes and no others, at one level
   and at the levels 1, 2 and 4, for a plane crop and a deep one; every sample reads back equal to the source.
-- A chunk two crops share holds both crops' parts; a chunk's voxels outside its rectangle are the fill value.
+- A chunk two crops share holds both crops' parts, and where the two overlap the source was fetched once; a
+  chunk's voxels outside its crops' parts are the fill value.
+- A stage whose draws ended at the byte cap writes the crops it kept without another fetch, overlapping
+  crops among them.
 - The intensity sample of a volume whose crops lie on a constant source holds that constant and no fill.
 - The samples of an array of `chunk` access and of one of `file` access are the ones drawn today (the pinned
   outputs).
