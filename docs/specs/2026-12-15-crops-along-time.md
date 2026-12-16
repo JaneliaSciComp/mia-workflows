@@ -267,8 +267,8 @@ The rule is about what a read costs. It names no dimension, and it holds along z
   changed by it: a crop still lies inside its volume and its split's range.
 - **An artifact has one list of candidates, in every buffer.** The placement is the same in every job of
   one binding (the rule, the shape, the access: §5.1). Where the draws end is not: at the byte cap a job
-  that fetches its files keeps fewer crops than one that finds them in the raw cache, and under §5.4 a series
-  stored a file per frame meets the cap by frames. A pyramid that is staged again may therefore hold other
+  that fetches its files keeps fewer crops than one that finds them in the raw cache, and a series stored
+  a file per frame meets the cap a whole frame at a time. A pyramid that is staged again may therefore hold other
   crops under the same id. When a volume is registered with candidates other than those another buffer holds
   for the same artifact, buffer-api gives that buffer's volume the registered one's facts of the artifact
   (candidates, levels and their staged boxes), scales its weight to the new count and clears that buffer's
