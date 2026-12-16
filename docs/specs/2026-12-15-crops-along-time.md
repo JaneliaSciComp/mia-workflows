@@ -1,6 +1,6 @@
 # MIA: crops along time — Spec
 
-**Status:** draft v0.2 · 2026-12-15 · not approved, nothing built. Asked for by the user (2026-12-15): the
+**Status:** draft v0.3 · 2026-12-15 · not approved, nothing built. Asked for by the user (2026-12-15): the
 [crops of every dimensionality](2026-12-08-crop-dimensions.md) spec "is a bit old", and a new spec is to take
 into account what has been done since. This spec is the whole of that spec's step 2 (time), written against the
 system as it stands, and it replaces the four lines of step 2 there. Everything else in that spec stands: the
@@ -409,7 +409,9 @@ volume along the axis with the most room; a consumer names the dimensionalities 
 
 The user's, from the discussion of this draft (2026-12-15): crops are gathered where a read costs a file;
 how many files are read follows a density and never a fixed count; a stack stored a file per plane has the
-rule a series has, because the rule is about files and not about dimensions.
+rule a series has, because the rule is about files and not about dimensions. A unit is filled to a density
+of 1, and the rule holds by what a read costs (the array's `access`), so it also holds for one file whose
+pages are compressed whole.
 
 **For the user** (the author's default in bold):
 
@@ -432,14 +434,6 @@ rule a series has, because the rule is about files and not about dimensions.
 6. **The series that are prepared.** **A person restarts each from its page** (14 on the development
    installation). Or a preparation request may restart prepared datasets, which is a change to what a request
    does.
-7. **The density a unit is filled to.** **1**: a unit gives as many crops as it holds footprints side by
-   side. Crops placed at random then overlap, and cover about two thirds of the unit. Or a lower one, 0.5 for
-   twice the units and less overlap, or a number a definition sets.
-8. **Which arrays the rule holds for.** **Those whose reads cost a plane or a frame, by the array's
-   `access`**: a file per plane, a file per frame, and also one file whose pages are compressed whole, where
-   a crop costs its page as it would cost a file. The harness needs nothing new from a reader but `frame`.
-   Or only arrays made of several files: a reader then also has to say where its files end, and a compressed
-   page keeps a plane per crop.
 
 ## 10. Costs
 
