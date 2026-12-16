@@ -7,7 +7,8 @@ system as it stands, and it replaces the four lines of step 2 there. Everything 
 model of a crop, the levels, the one cut of a volume, the tensor. It also decides what the
 [sharded staging](2026-12-15-sharded-staging.md) spec left to it, a shard's extent along time. It also says
 where crops fall when a read brings in a whole plane, frame or file (§5.4), which the user asked for when the
-draft was discussed. What is marked *call* is the author's, §9 lists what the user decided and §10 what the design costs.
+draft was discussed. What is marked *call* is the author's, §9 lists what the user decided and §10 what the
+design costs.
 
 ## 1. Intent
 
@@ -140,7 +141,6 @@ long along time, where it can be cut.
   `plane`, as a reader of a file per plane does. On an array without t, `frame` reads as `file`.
 - **`access` says what the source is, and is the same in every job** (snippets SPEC §2): a reader takes a
   file whole because the file cannot be read in part, a deflated member, never because the cache holds it.
-  The readers of today report it so.
 - A label paired with a raw that has time has the same frames: `smoke` refuses a label whose extent differs
   along any axis but c, t included.
 - `voxel_size_nm` stays a size per axis of space. Time has no entry and is not asked for one.
