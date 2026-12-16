@@ -681,6 +681,20 @@ def test_plan_digest_with_filters_golden():
     assert plan_digest(rule) == "543be40667f56b2ed78ee2da2472d6bf56a12649a3711589d3db493e1d5dbc5d"
 
 
+def test_plan_digest_with_gather_golden():
+    """The cross-repo pin: the harness's PlanRule.digest() of the same rule that gathers its first raw gives this hex."""
+    rule = {
+        "seed": 0,
+        "patch": 256,
+        "levels": [1, 2, 4],
+        "samples": {"train": 1000, "val": 20, "test": 20},
+        "split": {"policy": "fractions", "fractions": {"train": 0.8, "val": 0.1, "test": 0.1}, "seed": 0},
+        "channel_recipe": None,
+        "gather": [0],
+    }
+    assert plan_digest(rule) == "830dd7d1617b56c48cfce4b6a0f64088d75641919256389ca766deaddbd83433"
+
+
 def test_a_rule_has_filters_only_when_the_definition_does(spec_2d):
     plain = build_plan(spec_2d, "h", None, records()).rows_by_id[U937]
     assert "filters" not in plain.plan_rule
