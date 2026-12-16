@@ -1,7 +1,9 @@
 # MIA: a stage reads its crops' own voxels, and crops are gathered where a read costs a file — Spec
 
 **Status:** v0.5 · approved 2026-12-15 (v0.4) · built 2026-12-15 on the branches `crop-placement` of both
-repositories. v0.5 corrects three things the build found: a stack of 512 × 512 planes holds four footprints
+repositories · on the development installation since 2026-12-16, where the live check of §8 passed but for
+its stack of `plane` access, which is still owed. v0.5 corrects three things the build found: a stack of
+512 × 512 planes holds four footprints
 at one level, not at two (§5.3, §7); the crop job's report says each raw's access beside its shapes, since
 the verification compares the shapes whole (§5.2); and the coverage check of `check-stage` no longer compares
 the reader's place for a sample with the planned starts, which the reader now takes (§5.1). v0.4 takes in a review of
@@ -293,6 +295,24 @@ with a short selection and no filter gets its weight scaled.
    - a definition of 2D and 3D records: `check-stage` passes, the splits draw, and the page's Next crop
      draws;
    - Neuroglancer on a staged volume, with its crop boxes.
+   **Checked 2026-12-16**, by a round of each of the two buffers the sharded staging check staged (a definition
+   of 2D and 3D records with 32-plane crops at two levels, and one record of 256-plane crops at one level):
+
+   | | version 3 | version 4 |
+   |---|---:|---:|
+   | the record of 256-plane crops: bytes transferred | 1.81 GB | 1.59 GB |
+   | its job's time | 241 s | 230 s |
+   | its bytes on disk | 853.0 MB | 516.1 MB |
+   | its files | 77 | 77 |
+   | the other six records together: bytes on disk | 205.2 MB | 124.7 MB |
+
+   `check-stage` passed for all seven records. Each of their 124 crops, read from the version 4 artifact, is
+   voxel for voxel the crop read from the version 3 artifact, which holds whole chunks, labels included. Every
+   split of both buffers drew through the client, the page's Next crop drew for every split, and the crop boxes
+   were written beside each volume. A record whose reader takes a file or a source chunk whole transferred what
+   it did before, or little less: the estimate counts the voxels a stage asks for, and a reader decides what
+   that costs over the network. The stack of `plane` access is not checked: no prepared row of the
+   installation names its access until its dataset is prepared again.
 5. **The packages and the production installation:** one harness release holds the shards and this spec, so
    a record of the production installation is staged again once.
 
