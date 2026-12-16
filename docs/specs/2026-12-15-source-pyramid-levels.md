@@ -1,14 +1,13 @@
 # MIA: a coarse level is read from the source's own pyramid — Spec
 
 **Status:** v0.2 · approved 2026-12-15 · every decision taken (§10), nothing built. The question is the user's
-(2026-12-15), after a stage job
-of 32-plane crops met its byte cap with nothing written: what would best move the project toward a buffer of
-256³ crops from large volumes. This spec holds the two answers that no other spec owns: a staged level is read
-from the scale the source already stores, and the harness fetches several reads at once. What the other specs
-under way own is named and not repeated: shards for the trainer's reads (`2026-12-15-sharded-staging.md`), the
-crop's axes and the time axis (`2026-12-08-crop-dimensions.md`, `2026-12-15-crops-along-time.md`), and what a
-read costs, the plan's `est. time` and the stage job's derived limits (`2026-12-15-read-cost.md`). The choices
-that were the author's are marked *call* and decided in §10.
+(2026-12-15), after a stage job of 32-plane crops met its byte cap with nothing written: what would best move the
+project toward a buffer of 256³ crops from large volumes. This spec holds the two answers that no other spec owns: a
+staged level is read from the scale the source already stores, and the harness fetches several reads at once. What the
+other specs under way own is named and not repeated: shards for the trainer's reads (`2026-12-15-sharded-staging.md`),
+the crop's axes and the time axis (`2026-12-08-crop-dimensions.md`, `2026-12-15-crops-along-time.md`), and what a read
+costs, the plan's `est. time` and the stage job's derived limits (`2026-12-15-read-cost.md`). The choices that were
+the author's are marked *call* and decided in §10.
 
 ## 1. Intent
 
