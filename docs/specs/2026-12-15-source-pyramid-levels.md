@@ -1,6 +1,9 @@
 # MIA: a coarse level is read from the source's own pyramid — Spec
 
-**Status:** v0.2 · approved 2026-12-15 · every decision taken (§10), nothing built. The question is the user's
+**Status:** v0.3 · approved 2026-12-15 · decisions 1 to 5 taken, 6 open (§10), nothing built. v0.3 takes in a
+review: the harness checks a declared scale against the finest on real data, since the geometry check cannot
+(§5.3); a batch is admitted by the blocks it has to fetch, not by its logical length (§5.8); a reader that uses
+`read_many` runs on a harness without it (§5.8); and a source's kernel can reach past a split's boundary (§5.5). The question is the user's
 (2026-12-15), after a stage job of 32-plane crops met its byte cap with nothing written: what would best move the
 project toward a buffer of 256³ crops from large volumes. This spec holds the two answers that no other spec owns: a
 staged level is read from the scale the source already stores, and the harness fetches several reads at once. What the
@@ -68,10 +71,12 @@ Goals:
    their coarse values come from changes.
 2. A source that offers no scales, and every reader merged today, is read exactly as now.
 3. Alignment is declared, not inferred: a reader offers a scale only where it knows, from what its format
-   says, that coarse voxel i covers bound voxels i·f to (i+1)·f on each axis.
+   says, that coarse voxel i covers bound voxels i·f to (i+1)·f on each axis; and the harness checks the
+   declaration against the finest scale on real data before it reads a level from it.
 4. The `labelled` filter decides on the same voxels as today.
 5. Provenance says, per level, which scale it was read from and what remainder the harness applied.
 6. The transport fetches several reads at once, within the same byte cap, meter and connection count.
+7. A reader written for this harness runs on the harness a round pinned before it.
 
 Non-goals:
 
@@ -146,13 +151,31 @@ The chunk of a level is the same chunk: its origin and extent in the finest inde
 follow the writer's own reads (`chunk_blocks`), so the fetch ahead and the byte cap at the draw hold as they
 do today without a rule of their own.
 
-### 5.3 Alignment is the contract
+### 5.3 Alignment is the contract, and the harness checks it
 
-A scale's declaration is the index mapping, and the harness tests it on its own test reader, not on a host:
-a known landmark lands at the same place at every level; a scale with an offset is refused by the reader;
-an odd-sized edge gives the ceil shape and a last coarse voxel that covers what remains. A scale that is
-offered is trusted as the reader's word, like `access` is today: a careless reader is caught by the geometry
-check (§5.5), a reader written to cheat is not, and the pull request is reviewed as before.
+A scale's declaration is the index mapping: a known landmark lands at the same place at every level, a scale
+with an offset the format states is refused by the reader, and an odd-sized edge gives the ceil shape and a
+last coarse voxel that covers what remains.
+
+The geometry check (§5.5) cannot catch a declaration that is wrong: the writer and the checker read the same
+scale, so a scale shifted by a voxel the reader overlooked gives a level whose bytes agree with a reread and
+whose coarse labels are displaced from the raw. So the harness checks every scale it is about to use against
+the finest scale, on the volume itself, before the first level is read from it. For each of the geometry
+samples (`GEOMETRY_SAMPLES`, eight per volume) it reads the sample's box at the finest scale, reduces it by
+its own method (block mean for a raw, nearest sample for a label) to the scale's factors, and compares the
+result with the scale's voxels at the declared index and at every neighbour one coarse voxel away along each
+scaled axis. The declared index must be the best match (the smallest summed absolute difference for a raw,
+the most equal ids for a label) on every sample; a scale that fails is dropped with a line in stage.json
+that names the sample and the offset that matched better, and its levels are read from the finest, as
+today. The check's cost is eight boxes at the finest scale per array and scale, which is bounded and small
+beside what the scale saves. The same check runs in `smoke` and `crop`, so the developer sees a dropped
+scale while the reader is in front of it, and the crop job's report carries it as a finding.
+
+The harness tests the check on its own test reader, not on a host: an offered scale that is aligned is kept;
+one of the same shape, shifted by one voxel, is dropped and names the shift; a raw whose source downsampling
+is not a block mean is still best at the declared index. A reader has no tests of its own and is validated
+on real data by the harness (`2026-12-15-read-cost.md` §2), so no fixture per reader is kept: the check is
+the harness's and runs on the dataset's own files.
 
 ### 5.4 The `labelled` filter stays exact
 
@@ -172,6 +195,13 @@ cost this spec leaves standing, and it is measured before it is designed (§8).
   does so from the same offered scale with the same remainder: it still checks that the right voxels landed
   in the right place, against a fresh read of what the level was built from.
 - `check-stage` is unchanged. The shard writer's rule that a chunk is written once is unchanged.
+- **A source's kernel can be wider than its block.** The harness's block mean uses the voxels of the block
+  and no others, so the crops spec's rule that no two crops of different splits share a source voxel at any
+  level (its §5.4) holds exactly for every level the harness reduces. A source's coarse voxel may be made
+  with a kernel wider than its block (a Gaussian, an area filter over a window), and the formats do not say
+  which: at a split's boundary such a voxel carries a trace of finest voxels in the neighbouring range, a
+  few voxels wide at that level. Provenance says which levels came from a source scale, so the trace is
+  known where it exists. Whether it is accepted is decision 6.
 
 ### 5.6 The staging version
 
@@ -201,25 +231,40 @@ the existing pool of four connections, under the job's byte cap and the host met
 is one addition to the closed list of transport behaviours (snippets SPEC §0, the boundary of 2026-12-05).
 It changes no request a reader makes today: a reader that does not call it is served as now.
 
-- The cap is checked once for the batch before it starts, against the sum of the ranges it knows, and again
-  per read as today for the ranges it does not; a batch that would pass the cap stops cleanly, with the
-  reads done counted and the rest not started.
+- **A batch is admitted by what it has to fetch.** `io` reads in blocks of 1 MiB and keeps them in the
+  cache; a block that is there costs nothing, and the cap counts network bytes alone. A batch is therefore
+  turned into the distinct blocks it is missing, overlapping reads and reads within one block made one
+  fetch, and admitted block by block against the cap as a single read is today. The reads ahead of a draw's
+  write (`_ahead`) spend the budget; the write and the geometry check then ask for the same ranges and are
+  served from the cache with no budget left, exactly as they are now. A batch that would pass the cap stops
+  cleanly: the blocks fetched are counted, the rest are not started, and the stage ends its draws as it does
+  at the cap.
+- **It is used from a harness that has it, and does without on one that does not.** A round pins its harness
+  when it is admitted and takes a dataset's binding at that dataset's source step, so a dataset re-bound in
+  between pairs a new reader with the harness of before. That harness never reads `Array.scales`, and the
+  reader is served as any reader is. It has no `read_many`, so a reader asks `io` for the method and reads
+  one at a time where it is absent (SPEC §2 says so and shows the lines); the harness's test runs its test
+  reader against an `io` without the method.
 - Four connections is also how hard a job hits a host; the count is not raised here (*call*).
 - The first caller is the sharded precomputed reader, asking for every chunk under a box in one call; the
   Zarr, N5 and OME-Zarr readers follow as they are next touched. A reader that keeps a file per chunk gains
   the most: its chunks are separate objects and no range within one file reaches them.
 
-It is tested on the harness's mock server: four requests in flight share one byte budget, a batch that meets
-the cap stops cleanly, the meter counts every request, and the order of the answers is the order asked.
+It is tested on the harness's mock server: four requests in flight share one byte budget; two reads in one
+cold block fetch it once; a read of a cached block costs nothing; a fetch ahead, then the write and the
+geometry check with no budget left, succeeds; a batch that meets the cap stops cleanly; the meter counts
+every request; the answers come in the order asked.
 
 ## 6. What changes and what does not
 
-- **Harness (mia-snippets):** `Array.scales` in `api.py` and SPEC §2; the choice per level and the reads in
-  the scale's index space in `pyramid.py` and `stage.py`; provenance per level; the geometry check from the
-  same scale; `describe` reports the scales; `io.read_many`; the staging version and its guard case. The
+- **Harness (mia-snippets):** `Array.scales` in `api.py` and SPEC §2; the check of a scale against the finest
+  in `smoke`, `crop` and `stage`; the choice per level and the reads in the scale's index space in
+  `pyramid.py` and `stage.py`; provenance per level; the geometry check from the same scale; `describe`
+  reports the scales; `io.read_many` admitted by missing blocks; the staging version and its guard case. The
   transport's other behaviours, the meter and `check-stage` are unchanged.
 - **Snippets:** the four pyramid-format reader families declare their scales, each through the normal path
-  (a new reader, a new binding through a dataset round); every merged reader is unchanged and read as now.
+  (a new reader, a new binding through a dataset round), and a reader that uses `read_many` reads one at a
+  time without it; every merged reader is unchanged and read as now.
 - **mia-workflows:** the prepared row carries the scales a reader offered; the plan's `est. read` uses them
   under a staging version that reads them; the timeline's provenance names the scale per level.
 - **Unchanged:** the stage tables, the statuses, the plan digest, the cut into splits, how a round is
@@ -234,9 +279,9 @@ the cap stops cleanly, the meter counts every request, and the order of the answ
    where the time axis is still open when this is built, so that readers are changed once; otherwise this
    one is the next revision.
 3. **The harness**, after sharded staging has merged onto the snippets `dev`: the choice per level, the
-   reads, provenance, the geometry check, `describe`, the guard case and the staging version. About 150 to
-   250 lines with tests, on the local test reader, which gains an offered scale with a landmark, an offset
-   and an odd edge.
+   reads, the check of a scale against the finest, provenance, the geometry check, `describe`, the guard
+   case and the staging version. About 200 to 300 lines with tests, on the local test reader, which gains an
+   offered scale with a landmark, a shifted one of the same shape, and an odd edge.
 4. **The precomputed reader declares its scales**, and the dataset whose stage job met the cap is re-bound
    to it by a dataset round on the development installation. Under the read cost spec this is a rework for
    cost (its §5.7): the round probes the old binding and the new one in one job and reports what the
@@ -246,6 +291,9 @@ the cap stops cleanly, the meter counts every request, and the order of the answ
    through the normal snippet path.
 
 ## 8. Left out of this build
+
+- **A kernel the reader declares.** No format states its downsampling kernel, so a scale's declaration does
+  not carry one; if one day a format does, the harness can keep that scale away from a split's boundary.
 
 - **Writing only the crop's box**, or placing crops on the coarsest level's chunk grid (§4 A): a spec of its
   own after this one is measured; it may turn out not to be needed.
@@ -286,6 +334,14 @@ is every planned crop kept.
    the time axis, so that every volume restages once.
 5. The first milestone is the re-bound dataset on the development installation (§7 step 4), before the other
    reader families.
+
+**Open (default in bold):**
+
+6. **A level taken from a source scale may carry, at a split's boundary, a trace of the neighbouring range a
+   few voxels wide, where the source's kernel was wider than its block** (§5.5; provenance names such levels)
+   / a scale is not used for a level whose crop touches a split's boundary along the cut axis, and that
+   level is reduced from the finest, so the split rule holds exactly at the cost of the saving on those
+   crops.
 
 ## 11. Rollout
 
