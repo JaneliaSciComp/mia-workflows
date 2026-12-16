@@ -20,9 +20,18 @@ channel meanings or label sources; if the evidence does not say, you say so.
 - `verify.json`: the harness's structural checks per crop (shape, dtype, files). Facts, not opinions.
 - `<crop id>/raw.png`: the raw crop, stretched to 8 bit. `<crop id>/overlay.png`: the same crop with every
   paired label's boundaries drawn in.
-- The list at the end of this page: every crop of the set, and where the crop job said so, how it placed the
-  crop (`on an annotation`: aimed at a labelled spot; `at random`: wherever the sampler drew it) and which raw
-  values the stretch spread over black to white (the crop's 0.1 and 99.9 percentiles).
+- `<crop id>/crop.json`: everything the crop job recorded about the crop: the files it was cut from (`source`),
+  its plane and box, the labels drawn on it, voxel size, value statistics, the reader and harness that made it.
+- The list at the end of this page: every crop of the set, and where the crop job said so, which entry of
+  `binding.yaml`'s `raw` list it was cut from (counted from 0) and how many labels pair with that entry, its
+  plane and box, how it was placed (`on an annotation`: aimed at a labelled spot; `at random`: wherever the
+  sampler drew it) and which raw values the stretch spread over black to white (the crop's 0.1 and 99.9
+  percentiles).
+
+A binding may list several raw arrays (the channels of one stack, several volumes) and pair a label with only
+some of them (`pairs_with`). A crop cut from an entry no label pairs with has no boundary on its overlay, and
+that is right. Judge each crop as the array it was cut from: what the record says of that channel or volume,
+and of the labels paired with it.
 
 # Background is not a misread
 
