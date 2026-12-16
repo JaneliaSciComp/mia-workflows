@@ -1,7 +1,7 @@
 # MIA: staged chunks are kept in shards, written by appending — Spec
 
-**Status:** v0.4 · approved 2026-12-15 · every decision taken (§9), nothing built in the harness;
-a mockup of the layout was checked in Neuroglancer (§8, step 1). An amendment of the
+**Status:** v0.4 · approved 2026-12-15 · every decision taken (§9); built in the harness and checked on the
+development installation (§8.2), not yet released. An amendment of the
 [crops of every dimensionality](2026-12-08-crop-dimensions.md) spec (§5.6 "What is staged", its chunk layout,
 and decision 5) and of the [sparse staging](2026-11-01-sparse-ome-zarr-0.6-staging.md) spec (§2.3 "Chunks",
 §4.1 the writer, §4.2 the reader's check for a missing chunk, §6 coverage). Everything else in both stands.
@@ -261,8 +261,7 @@ compare values.
 
 ### 8.1 Checked by hand ahead of the rollout (2026-12-15)
 
-The harness is built on a branch of the snippets `dev` (`sharded-staging`) and no installation runs it yet.
-With that branch, outside the installation:
+With the harness's branch of the snippets `dev` (`sharded-staging`), outside the installation:
 
 - The metadata of an array the harness creates is, key for key, that of the mockup opened in Neuroglancer.
 - `harness stage` and `harness check-stage`, run by hand on a copy of the cached files of a record that a
@@ -283,9 +282,31 @@ With that branch, outside the installation:
   | 32 planes, two levels, a label | 8 M | 3.0 to 4.0 | 11.7 |
   | 256 planes, one level, five labels | 101 M | 0.33 to 0.42 | 1.2 |
 
-Still owed from step 4, through the installation: a record of 256-plane crops staged from its source by a
-round (its version 2 job took 477 s), the definition that mixes 2D and 3D records, and Neuroglancer on a
-volume a round staged.
+### 8.2 The live check on the development installation (2026-12-15)
+
+The installation's harness checkout was put on the branch's commit, and a new round was run on the two
+buffers the crops spec's live check left serving: one whose definition selects three 2D and three 3D records
+at 32 planes with `levels: [1, 2]`, and one of a single 3D record at 256 planes with one level. Every stage
+job ran the branch's harness and its `check-stage` passed; both rounds serve beside their version 2 versions,
+and the page's Next crop draws from the new versions and from the old ones.
+
+| record | files, version 2 | files, shards | stage job, version 2 | stage job, shards |
+| --- | ---: | ---: | ---: | ---: |
+| 3D, 256 planes, five labels, read by range from its source | 26,519 | 77 | 477 s | 241 s |
+| 3D, 32 planes (ssTEM) | 3,979 | 118 | 130 s | 120 s |
+| 3D, 32 planes (X-ray) | 3,751 | 55 | 78 s | 42 s |
+| 3D, 32 planes (confocal) | 2,317 | 105 | 93 s | 183 s |
+| 2D, 45 channels | 11,069 | 3,709 | 143 s | 120 s |
+| 2D | 285 | 223 | 12 s | 14 s |
+| 2D | 151 | 73 | 16 s | 12 s |
+
+The version 2 rounds ran an earlier commit of the harness, so a job's time is not the layout's alone. The
+confocal record's job used the same CPU time and read the same bytes from its host in both rounds: the time
+it lost was spent waiting for the download. A shard holds one channel, so the record of 45 channels keeps a
+third of its files.
+
+Still owed from step 4: Neuroglancer on a volume a round staged, and samples per second measured through the
+installation.
 
 ## 9. Decisions
 
