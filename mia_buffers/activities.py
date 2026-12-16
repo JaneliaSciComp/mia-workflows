@@ -75,6 +75,7 @@ from .jobspec import (
     artifact_id,
     catalog_snapshot,
     levels_key,
+    parts_round,
     plane_round,
     rule_levels_key,
     stage_job,
@@ -110,6 +111,7 @@ from .plan import (
     UNREADABLE,
     Row,
     _group_key,
+    bound_access,
     bound_labels,
     bound_shapes,
     build_plan,
@@ -609,6 +611,8 @@ class Activities:
             labels,
             planes,
             self.cfg.limits.job_bytes,
+            bound_access(rows),
+            parts_round(pins.stage_version),
         )
         plan.tensorizer = tensorizer = PLANE_TENSORIZER if planes else self.cfg.sourcing.tensorizer
         manifest = self.cfg.harness.dir / "tensorizers" / tensorizer / "tensorizer.yaml"

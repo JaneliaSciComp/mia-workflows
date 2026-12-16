@@ -436,6 +436,11 @@ def test_a_short_volume_weighs_less(tmp_path, spec_2d):  # noqa: F811
     assert vb["weight"] == 0.5 * 0.25
     report["volumes"][0]["selection"] = {"train": selection(120, 120), "val": selection(0, 0)}
     assert volume_bodies(ROW, staged, spec_2d, report)[0][1]["weight"] == 0.5
+    # a rule without filters: a volume with fewer places than crops says so, and one gathered on planes says how many
+    report["volumes"][0]["selection"] = {"train": selection(40, 10, repeat=30) | {"units": 3}}
+    assert staged_share(report["volumes"][0]) == 0.25
+    assert volume_bodies(ROW, staged, spec_2d, report)[0][1]["weight"] == 0.5 * 0.25
+    assert shortfall(report) == " Short of its plan: v0.zarr train 10 of 40 (repeat 30)."
 
 
 @pytest.mark.parametrize(
