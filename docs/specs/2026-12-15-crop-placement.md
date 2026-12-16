@@ -1,6 +1,6 @@
 # MIA: a stage reads its crops' own voxels, and crops are gathered where a read costs a file — Spec
 
-**Status:** draft v0.3 · 2026-12-15 · not approved, nothing built. Asked for by the user (2026-12-15): everything
+**Status:** v0.3 · approved 2026-12-15 · every decision taken (§9), nothing built. Asked for by the user (2026-12-15): everything
 that changes what a stage writes for a record that is prepared today goes into one staging version, so that every
 record is staged again once, and this spec is that version's second item beside
 [sharded staging](2026-12-15-sharded-staging.md). v0.2 takes out the grid v0.1 placed crops on: crops are placed
@@ -8,8 +8,8 @@ at random, which the user ruled on 2026-11-15 and again on this draft. v0.3 says
 read and written (§5.1). The rule for gathering is the user's as
 they put it on 2026-12-15: from the crops a volume owes and the crops a file holds, as many files as are needed
 are chosen at random, and the crops are placed at random inside them. It was §5.4 of the
-[crops along time](2026-12-15-crops-along-time.md) draft and is written here without time. What is marked *call*
-is the author's and waits for approval (§9); §10 says what the design costs.
+[crops along time](2026-12-15-crops-along-time.md) draft and is written here without time. §9 lists the
+decisions and §10 what the design costs.
 
 ## 1. Intent
 
@@ -96,7 +96,7 @@ every check stay as they are.
 | The four chunks | Whole chunks, as today | Four times the reads and the staged bytes of every crop, at every level. |
 | | Crops on a grid | Refused by the user: crops are placed at random. |
 | | Smaller chunks | At 64 × 64 a crop still reads 1.6 times its voxels, in 16 times the chunks. |
-| | **A chunk holds the parts of it that crops cover** | Chosen (*call*). The four chunks of a crop are still written, each with the crop's part of it and fill beside it, which compresses to nothing. Its cost: a planned chunk no longer holds the source everywhere (§10). |
+| | **A chunk holds the parts of it that crops cover** | Chosen. The four chunks of a crop are still written, each with the crop's part of it and fill beside it, which compresses to nothing. Its cost: a planned chunk no longer holds the source everywhere (§10). |
 | Where a read costs a plane | Every crop by itself | About a file per crop. |
 | | A fixed number of planes | Refused by the user: too many where a plane holds 64 crops, too few where it holds one. |
 | | **As many planes as the crops need, each giving as many crops as it holds footprints** | Chosen, the user's. |
@@ -159,7 +159,7 @@ every check stay as they are.
   draw from the same planes, and a larger count draws from the planes of a smaller one and then from more:
   what one round left in the raw cache serves the next.
 - **Under a filter the number of units is not known ahead.** A unit gives crops until it gave as many as it
-  holds, or until it gives none: after a run of rejected draws eight times the footprints it holds (*call*).
+  holds, or until it gives none: after a run of rejected draws eight times the footprints it holds.
   Then the next unit of the order is opened. A draw in a unit that is already fetched transfers nothing.
 - **A volume's draws end** at the count, at 2,000 rejected draws in a row, at the job's byte cap, as today, and
   when no start is left.
@@ -250,13 +250,11 @@ rule and a deep one.
 - Whatever changes what a stage writes for a record prepared today goes into one staging version with the
   shards (2026-12-15).
 
-**For the user (defaults in bold):**
-
-1. **A chunk holds the parts of it that crops cover, and the stage reads those alone** / whole chunks as
-   today: nothing changes in the writer, and every crop reads and stages about four times its voxels.
-2. **Under a filter a unit is given up after a run of rejected draws eight times the footprints it holds** /
-   another factor. At eight, a plane that holds 16 crops and where 3 in 100 placements pass is left by
-   mistake about once in fifty times.
+- A chunk holds the parts of it that crops cover, and the stage reads those alone. Not whole chunks as
+  today, which change nothing in the writer and cost every crop about four times its voxels (2026-12-15).
+- Under a filter a unit is given up after a run of rejected draws eight times the footprints it holds. At
+  eight, a plane that holds 16 crops and where 3 in 100 placements pass is left by mistake about once in
+  fifty times (2026-12-15).
 
 ## 10. Costs
 
