@@ -1,8 +1,8 @@
 # MIA: a coarse level is read from the source's own pyramid — Spec
 
-**Status:** v0.3 · approved 2026-12-15 · decisions 1 to 5 taken, 6 open (§10), nothing built. v0.3 takes in a review:
-the harness checks a declared scale against the finest on real data, since the geometry check cannot (§5.3); a batch
-is admitted by the blocks it has to fetch, not by its logical length (§5.8); a reader that uses `read_many` runs on a
+**Status:** v0.3 · approved 2026-12-15 · every decision taken (§10), nothing built. v0.3 takes in a review: the
+harness checks a declared scale against the finest on real data, since the geometry check cannot (§5.3); a batch is
+admitted by the blocks it has to fetch, not by its logical length (§5.8); a reader that uses `read_many` runs on a
 harness without it (§5.8); and a source's kernel can reach past a split's boundary (§5.5). The question is the user's
 (2026-12-15), after a stage job of 32-plane crops met its byte cap with nothing written: what would best move the
 project toward a buffer of 256³ crops from large volumes. This spec holds the two answers that no other spec owns: a
@@ -201,7 +201,7 @@ cost this spec leaves standing, and it is measured before it is designed (§8).
   with a kernel wider than its block (a Gaussian, an area filter over a window), and the formats do not say
   which: at a split's boundary such a voxel carries a trace of finest voxels in the neighbouring range, a
   few voxels wide at that level. Provenance says which levels came from a source scale, so the trace is
-  known where it exists. Whether it is accepted is decision 6.
+  known where it exists. It is accepted (decision 6).
 
 ### 5.6 The staging version
 
@@ -334,14 +334,8 @@ is every planned crop kept.
    the time axis, so that every volume restages once.
 5. The first milestone is the re-bound dataset on the development installation (§7 step 4), before the other
    reader families.
-
-**Open (default in bold):**
-
-6. **A level taken from a source scale may carry, at a split's boundary, a trace of the neighbouring range a
-   few voxels wide, where the source's kernel was wider than its block** (§5.5; provenance names such levels)
-   / a scale is not used for a level whose crop touches a split's boundary along the cut axis, and that
-   level is reduced from the finest, so the split rule holds exactly at the cost of the saving on those
-   crops.
+6. A level taken from a source scale may carry, at a split's boundary, a trace of the neighbouring range a
+   few voxels wide, where the source's kernel was wider than its block (§5.5); provenance names such levels.
 
 ## 11. Rollout
 
