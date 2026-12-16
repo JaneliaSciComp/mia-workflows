@@ -279,9 +279,11 @@ frames has a centre and a start along t before the other axes:
 - **The checks need no new rule.** Coverage locates each sample with its size, frames included; the
   geometry check reads its eight samples whole against the source; the intensity sample reads written
   level-0 chunks.
-- **Crop boxes** stay a layer in space. A crop is drawn once, and its box carries the first frame it holds
-  as a property (`t`) beside `level` and `split`. *Call:* the boxes of every frame are drawn together; a
-  viewer shows no box per frame.
+- **Crop boxes have a position in time.** The layer of a volume with frames has the dimensions t, z, y, x,
+  t counted in frames with no unit, as the staged arrays have it. A box spans the frames its crop holds: one
+  frame for a crop of one, eight for a crop of eight. A viewer then shows a box at its frames only, and going
+  to a box from the layer's list goes to its place and its frame. The layer of a volume without time is the
+  one of today.
 - **The staging version is 4.** For a record without time the stage job writes what version 3 writes. The
   version changes because it is what a round's pin says about its harness (§5.3), and the guard test gains a
   case with a time axis.
@@ -326,7 +328,7 @@ frames has a centre and a start along t before the other axes:
 | harness `api.py`, snippets `SPEC.md` §2 | axes from `tczyx`; a region names one frame; the access `frame` | every merged snippet |
 | harness `run.py`, `verify.py`, `describe.py` | a frame beside the plane in a saved crop | the 2D pictures, the judge's input |
 | harness `pyramid.py`, `shard.py` | a t axis in the staged arrays and the reader; the shard's rule of §5.6; the writer reads by frame | the layout of an array without t |
-| harness `stage.py`, `boxes.py`, `png.py` | frames in the filters' reads; the `t` property of a box; the middle frame of a picture | the plan, the checks |
+| harness `stage.py`, `boxes.py`, `png.py` | frames in the filters' reads; a box's extent along t; the middle frame of a picture | the plan, the checks |
 | harness `plan.py` | the draws by unit (§5.4) | the cut, the footprint, the levels: written for a size per axis |
 | harness `tensorize.py`, `tensor_api.py`, `muvit-nd` | nothing but what the tests of §7 find | written for a size per axis |
 | harness `STAGE_VERSION` and its guard | 4; a case with time | |
@@ -354,6 +356,9 @@ No workflow issues other commands.
 - Splits: a series longer along t than along any other axis is cut along t; no crop of one split shares a
   voxel of a frame with a crop of another, at any level.
 - `labelled` keeps a crop whose only annotation is in its last frame.
+- Crop boxes: the layer of a series has the dimensions t, z, y, x, the box of a crop of one frame spans that
+  frame and the box of a crop of eight spans its eight; the layer of a volume without time is byte for byte
+  the one of today.
 - Where crops fall: the plane crops of a `plane`-access stack lie on as many planes as the count divided by
   the footprints of a plane, rounded up, and the crops of a `frame`-access series on that many frames; a crop
   of 32 planes of such a stack lies on runs of planes. The samples of a `chunk`-access and of a `file`-access
@@ -408,7 +413,8 @@ No workflow issues other commands.
    - the bytes the stage job transferred beside the bytes it staged, for a series whose frames are files, and
      the files it fetched beside its crops divided by the footprints of a frame;
    - the same for a stack stored a file per plane under a plane block, beside what its last stage fetched;
-   - Neuroglancer opens a staged series and steps through its frames.
+   - Neuroglancer opens a staged series and steps through its frames, shows each box at its frames only,
+     and goes to a box's frame from the layer's list.
 6. It reaches prod as every harness change does, before a release of this repository that needs it.
 
 ## 9. Decisions
@@ -421,7 +427,8 @@ The user's, from the discussion of this draft (2026-12-15): crops are gathered w
 how many files are read follows a density and never a fixed count; a stack stored a file per plane has the
 rule a series has, because the rule is about files and not about dimensions. A unit is filled to a density
 of 1, and the rule holds by what a read costs (the array's `access`), so it also holds for one file whose
-pages are compressed whole.
+pages are compressed whole. Crop boxes have a position in time, so that a viewer shows a box at its frames
+and can go to them.
 
 The user's (2026-12-15, "the defaults are fine"), each with what it was chosen over:
 
