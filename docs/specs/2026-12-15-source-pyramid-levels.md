@@ -102,8 +102,8 @@ Anti-goals:
 
 **A. Read as now, write less.** Writing only the crop's box saves up to four times the bytes, but two crops
 that share a chunk would both write into it, and the shard writer refuses a second write of a chunk by
-design. Placing crops on the grid of their footprint removes the padding without a merge, and is the crop
-placement spec's (`2026-12-15-crop-placement.md`). Neither touches the 10 to 24 times of the coarse levels.
+design. A chunk written once with the parts of it that its crops cover needs no merge, and is the crop
+placement spec's (`2026-12-15-crop-placement.md`). It does not touch the 10 to 24 times of the coarse levels.
 
 **B. Test the `labelled` filter on a coarse scale.** Up to 64 times fewer bytes per draw. The filter asks
 whether any voxel of the footprint is annotated, and a coarse segmentation made by mode or by stride erases
