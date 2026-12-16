@@ -1,8 +1,8 @@
 # MIA: a stage reads its crops' own voxels, and crops are gathered where a read costs a file — Spec
 
 **Status:** v0.5 · approved 2026-12-15 (v0.4) · built 2026-12-15 on the branches `crop-placement` of both
-repositories · on the development installation since 2026-12-16, where the live check of §8 passed but for
-its stack of `plane` access, which is still owed. v0.5 corrects three things the build found: a stack of
+repositories · on the development installation since 2026-12-16, where the live check of §8 passed.
+v0.5 corrects three things the build found: a stack of
 512 × 512 planes holds four footprints
 at one level, not at two (§5.3, §7); the crop job's report says each raw's access beside its shapes, since
 the verification compares the shapes whole (§5.2); and the coverage check of `check-stage` no longer compares
@@ -311,8 +311,14 @@ with a short selection and no filter gets its weight scaled.
    split of both buffers drew through the client, the page's Next crop drew for every split, and the crop boxes
    were written beside each volume. A record whose reader takes a file or a source chunk whole transferred what
    it did before, or little less: the estimate counts the voxels a stage asks for, and a reader decides what
-   that costs over the network. The stack of `plane` access is not checked: no prepared row of the
-   installation names its access until its dataset is prepared again.
+   that costs over the network.
+
+   The stack of `plane` access is a FIB-SEM volume of 721 planes of 1,768 × 2,048, a file per plane for the
+   raw and one for its mask. Prepared again, its row says `plane` and the rule of a definition of plane crops
+   at one level names it (`gather: [0]`). A plane holds 48 footprints. Its 64, 8 and 8 crops lie on 2, 1 and 1
+   planes, as the planner places them, where the same rule without the key places them on 76. The job fetched
+   those 4 planes of each array, 16.1 MB, in 109 s; `check-stage` passed, `stage.json` says `access: plane`
+   and the units of each split, every split drew through the client and the page's Next crop drew.
 5. **The packages and the production installation:** one harness release holds the shards and this spec, so
    a record of the production installation is staged again once.
 
