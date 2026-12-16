@@ -1,6 +1,10 @@
 # MIA: a stage reads its crops' own voxels, and crops are gathered where a read costs a file — Spec
 
-**Status:** v0.4 · approved 2026-12-15 · every decision taken (§9), nothing built. v0.4 takes in a review of
+**Status:** v0.5 · approved 2026-12-15 (v0.4) · built 2026-12-15 on the branches `crop-placement` of both
+repositories. v0.5 corrects three things the build found: a stack of 512 × 512 planes holds four footprints
+at one level, not at two (§5.3, §7); the crop job's report says each raw's access beside its shapes, since
+the verification compares the shapes whole (§5.2); and the coverage check of `check-stage` no longer compares
+the reader's place for a sample with the planned starts, which the reader now takes (§5.1). v0.4 takes in a review of
 four findings, each of which held against the code: the reader places a sample by its descriptor's starts
 (§5.1); an array read by whole planes keeps its one read per plane, at the draw as at the write (§5.1); the
 placement reads the access a dataset was prepared with, since a reader may report another from one job to the
@@ -71,8 +75,8 @@ every check stay as they are.
 4. Where the crops fall follows from the seed, the record, the volume, the rule and the array's shape: two
    jobs of one artifact place them alike, whatever their caches hold.
 5. A larger count extends a smaller count's crops, and the splits of a volume read the same planes.
-6. The rule and its digest, the weights, the cut of a volume, the checks of a staged and of a registered
-   volume, and the tensor are unchanged.
+6. The rule and its digest, the weights, the cut of a volume, the checks of a registered volume and the tensor
+   are unchanged, and so are the checks of a staged volume but for one comparison (§5.1).
 7. It is in one staging version with the shards, so a record is staged again once.
 
 **Non-goals**
@@ -135,6 +139,10 @@ every check stay as they are.
   of 134, the writer starts level 1 at 262 and the reader at 261. In 50,000 placements each, a patch of 255
   and a depth of 5 planes differed about 320 times, a patch of 256 and a depth of 32 never. Whole chunks
   hide the difference; a chunk of parts would serve a column of fill.
+- **The coverage check of `check-stage` finds chunks that were not staged**, for every planned sample at
+  every level. It also compared where the reader found a sample with the starts the plan recorded; the
+  reader takes those starts now, so that comparison says nothing and is gone. That a sample reads back equal
+  to the source is the geometry check's, as before.
 - **Nothing else serves the fill.** buffer-api hands out registered candidates only, and the geometry check
   rereads samples. A chunk that was not planned is still told apart by its shard's index.
 - **The intensity sample is drawn from what crops cover** (`intensity_sample`), so that no fill enters a
@@ -158,7 +166,7 @@ every check stay as they are.
   other crops in a second build with no cap met.
 - **So the placement reads the access the dataset was prepared with.** The round that saves a
   binding keeps each raw array's `access` on the prepared row, beside its shapes
-  (`mia_data.publish.prepared_row`, from the crop job's report, whose `source_shapes` gain it). The rule
+  (`mia_data.publish.prepared_row`, from the crop job's report, which says it as `source_access`). The rule
   names the raws to gather: those whose row says `plane` and that hold more than one plane (`plan_rule`).
   The key is written only where there is such a raw and the round is pinned to a harness of this staging
   version (`jobspec`, beside `plane_round`), so every other rule keeps its digest. The stage job places by
@@ -204,7 +212,7 @@ every check stay as they are.
   | the same stack | one plane, levels 1 and 2 | 16 | 4 planes |
   | the same stack | 32 planes, levels 1 and 2 | 16 in a run of 64 planes | 4 runs |
   | a stack, a file per plane of 512 × 512 | one plane, levels 1 and 2 | 1 | 64 planes, a crop each |
-  | a stack of 8 such planes | one plane, levels 1 and 2 | 1 | the 8 planes, 8 crops each |
+  | a stack of 8 such planes | one plane, one level | 4 | the 8 planes, 8 crops each |
 
 ### 5.4 The estimates and the staging version
 
@@ -223,6 +231,7 @@ every check stay as they are.
 | where | changes | stays |
 | --- | --- | --- |
 | harness `plan.py` | `stage_plan`: the parts of a chunk its crops cover; `select_samples`: the units of a raw the rule gathers, their order and their second round; the rule's key | `split_ranges`, `footprint`, `level_start`, `share_out`, the draws of every other array, the digest of a rule that gathers nothing |
+| harness `check.py` | the coverage check finds chunks that were not staged | the schemas, the digests, the geometry check |
 | harness `pyramid.py` | `chunk_cut` gives a crop's part; `chunk_blocks` reads a part where it reads a chunk; the writer puts the parts into a chunk of fill; `Pyramid.locate` takes a sample's starts from its descriptor | the one read per plane of an array read by whole planes, `read_run`, the shards, the metadata |
 | harness `stage.py`, `run.py` | the reads at a draw of an array read by region are the crop's parts; `stage.json` says what each array reported and keeps the selection of a short volume; the intensity sample; the crop job's report gives each array's `access` | the reads at a draw of an array read by whole planes, the filters, the byte cap, the geometry check |
 | harness `STAGE_VERSION` and its guard | 4, with the new digest; a case of a gathered raw | |
@@ -253,7 +262,7 @@ In the harness, each named after what it holds:
 - A reader that reports `file` in an online job and `plane` in one that finds its file in the cache: the two
   jobs of one rule keep the same crops, with the rule gathering and without.
 - A plane of 300 × 300 owed 64 crops of 256 gives 64, at 64 places; a stack of 8 planes of 512 × 512 owed 64
-  gives 8 from each.
+  at one level gives 8 from each.
 - A volume that kept fewer crops than it owed under a rule without a filter: its `selection` is in
   `stage.json`.
 - A gathered raw: 64 crops come from as few planes as hold them; the crops of a plane are placed
