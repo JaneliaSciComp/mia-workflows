@@ -98,6 +98,35 @@ def raw_access(report: Any) -> list[str] | None:
     return _access([measured.get(str(index)) for index in range(len(measured))])
 
 
+MAX_SCALES = 32  # coarser scales of one array a crop job reports
+
+
+def _scales(value: Any) -> list[list[dict[str, int]]] | None:
+    """`value` when it is, per array, a list of scales, each the whole factor along some of z, y and x."""
+    if not (isinstance(value, list) and value):
+        return None
+    for scales in value:
+        if not (isinstance(scales, list) and len(scales) <= MAX_SCALES):
+            return None
+        for factors in scales:
+            if not (isinstance(factors, dict) and factors and set(factors) <= set("zyx")):
+                return None
+            if not all(type(factor) is int and 0 < factor < MAX_AXIS for factor in factors.values()):
+                return None
+    return value
+
+
+def raw_scales(report: Any) -> list[list[dict[str, int]]] | None:
+    """The coarser scales of each array the binding reads that a stage may read a level from, in the binding's
+    order, from a crop job's report.json (`source_scales`: raw index -> the factors per axis of each scale that the
+    job checked against the array and its labels); None unless it gives a list for each index. A report of a
+    reader that offers none has no such entry."""
+    measured = report.get("source_scales") if isinstance(report, dict) else None
+    if not isinstance(measured, dict):
+        return None
+    return _scales([measured.get(str(index)) for index in range(len(measured))])
+
+
 def _hashes(directory: Path) -> dict[str, str]:
     """relative path -> sha256 of every verified file under `directory` (not the preview, not a temp file)."""
     return {
@@ -147,13 +176,15 @@ def publish(
     previews: Sequence[Path] = (),
     shapes: list[dict[str, int]] | None = None,
     access: list[str] | None = None,
+    scales: list[list[dict[str, int]]] | None = None,
 ) -> dict:
     """Copy the verified files of each crop from `src_dir` (a crop job's crops/) into `dataset_dir`, and
     `binding` (the approved binding YAML), when given, to `dataset_dir/binding.yaml`. `previews` are verify jobs'
     preview/ dirs: a crop's overlay.png found there goes beside its files (also for crops published earlier).
     `shapes` (`raw_shapes` of the crop job's report) are what the job measured of each array the binding reads:
     they go to shapes.json with the sha256 of the binding.yaml they were read with, and with them `access`
-    (`raw_access` of the report), what a read of each cost that job.
+    (`raw_access` of the report), what a read of each cost that job, and `scales` (`raw_scales` of it), the coarser
+    scales of each that the job checked.
 
     `verified` is [{"crop_id", "files": {rel: sha256}}] from read_verify; only those files are copied, and
     they must still hash the same. The binding lands last (shapes.json after it), so a Conflict leaves the folder as
@@ -217,7 +248,9 @@ def publish(
         if shapes and (dataset_dir / "binding.yaml").is_file():  # named after the binding they were read with
             read_with = hashlib.sha256((dataset_dir / "binding.yaml").read_bytes()).hexdigest()
             tmp = dataset_dir / f".tmp-shapes-{uuid.uuid4().hex}"
-            tmp.write_text(json.dumps({"binding": read_with, "raw": shapes, **({"access": access} if access else {})}))
+            measured = {"access": access, "scales": scales}
+            said = {name: value for name, value in measured.items() if value}
+            tmp.write_text(json.dumps({"binding": read_with, "raw": shapes, **said}))
             os.replace(tmp, dataset_dir / SHAPES_FILE)
     finally:  # a Conflict leaves the manifest matching what is published, under the binding published before
         total = reindex(dataset_dir, withdrawn)
@@ -279,6 +312,16 @@ def _bound_access(dataset_dir: Path, binding_hash: str, binding: dict) -> list[s
     return access if access and isinstance(bound, list) and len(access) == len(bound) else None
 
 
+def _bound_scales(dataset_dir: Path, binding_hash: str, binding: dict) -> list[list[dict[str, int]]] | None:
+    """What shapes.json says of the coarser scales of each array this binding reads: None when it is of another
+    binding, unreadable, says none (a reader that offers none) or not one list per raw the binding lists."""
+    saved = loads(read_untrusted(dataset_dir, SHAPES_FILE, MAX_INDEX_FILE))
+    if not isinstance(saved, dict) or saved.get("binding") != binding_hash:
+        return None
+    scales, bound = _scales(saved.get("scales")), binding.get("raw")
+    return scales if scales and isinstance(bound, list) and len(scales) == len(bound) else None
+
+
 def _raw_labels(binding: dict) -> list[int] | None:
     """How many label arrays the binding pairs with each raw array it reads, in the binding's order; None when it
     does not list its arrays the way mia-data writes them."""
@@ -298,8 +341,9 @@ def prepared_row(dataset_dir: Path) -> dict | None:
     """The registry row of a prepared dataset folder, or None: prepared means a binding.yaml naming its record and
     a manifest.json whose binding sha256 is that file's (a newer binding with crops not yet re-verified is not).
     `raw_shapes` is always in the row, None when the folder does not say them for this binding, so a row never
-    keeps the shapes of an earlier one; `raw_access` (what a read of each of those arrays cost the crop job)
-    and `raw_labels` (`_raw_labels` of the binding) likewise."""
+    keeps the shapes of an earlier one; `raw_access` (what a read of each of those arrays cost the crop job),
+    `raw_scales` (the coarser scales of each that the crop job checked) and `raw_labels` (`_raw_labels` of the
+    binding) likewise."""
     if (
         dataset_dir / REVOKED_FILE
     ).is_file():  # revoked (spec autonomous-gates §6): never prepared, whatever is on disk
@@ -337,5 +381,6 @@ def prepared_row(dataset_dir: Path) -> dict | None:
         "published_at": published.isoformat(),
         "raw_shapes": _bound_shapes(dataset_dir, binding_hash, binding),
         "raw_access": _bound_access(dataset_dir, binding_hash, binding),
+        "raw_scales": _bound_scales(dataset_dir, binding_hash, binding),
         "raw_labels": _raw_labels(binding),
     }
