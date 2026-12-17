@@ -1,6 +1,14 @@
 # MIA: a coarse level is read from the source's own pyramid — Spec
 
-**Status:** v0.4 · approved 2026-12-15 · every decision taken (§10), nothing built. v0.4 takes no staging version
+**Status:** v0.4 · approved 2026-12-15 · every decision taken (§10) · steps 1 to 5 of §7 built 2026-12-17 on the
+branches `source-scales` of mia-snippets and of this repository, not merged; step 4's dataset round on the
+development installation and the measurements of §9 are owed. Three things are built otherwise than written here,
+each after a run on the dataset of step 4: a scale is judged only on a box that holds 16 of its voxels along y and
+x, and one that cannot be judged is not used (§5.3 gave no minimum, and a handful of voxels matched a neighbour by
+chance); a label scale is compared by whether each block of the array holds its id, not with the block's nearest
+sample (the segmentation's pyramid keeps each block's first voxel, which lost against the middle one at factor 16);
+and the row's scales come from the crop job's report, those that held its check for a raw and each of its labels,
+not from `describe` (§5.7). v0.4 takes no staging version
 (§5.6, decision 4, the user's of 2026-12-15): only a reader that declares its scales is read otherwise, and such a
 reader reaches a dataset through a new binding, which names a new artifact by itself. v0.3 takes in a review: the
 harness checks a declared scale against the finest on real data, since the geometry check cannot (§5.3); a batch is

@@ -220,7 +220,9 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   reads: the stage job is online and its readers decide (`io.open` by range, `io.fetch` whole), within
   `limits.job_bytes`: what writing a kept crop reads is read when the crop is kept, so a stage that reaches the
   cap writes the crops it kept and never fails for it. The plan estimates what a dataset's crops read (`est. read`,
-  each crop's own voxels at every level, uncompressed) and warns of one over the cap. `check_quota` looks at what the raw cache holds, never at a record's size upstream, and the
+  each crop's own voxels at every level, uncompressed; a level's from the scale of the source the harness reads it
+  from, by the prepared row's `raw_scales` and `plan.read_share`, which follows the harness's choice and its
+  minimum for checking a scale: change one and the other) and warns of one over the cap. `check_quota` looks at what the raw cache holds, never at a record's size upstream, and the
   raw quota is where staging waits and the keeper evicts, not a ceiling (one record's path and the caps:
   `docs/development.md`, Sourcing on demand). A raw cache on disk is `ready` whatever it holds (`raw_asset`): the
   record's lock, not the row, says a job is writing. Anything new that transfers data is sized by what the planned
