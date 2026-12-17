@@ -8,7 +8,7 @@ from autodev_helpers import GIT_ID, run_git
 from test_buffers_config import make_cfg
 
 from autodev.jobs import JOB_KEY_RE
-from mia_buffers.jobspec import artifact_id, catalog_snapshot, levels_key, stage_job, stage_version
+from mia_buffers.jobspec import artifact_id, catalog_snapshot, levels_key, reads_scales, stage_job, stage_version
 from mia_buffers.models import BufferPins, StageJobArgs, job_key
 from mia_data.jobspec import harness_pin
 
@@ -67,6 +67,14 @@ def test_artifact_id_names_the_harness_by_its_staging_version():
     assert staged != artifact_id(*base, "2")  # the harness says its output changed
     assert staged != artifact_id(*base)  # a harness that names no version: by its commit and environment
     assert artifact_id(*base[:5], "", "1") != artifact_id(*base[:5], "", "2") != staged
+
+
+def test_a_harness_snapshot_says_whether_it_reads_the_sources_scales(tmp_path):
+    assert not reads_scales(tmp_path)  # a harness that reads every level from the array its binding names
+    module = tmp_path / "src" / "mia_harness" / "scales.py"
+    module.parent.mkdir(parents=True)
+    module.write_text("")
+    assert reads_scales(tmp_path)
 
 
 def test_stage_version_is_read_from_the_harness_snapshot(tmp_path):

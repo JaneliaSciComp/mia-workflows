@@ -78,7 +78,7 @@ from .hosts import HostCheck, Needed, asked_for, upgrade_rows
 from .jobspec import levels_key
 from .ledger import BOARD_STATUSES, EVENT_KINDS, Ledger, head_of
 from .peek import Peeker, PeekFailed
-from .plan import bound_access, bound_labels, bound_shapes, build_plan, crop_text
+from .plan import bound_access, bound_labels, bound_scales, bound_shapes, build_plan, crop_text
 from .repair import CATALOG, WORK_DIR
 from .sampler import Level, Volume, capacity, draw, draw_frozen, fits, misplaced, of_dims, servable
 from .spec import DIMS, SpecError, load_prep_text, load_spec_text, shape_errors, spec_text_hash
@@ -2967,10 +2967,11 @@ class BufferService:
         states = {row["id"]: row.get("state", "unprepared") for row in rows}
         ready = [row for row in rows if row.get("state") == "prepared"]
         bound, labels, access = bound_shapes(ready), bound_labels(ready), bound_access(ready)
+        scales = bound_scales(ready)
         # the designer asks for the same plan once per page turn and sort: keep the last one while nothing it
         # depends on has changed (the spec's text, which names the ref, every dataset's state, and the shapes,
-        # labels and access of the arrays the prepared ones' bindings read)
-        key = (text, frozenset(states.items()), json.dumps([bound, labels, access], sort_keys=True))
+        # labels, access and scales of the arrays the prepared ones' bindings read)
+        key = (text, frozenset(states.items()), json.dumps([bound, labels, access, scales], sort_keys=True))
         kept_for, plan = self._last_plan  # read once: another request may replace it meanwhile
         if kept_for != key:
             records = self.ledger.records(ref)
@@ -2987,6 +2988,7 @@ class BufferService:
                 labels=labels,
                 job_bytes=self.job_bytes,
                 access=access,
+                scales=scales,
             ).to_dict(states)
             self._last_plan = (key, plan)
         if parsed.page is None:

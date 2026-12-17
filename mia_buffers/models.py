@@ -22,6 +22,7 @@ class BufferPins:
     env_digest: str
     root: str = ""  # the root request charged for this round (`<repo>#<issue>`); "" in a history that has none
     stage_version: str = ""  # what the pinned harness names its staged output; "" when it names none
+    reads_scales: bool = False  # whether the pinned harness reads a coarse level from a scale of the source
 
 
 @dataclass
@@ -173,7 +174,9 @@ class DropResult:
 class RegisterResult:
     registered: list[str] = field(default_factory=list)
     refused: dict[str, str] = field(default_factory=dict)
-    short: str = ""  # what staged fewer crops than planned (register.shortfall), to follow the servable line
+    # to follow the servable line: what staged fewer crops than planned (register.shortfall) and which levels were
+    # read from the source's own scales (register.scales_read)
+    short: str = ""
     lost: bool = False  # the caller no longer held the record's lock: what was registered is to be looked at again
 
 
