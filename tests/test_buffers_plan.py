@@ -255,7 +255,10 @@ def test_the_bytes_estimate_counts_the_planes_of_a_crop(spec):
     crops = sum(deep.planned.values())
     assert deep.planned == flat.planned and crops == sum(deep.plan_rule["samples"].values())
     voxel = 1 + 8 + 8  # the raw's uint8 and the record's two uint64 label arrays
-    assert deep.planned_bytes == 3 * crops * 4 * 256**2 * 32 * voxel == 32 * flat.planned_bytes  # levels, chunks, depth
+    assert deep.planned_bytes == 3 * crops * 256**2 * 32 * voxel == 32 * flat.planned_bytes  # levels, depth
+    # a round whose harness writes whole chunks stages the up to four chunks a crop lies in per plane
+    whole = build_plan(spec_with(spec, **MIXED), "h", None, records(), parts=False).rows_by_id[HEMIBRAIN]
+    assert whole.planned_bytes == 4 * deep.planned_bytes
 
 
 def test_the_source_estimate_counts_the_chunks_a_crops_write_reads(spec):
@@ -273,13 +276,12 @@ def test_the_source_estimate_counts_the_chunks_a_crops_write_reads(spec):
 
 
 def test_the_source_estimate_counts_a_crops_own_voxels(spec):
-    """A stage reads the box of each crop at each level: a quarter of the four chunks around it. What it stages
-    is still counted in chunks."""
+    """A stage reads the box of each crop at each level and stages it: a quarter of the four chunks around it."""
     for planes in (False, True):  # a deep rule and a plane one
         row = build_plan(spec_with(spec, **MIXED), "h", None, records(), planes=planes).rows_by_id[HEMIBRAIN]
         old = build_plan(spec_with(spec, **MIXED), "h", None, records(), planes=planes, parts=False)
         assert 4 * row.source_bytes == old.rows_by_id[HEMIBRAIN].source_bytes
-        assert row.planned_bytes == old.rows_by_id[HEMIBRAIN].planned_bytes
+        assert 4 * row.planned_bytes == old.rows_by_id[HEMIBRAIN].planned_bytes
     box = 256**2 * (1 + 8 + 8)
     assert row.source_bytes == sum(row.planned.values()) * box * (1 + 2**2 + 4**2)
     assert parts_round("4") and not any(parts_round(version) for version in ("", "1", "2", "3"))
@@ -301,13 +303,13 @@ def test_the_bytes_estimate_counts_the_label_arrays(spec):
 
     def planned(labels: dict[str, list[int]] | None) -> tuple[int, int]:
         row = build_plan(spec_with(spec, **MIXED), "h", None, records(), labels=labels).rows_by_id[HEMIBRAIN]
-        return row.planned_bytes, 3 * sum(row.planned.values()) * 4 * 256**2 * 32
+        return row.planned_bytes, 3 * sum(row.planned.values()) * 256**2 * 32
 
-    by_record, chunks = planned(None)  # no binding known: every label array the record lists
-    assert by_record == chunks * (1 + 8 + 8)
-    assert planned({HEMIBRAIN: [1]})[0] == chunks * (1 + 8)  # the binding pairs one label with its raw
-    assert planned({HEMIBRAIN: [3]})[0] == chunks * (1 + 8 + 8 + 8)  # one more than the record lists: its widest
-    over = build_plan(spec_with(spec, **MIXED), "h", None, records(), stage_bytes=chunks * 2).warnings
+    by_record, boxes = planned(None)  # no binding known: every label array the record lists
+    assert by_record == boxes * (1 + 8 + 8)
+    assert planned({HEMIBRAIN: [1]})[0] == boxes * (1 + 8)  # the binding pairs one label with its raw
+    assert planned({HEMIBRAIN: [3]})[0] == boxes * (1 + 8 + 8 + 8)  # one more than the record lists: its widest
+    over = build_plan(spec_with(spec, **MIXED), "h", None, records(), stage_bytes=boxes * 2).warnings
     assert any("limits.stage_bytes" in warning and HEMIBRAIN in warning for warning in over)
 
 
@@ -551,11 +553,11 @@ def test_planned_is_the_share_a_record_can_supply(plan_2d, spec_2d):
     assert u937.planned == {
         name: round(count * (1 - (1 - fractions[name]) ** 25)) for name, count in u937.plan_rule["samples"].items()
     }
-    # up to 4 chunks per crop per level, never more than the record's whole pyramids (25 planes of 2048², 3 channels)
+    # a crop's own voxels per level, never more than the record's whole pyramids (25 planes of 2048², 3 channels)
     crops = sum(u937.planned.values())
     voxel = 3 * 2 + 2 + 2 + 1  # three uint16 channels and the record's label arrays: two uint16, one uint8
     whole = int(25 * 2048 * 2048 * voxel * (1 + 1 / 4 + 1 / 16))
-    assert u937.planned_bytes == min(3 * crops * 4 * 256 * 256 * voxel, whole)
+    assert u937.planned_bytes == min(3 * crops * 256 * 256 * voxel, whole)
     assert plan_2d.valid
 
 

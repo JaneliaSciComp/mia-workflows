@@ -78,7 +78,7 @@ class Row:
     plan_rule: dict | None = None
     plan_digest: str = ""
     planned: dict[str, int] = field(default_factory=dict)  # expected crops per split, rounded
-    planned_bytes: int = 0  # upper bound on the staged chunk bytes the planned crops touch
+    planned_bytes: int = 0  # upper bound on the bytes the planned crops hold once staged, uncompressed
     source_bytes: int = 0  # upper bound on the uncompressed source bytes staging the planned crops reads
     volumes: int = 0  # items × raw arrays: the volumes the record's crops are shared among; pool rows only
 
@@ -499,12 +499,13 @@ def _planned(
     split, picked by fraction: a chance of `1 - (1 - fraction) ** volumes`. An array under the footprint holds no
     crop. The planner counts t × z planes while the harness counts z only.
 
-    The bytes: up to 4 chunks per plane of a crop per level, each patch² × the bytes of a voxel (the raw's
-    channels × itemsize and its labels, `_label_bytes` of `labels`), and never more than the whole pyramids of the
-    record when every array has a shape. The source bytes: the voxels the crop covers at each level, at level
-    `factor` a box of (patch × factor)² raw pixels per raw plane and `factor` raw planes per plane of a deep crop,
-    uncompressed; never more than the whole arrays. Without `parts` (a round whose harness reads whole chunks,
-    `jobspec.parts_round`) the four chunks are read whole, four times that. The stage job's reads count against
+    The bytes: a crop's own voxels per level, patch² per plane × the bytes of a voxel (the raw's channels ×
+    itemsize and its labels, `_label_bytes` of `labels`), uncompressed, and never more than the whole pyramids of
+    the record when every array has a shape; the stage job counts the same against `limits.stage_bytes`. The
+    source bytes: the voxels the crop covers at each level, at level `factor` a box of (patch × factor)² raw
+    pixels per raw plane and `factor` raw planes per plane of a deep crop, uncompressed; never more than the whole
+    arrays. Without `parts` (a round whose harness reads and writes whole chunks, `jobspec.parts_round`) both
+    count the up to four chunks a crop lies in per plane, four times that. The stage job's reads count against
     `limits.job_bytes`."""
     samples: dict[str, int] = rule["samples"]
     coarsest = max(rule["levels"])
@@ -547,10 +548,10 @@ def _planned(
             chance = 1 - (1 - fractions.get(name, 0.0)) ** loose
         expected[name] = count * chance
     crops = sum(round(value) for value in expected.values())
-    chunk = 4 * rule["patch"] ** 2 * depth * ((row.channels or 1) * (itemsize or 1) + label_bytes)
-    planned_bytes = len(rule["levels"]) * crops * chunk
-    read = chunk // 4 if parts else chunk  # per plane of a crop at a level: its own patch², or its four chunks
-    source_bytes = crops * read * sum(factor ** (3 if depth > 1 else 2) for factor in rule["levels"])
+    box = rule["patch"] ** 2 * depth * ((row.channels or 1) * (itemsize or 1) + label_bytes)
+    held = box if parts else 4 * box  # of a crop at a level: its own patch² per plane, or its four chunks whole
+    planned_bytes = len(rule["levels"]) * crops * held
+    source_bytes = crops * held * sum(factor ** (3 if depth > 1 else 2) for factor in rule["levels"])
     if not unknown:
         planned_bytes, source_bytes = min(planned_bytes, int(whole)), min(source_bytes, int(arrays_whole))
     return expected, planned_bytes, source_bytes, unknown
