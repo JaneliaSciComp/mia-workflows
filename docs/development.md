@@ -1090,13 +1090,15 @@ with its derivation recorded in the Zarr's attributes; `check-stage` verifies it
 reservation is settled once, after its report is read, with the report's `bytes_fetched` (a failed report's too) and
 with 0 when there is no report. Two byte caps reach the job: `MIA_HARNESS_JOB_BYTES` (`limits.job_bytes`) on what it
 transfers from the source, and `MIA_HARNESS_STAGE_BYTES` (`limits.stage_bytes`, default `limits.job_bytes`) on the
-uncompressed bytes of the artifact it plans to write. The stage job reads what writing a kept crop will read as soon as
+uncompressed bytes of the source that the artifact it plans to write holds: in each chunk the voxels its crops cover,
+never the fill value beside them. The stage job reads what writing a kept crop will read as soon as
 the crop is kept, so the job's byte cap is met on a draw: the volume's draws end there, the crops kept are written, and
 the volume's `selection` says `ended: byte_cap`; a stage that kept nothing before the cap fails naming it. A stage reads
 from the source the box of each crop at every level, (patch × factor)² raw pixels per plane, and no more; an array read
 by whole planes is asked for the box that spans its crops on a plane. The round's plan estimates the boxes per dataset
-(`est. read`, uncompressed, beside `est. bytes` for what is written, which counts the up to 2 × 2 chunks a crop lies in
-per plane) and warns of a dataset estimated over `limits.job_bytes`.
+(`est. read`, uncompressed, beside `est. bytes` for what is written, a crop's own voxels at each level) and warns of
+a dataset estimated over `limits.job_bytes`. For a round pinned to a harness that reads and writes whole chunks
+(`jobspec.parts_round`) both estimates count the up to 2 × 2 chunks a crop lies in per plane.
 
 **How many crops, and where.** The spec's `sampling.crops` is the buffer's distinct crops per split. A dataset's count
 in a split is its weight's share of that, at least 1, rounded up to a power of two and at most

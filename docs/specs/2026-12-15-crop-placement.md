@@ -219,8 +219,9 @@ every check stay as they are.
 ### 5.4 The estimates and the staging version
 
 - **The plan counts a crop's own voxels per level** for what the stage reads from the source, where it counts
-  four chunks per plane today (`plan._planned`); its staged bytes stay the chunks', which is what
-  `limits.stage_bytes` is checked against. A round pinned to a harness of a staging version before this one
+  four chunks per plane today (`plan._planned`), and the same for what it stages: the harness's
+  `planned_bytes` counts in each chunk the voxels its crops cover, and that is what `limits.stage_bytes` is
+  checked against. A round pinned to a harness of a staging version before this one
   keeps today's estimate (`jobspec`, beside `plane_round`), and so does its plan.
 - **The staging version is 4, for the chunks.** The same rule over the same arrays now gives other chunks,
   and version 3 names the shards the development installation has staged. The production installation goes
