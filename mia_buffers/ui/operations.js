@@ -339,11 +339,13 @@ const causeWords = cause => CAUSE_WORDS[cause] || cause;
 const stepWords = step => STEP_WORDS[step.do] || step.do;
 // a job's record under its job's name; one of autodev's on a snippets issue (`<owner>__<repo>/issue-<n>/…`) says so
 const jobName = where => where.replace(/^[^/]+__[^/]+\/issue-(\d+)\/.*\//, "snippets #$1 ").replace(/^.*\//, "");
+const jobLink = where => ({ href: "#job/" + where, name: jobName(where) });
 export function caseRows(cases) {
   // a case as the page shows it. The row: what it is about, the problem in a few words, a status and how far the
   // repair agent got. The drill-down: what the problem means, what was found, each step with its result, the steps
   // left, what a person must do, the diagnosis, and the records (conversation and cluster logs) of the jobs it is
-  // about: its round's, then the repair agent's own
+  // about: its round's, then the repair agent's own. A case of a list comes without them (`jobs` null): its
+  // detail asks for them
   return cases.map(c => {
     const data = c.data || {},
       [problem, meaning] = RULE_HELP[c.rule] || [c.rule, ""],
@@ -351,6 +353,7 @@ export function caseRows(cases) {
       plan = data.plan || [],
       found = data.diagnosis;
     return {
+      id: c.id,
       href: CASE_HREF(c),
       about: c.key,
       rule: c.rule,
@@ -376,7 +379,7 @@ export function caseRows(cases) {
       needs: c.state === "gave-up" ? data.needs || null : null,
       note: data.note || null,
       diagnosis: found ? { cause: found.cause, text: found.diagnosis ?? String(found) } : null,
-      jobs: (c.jobs || []).map(where => ({ href: "#job/" + where, name: jobName(where) })),
+      jobs: c.jobs ? c.jobs.map(jobLink) : null,
       opened: c.opened,
       updated: c.updated,
     };
@@ -389,6 +392,21 @@ export const foundOf = row =>
   row.diagnosis
     ? (row.diagnosis.cause ? `**Cause: ${causeWords(row.diagnosis.cause)}.** ` : "") + row.diagnosis.text
     : "";
+function jobLogs(row) {
+  // the records of the case's jobs, linked: as they came with the case, else asked for now, and the part is
+  // shown once there is one
+  const links = jobs =>
+    el("p", {}, ...jobs.flatMap((job, at) => [at ? ", " : "", el("a", { href: job.href }, job.name)]));
+  const box = el("section", { hidden: !row.jobs?.length }, el("h4", {}, "Job logs"));
+  const fill = jobs => {
+    if (!jobs.length) return;
+    box.append(links(jobs));
+    box.hidden = false;
+  };
+  if (row.jobs) fill(row.jobs);
+  else load(`/cases/${row.id}`).then(found => fill((found?.jobs || []).map(jobLink)));
+  return box;
+}
 export function caseDetail(row) {
   const part = (title, ...kids) => (kids.some(Boolean) ? el("section", {}, el("h4", {}, title), ...kids) : null);
   return el(
@@ -435,15 +453,11 @@ export function caseDetail(row) {
         ".",
       ),
     ),
-    part(
-      "Job logs",
-      row.jobs.length
-        ? el("p", {}, ...row.jobs.flatMap((job, at) => [at ? ", " : "", el("a", { href: job.href }, job.name)]))
-        : null,
-    ),
+    jobLogs(row),
   );
 }
-// the cases of one card: a short row each, which opens into the case's full description
+// the cases of one card: a short row each, which opens into the case's full description, built when it is first
+// opened
 export function caseList(cases, empty) {
   if (!cases.length) return el("div", { class: "empty" }, empty);
   return el(
@@ -463,7 +477,7 @@ export function caseList(cases, empty) {
     ...caseRows(cases).map(row => {
       const [, kind, help] = CASE_STATUS[row.state] || [];
       const status = el("span", { class: "pill" + (kind ? " " + kind : "") }, row.status);
-      return el(
+      const box = el(
         "details",
         { class: "case" },
         el(
@@ -475,8 +489,11 @@ export function caseList(cases, empty) {
           el("span", {}, row.progress || "—"),
           el("span", {}, when(row.updated)),
         ),
-        caseDetail(row),
       );
+      box.addEventListener("toggle", () => {
+        if (box.open && !box.querySelector(".casebody")) box.append(caseDetail(row));
+      });
+      return box;
     }),
   );
 }

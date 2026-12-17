@@ -399,7 +399,7 @@ def test_the_banner_says_the_sweeps_findings_and_a_case_is_a_short_row() -> None
         {"href": "#job/o__s/issue-49/01a1/round-1", "name": "snippets #49 round-1"},
         {"href": "#job/repair/case-1/diagnose-0", "name": "diagnose-0"},
     ]
-    assert job["jobs"] == []
+    assert job["jobs"] is None  # a case of the list comes without them: they are asked for when it is opened
     # a case no rule covered is named after what its diagnosis found, and the diagnosis is said once
     diagnosed = {
         "kind": "dataset",
@@ -418,6 +418,58 @@ def test_the_banner_says_the_sweeps_findings_and_a_case_is_a_short_row() -> None
         [{"do": "diagnose", "what": "diagnose it"}],
         [{"do": "diagnose", "what": "diagnose it", "result": "refused: no budget"}],
     ]
+
+
+def test_a_listed_case_is_one_row_until_it_is_opened_and_asks_for_its_jobs_then() -> None:
+    """Spec page-responsiveness §5.4: the list of cases comes without the records of their jobs, and a closed
+    case has no detail in the page. Opening one builds its detail and asks for its job records, once."""
+    assert resolve("GET", "/cases/7") == "read"
+    listed = {"id": 7, "kind": "dataset", "number": 224, "key": "rec-a", "rule": "no run", "state": "gave-up"}
+    listed |= {"opened": 1.0, "updated": 5.0, "data": {"seen": "no open run"}}
+    seen = run_js(
+        """
+        const asked = [];
+        globalThis.fetch = async path => {
+            asked.push(path);
+            return { ok: true, text: async () => JSON.stringify({ jobs: ["issue-224/i224-e1/match-1"] }) };
+        };
+        const list = caseList(input, "none"), [row] = walk(list).filter(node => node.tag === "details");
+        const bodies = () => walk(list).filter(node => node.attrs.class === "casebody").length;
+        const links = () => walk(list).filter(node => node.tag === "a").map(a => a.attrs.href);
+        const out = { closed: [bodies(), asked.length] };
+        row.open = true;
+        row.fire("toggle");
+        row.open = false;
+        row.fire("toggle");
+        row.open = true;
+        row.fire("toggle");
+        await new Promise(setImmediate);
+        print({ ...out, opened: [bodies(), asked], links: links() });
+        """,
+        {"operations.js": "caseList"},
+        [listed],
+    )
+    assert seen["closed"] == [0, 0]
+    assert seen["opened"] == [1, ["/cases/7"]]
+    assert seen["links"] == ["#datasets/rec-a", "#job/issue-224/i224-e1/match-1"]
+
+
+def test_a_case_that_came_with_its_jobs_asks_for_nothing() -> None:
+    """A subject's timeline gives its cases their job records: the detail links them as they came."""
+    case = {"id": 7, "kind": "dataset", "number": 224, "key": "rec-a", "rule": "no run", "state": "open"}
+    case |= {"opened": 1.0, "updated": 5.0, "data": {}, "jobs": ["issue-224/i224-e1/match-1"]}
+    seen = run_js(
+        """
+        let asked = 0;
+        globalThis.fetch = async () => { asked += 1; return { ok: true, text: async () => "{}" }; };
+        const detail = caseDetail(caseRows(input)[0]);
+        await new Promise(setImmediate);
+        print([asked, walk(detail).filter(node => node.tag === "a").map(a => a.attrs.href)]);
+        """,
+        {"operations.js": "caseDetail, caseRows"},
+        [case],
+    )
+    assert seen == [0, ["#job/issue-224/i224-e1/match-1"]]
 
 
 def test_page_has_a_decisions_tab() -> None:
