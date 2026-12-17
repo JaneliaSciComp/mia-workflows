@@ -1901,6 +1901,22 @@ def test_a_dataset_that_waits_for_the_catalog_is_listed_under_its_own_status(tmp
     assert call(s, "GET", "/subjects", {"status": "in repair"})[1]["subjects"] == []
 
 
+def test_a_subject_that_needs_a_human_carries_the_entry_that_put_it_at_its_stage(tmp_path):
+    """The page says why a subject needs a human in the words of the entry that set its stage, so the view and
+    Overview's list carry that entry's body (`stage_entry`); a subject nobody has to act on carries none."""
+    s, _ = _acting(tmp_path)
+    worker(s, "PUT", "/subjects/dataset/7", {"key": "rec-a", "stage": "blocked"})
+    view = lambda: call(s, "GET", "/subjects/dataset/rec-a")[1]  # noqa: E731
+    assert view()["stage_entry"] is None  # a stage with no text
+    entry = lambda stage, n: {"body": f"{stage} {n}", "marker": f"<!-- {n} -->", "round": "r1", "stage": stage}  # noqa: E731
+    for stage, n in [("blocked", 1), ("matching", 2), ("blocked", 3), (None, 4)]:
+        worker(s, "POST", "/timeline/dataset/7", entry(stage, n))
+    assert view()["stage_entry"] == "blocked 3"  # the newest that set the stage, not the newest entry
+    assert [row["stage_entry"] for row in call(s, "GET", "/subjects")[1]["subjects"]] == ["blocked 3"]
+    worker(s, "POST", "/timeline/dataset/7", entry("matching", 5))
+    assert (view()["status"], view()["stage_entry"]) == ("working", None)
+
+
 def test_a_subjects_status_merges_its_stage_with_the_repair_agents_case(tmp_path):
     """Only the status says a human is needed (spec overview §3.2, §4): a case in work makes the subject `in
     repair` while the agent acts, and a case the agent gave up on is on the view until the subject moves."""

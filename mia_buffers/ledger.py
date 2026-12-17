@@ -818,6 +818,15 @@ class Ledger:
         with self._lock:
             return self._entries(self._db, "WHERE kind = ? AND number = ?", (kind, number))
 
+    def stage_entry(self, kind: str, number: int, stage: str) -> str | None:
+        """The body of the subject's newest entry that set `stage`, or None when no entry did."""
+        with self._lock:
+            found = self._db.execute(
+                "SELECT body FROM timeline WHERE kind = ? AND number = ? AND stage = ? ORDER BY seq DESC LIMIT 1",
+                (kind, number, stage),
+            ).fetchone()
+        return found[0] if found else None
+
     def mark_mirrored(self, kind: str, number: int, seq: int, comment_url: str | None) -> bool:
         """The mirror's write-back for one entry; False when there is no such entry."""
         with self._transaction() as db:

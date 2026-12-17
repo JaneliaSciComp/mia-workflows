@@ -1554,6 +1554,8 @@ class BufferService:
         hold when it is shelved, a dataset's `hosts` (`_unapproved`) and `hosts_approved`, and `asked`: the action that was sent to its workflow and that the workflow has not
         answered yet. Until it does the stage is still the old one, and the page must not offer that stage's
         buttons as if nothing was clicked. `repair` is the repair agent's result for the subject as it stands.
+        `stage_entry` is the body of the entry that put it at its stage while its status is `needs human` (null
+        for any other, and for a stage written with no text): the page says in its words why a person is needed.
         `holds` (`Ledger.shelved()`) and `repairs` (`_repairs`) are read once by a caller with many rows."""
         hold = (self.ledger.shelved() if holds is None else holds).get((row["kind"], row["number"]))
         gaps = self._gaps(row["key"]) if row["kind"] == "dataset" else []
@@ -1564,6 +1566,8 @@ class BufferService:
         status = status_of(phase, hold is not None, repair, repairs.acting, judge_looks(row))
         view = {**row, "phase": phase, "status": status, "repair": repair}
         view |= {"actions": sorted(actions), "asked": asked, "gaps": gaps, "shelved": hold}
+        needed = status == "needs human"
+        view["stage_entry"] = self.ledger.stage_entry(row["kind"], row["number"], row["stage"]) if needed else None
         if row["kind"] == "dataset":
             view["hosts"] = self._unapproved(row["key"])
             refused = (self.ledger.kv("refused_hosts") or {}).get(row["key"], [])
