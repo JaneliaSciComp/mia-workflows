@@ -255,9 +255,9 @@ MAX_FACTOR = 1 << 20  # a factor of a scale along one axis, as a stage job repor
 
 
 def scales_read(report: dict) -> str:
-    """` Read from the source's own scales: level 2 from 2×2×2; level 4 from 2×2×2, reduced 2×2×2 more.`, to
-    follow the line that says a record is servable: each level of the record's stage.json that was read from a
-    scale the source stores (`read_from`: the scale's factor per axis and what the harness reduced after it),
+    """` Read from the source's own scales: level 2 from 2×2×2; level 4 from 4×4×4.`, to
+    follow the line that says a record is servable: each level of the record's stage.json that is a scale the
+    source stores (`read_from`: the scale's factor per axis),
     once for each scale the record's volumes read it from, and how many scales the harness dropped
     (`scales_dropped`). "" when every level was read from the arrays the binding names and none was dropped. It
     is a job's file: only whole numbers become text."""
@@ -272,9 +272,7 @@ def scales_read(report: dict) -> str:
             scale = _factors(source.get("factors"))
             if scale is None:
                 continue
-            rest = source.get("remainder")
-            more = _factors(rest) if isinstance(rest, dict) and any(n != 1 for n in rest.values()) else None
-            line = f"level {level['factor']} from {scale}" + (f", reduced {more} more" if more else "")
+            line = f"level {level['factor']} from {scale}"
             if line not in read:
                 read.append(line)
     dropped = report.get("scales_dropped")

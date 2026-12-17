@@ -289,31 +289,42 @@ def test_the_source_estimate_counts_a_crops_own_voxels(spec):
 
 def test_a_level_is_estimated_to_read_the_scale_it_is_taken_from(spec):
     """One 256³ crop of a dataset whose source stores a pyramid read 727 MB at levels 1, 2 and 4 from the finest
-    scale and 148 MB from the source's own scales. The estimate follows what the prepared row says the crop job
-    checked, and the harness's choice of a scale per level."""
+    scale and 148 MB from the source's own scales. Under a definition that asks for the source's levels the
+    estimate follows what the prepared row says the crop job checked, and the harness's choice of a scale per
+    level: the scale of exactly the level's factors, never a finer one reduced further."""
     halved, quartered, sixteenth = ({"z": n, "y": n, "x": n} for n in (2, 4, 16))
     assert bound_scales([{"id": "a", "raw_scales": [[halved]]}, {"id": "b", "raw_scales": None}, {"id": "c"}]) == {
         "a": [[halved]]
     }
     deep = [read_share(factor, True, 256, [[halved, quartered]]) for factor in (1, 2, 4, 8)]
-    assert deep == [1, 8, 64, 64]  # each level from the coarsest scale that divides it
+    assert deep == [1, 8, 64, 1]  # a level is the scale of its factors; with none, the array reduced
     assert read_share(4, False, 256, [[halved, quartered]]) == 1  # a plane crop keeps z: no scale along z serves it
     assert read_share(4, False, 256, [[{"y": 2, "x": 2}, {"z": 1, "y": 4, "x": 4}]]) == 16
-    assert read_share(4, True, 256, [[halved, quartered], [halved]]) == 8  # the array that saves least
+    assert read_share(4, True, 256, [[halved, quartered], [halved]]) == 1  # the array that saves least
+    assert read_share(2, True, 256, [[{"y": 2, "x": 2}]]) == 1  # a scale that keeps z is no level of a deep crop
     assert read_share(4, True, 256, [[halved, quartered], []]) == 1 == read_share(4, True, 256, None)
     assert read_share(4, True, 256, [[{"z": 4, "y": 4, "x": 2}]]) == 1  # y and x scaled unequally: unused
     # the harness checks a scale on a crop's box and needs 16 of its voxels along y and x, wherever the box starts
     assert read_share(16, True, 256, [[sixteenth]]) == 1 and read_share(16, True, 271, [[sixteenth]]) == 16**3
-    assert read_share(4, True, 64, [[halved, quartered]]) == 8 and read_share(4, True, 67, [[quartered]]) == 64
+    assert read_share(4, True, 64, [[halved, quartered]]) == 1 and read_share(4, True, 67, [[quartered]]) == 64
 
     scales = {HEMIBRAIN: [[halved, quartered]]}
     finest = build_plan(spec_with(spec, **MIXED), "h", None, records()).rows_by_id[HEMIBRAIN]
-    scaled = build_plan(spec_with(spec, **MIXED), "h", None, records(), scales=scales).rows_by_id[HEMIBRAIN]
-    assert scaled.plan_digest == finest.plan_digest and scaled.planned_bytes == finest.planned_bytes
+    # a definition that does not ask: the row's scales change neither the rule nor the estimate
+    unasked = build_plan(spec_with(spec, **MIXED), "h", None, records(), scales=scales).rows_by_id[HEMIBRAIN]
+    assert "source_levels" not in unasked.plan_rule and unasked.plan_digest == finest.plan_digest
+    assert unasked.source_bytes == finest.source_bytes
+    asking = spec_with(spec, **MIXED, **{"sampling.source_levels": True})
+    asked = build_plan(asking, "h", None, records(), scales=scales)
+    scaled = asked.rows_by_id[HEMIBRAIN]
+    assert scaled.plan_rule["source_levels"] is True and scaled.plan_digest != finest.plan_digest
+    assert scaled.planned_bytes == finest.planned_bytes
     assert 73 * scaled.source_bytes == 3 * finest.source_bytes  # 1 + 1 + 1 against 1 + 8 + 64
-    flat = build_plan(spec_with(spec, **MIXED), "h", None, records(), planes=True)
-    same = build_plan(spec_with(spec, **MIXED), "h", None, records(), planes=True, scales=scales)
-    assert same.rows_by_id[HEMIBRAIN].source_bytes == flat.rows_by_id[HEMIBRAIN].source_bytes  # no scale keeps z
+    # a dataset whose row holds no scales keeps its rule, and so its artifact, under a definition that asks; so
+    # does every dataset of a round whose harness reads no scales (`scales` None)
+    others = [row for row in asked.rows if row.plan_rule and row.id != HEMIBRAIN]
+    assert others and not any("source_levels" in row.plan_rule for row in others)
+    assert build_plan(asking, "h", None, records()).rows_by_id[HEMIBRAIN].plan_digest == finest.plan_digest
 
 
 def test_a_dataset_estimated_to_read_over_the_job_cap_is_a_plan_warning(spec_2d, plan_2d):

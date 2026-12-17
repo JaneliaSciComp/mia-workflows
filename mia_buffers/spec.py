@@ -205,6 +205,9 @@ class Sampling(_Strict):
     filters: list[SampleFilter] = []
     plan: SamplePlan | None = None  # ignored, see Spec.warnings
     levels: list[int] = [1]
+    # a coarse level is taken from the source's own pyramid where it stores a scale of exactly the level's factors,
+    # with the voxels as the source made them; off, the harness reduces every coarse level from the finest itself
+    source_levels: bool = False
     assume_voxel_size: bool = True  # fill missing voxel sizes from mia_buffers.assume (spec v0.5 §2)
     output_axes: str = "tczyx"
     missing_axes: Literal["singleton", "drop"] = "singleton"

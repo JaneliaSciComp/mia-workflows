@@ -50,9 +50,9 @@ def parts_round(stage_version: str) -> bool:
 
 
 def reads_scales(snapshot: Path) -> bool:
-    """Whether the harness at `snapshot` (`harness_snapshot`) reads a coarse level from a scale its reader offers:
-    it holds the module that does. The planner asks this through the round's pin for its estimate of what a
-    stage reads."""
+    """Whether the harness at `snapshot` (`harness_snapshot`) takes a coarse level from a scale its reader offers
+    under a rule with `source_levels`: it holds the module that does. The planner asks this through the round's
+    pin before it writes that key into a rule, and for its estimate of what a stage reads."""
     return (snapshot / "src" / "mia_harness" / "scales.py").is_file()
 
 

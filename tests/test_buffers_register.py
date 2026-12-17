@@ -466,16 +466,15 @@ def test_a_malformed_selection_scales_nothing(tmp_path, spec_2d, bad):  # noqa: 
 
 
 def test_the_servable_line_names_the_levels_read_from_the_sources_scales():
-    whole, halved = {"z": 1, "y": 1, "x": 1}, {"z": 2, "y": 2, "x": 2}
+    halved, quartered = {"z": 2, "y": 2, "x": 2}, {"z": 4, "y": 4, "x": 4}
     levels = [
         {"factor": 1},
-        {"factor": 2, "read_from": {"factors": halved, "params": {"scale": 1}, "remainder": whole}},
-        {"factor": 4, "read_from": {"factors": halved, "params": {"scale": 1}, "remainder": halved}},
+        {"factor": 2, "read_from": {"factors": halved, "params": {"scale": 1}}},
+        {"factor": 4, "read_from": {"factors": quartered, "params": {"scale": 2}}},
+        {"factor": 8},
     ]
     report = {"volumes": [{"path": "v0.zarr", "levels": levels}, {"path": "v1.zarr", "levels": levels}]}
-    assert scales_read(report) == (
-        " Read from the source's own scales: level 2 from 2×2×2; level 4 from 2×2×2, reduced 2×2×2 more."
-    )
+    assert scales_read(report) == " Read from the source's own scales: level 2 from 2×2×2; level 4 from 4×4×4."
     assert scales_read({"volumes": [{"levels": [{"factor": 1}, {"factor": 2}]}]}) == ""
     assert scales_read({**report, "scales_dropped": ["raw 0: scale …", "label gt: scale …"]}).endswith(
         " The harness dropped 2 of the reader's scales (stage.json `scales_dropped`)."

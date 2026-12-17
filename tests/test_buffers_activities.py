@@ -857,21 +857,25 @@ async def test_a_harness_commit_that_keeps_the_staging_version_keeps_the_volume(
 
 
 async def test_a_round_estimates_its_reads_by_the_scales_its_pinned_harness_reads(acts, tmp_path):
-    """A round's harness is pinned at admission and a dataset may be bound to a reader of scales after it: the
-    estimate counts a row's scales only under a pin that reads them."""
+    """A round's harness is pinned at admission and a dataset may be bound to a reader of scales after it: under a
+    definition that asks for the source's levels, the estimate counts a row's scales only under a pin that reads
+    them."""
     acts.registry.put_dataset(BCSS, raw_scales=[[{"y": 2, "x": 2}, {"y": 4, "x": 4}]])
+    set_spec(acts, spec_text().replace("source_levels: false", "source_levels: true"))
     pins = await admitted(acts)
     assert not pins.reads_scales
     await acts.plan(7, ROUND, pins)
     round_dir = acts.cfg.paths.state_dir / "rounds" / ROUND
 
-    def estimated() -> int:
+    def planned() -> dict:
         rows = json.loads((round_dir / "plan.json").read_text())["rows"]
-        return next(row["source_bytes"] for row in rows if row["id"] == BCSS)
+        return next(row for row in rows if row["id"] == BCSS)
 
-    finest = estimated()
+    finest = planned()
+    assert "source_levels" not in finest["plan_rule"]  # a harness that reads no scales is not asked for them
     await acts.plan(7, ROUND, dataclasses.replace(pins, reads_scales=True))
-    assert estimated() < finest  # levels 2 and 4 from the source's scales: what each reads is in test_buffers_plan
+    # levels 2 and 4 from the source's scales: what each reads is in test_buffers_plan
+    assert planned()["source_bytes"] < finest["source_bytes"] and planned()["plan_rule"]["source_levels"] is True
     module = tmp_path / "hsnap" / "src" / "mia_harness" / "scales.py"  # the snapshot of the pinned commit
     module.parent.mkdir(parents=True, exist_ok=True)
     module.write_text("")
