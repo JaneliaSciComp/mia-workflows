@@ -1,8 +1,9 @@
 # MIA: crops along time — Spec
 
-**Status:** v0.6 · approved by the user on 2026-12-17 ("build the crops along time spec") · built on the branch
-`crops-along-time` of this repository and of mia-snippets (§8, steps 1 and 2); not merged onto either `dev`, not
-live. What the build added to the text below is in §11. v0.6 takes no staging version (§5.6, decision 4, the user's of 2026-12-15): a record
+**Status:** v0.6 · approved by the user on 2026-12-17 ("build the crops along time spec") · built, merged onto `dev`
+of this repository and of mia-snippets and live on the development installation since 2026-12-17 (§8, steps 1
+to 3); the live check ran the same day (§12); the packages are not released (§8, step 4). What the build added
+to the text below is in §11. v0.6 takes no staging version (§5.6, decision 4, the user's of 2026-12-15): a record
 without time is staged as it is and a series bound with a time axis is a new binding. Where crops fall is now
 the [crop placement](2026-12-15-crop-placement.md) spec's, and §5.4 holds what time adds to it. Asked for by the
 user (2026-12-15): the
@@ -531,3 +532,58 @@ Built 2026-12-17. Where the text above left a name or a case open, the build cho
 - **The designer shows `t patch` as soon as a dimensionality with time is chosen**, before the plan answers.
 - **`muvit-nd` is unchanged**: a merged tensorizer is never edited, and it gives `T` as §5.7 says. Its README
   still says it takes no time axis; a tensorizer that supersedes it would say otherwise.
+
+## 12. The live check
+
+Run on 2026-12-17, on the development installation (§8, step 5). **The crops were 128 wide, not 256**
+(`y: 128, x: 128`, `levels: [1, 2]`): of the prepared series only one holds a footprint of 64 × 512 × 512, and
+it is one archive of 24 GB. The pool of both definitions: the two restarted series, one 3D dataset
+(`czcdp-10345-celegans-embryo-centrosomes-cryoet`) and one `2D+t` dataset that was not restarted
+(`s-biad2196-neutrophil-tracking-brightfield`), 32 / 4 / 4 crops.
+
+- **The restarts.** `figshare-25766259-division-detection-tracking-confocal` (`2D+t`) and
+  `idr0051-zebrafish-tailbud-lightsheet-tracking` (`3D+t`) got a Restart with no note. Each round's debugger
+  said by itself what was wrong with the earlier binding (the frames of a video presented as z planes; one
+  time point of each series), no snippet read either format as a series, and the developer agent wrote one
+  for each (`tiff-zip-frame-files-krokicki-592`, `tiff-timepoint-volumes-tgmm-points-krokicki-593`). Both
+  were prepared again within 40 minutes.
+- **The new bindings present one array with t.** The first: three arrays `tcyx (19, 4, 512, 512)`, read by
+  the plane. The second: five arrays `tzyx` of 31, 147, 24, 12 and 79 frames, read by the frame. Their rounds
+  saved 16 plane crops each, from frames 0, 2, 6, 7, 9, 11, 15 and 16 of the first and from five frames of
+  three arrays of the second.
+- **The series is cut along t.** Every staged volume of both series is cut along t under the first
+  definition, and every sample lies in its split's range: the array of 147 frames has val in frames 0 to 15,
+  test in 15 to 30 and train from 30 on, with samples at frames 11, 29, 45 and 112. Each dataset draws train,
+  val and test. Under `t: 8` the 3D+t series does the same (crops at frames 1 to 8, 16 to 23, 37 to 44 and
+  117 to 124 of that array). **The 2D+t series does not**: a video of 19 frames and 512 × 512 holds two
+  footprints along every axis, so each video went whole to one split, all three to train, and the dataset
+  has no val and no test crop there. The plan had said 4 / 1 / 1.
+- **`check-stage` passes** for every artifact, with no sample missing from the coverage and no mismatch in the
+  geometry check, and a peek draws
+  crops of every dataset from both buffers. The files of a staged series are its shards: 29 files for the
+  3 458 chunks the 20 crops of the 3D+t series cover, 224 files for 26 328 chunks under `t: 8`, 24 files for
+  the 2D+t series under either.
+- **The trainer.** A `BufferDataset` on the first buffer yields `img (2, 1, 32, 128, 128)` for
+  `dims=["3D+t"]`, from frames 29, 45 and 112 for train, 11 for val and 29 for test, the same for
+  `dims=["3D"]`, and `img (2, 1, 1, 128, 128)` for `dims=["2D+t"]`. On the second it yields
+  `img (2, 1, 8, 32, 128, 128)` for `dims=["3D+t"]`, `img (2, 1, 8, 1, 128, 128)` for `dims=["2D+t"]` and
+  `img (2, 1, 1, 32, 128, 128)` for `dims=["3D"]`; a crop has the same start along t at both levels, and its
+  `pixel_size` along t is 1 at both. It was run from the checkouts: the packages are not released.
+- **The 12 series that were not restarted.** In a plan over every record with time, 7 are in the pool under
+  the first definition and serve the one time point they are bound to; the other 5 are out for their extent
+  in space. Under `t: 8` all 12 are out with `footprint t 8 exceeds 1`. The one in the pool here staged and
+  served planes that name no frame, and its row in the second round's plan gives that reason.
+- **Transferred beside staged, where a frame is a file** (the 3D+t series). First definition: 20 crops from
+  7 frames, 508 MB transferred, 6.3 MB staged on disk. A frame of the long array holds 7 footprints and one
+  of the short arrays 3, so the crops of the three staged arrays need 5 frames at least; the stage fetched
+  one frame for each split of each array, and two for the 13 train crops of the long one. Under `t: 8`: 20
+  crops from 6 runs of 8 frames, 2.2 GB transferred, 48 MB on disk. The 2D+t series, read by range from one
+  archive: 4.8 MB for 10 plane crops, 14.2 MB for 4 crops of 8 frames.
+- **The crop boxes hold their frames; no viewer was opened.** Each layer has the dimension t, and each box
+  reaches from half a frame before its crop's first frame to half a frame after its last, read from the
+  layers' files of four volumes. Neuroglancer stepping through the frames, and going to a box's frame from
+  the layer's list, was not looked at.
+- **Two rounds on the same records.** The second buffer was started beside the first: two of its datasets
+  found their record's raw cache held by the first buffer's jobs, the round came to the staged gate with one
+  of three datasets, and staged the other two by itself once the locks were free: all three were servable
+  thirteen minutes after the gate.
