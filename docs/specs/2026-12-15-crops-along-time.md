@@ -1,7 +1,8 @@
 # MIA: crops along time — Spec
 
-**Status:** draft v0.6 · 2026-12-15 · every decision taken (§9), reviewed against the code, ready for approval;
-not approved, nothing built. v0.6 takes no staging version (§5.6, decision 4, the user's of 2026-12-15): a record
+**Status:** v0.6 · approved by the user on 2026-12-17 ("build the crops along time spec") · built on the branch
+`crops-along-time` of this repository and of mia-snippets (§8, steps 1 and 2); not merged onto either `dev`, not
+live. What the build added to the text below is in §11. v0.6 takes no staging version (§5.6, decision 4, the user's of 2026-12-15): a record
 without time is staged as it is and a series bound with a time axis is a new binding. Where crops fall is now
 the [crop placement](2026-12-15-crop-placement.md) spec's, and §5.4 holds what time adds to it. Asked for by the
 user (2026-12-15): the
@@ -509,3 +510,24 @@ What the design costs, as far as it is known:
   take it (§2), after the first draft had counted on the tests finding little. There may be more.
 - **A buffer may lose its frozen evaluation lists when another buffer registers a second build** of an
   artifact they share (§5.4).
+
+## 11. What the build settled
+
+Built 2026-12-17. Where the text above left a name or a case open, the build chose:
+
+- **The rule key for frames is `gather_frames`**, beside `gather` (`PlanRule.gather_frames` in the harness,
+  `plan.gathered_frames` here): the arrays whose reads cost a frame and that hold several. `gather` keeps its
+  meaning, with a frame of an array read by the plane a unit as its planes are, so no rule of today changes its
+  digest.
+- **The pin's field is `BufferPins.axes`**, the text of the harness's `AXES` file; a pin without it reads no
+  time.
+- **A prepared row keeps the access word `frame`** (`mia_data.publish.ACCESS`): a row keeps one word per array
+  or none, so a crop job that reported `frame` would have left the row without any.
+- **A dataset that is not prepared is not asked for frames** (`plan.fit`, `frames`): no binding says which it
+  serves, so under a block that names `t` it is out as `not prepared`, never as too short. A prepared row
+  without shapes serves one frame, as §5.2 says.
+- **A record's weight among its volumes counts frames by planes** (`register._planes`, and `planes` of a volume
+  that kept nothing in the harness's report).
+- **The designer shows `t patch` as soon as a dimensionality with time is chosen**, before the plan answers.
+- **`muvit-nd` is unchanged**: a merged tensorizer is never edited, and it gives `T` as §5.7 says. Its README
+  still says it takes no time axis; a tensorizer that supersedes it would say otherwise.

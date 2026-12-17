@@ -3,7 +3,7 @@
 **Status:** approved by the user 2026-12-12 · step 1 (z) built and on the development installation since
 2026-12-12; its live check ran 2026-12-15 and deep crops stage, check and serve, with two points that do
 not hold as worded and the crop boxes not looked at (§8, Run on 2026-12-15); step 2 (t) not built, and
-specified anew in [crops along time](2026-12-15-crops-along-time.md) (a draft). The
+specified anew in [crops along time](2026-12-15-crops-along-time.md) (approved 2026-12-17). The
 chunk layout of §5.6 and decision 5
 are amended by the [sharded staging](2026-12-15-sharded-staging.md) spec (a draft). Asked for by the user
 (2026-12-08) after a
