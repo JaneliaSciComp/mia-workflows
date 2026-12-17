@@ -39,6 +39,7 @@ const flow = xs => `[${xs.map(yq).join(", ")}]`;
 export function toSpecYaml(c, ref, repo) {
   const p = c.patch,
     z = c.patchZ,
+    t = c.patchT > 1 ? `t: ${c.patchT}, ` : "", // one frame is a block that names no t
     sources = SRC.filter(s => c.sources.has(s)),
     // in name order, as the service keeps them
     filters = [...(c.filterContent ? ["{name: content}"] : []), ...(c.filterLabelled ? ["{name: labelled}"] : [])];
@@ -69,9 +70,9 @@ export function toSpecYaml(c, ref, repo) {
     "sampling:",
     "  patch:",
     `    2D: {y: ${p}, x: ${p}}`,
-    ...(c.dims.has("2D+t") ? [`    2D+t: {y: ${p}, x: ${p}}`] : []),
+    ...(c.dims.has("2D+t") ? [`    2D+t: {${t}y: ${p}, x: ${p}}`] : []),
     ...(c.dims.has("3D") ? [`    3D: {z: ${z}, y: ${p}, x: ${p}}`] : []),
-    ...(c.dims.has("3D+t") ? [`    3D+t: {z: ${z}, y: ${p}, x: ${p}}`] : []),
+    ...(c.dims.has("3D+t") ? [`    3D+t: {${t}z: ${z}, y: ${p}, x: ${p}}`] : []),
     "    c: 1",
     `  levels: ${flow(levelsOf(c.level))}`,
     `  crops: {train: ${c.cropsTrain}, val: ${c.cropsVal}, test: ${c.cropsTest}}`,
@@ -127,6 +128,7 @@ export function fromSpec(s) {
     minVox: where.min_size_voxels,
     patch: patch["2D"].y,
     patchZ: (patch["3D"] || patch["3D+t"])?.z || 32,
+    patchT: (patch["2D+t"] || patch["3D+t"])?.t || 1,
     level: Math.max(...s.sampling.levels),
     dedup: s.select.dedup.by.includes("doi"),
     T: s.sampling.weighting.temperature,
