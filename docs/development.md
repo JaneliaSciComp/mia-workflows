@@ -1403,9 +1403,10 @@ over the whole installation; the rules it applies are pure functions in `mia_buf
    that the agent ran again and that came to rest at `stopped` is `resolved`. A case (ledger table `cases`, routes
    `POST /cases`, `PUT /cases/<id>`,
    `GET /cases`) holds what was seen, the revision and run it was seen at, the steps done and the steps left.
-   `GET /cases` adds `jobs` to each: the addresses of the job records of the round it saw, of autodev's jobs on
-   the snippets issue it is about, and of the repair agent's own jobs for it (`repair/case-<id>/diagnose-<n>`),
-   which the case links on Overview.
+   `GET /cases/<id>` gives one case with its `jobs`: the addresses of the job records of the round it saw, of
+   autodev's jobs on the snippets issue it is about, and of the repair agent's own jobs for it
+   (`repair/case-<id>/diagnose-<n>`), which the case links on Overview once it is opened. The records are found
+   on disk, a directory listing per case, so the list (`GET /cases`) leaves them out.
    Leftovers get cases of their own kind: `run` (an open run of a workflow type in no worker, `WORKFLOW_TYPES`),
    `job` (alive after its round ended), `snippets` (an open issue or pull request of ours nobody follows).
    A job slot of a request that is still held `SLOT_ENDED_S` after its job's record ended gets no case: the
@@ -1628,8 +1629,12 @@ Each tab is one kind of thing, and each thing has one page:
   buttons that answer it; also the actions that were not delivered), *In repair* and *Repairs in the last week*
   (`/cases`), *Working* and *Shelved* (`/subjects?status=`). *Shelve…* on a row (or on the subject's page) takes it out
   of *Needs human* with a reason; *Shelved* lists those, each with its reason and *Unshelve*. Overview follows the
-  stream at most once in ten seconds and is redrawn by each health check; a redraw keeps the sections, leaves a table or
-  a case list alone while a fold in it is open, and loads the cases again at most once a minute.
+  stream at most once in ten seconds, and a refresh nobody asked for starts no load while one is under way: it runs
+  once after it. Once a minute Overview is refreshed whatever the stream said, its cases loaded anew, because a repair
+  report grows overdue by time alone and a new one announces nothing; a refresh the stream asked for uses the cases
+  last loaded while they are under a minute old. A health check's answer draws *System* again from what the page
+  holds and asks for nothing. A redraw keeps the sections and leaves a table or a case list alone while a fold in it
+  is open. A case is one row until it is opened: its detail is built, and its job records asked for, then.
 - **Datasets** reads `/catalog/datasets`: every record of the newest catalog joined with its preparation row, raw
   download, staged artifacts and buffers. A row's `state` is `prepared`, `revoked`, `shelved` or `unprepared`, and
   for any other dataset its status (`working`, `in repair`, `needs catalog`, `needs human`, `done`). It filters by state, modality, dims, licence and what the record lacks

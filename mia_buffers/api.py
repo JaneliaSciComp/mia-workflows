@@ -461,6 +461,13 @@ def _under(name: str, host: str) -> bool:
     return name == host or covered(name, host)
 
 
+def _held_under(table: dict[str, list], host: str) -> list:
+    """What the table holds for the host and, when the host is a pattern, for every name under it."""
+    if pattern_domain(host) is None:  # nothing is under an exact name
+        return table.get(host, [])
+    return [value for name, values in table.items() if _under(name, host) for value in values]
+
+
 class HostFacts(NamedTuple):
     """What the Hosts routes read every host's entry from, read once per request (`BufferService._host_facts`)."""
 
@@ -470,6 +477,12 @@ class HostFacts(NamedTuple):
     records: dict[str, dict]  # record -> its entry in the newest catalog
     needed: Needed  # host -> the records of the newest catalog that need it
     run: set[str]  # the records that have a dataset subject
+    owned: dict[str, list[dict]]  # the approval rows by the dataset each is for; "": for all datasets
+
+    def rows_of(self, record: str) -> list[dict]:
+        """The rows that can approve a host for the dataset: those for all datasets and its own. With "", the
+        rows for all."""
+        return self.owned.get("", []) + (self.owned.get(record, []) if record else [])
 
 
 class Repairs(NamedTuple):
@@ -772,6 +785,7 @@ ROUTES = [
     ("POST", re.compile(r"^/cases$"), "open_case", "worker"),
     ("PUT", re.compile(r"^/cases/(\d+)$"), "update_case", "worker"),
     ("GET", re.compile(r"^/cases$"), "cases", "read"),
+    ("GET", re.compile(r"^/cases/(\d+)$"), "case", "read"),
     ("PUT", re.compile(r"^/repair$"), "put_repair_report", "worker"),
     ("GET", re.compile(r"^/repair$"), "repair_report", "read"),
     ("PUT", re.compile(r"^/workers/([^/]+)$"), "put_worker", "worker"),
@@ -837,6 +851,8 @@ class BufferService:
         self._auto_lock = threading.Lock()  # held by `_auto_approve` around its selection and its write
         self._sync_lock = threading.Lock()
         self._record_rows: tuple[str | None, list[dict]] = (None, [])  # a catalog ref's rows never change
+        # (catalog ref, the refused hosts) -> (its records by id, the hosts they need): neither changes for the pair
+        self._catalog_hosts: tuple[Any, tuple[dict[str, dict], Needed]] = (None, ({}, {}))
         self._last_plan: tuple[Any, dict] = (None, {})  # the last plan built, with what it was built from
 
     def _authorized(self, headers: dict[str, str]) -> bool:
@@ -1043,11 +1059,15 @@ class BufferService:
         records: dict[str, dict] = {}
         needed: Needed = {}
         if self.hosts is not None and (ref := self.ledger.latest_catalog()) is not None:
-            # ponytail: one pass over the newest catalog per request; cache by catalog ref if it shows
-            records = {record["id"]: record for _, record in self.ledger.records(ref) if record.get("id")}
-            needed = self.hosts.for_records(records, refused)
+            if self._catalog_hosts[0] != (ref, refused):
+                records = {record["id"]: record for _, record in self.ledger.records(ref) if record.get("id")}
+                self._catalog_hosts = ((ref, refused), (records, self.hosts.for_records(records, refused)))
+            records, needed = self._catalog_hosts[1]
         run = {subject["key"] for subject in self.ledger.find_subjects(kind="dataset")}
-        return HostFacts(rows, base, refused, records, needed, run)
+        owned: dict[str, list[dict]] = {}
+        for row in rows:
+            owned.setdefault(row["record"], []).append(row)
+        return HostFacts(rows, base, refused, records, needed, run, owned)
 
     @staticmethod
     def _waiting(host: str, facts: HostFacts) -> list[str]:
@@ -1055,10 +1075,12 @@ class BufferService:
         none when the base policy cannot be read, which is never an answer of "not approved"."""
         if facts.base is None:
             return []
+        run = [record for record in facts.needed.get(host, []) if record in facts.run]
+        # approved for every dataset by the base policy or a row for all: asked once, not once per dataset
+        if not run or HostCheck.approved_as(host, "", facts.rows_of(""), facts.base) in ("base", "system"):
+            return []
         return [
-            record
-            for record in facts.needed.get(host, [])
-            if record in facts.run and HostCheck.approved_as(host, record, facts.rows, facts.base) is None
+            record for record in run if HostCheck.approved_as(host, record, facts.rows_of(record), facts.base) is None
         ]
 
     def _why(self, host: str, record: str, facts: HostFacts) -> list[str]:
@@ -1076,21 +1098,21 @@ class BufferService:
         need it, which datasets that were run wait for it and why, and what it carried in the window (`minutes`:
         host -> its minutes; a pattern adds up the hosts under its domain)."""
         base = facts.base or []
-        scope = HostCheck.approved_as(host, "", facts.rows, base)
+        scope = HostCheck.approved_as(host, "", facts.rows_of(""), base)
         own = [row for row in facts.rows if row["host"] == host and row["record"] and row["state"] == "approved"]
         waiting = self._waiting(host, facts)
-        carried = [minute for name, found in minutes.items() if _under(name, host) for minute in found]
+        carried = _held_under(minutes, host)
         system = scope == "system"
         if scope not in ("base", "system"):
             scope = "datasets" if own else "waiting" if waiting else None
         return {
             "host": host,
             "scope": scope,
-            "approval": HostCheck.approving_row(host, "", facts.rows, base) if system else None,
+            "approval": HostCheck.approving_row(host, "", facts.rows_of(""), base) if system else None,
             "rows": len(own),
             "by": sorted({row["by"] for row in own}),
             "withdrawn": [row for row in facts.rows if row["host"] == host and row["state"] == "withdrawn"],
-            "datasets": len({record for name, ids in facts.needed.items() if _under(name, host) for record in ids}),
+            "datasets": len(set(_held_under(facts.needed, host))),
             "waiting": waiting,
             "why": sorted({why for record in waiting for why in self._why(host, record, facts)}),
             "summary": summary(carried) if carried else None,
@@ -1135,7 +1157,7 @@ class BufferService:
                 "why": self._why(host, record, facts),
                 "state": None
                 if facts.base is None
-                else HostCheck.approved_as(host, record, facts.rows, facts.base) or "waiting",
+                else HostCheck.approved_as(host, record, facts.rows_of(record), facts.base) or "waiting",
                 "status": statuses.get(record),
             }
             for record in sorted(records)
@@ -1666,37 +1688,47 @@ class BufferService:
         holds, repairs = self.ledger.shelved(), self._repairs()
         waits = status == "needs human"
         counts: dict[str, dict[str, int]] = {kind: {} for kind in SUBJECT_RULES}
-        views = []
+        # the list before its cut: a buffer as its view, since whether its round waits for files is read from
+        # one (there are few buffers); any other subject as its stored row with its status, which is all that
+        # the sorts and the search read
+        needs: list[dict] = []
         # ponytail: reads every subject; a status column and an index when there are tens of thousands
         for row in self.ledger.find_subjects():
-            # the status needs no view: one is built only for a subject this list may hold
             is_now = self._status_of(row, holds, repairs)
             counts[row["kind"]][is_now] = counts[row["kind"]].get(is_now, 0) + 1
-            if is_now == status or (waits and row["kind"] == "buffer"):  # a buffer may wait for files while working
-                views.append(self._subject_view(row, holds, repairs))
-        for index, view in enumerate(views):
-            if view["kind"] == "buffer" and "dropped" in view["actions"]:
-                # the round's buffer has the id of the go that started it
-                gos = [a for a in self.ledger.actions("buffer", view["number"]) if a["action"] == "go"]
-                board = self.ledger.buffer_datasets(f"i{view['number']}-e{gos[-1]['id']}") if gos else []
-                if drops := [row["record"] for row in board if row["status"] == "waiting-drop"]:
-                    views[index] = {**view, "drops": drops}
+            if row["kind"] != "buffer":
+                if is_now == status:
+                    needs.append({**row, "status": is_now})
+            elif is_now == status or waits:  # a buffer may wait for files while working
+                view = self._subject_view(row, holds, repairs)
+                if "dropped" in view["actions"]:
+                    # the round's buffer has the id of the go that started it
+                    gos = [a for a in self.ledger.actions("buffer", view["number"]) if a["action"] == "go"]
+                    board = self.ledger.buffer_datasets(f"i{view['number']}-e{gos[-1]['id']}") if gos else []
+                    if drops := [row["record"] for row in board if row["status"] == "waiting-drop"]:
+                        view = {**view, "drops": drops}
+                if view["status"] == status or view.get("drops"):
+                    needs.append(view)
+
+        def viewed(rows: list[dict]) -> list[dict]:
+            """Each row as its full view: a buffer has it, any other subject's is built here."""
+            return [row if "phase" in row else self._subject_view(row, holds, repairs) for row in rows]
+
         failed = []
         for action in self.ledger.undelivered(time.time() - 86400):
             found = self.ledger.find_subjects(kind=action["kind"], number=action["number"])
             failed.append({**action, "subject": self._subject_view(found[0], holds, repairs) if found else None})
-        needs = [view for view in views if view["status"] == status or (waits and view.get("drops"))]
-        kinds = {kind: sum(1 for view in needs if view["kind"] == kind) for kind in SUBJECT_RULES}
+        kinds = {kind: sum(1 for row in needs if row["kind"] == kind) for kind in SUBJECT_RULES}
         if (kind := query.get("kind")) is not None:
             if kind not in SUBJECT_RULES:
                 raise HttpError(422, f"kind must be one of {list(SUBJECT_RULES)}, got {kind!r}")
-            needs = [view for view in needs if view["kind"] == kind]
+            needs = [row for row in needs if row["kind"] == kind]
         page = self._page_of(query, SUBJECT_SORTS)
         out = {"failed": failed, "kinds": kinds, "counts": counts}
         if page is None:
-            return 200, {"subjects": needs, **out}, {}
+            return 200, {"subjects": viewed(needs), **out}, {}
         rows, total = paged(needs, page, SUBJECT_SORTS, _subject_haystack)
-        return 200, {"subjects": rows, "total": total, **out}, {}
+        return 200, {"subjects": viewed(rows), "total": total, **out}, {}
 
     def _lookup(self, *, query: dict[str, str], body: bytes) -> Response:
         """From what a person has in hand to the subjects: an issue number (`234`, `#234`) or a subject's own
@@ -2634,7 +2666,8 @@ class BufferService:
 
     def _cases(self, *, query: dict[str, str], body: bytes) -> Response:
         """The cases, newest first: `state` (comma-separated; default: every state that is not over) and, with
-        `days`, also every case updated within that many days."""
+        `days`, also every case updated within that many days. Without the records of their jobs, which are
+        looked up on disk: `GET /cases/<id>` gives one case's."""
         states = tuple(part for part in query.get("state", ",".join(CASES_OPEN)).split(",") if part)
         if unknown := [state for state in states if state not in CASE_STATES]:
             raise HttpError(422, f"state must be among {list(CASE_STATES)}, got {unknown}")
@@ -2642,10 +2675,14 @@ class BufferService:
             since = time.time() - float(query["days"]) * 86400 if "days" in query else None
         except ValueError:
             raise HttpError(422, "days must be a number") from None
-        cases = self.ledger.cases(states, since)
-        for case in cases:
-            case["jobs"] = self._case_jobs(case)
-        return 200, {"cases": cases}, {}
+        return 200, {"cases": self.ledger.cases(states, since)}, {}
+
+    def _case(self, case_id: str, *, query: dict[str, str], body: bytes) -> Response:
+        """One case with `jobs`, the addresses of the job records it is about (`_case_jobs`)."""
+        case = self.ledger.case(int(case_id))
+        if case is None:
+            raise HttpError(404, f"no case {case_id}")
+        return 200, {**case, "jobs": self._case_jobs(case)}, {}
 
     def _case_jobs(self, case: dict) -> list[str]:
         """The addresses of the job records a case is about, as they are on disk now: the jobs of the round it
@@ -3377,9 +3414,18 @@ class BufferService:
         )
 
 
-def make_server(service: BufferService, host: str, port: int) -> ThreadingHTTPServer:
+SLOW_S = 0.5  # a request that took longer leaves a line in the service's output
+
+
+def make_server(
+    service: BufferService, host: str, port: int, clock: Callable[[], float] = time.monotonic
+) -> ThreadingHTTPServer:
+    """The service over HTTP, a thread per request. A request slower than `SLOW_S` by `clock` prints one line:
+    what was asked, the status, the seconds from the handler's start to the answer's last byte, and its size."""
+
     class Handler(BaseHTTPRequestHandler):
         def _dispatch(self) -> None:
+            started = clock()
             parts = urlsplit(self.path)
             length = int(self.headers.get("Content-Length") or 0)
             body = self.rfile.read(length) if length else b""
@@ -3413,13 +3459,20 @@ def make_server(service: BufferService, host: str, port: int) -> ThreadingHTTPSe
             self.end_headers()
             if data:
                 self.wfile.write(data)
+            if (took := clock() - started) > SLOW_S:
+                print(f"slow {self.command} {self.path} {status} {took:.2f}s {len(data)}B", flush=True)
 
         do_GET = do_PUT = do_POST = do_DELETE = _dispatch
 
         def log_message(self, format: str, *args: object) -> None:  # quiet; the ledger is the record
             return
 
-    return ThreadingHTTPServer((host, port), Handler)
+    class Server(ThreadingHTTPServer):
+        # the page sends its requests in bursts, each on a connection of its own: a queue it overflows drops the
+        # attempt, and the kernel tries again a second later
+        request_queue_size = 128
+
+    return Server((host, port), Handler)
 
 
 def ledger_path(cfg: Config) -> Path:
