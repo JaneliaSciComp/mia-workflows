@@ -1,15 +1,15 @@
 # MIA: the page answers at once, on the server it has — Spec
 
-**Status:** v0.2 · 2026-12-16 · draft, not approved. The report is the user's (2026-12-16): the page of the
+**Status:** v0.3 · 2026-12-16 · draft, not approved. The report is the user's (2026-12-16): the page of the
 production installation lags, and at times freezes for a few seconds. This spec records what was measured that
 day, the architectures that were weighed against it (§4, kept so the question can be reopened with numbers),
 and the seven changes that were chosen (§5). The user chose the direction on 2026-12-16: keep one process,
 threads and SQLite, fix the causes, add a log of slow requests. Choices that are the author's and open to the
 user are marked *call* and gathered in §8. v0.2 takes in a review against the code (Codex, 2026-12-16): what
-the Overview's timed refresh is for and what may and may not be taken from it (§5.6), which refreshes a hidden
-tab holds back (§5.6), the approval checks that are named (§5.5), what the slow-request line holds and cannot
-see (§5.7), a test of the whole sequence of requests and two more measurements (§6), and a rollout that is the
-installation's own (§7).
+the Overview's timed refresh is for and what may and may not be taken from it (§5.6), the approval checks that
+are named (§5.5), what the slow-request line holds and cannot see (§5.7), a test of the whole sequence of
+requests and two more measurements (§6), and a rollout that is the installation's own (§7). v0.3: the user
+left hidden tabs as they are (2026-12-16; §4.5).
 
 ## 1. Intent
 
@@ -44,7 +44,7 @@ most of them open page streams. The lag is bursts that collide, not a server out
 ## 3. Goals, non-goals, anti-goals
 
 **Goals.** No request waits for a connection. A list route does work for the rows it returns. The Overview
-asks once for what it shows, and a hidden tab asks for nothing. A slow request leaves a line in the log.
+asks once for what it shows. A slow request leaves a line in the log.
 
 **Non-goals.** A different server, database or process layout (§4). Compression, cache validators for the
 page's modules, a shorter `/cases` answer (§4.6, §8). Changing what any route answers beyond §5.4.
@@ -101,6 +101,12 @@ traffic.
   path yet; it is the first half of §4.4.
 - **A stored status with an index.** Every status list computes the status of all 1,935 subjects: 35 to 50 ms.
   Look again at tens of thousands of subjects.
+- **A hidden tab that asks for nothing.** A tab nobody looks at refreshes like any other: the Overview five
+  requests every 10 s while rounds run. Holding every background refresh (§5.6) while `document.hidden`, and
+  refreshing once when the tab is shown, was specified in v0.2 and left out by the user: after §5.2 to §5.4 a
+  refresh is cheap, and no measured freeze needs it. Look again when the slow-request log or buffer-api's CPU
+  shows open tabs adding up. It then needs one entry of the page that every background refresh goes through,
+  the Buffers list and a buffer's page included, which refresh by a redraw of their own.
 
 ### 4.6 At the proxy
 
@@ -151,7 +157,7 @@ host. `HostCheck.approved_as` and what every route answers are unchanged. If `/h
 (§6), the catalog's part of `_host_facts` (which hosts each record needs) is kept per catalog ref and
 refused-hosts value, as the note in that function says.
 
-### 5.6 The Overview asks once at a time, and a hidden tab asks for nothing
+### 5.6 The Overview asks once at a time
 
 **What the timed refresh is for, and stays.** Once a minute the health check also refreshes the view on
 screen. Two things reach the Overview only that way: a repair report grows overdue by time alone, which moves
@@ -181,13 +187,6 @@ what it holds (the last report, the cases, the new health) and sends nothing. Th
 first open starts therefore costs the view no request, and System never says that all services run while the
 banner names one that is away.
 
-**Hidden tabs.** *call* While `document.hidden`, no background refresh sends a request: each only marks the
-tab as behind. The stream stays connected, so nothing is lost and nothing reconnects. When the tab is shown
-again it checks health once and, if it is behind, refreshes the view on screen once, as a background refresh:
-text a person typed is kept as it is today (`keepTyping`). Every source above goes through one entry of the
-page that decides this, and the Buffers list and a buffer's page, which have a redraw of their own, are
-refreshed through it too.
-
 ### 5.7 A slow request leaves a line
 
 The handler times `service.handle` and the write of its answer on the monotonic clock, and prints one flushed
@@ -214,9 +213,7 @@ Tests count work, never time (ruling of 2026-12-13): each change gets the test t
 - §5.6, under node, with the requests the page sends recorded in order: opening the Overview sends each of
   its requests once; a stream event while that load is under way sends nothing until the load has ended, then
   one refresh whose cases come from the load before; a health answer sends nothing and draws System; the
-  minute's refresh sends `/cases` again; a person's draw sends `/cases` again though a load is a second old; a
-  hidden tab sends nothing on any background source (each is tried) and one refresh when shown, and none when
-  nothing arrived meanwhile; text typed on the Overview survives the refresh on return.
+  minute's refresh sends `/cases` again; a person's draw sends `/cases` again though a load is a second old.
 - §5.7: a request over the threshold prints its line with parameter names and no values, one under it prints
   none (the clock is passed in).
 
@@ -246,17 +243,13 @@ and nothing else differs. Going back is the release before: it reads the same le
 
 ## 8. Calls open to the user
 
-1. **Hidden tabs ask for nothing (§5.6).** The alternative is to let them refresh as today, which keeps a tab
-   current the moment it is shown at the cost of every open tab's refreshes. It is the one part of §5 that no
-   measured freeze needs: after §5.2 to §5.4 a refresh of the Overview is cheap. It is in because open tabs
-   add up, and it can be left out without touching the rest.
-2. **The slow-request threshold is 0.5 s and a constant (§5.7).**
-3. **The slow-request line names a query's parameters without their values (§5.7).** A line then cannot tell
+1. **The slow-request threshold is 0.5 s and a constant (§5.7).**
+2. **The slow-request line names a query's parameters without their values (§5.7).** A line then cannot tell
    `status=working` from `status=needs human`; the route and the time are what it is for.
-4. **`GET /cases` keeps each case's whole data.** The answer stays near 2.2 MB. A short form for the page (what
+3. **`GET /cases` keeps each case's whole data.** The answer stays near 2.2 MB. A short form for the page (what
    a row shows, the rest from `GET /cases/<id>`) is a small step from §5.4 and is left out until somebody
    uses the page over a slow link (§4.6).
-5. **The targets of §6** are the author's reading of what each change removes, not requirements of the user.
+4. **The targets of §6** are the author's reading of what each change removes, not requirements of the user.
 
 ## Appendix: measuring again
 
