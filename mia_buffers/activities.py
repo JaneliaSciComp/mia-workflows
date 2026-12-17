@@ -74,12 +74,14 @@ from .jobspec import (
     VOXEL_FILE,
     artifact_id,
     catalog_snapshot,
+    harness_axes,
     levels_key,
     parts_round,
     plane_round,
     rule_levels_key,
     stage_job,
     stage_version,
+    time_round,
 )
 from .keeper import evict_path, free_assets, live_bytes, plan_evictions, stale_builds
 from .models import (
@@ -108,6 +110,7 @@ from .models import (
     job_key,
 )
 from .plan import (
+    NO_TIME,
     UNREADABLE,
     Row,
     _group_key,
@@ -579,6 +582,7 @@ class Activities:
             env_digest,
             root=self.cfg.root_of(issue),
             stage_version=stage_version(snapshot),
+            axes=harness_axes(snapshot),
         )
         write_atomic(round_dir / "pins.json", json.dumps(dataclasses.asdict(pins)))  # last: marks the round admitted
         return pins
@@ -613,6 +617,7 @@ class Activities:
             self.cfg.limits.job_bytes,
             bound_access(rows),
             parts_round(pins.stage_version),
+            time_round(pins.axes),
         )
         plan.tensorizer = tensorizer = PLANE_TENSORIZER if planes else self.cfg.sourcing.tensorizer
         manifest = self.cfg.harness.dir / "tensorizers" / tensorizer / "tensorizer.yaml"
@@ -1106,6 +1111,10 @@ class Activities:
             )
         if row["record"] != record:
             return BindingInfo(False, errors=[f"{source} names record {row['record']!r}, not {record}"])
+        # the dataset may have been bound again since the round planned it: a harness that reads no time axis is
+        # handed no reader of a series
+        if not time_round(self._pins(round_id).axes) and any("t" in shape for shape in row.get("raw_shapes") or []):
+            return BindingInfo(False, errors=[f"{record}: {NO_TIME}"])
         binding = yaml.safe_load(source.read_text())
         urls = [
             str(url)

@@ -839,9 +839,10 @@ the dataset's own approval. The Hosts tab and a host's page are described under 
    arrays its binding reads, which may be smaller ones (a prepared dataset's row carries them as `raw_shapes`: what the
    crop job measured, saved as `shapes.json` beside `manifest.json` with the sha256 of the binding they were read with,
    `mia_data.publish.prepared_row`). A row without `raw_shapes` is fitted on the record alone. The row also says what a
-   read of each of those arrays cost the crop job (`raw_access`: `chunk`, `plane` or `file`, as the opened array
-   reported it), and the rule of a dataset names the arrays to gather (`gather`, by their place in the binding): those a
-   read of costs a plane and that hold several (`plan.gathered`). A row without `raw_access` names none. Under a
+   read of each of those arrays cost the crop job (`raw_access`: `chunk`, `plane`, `frame` or `file`, as the opened
+   array reported it), and the rule of a dataset names the arrays to gather (`gather`, by their place in the binding):
+   those a read of costs a plane and that hold several (`plan.gathered`), and under `gather_frames` those a read of
+   costs a frame of a time series (`plan.gathered_frames`). A row without `raw_access` names none. Under a
    `labelled` filter one of those arrays must also have a label (the row's `raw_labels`: how many labels the binding
    pairs with each array it reads), or the record is out with `filter labelled: …`: no draw of it could pass. What a
    dataset's row or its record already says is checked here, in `plan.fit`, and never left for the stage job to find;
@@ -935,12 +936,25 @@ fit. A pool may hold several dimensionalities. A record's rule carries its crop'
 for a plane crop, so a plane rule keeps its digest), and its levels key names it (`p256-z32-l1-2-4`): a plane
 record of a buffer that also holds deeper crops shares its pyramid with a buffer of planes. A level scales z as
 it scales y and x where the crop is deeper than a plane, and never time; a record under the footprint along any
-axis is out of the plan (`footprint z 128 exceeds 96`), as is one whose block asks for several frames, since
-every reader presents one time point. Chunks are one plane, kept in shards: a shard is one file of 64 planes by
-4 × 4 chunks of one channel, so a crop of 256 planes lies in 4 to 20 files per level and channel and a plane crop
+axis is out of the plan (`footprint z 128 exceeds 96`). Chunks are one plane of one frame, kept in shards: a shard
+is one file of 64 planes by 4 × 4 chunks of one channel (of a series without z, 64 frames; of one with z, the
+planes of one frame), so a crop of 256 planes lies in 4 to 20 files per level and channel and a plane crop
 in 1, 2 or 4. A shard's index says which of its chunks were staged. A chunk holds the source in the parts of it
 that crops cover and the fill value beside them, so only a planned sample's region is the source: the reader
 takes it from the starts the sample's descriptor names.
+
+**Time.** A time series is one array with a `t` axis, which a reader is asked for one frame at a time. A block
+that names `t` (`3D+t: {t: 8, z: 32, y: 256, x: 256}`) gives crops of that many consecutive frames, the same
+frames at every level; the rule's size carries it (`{"t": 8, "z": 32}`), the levels key names it
+(`p256-t8-z32-l1`) and the buffer's axes have t first. A block with time that names no `t` gives crops of one
+frame, from any frame: such a rule has no size along t, and the sample's `plane` names its frame. Along t the
+plan asks the dataset's binding, never its record, which may say 450 frames while the binding reads one: the
+footprint is the crop's frames, held against the bound arrays' extents (`raw_shapes`; one frame for an array
+without t and for a row without shapes: `footprint t 8 exceeds 1`), a record with time is weighed on its bound
+arrays, each once, as frames by footprints deep by footprints across, and the estimates multiply by the crop's
+frames. A dataset that is not prepared is not asked for frames. A long series is cut along t, into runs of
+frames per split. A dataset prepared as one time point serves that time point until a Restart binds it as a
+series, which is a new binding and so a new artifact.
 
 **The pin says what a round can be asked.** A round pins its harness, and with it a staging version, when it is
 admitted. One pinned to a harness that stages plane crops only (`jobspec.plane_round`) is a plane round at every
@@ -948,7 +962,11 @@ step: no rule has a size, the axes are y, x, the tensorizer is `muvit-2d`, and r
 planes to the splits (`register._split_planes`) as that harness did. Any other round gets `sourcing.tensorizer`,
 which must take the buffer's axes (`axes` among its manifest's `params`) when the buffer has a size. One pinned
 to a harness that reads whole chunks around a crop (`jobspec.parts_round` says no) has no rule that gathers and
-is estimated to read those chunks.
+is estimated to read those chunks. The pin also names the axes the harness's readers may present
+(`BufferPins.axes`, from the `AXES` file beside the harness's `api.py`; c, z, y and x for a harness without the
+file): a round whose harness reads no time (`jobspec.time_round` says no) leaves a dataset whose row has a t out
+of its plan (`the round's harness reads no time axis`), gives no rule a size along t, and `read_binding` refuses
+such a row when the round stages, since the dataset may have been bound again after the plan.
 
 **One ticker.** Lock and quota waits share one timer per round: it ticks every `poll_minutes`, doubling while no
 dataset changes status, to at most 30 minutes, and runs only while someone waits. mia-data keeps its own backoff.

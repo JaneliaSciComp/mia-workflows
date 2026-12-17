@@ -106,9 +106,9 @@ def render_crops_table(rows: list[dict]) -> str:
 
     def caption(row: dict) -> str:
         plane, box = row.get("plane") or {}, row.get("box") or {}
-        return safe_text(
-            neutralize(f"{row['crop_id']} · z={plane.get('z')} c={plane.get('c')} · ({box.get('y')}, {box.get('x')})")
-        )
+        frame = f"t={plane['t']} " if "t" in plane else ""  # a crop of a time series names its frame
+        at = f"{frame}z={plane.get('z')} c={plane.get('c')}"
+        return safe_text(neutralize(f"{row['crop_id']} · {at} · ({box.get('y')}, {box.get('x')})"))
 
     lines = [
         f"| raw | overlay |{' placed |' if placed else ''} caption |",

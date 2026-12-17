@@ -223,7 +223,13 @@ class Ledger:
         """Upsert the volume and add its (kind, key) references in one transaction. A volume re-registered under
         another artifact or with other candidates takes the buffer's frozen eval lists with it (every split: a
         frozen row names a candidate by index into the volume it was drawn from), and the buffer's reference to the
-        old artifact when no other volume still uses it. Returns the frozen rows removed."""
+        old artifact when no other volume still uses it. Returns the frozen rows removed.
+
+        An artifact has one list of candidates, in every buffer: a pyramid that is staged again under its id may
+        hold other crops (its draws end at the job's byte cap, which counts what the job transfers). So every
+        other buffer's volume of the same artifact whose candidates differ gets the registered one's facts of the
+        artifact (candidates and levels), its weight scaled to the new count, and loses its buffer's frozen rows,
+        in this transaction: no buffer draws a crop that is not staged."""
         cleared = 0
         with self._transaction() as db:
             previous = self._volume_of(db, buffer, volume.id)
@@ -234,6 +240,26 @@ class Ledger:
             db.executemany("INSERT OR IGNORE INTO refs VALUES (?, ?, ?)", [(buffer, kind, key) for kind, key in refs])
             if previous is not None and (previous.artifact, previous.samples) != (volume.artifact, volume.samples):
                 cleared = int(db.execute("DELETE FROM frozen WHERE buffer = ?", (buffer,)).rowcount)
+            if volume.artifact is not None:
+                held = db.execute(
+                    "SELECT buffer, data FROM volumes WHERE id = ? AND buffer != ? "
+                    "AND json_extract(data, '$.artifact') = ?",
+                    (volume.id, buffer, volume.artifact),
+                ).fetchall()
+                count = sum(len(candidates) for candidates in volume.samples.values())
+                for other, data in held:
+                    theirs = _volume_from(json.loads(data))
+                    if theirs.samples == volume.samples:
+                        continue
+                    before = sum(len(candidates) for candidates in theirs.samples.values())
+                    weight = theirs.weight * count / before if before else theirs.weight
+                    same = dataclasses.replace(theirs, samples=volume.samples, levels=volume.levels, weight=weight)
+                    db.execute(
+                        "UPDATE volumes SET data = ? WHERE buffer = ? AND id = ?",
+                        (json.dumps(dataclasses.asdict(same)), other, volume.id),
+                    )
+                    db.execute("DELETE FROM frozen WHERE buffer = ?", (other,))
+                    self._volumes.pop(other, None)
             if previous is not None and (staged := _staged_key(previous.artifact, previous.path)) != _staged_key(
                 volume.artifact, volume.path
             ):
