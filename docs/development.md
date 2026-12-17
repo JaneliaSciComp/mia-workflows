@@ -504,6 +504,8 @@ waits is not waiting for a person: a dataset at `review` whose set an active cro
 `working` (`judge_looks`). Its round names that set in the subject's data, `sets.judging`, with the stage write
 that puts it under review, and writes the sets again, alone, before it waits for a person; a verdict of the judge
 that takes the round on (an approval, a set sent back) is said by the stage write that follows.
+A view whose status is `needs human` carries `stage_entry`, the body of the newest timeline entry that set the
+subject's stage: the page says in its words why a person is needed (`whyOf` in `subjects.js`).
 `GET /subjects/<kind>/<key>` reads one,
 `GET /subjects/<kind>` lists a kind, `GET /subjects?status=` lists the subjects of every kind with one status
 (`needs human` when none is named), with every kind's count by status and the actions of the last day that did not
@@ -829,29 +831,30 @@ the dataset's own approval. The Hosts tab and a host's page are described under 
 
 1. **The go.** A `go` action carries the spec text (the page's *Plan*). With `plan_first` the round waits at its
    plan; without it the round stages first and asks once, at `staged`.
-2. **Planning.** The worker pins the round (`state_dir/rounds/<round>/`: `spec.yaml`, `pins.json`), archives the
-   catalog at `catalog.ref` under `work_root/_catalog/<ref>/` and builds the plan from the catalog's records and
-   the registry's prepared datasets, so the plan, the page and the worker agree on "prepared" (one row per record
-   selection admitted, the rest as a count per rule under `excluded`; a record that fits but is not prepared is
-   out with the rule `not prepared`). A record is fitted twice: its largest raw array must hold the coarsest
-   footprint, and so must one of the arrays its binding reads, which may be smaller ones (a prepared
-   dataset's row carries them as `raw_shapes`: what the crop job measured, saved as `shapes.json` beside
-   `manifest.json` with the sha256 of the binding they were read with, `mia_data.publish.prepared_row`). A row
-   without `raw_shapes` is fitted on the record alone. Under a `labelled` filter one of those arrays must also
-   have a label (the row's `raw_labels`: how many labels the binding pairs with each array it reads), or the
-   record is out with `filter labelled: …`: no draw of it could pass. What a dataset's row or its record
-   already says is checked here, in `plan.fit`, and never left for the stage job to find; the designer's plan
-   runs the same checks before a round exists. When the registry has never seen the round's catalog ref,
-   the activity
-   syncs it first. `plan.md` and `plan.json` land in the round directory and in the browsable
-   `work_root/issue-<n>/<round>/`. Everything sourcing needs is checked here: a record mia-data could not place
-   (no modality family, the rule behind `<dataset folder>`; a record without one organism is filed under
-   `unknown`, one of modality `other` under the family `other`) or whose voxel size is unknown stays out of the
-   pool with that reason, and each pool row's voxel size travels to its stage job (1 nm for the plane axis a 2D
-   stack keeps). The plan is posted to the timeline (pool table, cut at 60k characters); an
-   invalid plan, or no `tensorizers/<name>` in the harness checkout, ends in `stopped`. The plan's hash
-   (sha256 of the `plan.json` text) goes to the buffer. The plan names, at its top, the buffer's axes, its size
-   along those beyond y and x and its tensorizer, and everything after it reads them there (Crop sizes, below).
+2. **Planning.** The worker pins the round (`state_dir/rounds/<round>/`: `spec.yaml`, `pins.json`), archives the catalog
+   at `catalog.ref` under `work_root/_catalog/<ref>/` and builds the plan from the catalog's records and the registry's
+   prepared datasets, so the plan, the page and the worker agree on "prepared" (one row per record selection admitted,
+   the rest as a count per rule under `excluded`; a record that fits but is not prepared is out with the rule `not
+   prepared`). A record is fitted twice: its largest raw array must hold the coarsest footprint, and so must one of the
+   arrays its binding reads, which may be smaller ones (a prepared dataset's row carries them as `raw_shapes`: what the
+   crop job measured, saved as `shapes.json` beside `manifest.json` with the sha256 of the binding they were read with,
+   `mia_data.publish.prepared_row`). A row without `raw_shapes` is fitted on the record alone. The row also says what a
+   read of each of those arrays cost the crop job (`raw_access`: `chunk`, `plane` or `file`, as the opened array
+   reported it), and the rule of a dataset names the arrays to gather (`gather`, by their place in the binding): those a
+   read of costs a plane and that hold several (`plan.gathered`). A row without `raw_access` names none. Under a
+   `labelled` filter one of those arrays must also have a label (the row's `raw_labels`: how many labels the binding
+   pairs with each array it reads), or the record is out with `filter labelled: …`: no draw of it could pass. What a
+   dataset's row or its record already says is checked here, in `plan.fit`, and never left for the stage job to find;
+   the designer's plan runs the same checks before a round exists. When the registry has never seen the round's catalog
+   ref, the activity syncs it first. `plan.md` and `plan.json` land in the round directory and in the browsable
+   `work_root/issue-<n>/<round>/`. Everything sourcing needs is checked here: a record mia-data could not place (no
+   modality family, the rule behind `<dataset folder>`; a record without one organism is filed under `unknown`, one of
+   modality `other` under the family `other`) or whose voxel size is unknown stays out of the pool with that reason, and
+   each pool row's voxel size travels to its stage job (1 nm for the plane axis a 2D stack keeps). The plan is posted to
+   the timeline (pool table, cut at 60k characters); an invalid plan, or no `tensorizers/<name>` in the harness
+   checkout, ends in `stopped`. The plan's hash (sha256 of the `plan.json` text) goes to the buffer. The plan names, at
+   its top, the buffer's axes, its size along those beyond y and x and its tensorizer, and everything after it reads
+   them there (Crop sizes, below).
 3. **The plan gate** (a `plan_first` round). The stage is `plan-review`. `approve` (the page's *Run*) starts
    sourcing; a new `go` with an edited spec plans again.
 4. **Sourcing.** The buffer is created in buffer-api (id = round id, `i<number>-e<action id>`). Per dataset, in
@@ -933,14 +936,19 @@ for a plane crop, so a plane rule keeps its digest), and its levels key names it
 record of a buffer that also holds deeper crops shares its pyramid with a buffer of planes. A level scales z as
 it scales y and x where the crop is deeper than a plane, and never time; a record under the footprint along any
 axis is out of the plan (`footprint z 128 exceeds 96`), as is one whose block asks for several frames, since
-every reader presents one time point. Chunks are one plane, so a deep crop touches up to four chunks per plane,
-level and channel.
+every reader presents one time point. Chunks are one plane, kept in shards: a shard is one file of 64 planes by
+4 × 4 chunks of one channel, so a crop of 256 planes lies in 4 to 20 files per level and channel and a plane crop
+in 1, 2 or 4. A shard's index says which of its chunks were staged. A chunk holds the source in the parts of it
+that crops cover and the fill value beside them, so only a planned sample's region is the source: the reader
+takes it from the starts the sample's descriptor names.
 
 **The pin says what a round can be asked.** A round pins its harness, and with it a staging version, when it is
 admitted. One pinned to a harness that stages plane crops only (`jobspec.plane_round`) is a plane round at every
 step: no rule has a size, the axes are y, x, the tensorizer is `muvit-2d`, and registration deals each volume's
 planes to the splits (`register._split_planes`) as that harness did. Any other round gets `sourcing.tensorizer`,
-which must take the buffer's axes (`axes` among its manifest's `params`) when the buffer has a size.
+which must take the buffer's axes (`axes` among its manifest's `params`) when the buffer has a size. One pinned
+to a harness that reads whole chunks around a crop (`jobspec.parts_round` says no) has no rule that gathers and
+is estimated to read those chunks.
 
 **One ticker.** Lock and quota waits share one timer per round: it ticks every `poll_minutes`, doubling while no
 dataset changes status, to at most 30 minutes, and runs only while someone waits. mia-data keeps its own backoff.
@@ -1058,54 +1066,55 @@ with the name it had upstream (`<zip name>/<member path>` for a member), and `--
 a symlink per file, which any viewer opens by its own name. With `--copy` the folder holds copies instead: they
 outlast an eviction and open over a share that does not follow links.
 
-**Staging.** The stage job runs `harness stage`, then `harness check-stage`; what it reads, and from where, is
-"Sourcing on demand". It writes one sparse OME-Zarr 0.6 pyramid per volume, holding only the chunks the planned
-samples touch, with its derivation recorded in the Zarr's attributes; `check-stage` verifies it against the 0.6
-schemas. The job's reservation is settled once, after its report is read, with the report's `bytes_fetched` (a
-failed report's too) and with 0 when there is no report. Two byte caps reach the job: `MIA_HARNESS_JOB_BYTES`
-(`limits.job_bytes`) on what it transfers from the source, and `MIA_HARNESS_STAGE_BYTES` (`limits.stage_bytes`,
-default `limits.job_bytes`) on the uncompressed bytes of the artifact it plans to write. The stage job reads what
-writing a kept crop will read as soon as the crop is kept, so the job's byte cap is met on a draw: the volume's
-draws end there, the crops kept are written, and the volume's `selection` says `ended: byte_cap`; a stage that kept
-nothing before the cap fails naming it. A write reads whole chunks around a crop at every level, up to 2 × 2 chunks
-of (patch × factor)² raw pixels per plane, so a crop reads several times its footprint from the source: the round's
-plan estimates this per dataset (`est. read`, uncompressed, beside `est. bytes` for what is written) and warns of a
-dataset estimated over `limits.job_bytes`.
+**Staging.** The stage job runs `harness stage`, then `harness check-stage`; what it reads, and from where, is "Sourcing
+on demand". It writes one sparse OME-Zarr 0.6 pyramid per volume, holding only the chunks the planned samples touch,
+with its derivation recorded in the Zarr's attributes; `check-stage` verifies it against the 0.6 schemas. The job's
+reservation is settled once, after its report is read, with the report's `bytes_fetched` (a failed report's too) and
+with 0 when there is no report. Two byte caps reach the job: `MIA_HARNESS_JOB_BYTES` (`limits.job_bytes`) on what it
+transfers from the source, and `MIA_HARNESS_STAGE_BYTES` (`limits.stage_bytes`, default `limits.job_bytes`) on the
+uncompressed bytes of the artifact it plans to write. The stage job reads what writing a kept crop will read as soon as
+the crop is kept, so the job's byte cap is met on a draw: the volume's draws end there, the crops kept are written, and
+the volume's `selection` says `ended: byte_cap`; a stage that kept nothing before the cap fails naming it. A stage reads
+from the source the box of each crop at every level, (patch × factor)² raw pixels per plane, and no more; an array read
+by whole planes is asked for the box that spans its crops on a plane. The round's plan estimates the boxes per dataset
+(`est. read`, uncompressed, beside `est. bytes` for what is written, which counts the up to 2 × 2 chunks a crop lies in
+per plane) and warns of a dataset estimated over `limits.job_bytes`.
 
-**How many crops, and where.** The spec's `sampling.crops` is the buffer's distinct crops per split. A dataset's
-count in a split is its weight's share of that, at least 1, rounded up to a power of two and at most
+**How many crops, and where.** The spec's `sampling.crops` is the buffer's distinct crops per split. A dataset's count
+in a split is its weight's share of that, at least 1, rounded up to a power of two and at most
 `sampling.max_crops_per_dataset` (`plan.crops_for`; the count is the plan rule's `samples`). One artifact must stay
-under `limits.stage_bytes`: the round's plan warns of a dataset whose estimate (its raw array and the label
-arrays staged beside it) is over it, and a stage job over it fails with `plan exceeds stage cap`. The stage job shares the record's count among its volumes
-in proportion to the room each holds in the split (the footprints of its range times those across the other
-axes), and places every crop at random: a position whose coarsest footprint lies inside the volume and, along
-the volume's cut axis, inside the split's range. Crops of a split may overlap, but a position drawn
-twice is one crop, so a small volume gives fewer crops than its share; two splits never share a voxel. A volume
-that drew no crop, or is smaller than the footprint, is not staged. The plan table shows each dataset's crops and
-its coverage (its crops over the crops it holds side by side: above 1× they overlap). Val and test crops are the
-candidates the frozen lists are drawn from: a list is as long as `sampling.crops` of its split, or holds every
-candidate when there are fewer.
+under `limits.stage_bytes`: the round's plan warns of a dataset whose estimate (its raw array and the label arrays
+staged beside it) is over it, and a stage job over it fails with `plan exceeds stage cap`. The stage job shares the
+record's count among its volumes in proportion to the room each holds in the split (the footprints of its range times
+those across the other axes), and places every crop at random: a position whose coarsest footprint lies inside the
+volume and, along the volume's cut axis, inside the split's range. Crops of a split may overlap, but a position drawn
+twice is one crop, so a small volume gives fewer crops than its share, and its `selection` in `stage.json` says so; two
+splits never share a voxel. Of an array the rule gathers (`gather`: a read of it costs the plane it lies in) the crops
+of a split are taken from as few planes as hold them: the starts along z come in one order per volume, a split goes
+through those in its range, each giving as many crops as footprints fit side by side in it, at random places along y and
+x, and through them again while crops are owed. A volume that drew no crop, or is smaller than the footprint, is not
+staged. The plan table shows each dataset's crops and its coverage (its crops over the crops it holds side by side:
+above 1× they overlap). Val and test crops are the candidates the frozen lists are drawn from: a list is as long as
+`sampling.crops` of its split, or holds every candidate when there are fewer.
 
-**Filters.** A definition's `sampling.filters` names what a crop must hold: `{name: content}` (not blank, not one
-value: the crop job's test) and `{name: labelled}` (a nonzero pixel, a single point being enough, in a label
-paired with its raw; a raw without labels fails every draw, so the plan leaves out a dataset whose binding
-pairs no label with an array that holds the footprint). A `min_fraction` on `labelled` is read and ignored with
-a warning. The list is kept in name order and enters
-the plan rule only when it is not empty, so a definition without filters keeps its plan digests. Only the stage
-job can test a crop: it tests each draw, the labels over its whole footprint (the coarsest level's box, so
-annotation anywhere in the crop counts and its finest level may hold none) before the raw's full-resolution box,
-and draws again until
-the split's count is kept, 2000 draws in a row were rejected (`plan.GIVE_UP` in the harness; a repeated
-position is one) or the job's byte cap is reached. So with filters a dataset's planned crops are the most it can
-stage, and the plan says `up to`.
-Rejected draws are read within `limits.job_bytes` like every other read of the job. `stage.json` gives each
-volume's `selection` (per split: wanted, staged, draws, rejected by reason, and `ended` where the draws ended early)
-and lists a raw that kept nothing
-under `unstaged`, with its planes; it is not written, and its planes still count when registration shares the
-record's weight among its volumes. A record that kept nothing at all fails its stage job, naming the filters.
-Registration multiplies a volume's weight by staged / wanted (`register.staged_share`), so a crop of a short
-volume is served about as often as any other, and the timeline line that says a record is servable names what
-came up short and what ended the draws (`register.shortfall`). Nothing is handed to another volume or record.
+**Filters.** A definition's `sampling.filters` names what a crop must hold: `{name: content}` (not blank, not one value:
+the crop job's test) and `{name: labelled}` (a nonzero pixel, a single point being enough, in a label paired with its
+raw; a raw without labels fails every draw, so the plan leaves out a dataset whose binding pairs no label with an array
+that holds the footprint). A `min_fraction` on `labelled` is read and ignored with a warning. The list is kept in name
+order and enters the plan rule only when it is not empty, so a definition without filters keeps its plan digests. Only
+the stage job can test a crop: it tests each draw, the labels over its whole footprint (the coarsest level's box, so
+annotation anywhere in the crop counts and its finest level may hold none) before the raw's full-resolution box, and
+draws again until the split's count is kept, 2000 draws in a row were rejected (`plan.GIVE_UP` in the harness; a
+repeated position is one) or the job's byte cap is reached. So with filters a dataset's planned crops are the most it
+can stage, and the plan says `up to`. Rejected draws are read within `limits.job_bytes` like every other read of the
+job. `stage.json` gives each volume's `selection` (per split: wanted, staged, draws, rejected by reason, and `ended`
+where the draws ended early) and lists a raw that kept nothing under `unstaged`, with its planes; it is not written, and
+its planes still count when registration shares the record's weight among its volumes. A record that kept nothing at all
+fails its stage job, naming the filters. A volume without filters has a `selection` when it kept fewer crops than it was
+owed or its crops were gathered (`units`: the planes a split drew from). Registration multiplies a volume's weight by
+staged / wanted (`register.staged_share`), so a crop of a short volume is served about as often as any other, and the
+timeline line that says a record is servable names what came up short and what ended the draws (`register.shortfall`).
+Nothing is handed to another volume or record.
 
 **An artifact id is a recipe hash** (`jobspec.artifact_id`): binding hash, levels key, voxel size, the harness's
 staging version and plan digest. A pyramid on disk is reused only when all of them match. The staging version is
@@ -1394,9 +1403,10 @@ over the whole installation; the rules it applies are pure functions in `mia_buf
    that the agent ran again and that came to rest at `stopped` is `resolved`. A case (ledger table `cases`, routes
    `POST /cases`, `PUT /cases/<id>`,
    `GET /cases`) holds what was seen, the revision and run it was seen at, the steps done and the steps left.
-   `GET /cases` adds `jobs` to each: the addresses of the job records of the round it saw, of autodev's jobs on
-   the snippets issue it is about, and of the repair agent's own jobs for it (`repair/case-<id>/diagnose-<n>`),
-   which the case links on Overview.
+   `GET /cases/<id>` gives one case with its `jobs`: the addresses of the job records of the round it saw, of
+   autodev's jobs on the snippets issue it is about, and of the repair agent's own jobs for it
+   (`repair/case-<id>/diagnose-<n>`), which the case links on Overview once it is opened. The records are found
+   on disk, a directory listing per case, so the list (`GET /cases`) leaves them out.
    Leftovers get cases of their own kind: `run` (an open run of a workflow type in no worker, `WORKFLOW_TYPES`),
    `job` (alive after its round ended), `snippets` (an open issue or pull request of ours nobody follows).
    A job slot of a request that is still held `SLOT_ENDED_S` after its job's record ended gets no case: the
@@ -1619,8 +1629,12 @@ Each tab is one kind of thing, and each thing has one page:
   buttons that answer it; also the actions that were not delivered), *In repair* and *Repairs in the last week*
   (`/cases`), *Working* and *Shelved* (`/subjects?status=`). *Shelve…* on a row (or on the subject's page) takes it out
   of *Needs human* with a reason; *Shelved* lists those, each with its reason and *Unshelve*. Overview follows the
-  stream at most once in ten seconds and is redrawn by each health check; a redraw keeps the sections, leaves a table or
-  a case list alone while a fold in it is open, and loads the cases again at most once a minute.
+  stream at most once in ten seconds, and a refresh nobody asked for starts no load while one is under way: it runs
+  once after it. Once a minute Overview is refreshed whatever the stream said, its cases loaded anew, because a repair
+  report grows overdue by time alone and a new one announces nothing; a refresh the stream asked for uses the cases
+  last loaded while they are under a minute old. A health check's answer draws *System* again from what the page
+  holds and asks for nothing. A redraw keeps the sections and leaves a table or a case list alone while a fold in it
+  is open. A case is one row until it is opened: its detail is built, and its job records asked for, then.
 - **Datasets** reads `/catalog/datasets`: every record of the newest catalog joined with its preparation row, raw
   download, staged artifacts and buffers. A row's `state` is `prepared`, `revoked`, `shelved` or `unprepared`, and
   for any other dataset its status (`working`, `in repair`, `needs catalog`, `needs human`, `done`). It filters by state, modality, dims, licence and what the record lacks
@@ -1700,8 +1714,10 @@ Each tab is one kind of thing, and each thing has one page:
   and ends in a link that scrolls to the timeline, where that entry is the first. A buffer's page has the same
   line under its heading, about the newest entry its timeline shows. While somebody has to act on a dataset or
   a request, a line before it says what it takes (`needsLine`): for the status `needs human` what the repair
-  agent wrote when it gave up, else the stage's sentence; for `needs catalog` the pull request that fixes the
-  record (`fix_pr`). Its link goes to the entry of the timeline that says so, and the line about the newest
+  agent wrote when it gave up, else what the entry that put the subject at its stage says (the view's
+  `stage_entry`: how the pass ended where a round wrote that, the paragraph `**<stage>**: …` of a result, else
+  the entry's sentence; `whyOf`, which Overview's *why* column shows too); for `needs catalog` the pull request
+  that fixes the record (`fix_pr`). Its link goes to the entry of the timeline that says so, and the line about the newest
   entry is left out when that is the same entry.
 - **A timeline** (`timelineCard` in `subjects.js`, on every subject's page) shows rounds, newest first, each a
   fold under one line: when it began, its id, the stage it left the subject at and what its newest pass said.

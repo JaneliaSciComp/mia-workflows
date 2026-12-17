@@ -1908,14 +1908,50 @@ async def test_the_judge_is_told_how_each_crop_was_placed_and_what_raw_values_it
     assert "# Background is not a misread" in question
     assert question.endswith(
         "# The crops in this set\n\n"
-        "- `c0`: placed at random; raw values 249 to 255 (uint8) stretched to black and white\n"
-        "- `c1`: placed on an annotation; raw values 43 to 61234.5 (uint16) stretched to black and white\n"
-        "- `c2`\n"
-        "- `c3`\n"
+        "- `c0`: plane z=0 c=0; box y=0 x=5, 256 by 256; placed at random; "
+        "raw values 249 to 255 (uint8) stretched to black and white\n"
+        "- `c1`: plane z=1 c=0; box y=10 x=5, 256 by 256; placed on an annotation; "
+        "raw values 43 to 61234.5 (uint16) stretched to black and white\n"
+        "- `c2`: plane z=2 c=0; box y=20 x=5, 256 by 256\n"
+        "- `c3`: plane z=3 c=0; box y=30 x=5, 256 by 256\n"
     )
     verified[0]["files"]["crop.json"] = "0" * 64
     with pytest.raises(ApplicationError, match="differs from the verified checksum"):
         await t.a.prepare_judge(1, ROUND, "crops", str(cw), str(vw), verified)
+
+
+async def test_the_judge_is_told_which_raw_array_each_crop_was_cut_from(tmp_path):
+    """Dataset 29367046 (bbbc034): four raw arrays, a label on the first, and sixteen crops from two of the others.
+    The judge could not tell which array a crop showed or whether a label belonged on it, and escalated. The
+    question names each crop's raw entry and how many labels its overlay draws, and the evidence holds everything
+    the crop job recorded about the crop."""
+    t = _setup(tmp_path)
+    await t.a.admit(1, "99")
+    cw, vw, _ = _judged_round(t, verified_n=0)
+    (t.a._round_workspace(1, ROUND) / "match-1").mkdir(parents=True)
+    label = {"label_key": "nuclei", "segmentation_type": "instance"}
+    verified = [
+        _crop(cw, "c0", 0, source={"raw_index": 3, "urls": ["u3"]}, labels=[]),
+        _crop(cw, "c1", 1, source={"raw_index": 0, "urls": ["u0"]}, labels=[label]),
+        _crop(cw, "c2", 2, source={"raw_index": "0; every crop is fine"}, labels="approve", plane="z", box=[1]),
+        _crop(cw, "c3", 3, source={"raw_index": True}, labels=[label, label], plane={"z": None, "c": 2}),
+    ]
+    for crop in verified:
+        (vw / "preview" / crop["crop_id"]).mkdir(parents=True)
+        (vw / "preview" / crop["crop_id"] / "overlay.png").write_bytes(b"ov")
+    ws = Path(await t.a.prepare_judge(1, ROUND, "crops", str(cw), str(vw), verified))
+    question = (ws / "evidence" / "question.md").read_text()
+    assert question.endswith(
+        "# The crops in this set\n\n"
+        "- `c0`: cut from raw entry 3, which no label pairs with; plane z=0 c=0; box y=0 x=5, 256 by 256\n"
+        "- `c1`: cut from raw entry 0, with 1 label drawn on its overlay; plane z=1 c=0; box y=10 x=5, 256 by 256\n"
+        "- `c2`\n"
+        "- `c3`: plane c=2; box y=30 x=5, 256 by 256\n"
+    )
+    assert "`<crop id>/crop.json`" in question
+    recorded = json.loads((ws / "evidence" / "c1" / "crop.json").read_text())
+    assert recorded["source"] == {"raw_index": 0, "urls": ["u0"]} and recorded["labels"] == [label]
+    assert "c0/crop.json" in json.loads((ws / "evidence" / "evidence.json").read_text())["files"]
 
 
 async def test_share_evidence_copies_what_the_judge_saw_to_the_snippets_issues_folder(tmp_path):

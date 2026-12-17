@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from temporalio.testing import ActivityEnvironment
 
 from autodev.github import GitHubError
 from mia_buffers import sweep as sweep_module
@@ -372,6 +373,28 @@ def test_with_mode_off_nothing_is_read_or_written(tmp_path, monkeypatch):
     world.dataset(run=False)
     assert world.sweep()["mode"] == "off" and world.cases() == []
     assert call(world.service, "GET", "/repair")[:2] == (200, b"null")
+
+
+def test_a_pass_over_more_than_a_thousand_subjects_that_need_nothing_ends(world, monkeypatch):
+    """Temporal's worker holds at most 1000 heartbeats of an activity until the loop runs, and fails the activity on
+    one more: a pass heartbeats once per subject, also for one whose round ended too long ago to ask about."""
+    number = world.dataset(stage="done", run=False)
+    (view,) = world.activities.registry.subjects("dataset")
+    monkeypatch.setattr(world.activities.registry, "subjects", lambda kind: [view] * 1001 if kind == "dataset" else [])
+    held: asyncio.Queue = asyncio.Queue(1000)
+
+    def sent():
+        while not held.empty():
+            held.get_nowait()
+
+    def heartbeat(*details):  # as temporalio.worker._activity does: queued now, sent by a task of the loop
+        held.put_nowait(details)
+        asyncio.get_running_loop().call_soon(sent)
+
+    env = ActivityEnvironment()
+    env.on_heartbeat = heartbeat
+    report = asyncio.run(env.run(run_sweep, world.activities, time.time() + 30 * HOURS))
+    assert report["errors"] == [] and world.timeline("dataset", number)["actions"][1:] == []
 
 
 def test_a_round_with_no_run_is_cancelled_and_run_again(world):

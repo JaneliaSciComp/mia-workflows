@@ -312,9 +312,20 @@ export function latestLine(entries, timeline) {
     ),
   );
 }
-// why a subject needs a human: what it takes, when the repair agent gave up on it, else its stage's sentence
-export const whyOf = subject =>
-  subject.repair?.state === "gave-up" && subject.repair.needs ? subject.repair.needs : stageHelp(subject.stage);
+// Why a subject needs a human, as inline markdown: what it takes, when the repair agent gave up on it; else what
+// the entry that put it at its stage says (`stage_entry`), which is how the pass ended where a round wrote that
+// (the paragraph `**<stage>**: …` of a result), else the entry's sentence. A subject with no such entry gets its
+// stage's sentence.
+export function whyOf(subject) {
+  if (subject.repair?.state === "gave-up" && subject.repair.needs) return subject.repair.needs;
+  const body = underHeading(subject.stage_entry),
+    ended = `**${subject.stage}**: `,
+    how = body
+      .trim()
+      .split(/\n\s*\n/)
+      .find(para => para.startsWith(ended));
+  return gist(how ? how.slice(ended.length) : leadOf(body).lead, 400).text || stageHelp(subject.stage);
+}
 // The first line under a subject's lifecycle while somebody has to act: what it takes from a person (`needs
 // human`), or what the catalog has to take (`needs catalog`: the pull request with the fix of its record), and a
 // link to the entry of the timeline that says it whole (`show(entry)` goes there). `.entry` is that entry. Null

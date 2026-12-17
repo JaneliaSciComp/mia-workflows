@@ -243,6 +243,29 @@ def test_put_asset_merges_and_filters(tmp_path):
     assert ledger.asset_bytes("staged") == 100 and ledger.asset_bytes("raw") == 10
 
 
+def test_an_asset_list_reads_its_references_in_one_query(tmp_path):
+    ledger = Ledger(tmp_path / "l.sqlite")
+
+    def queries(count: int) -> int:
+        """How many statements `assets("raw")` runs once `count` assets each have a reference."""
+        for index in range(count):
+            ledger.put_asset("raw", f"rec-{index:03d}", {"state": "ready"})
+            ledger.add_ref("b2", "raw", f"rec-{index:03d}")
+            ledger.add_ref("b1", "raw", f"rec-{index:03d}")
+        ledger.add_ref("b1", "staged", "rec-000")  # another kind's reference is not this list's
+        seen: list[str] = []
+        ledger._db.set_trace_callback(seen.append)
+        try:
+            listed = ledger.assets("raw")
+        finally:
+            ledger._db.set_trace_callback(None)
+        assert [row["key"] for row in listed] == [f"rec-{index:03d}" for index in range(count)]
+        assert all(row["refs"] == ["b1", "b2"] for row in listed)
+        return len(seen)
+
+    assert queries(3) == queries(40) == 2  # the rows, then every reference of the kind
+
+
 def test_sync_assets_marks_missing_but_keeps_building_rows(tmp_path):
     ledger = Ledger(tmp_path / "l.sqlite")
     ledger.put_asset("staged", "gone", {"state": "ready", "bytes": 5})

@@ -38,6 +38,17 @@ def plane_round(stage_version: str) -> bool:
     return stage_version in PLANE_VERSIONS
 
 
+WHOLE_CHUNK_VERSIONS = (*PLANE_VERSIONS, "2", "3")  # the staging versions of a harness that reads whole chunks
+
+
+def parts_round(stage_version: str) -> bool:
+    """Whether a round pinned to this staging version stages what its crops cover: its harness reads from the
+    source the box of each crop and no more, and takes the crops of the raws its rule names (`gather`) from as
+    few planes as hold them. An earlier one reads whole chunks around a crop and knows no such rule. The planner
+    asks this for its estimate of what a stage reads and for the rule, so both follow the round's pin."""
+    return stage_version not in WHOLE_CHUNK_VERSIONS
+
+
 def levels_key(patch: int, levels: list[int], size: dict[str, int] | None = None) -> str:
     """The staged layout's directory key of a record: a pyramid depends on its crop's edge, its size along the
     axes beyond y and x (`p256-z32-l1-2-4`; none for a plane crop) and the levels."""

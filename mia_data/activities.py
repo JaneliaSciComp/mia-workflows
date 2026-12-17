@@ -68,7 +68,7 @@ from .fix import BRANCH as FIX_BRANCH
 from .fix import FIX_BYTES, FixRefused, NothingChanged, check_fix, pr_body, pr_title
 from .fix import FIXED_FILE as FIX_FILE
 from .fix import SOURCE_FILE as FIX_SOURCE
-from .gallery import crop_facts, crop_json, gallery_files
+from .gallery import crop_facts, crop_json, crop_record, gallery_files
 from .jobspec import (
     ADVICE_FILE,
     SHA_RE,
@@ -719,9 +719,10 @@ class Activities:
     ) -> str:
         """Make the crop judge's workspace, `<round workspace>/judge-crops[-<tag>]-<attempt>` (`tag`: the tested
         commit, so every head of a round keeps its own evidence), with its evidence directory: the question, which
-        lists every verified crop with how it was placed and the raw values it holds (`crop_facts`), each crop's
-        raw.png and overlay.png, verify.json, the binding without the author's `reasons`, and the record. Nothing
-        from the match agent's workspace. Returns the workspace path."""
+        lists every verified crop with the raw entry it was cut from, where, how it was placed and the raw values
+        it holds (`crop_facts`), each crop's raw.png, overlay.png and crop.json, verify.json, the binding without
+        the author's `reasons`, and the record. Nothing from the match agent's workspace. Returns the workspace
+        path."""
         if gate != "crops":
             raise ValueError(f"prepare_judge knows the crops gate, not {gate!r}")
         workspace = self._make_workspace(issue, round_id, f"judge-{gate}" + (f"-{tag}" if tag else ""), attempt)
@@ -736,6 +737,8 @@ class Activities:
             "binding.yaml": yaml.safe_dump(binding, sort_keys=False).encode(),
             "record.yaml": self._round_dir(round_id) / "record.yaml",
         }
+        for crop in verified:  # everything the crop job recorded about the crop, beside its images (ids: checked)
+            items[f"{crop['crop_id']}/crop.json"] = await asyncio.to_thread(crop_record, crop_dir, crop)
         crops = await asyncio.to_thread(crop_facts, crop_dir, verified)
         question = f"{prompt_text(gate)}\n# The crops in this set\n\n{crops}\n"
         author = self._round_workspace(issue, round_id) / "match-1"
@@ -1697,7 +1700,8 @@ class Activities:
             tmp_max_age_s=2 * (timeout.total_seconds() if timeout else 3600),
             binding=Path(binding) if binding else None,
             previews=previews,
-            shapes=crop_publish.raw_shapes(_job_json(crop_dir, "crops/report.json")),
+            shapes=crop_publish.raw_shapes(report := _job_json(crop_dir, "crops/report.json")),
+            access=crop_publish.raw_access(report),
         )
         if revoked:  # a new publication repairs a revocation (spec autonomous-gates §6.5)
             (dataset_dir / REVOKED_FILE).unlink(missing_ok=True)

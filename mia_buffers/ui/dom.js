@@ -195,14 +195,13 @@ export const statePill = s => (s ? pill(s, GOOD.has(s) ? "pool" : BAD.has(s) ? "
 const STAGE_HELP = {
   "review": "The sample crops are ready and wait for a verdict.",
   "plan-review": "The plan is in the timeline and waits for an approval; no job has run yet.",
-  "stopped": "The round stopped; the newest entry of the timeline says why.",
+  "stopped": "The round stopped.",
   "staged":
     "Enough has finished to decide; the round waits for Approve. The step lists what is on disk and what is still being staged.",
   "requested": "The request's datasets are handed to the preparation pipeline; it follows them until each has settled.",
   "cancelled": "A person cancelled the round.",
-  "failed": "A step of the round failed; the newest entry of the timeline says which and why.",
-  "blocked":
-    "The round stopped until a person decides or changes something; the newest entry of the timeline says what.",
+  "failed": "A step of the round failed.",
+  "blocked": "The round stopped on something only a person can decide or change.",
 };
 // what a stage means, in a sentence
 export const stageHelp = s => STAGE_HELP[s] || PILL_HELP[s] || "";

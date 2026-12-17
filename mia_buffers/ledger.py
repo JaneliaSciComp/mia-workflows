@@ -818,6 +818,15 @@ class Ledger:
         with self._lock:
             return self._entries(self._db, "WHERE kind = ? AND number = ?", (kind, number))
 
+    def stage_entry(self, kind: str, number: int, stage: str) -> str | None:
+        """The body of the subject's newest entry that set `stage`, or None when no entry did."""
+        with self._lock:
+            found = self._db.execute(
+                "SELECT body FROM timeline WHERE kind = ? AND number = ? AND stage = ? ORDER BY seq DESC LIMIT 1",
+                (kind, number, stage),
+            ).fetchone()
+        return found[0] if found else None
+
     def mark_mirrored(self, kind: str, number: int, seq: int, comment_url: str | None) -> bool:
         """The mirror's write-back for one entry; False when there is no such entry."""
         with self._transaction() as db:
@@ -1028,6 +1037,11 @@ class Ledger:
             if since is None:
                 return self._cases(self._db, f"WHERE state IN ({marks})", states)
             return self._cases(self._db, f"WHERE state IN ({marks}) OR updated > ?", (*states, since))
+
+    def case(self, case_id: int) -> dict | None:
+        with self._lock:
+            found = self._cases(self._db, "WHERE id = ?", (case_id,))
+        return found[0] if found else None
 
     def cases_of(self, kind: str, number: int) -> list[dict]:
         """Every case about one subject, whatever its state, newest first."""
@@ -1344,7 +1358,8 @@ class Ledger:
 
     def assets(self, kind: str, state: str | None = None, record: str | None = None) -> list[dict]:
         """Every key of `kind` that has a row or a reference: {key, data (None without a row), refs}. With `state`
-        or `record`, only rows whose data has that value; a reference without a row passes no filter."""
+        or `record`, only rows whose data has that value; a reference without a row passes no filter. The kind's
+        references are read once, with the rows."""
         with self._lock:
             if state is None and record is None:
                 rows = self._db.execute(
@@ -1358,8 +1373,11 @@ class Ledger:
                     "AND (? IS NULL OR json_extract(data, '$.record') = ?) ORDER BY key",
                     (kind, state, state, record, record),
                 ).fetchall()
+            refs: dict[str, list[str]] = {}
+            for key, buffer in self._db.execute("SELECT key, buffer FROM refs WHERE kind = ? ORDER BY buffer", (kind,)):
+                refs.setdefault(key, []).append(buffer)
         return [
-            {"key": key, "data": json.loads(data) if data else None, "refs": self.refs(kind, key)} for key, data in rows
+            {"key": key, "data": json.loads(data) if data else None, "refs": refs.get(key, [])} for key, data in rows
         ]
 
     def asset_bytes(self, kind: str) -> int:

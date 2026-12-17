@@ -10,7 +10,7 @@ import { viewDatasetList } from "./datasets.js";
 import { viewCache, viewDecisions, viewPreparation } from "./operations.js";
 import { viewJob } from "./job.js";
 import { viewFind, viewSubject } from "./subjects.js";
-import { viewOverview } from "./overview.js";
+import { overviewHealth, overviewMinute, viewOverview } from "./overview.js";
 import { viewFlow } from "./flow.js";
 import { viewHosts } from "./hosts.js";
 
@@ -61,9 +61,9 @@ async function checkHealth() {
   const [health, sweep] = await Promise.all([load("/health"), load("/repair", true)]);
   if (!health) return;
   $("down").replaceChildren(...downLines(health, sweep?.findings).map(line => el("div", {}, el("span", {}, line))));
-  // a view that follows the stream also says what is away: a worker that is down writes nothing to the stream
+  // the Overview also says what is away, from what it holds: an answer here starts no load of the view
   onScreen.health = health;
-  onScreen.streams[onScreen.view]?.();
+  if (onScreen.view === "overview") overviewHealth();
 }
 export function followStream() {
   // told what changed, the page refetches it; a lost stream reconnects by itself, and what it may have missed
@@ -210,5 +210,8 @@ export async function boot() {
   });
   route();
   followStream(); // its first open also reads /health
-  setInterval(checkHealth, HEALTH_MS);
+  setInterval(() => {
+    checkHealth();
+    overviewMinute();
+  }, HEALTH_MS);
 }

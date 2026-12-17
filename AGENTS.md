@@ -220,11 +220,21 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   reads: the stage job is online and its readers decide (`io.open` by range, `io.fetch` whole), within
   `limits.job_bytes`: what writing a kept crop reads is read when the crop is kept, so a stage that reaches the
   cap writes the crops it kept and never fails for it. The plan estimates what a dataset's crops read (`est. read`,
-  whole chunks around each crop at every level, uncompressed) and warns of one over the cap. `check_quota` looks at what the raw cache holds, never at a record's size upstream, and the
+  each crop's own voxels at every level, uncompressed) and warns of one over the cap. `check_quota` looks at what the raw cache holds, never at a record's size upstream, and the
   raw quota is where staging waits and the keeper evicts, not a ceiling (one record's path and the caps:
   `docs/development.md`, Sourcing on demand). A raw cache on disk is `ready` whatever it holds (`raw_asset`): the
   record's lock, not the row, says a job is writing. Anything new that transfers data is sized by what the planned
   crops touch; the one read beyond them is a filter's test of a draw it rejects, within the same cap.
+- **A chunk holds what its crops cover, and the rule says which arrays are gathered.** A stage reads from the
+  source the box of each crop at each level and writes a chunk once, with the parts of it that crops cover and
+  the fill value beside them: only a planned sample's region is the source, and the reader takes it from the
+  starts the descriptor names, never from its centre. Crops are placed at random, each by itself, and may
+  overlap: nothing places them on a grid. Where a read costs a plane, the crops of a volume come from as few
+  planes as hold them, and that is decided by the rule (`gather`, from the prepared row's `raw_access`, in
+  `plan.gathered`), never by the access an opened array reports in a job: a reader may report another in the
+  next one, and two jobs of one artifact must place their crops alike. A round pinned to a harness that reads
+  whole chunks gets neither (`jobspec.parts_round`). Anything new that reads a staged volume reads planned
+  samples; anything new that decides where crops fall puts what it decides by into the rule.
 - **Only the keeper deletes.** The buffers worker's `MiaCacheKeeper` is the only code that removes anything under
   `raw_root` or `staged_root` (and takes the record's lock first); buffer-api never deletes. The one exception: a
   stage's worker removes its own job's `.building-*` directory when another job saved the same artifact first, a
