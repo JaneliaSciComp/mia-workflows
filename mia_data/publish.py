@@ -78,7 +78,7 @@ def raw_shapes(report: Any) -> list[dict[str, int]] | None:
     return _shapes(shapes)
 
 
-ACCESS = ("chunk", "plane", "file")  # what a read of an array costs, as a harness reader says it
+ACCESS = ("chunk", "plane", "frame", "file")  # what a read of an array costs, as a harness reader says it
 
 
 def _access(value: Any) -> list[str] | None:
@@ -89,9 +89,9 @@ def _access(value: Any) -> list[str] | None:
 
 
 def raw_access(report: Any) -> list[str] | None:
-    """What a read of each array the binding reads costs (`chunk`, `plane` or `file`), in the binding's order, from
-    a crop job's report.json (`source_access`: raw index -> the access its opened array reported); None unless it
-    gives one for each index."""
+    """What a read of each array the binding reads costs (`chunk`, `plane`, `frame` or `file`), in the binding's
+    order, from a crop job's report.json (`source_access`: raw index -> the access its opened array reported); None
+    unless it gives one for each index."""
     measured = report.get("source_access") if isinstance(report, dict) else None
     if not isinstance(measured, dict):
         return None

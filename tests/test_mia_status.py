@@ -27,6 +27,8 @@ def test_crops_table_small_plain_large_details():
     assert "<details>" not in t4 and t4.startswith("| raw | overlay | caption |")
     assert "| ![raw](https://github.com/o/d/blob/g/p/0/raw.png?raw=true) |" in t4
     assert "i1-e2-b1-000 · z=0 c=0 · (10, 20)" in t4
+    series = [{**rows(1)[0], "plane": {"t": 17, "z": 3, "c": 0}}]  # a crop of a time series names its frame
+    assert "i1-e2-b1-000 · t=17 z=3 c=0 · (10, 20)" in render_crops_table(series)
     t16 = render_crops_table(rows(16))
     assert t16.startswith("<details><summary>16 crops</summary>") and t16.rstrip().endswith("</details>")
     assert t16.count("![overlay]") == 16

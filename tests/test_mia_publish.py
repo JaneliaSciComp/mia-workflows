@@ -254,12 +254,13 @@ def test_raw_shapes_reduces_the_crop_report():
 
 def test_raw_access_reduces_the_crop_report():
     assert raw_access({"source_access": {"1": "plane", "0": "chunk"}}) == ["chunk", "plane"]
+    assert raw_access({"source_access": {"0": "frame", "1": "file"}}) == ["frame", "file"]
     for odd in (
         None,
         {},  # a crop job of a harness that reports none
         {"source_access": {}},
         {"source_access": {"1": "plane"}},  # no raw 0: not every bound array
-        {"source_access": {"0": "frame"}},
+        {"source_access": {"0": "volume"}},
         {"source_access": {"0": ["plane"]}},
         {"source_access": ["plane"]},
     ):

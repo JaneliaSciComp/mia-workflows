@@ -111,6 +111,15 @@ weigh it, check it, and carry forward what holds.
      one of those names with its first label replaced by `*`, nothing wider. One refused name is not a family:
      probe the same URL once more before you decide. A name that stays the same is asked for as it is.
 
+   **A record with time.** A dataset whose record has time (`2D+t`, `3D+t`, a number of frames) is bound to
+   a reader that presents every frame as one array with a `t` axis. When an earlier round bound one time
+   point, one file of the series or a stack whose planes are the frames, say so in `advice` and name what
+   binds it whole: a snippet in `catalog/` that presents `t` for this format, or a new one, which supersedes
+   the reader of one time point and leaves it as it is. Say what in the source gives the order the frames
+   were taken in (an index in the file, a number in the name, the deposit's documents) and which label frame
+   belongs to which raw frame: names sorted as text are not that order (`frame1`, `frame10`, `frame2`). When
+   the deposit does not settle either, that is a question as any other.
+
    Choose by what would be different this time. If an earlier round stopped on something and you can name
    nothing that is different now, it is `blocked`: an identical stop costs a whole round and helps nobody.
 
