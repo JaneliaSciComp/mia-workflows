@@ -292,14 +292,32 @@ def test_the_system_section_names_the_release_or_the_branch_and_commit() -> None
 
 
 def test_what_needs_a_human_says_why() -> None:
+    """Why a subject needs a human is what happened to it: what the repair agent wrote when it gave up, else what
+    the entry that put it at its stage says (`stage_entry`), which is how the pass ended where a round wrote
+    that, else the entry's sentence. The stage's own sentence stands only for a subject with no such entry."""
+    ended = (
+        "**Result:** `data:matching`\n\nThe match was refused a host.\n\n"
+        "**blocked**: match blocked: the host answers `403` to every request.\n\n- five attempts\n\n**Jobs:** match-1"
+    )
+    waits = "**Stage:** `data:review`\n\nthe judge found a bad crop; the set waits for your verdict\n\n**Folders:** w"
     subjects = [
-        {"stage": "blocked", "repair": {"id": 3, "state": "gave-up", "needs": "approve the host"}},
-        {"stage": "review", "repair": None},
+        {
+            "stage": "blocked",
+            "repair": {"id": 3, "state": "gave-up", "needs": "approve the host"},
+            "stage_entry": ended,
+        },
+        {"stage": "blocked", "repair": None, "stage_entry": ended},
+        {"stage": "blocked", "repair": None, "stage_entry": ended.replace("The match was refused a host.\n\n", "")},
+        {"stage": "review", "repair": None, "stage_entry": waits},
         {"stage": "blocked", "repair": {"id": 4, "state": "open", "needs": None}},
     ]
-    gave_up, review, blocked = run_js("print(input.map(whyOf));", {"subjects.js": "whyOf"}, subjects)
+    gave_up, blocked, first, review, bare = run_js("print(input.map(whyOf));", {"subjects.js": "whyOf"}, subjects)
     assert gave_up == "approve the host"
-    assert "verdict" in review and "decides or changes something" in blocked  # the stage's sentence
+    assert blocked == first == "match blocked: the host answers `403` to every request."  # wherever the result says it
+    assert review == "the judge found a bad crop; the set waits for your verdict"
+    assert "only a person" in bare and "timeline" not in bare  # the stage's sentence points nowhere
+    # the Overview's column shows the same words
+    assert has('return el("span", { class: "small" }, ...mdInline(whyOf(subject)));')
 
 
 def test_the_page_names_the_repair_agent_and_one_status_for_a_humans_turn() -> None:

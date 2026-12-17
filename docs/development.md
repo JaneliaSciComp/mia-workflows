@@ -504,6 +504,8 @@ waits is not waiting for a person: a dataset at `review` whose set an active cro
 `working` (`judge_looks`). Its round names that set in the subject's data, `sets.judging`, with the stage write
 that puts it under review, and writes the sets again, alone, before it waits for a person; a verdict of the judge
 that takes the round on (an approval, a set sent back) is said by the stage write that follows.
+A view whose status is `needs human` carries `stage_entry`, the body of the newest timeline entry that set the
+subject's stage: the page says in its words why a person is needed (`whyOf` in `subjects.js`).
 `GET /subjects/<kind>/<key>` reads one,
 `GET /subjects/<kind>` lists a kind, `GET /subjects?status=` lists the subjects of every kind with one status
 (`needs human` when none is named), with every kind's count by status and the actions of the last day that did not
@@ -1707,8 +1709,10 @@ Each tab is one kind of thing, and each thing has one page:
   and ends in a link that scrolls to the timeline, where that entry is the first. A buffer's page has the same
   line under its heading, about the newest entry its timeline shows. While somebody has to act on a dataset or
   a request, a line before it says what it takes (`needsLine`): for the status `needs human` what the repair
-  agent wrote when it gave up, else the stage's sentence; for `needs catalog` the pull request that fixes the
-  record (`fix_pr`). Its link goes to the entry of the timeline that says so, and the line about the newest
+  agent wrote when it gave up, else what the entry that put the subject at its stage says (the view's
+  `stage_entry`: how the pass ended where a round wrote that, the paragraph `**<stage>**: …` of a result, else
+  the entry's sentence; `whyOf`, which Overview's *why* column shows too); for `needs catalog` the pull request
+  that fixes the record (`fix_pr`). Its link goes to the entry of the timeline that says so, and the line about the newest
   entry is left out when that is the same entry.
 - **A timeline** (`timelineCard` in `subjects.js`, on every subject's page) shows rounds, newest first, each a
   fold under one line: when it began, its id, the stage it left the subject at and what its newest pass said.

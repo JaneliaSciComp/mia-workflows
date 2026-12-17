@@ -2,6 +2,7 @@
 import { $, ago, el, KIND_WORDS, kv, link, num, PILL_HELP, stagePill, SUBJECT_HASH, when } from "./dom.js";
 import { downLines, load, newKey, S } from "./api.js";
 import { pagedTable, pageOf, TABLE_STATE } from "./table.js";
+import { mdInline } from "./markdown.js";
 import { actionBar, BUTTON_HELP, onScreen, sendAction, undelivered } from "./actions.js";
 import { caseDetail, caseList, caseRows } from "./operations.js";
 import { keepTyping, whyOf } from "./subjects.js";
@@ -129,7 +130,7 @@ function subjectCols() {
 }
 function whyCell(subject) {
   // what the repair agent wrote is text; its case opens under it
-  if (subject.repair?.state !== "gave-up") return el("span", { class: "small" }, whyOf(subject));
+  if (subject.repair?.state !== "gave-up") return el("span", { class: "small" }, ...mdInline(whyOf(subject)));
   const box = el("details", { class: "why" }, el("summary", {}, "Repair agent: " + plain(whyOf(subject))));
   box.addEventListener("toggle", () => {
     const found = parts?.cases.get(subject.repair.id);
