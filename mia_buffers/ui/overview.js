@@ -409,21 +409,25 @@ function systemBody(report, left, lines) {
     left.length ? caseList(left, "") : null,
   ].filter(Boolean);
 }
-const CASES_MS = 60000; // how long the cases are kept while only the stream asks: each load reads their job records
-async function fill(shown, stream) {
-  // what the tables do not load themselves: the last sweep, the cases, and the counts of every status
-  const kept = stream && shown.listed && Date.now() - shown.listedAt < CASES_MS;
-  const [report, listed, repairing] = await Promise.all([
+const CASES_MS = 60000; // how long a background refresh uses the cases last loaded: a week of them is a large answer
+let listed = null, // the cases last loaded and when: kept beside the view, so a view that is built again has them
+  listedAt = 0,
+  anew = false; // the next background refresh loads the cases anew: the minute's refresh asked for it
+async function fill(shown, background) {
+  // what the tables do not load themselves: the last sweep, the cases, and the counts of every status. A
+  // background refresh uses the cases last loaded while they are under CASES_MS old; any other loads them
+  const kept = background && !anew && listed && Date.now() - listedAt < CASES_MS;
+  anew = false;
+  const [report, loaded, repairing] = await Promise.all([
     load("/repair", true),
-    kept ? shown.listed : load("/cases?days=7"),
+    kept ? listed : load("/cases?days=7"),
     load(`/subjects?${new URLSearchParams({ status: "in repair" })}`),
   ]);
+  if (!kept && loaded) [listed, listedAt] = [loaded, Date.now()];
   if (parts !== shown) return; // another draw took over while this one loaded
-  if (!kept) [shown.listed, shown.listedAt] = [listed, Date.now()];
   const now = Date.now() / 1000,
-    cases = listed?.cases || [],
+    cases = loaded?.cases || [],
     acting = report?.mode === "act" && !overdue(report, now),
-    lines = systemLines(report, onScreen.health, now),
     found = overviewCases(cases, repairing?.subjects || [], acting, now),
     counts = repairing?.counts || {},
     total = status => Object.values(counts).reduce((sum, kind) => sum + (kind[status] || 0), 0);
@@ -432,7 +436,13 @@ async function fill(shown, stream) {
   const set = (id, ...kids) => {
     if (!shown.bodies[id].querySelector("details.case[open]")) shown.bodies[id].replaceChildren(...kids);
   };
-  set("system", ...systemBody(report, found.system, lines));
+  // what is away is said from what was loaded here, again whenever a health check answers (`overviewHealth`)
+  shown.system = () => {
+    const lines = systemLines(report, onScreen.health, Date.now() / 1000);
+    set("system", ...systemBody(report, found.system, lines));
+    shown.folds.system.count(lines.length + found.system.length || null);
+  };
+  shown.system();
   shown.bodies.counts.replaceChildren(countsTable(counts, shown.open));
   set(
     "repair",
@@ -446,8 +456,6 @@ async function fill(shown, stream) {
     caseList(found.repair, "Nothing is in repair."),
   );
   set("repairs", caseList(found.ended, "Nothing yet."));
-  const problems = lines.length + found.system.length;
-  shown.folds.system.count(problems || null);
   shown.folds.needs.count(total("needs human"));
   shown.folds.catalog.count(total("needs catalog"));
   shown.folds.repair.count(found.repair.length);
@@ -455,18 +463,40 @@ async function fill(shown, stream) {
   shown.folds.repairs.count(found.ended.length);
   shown.folds.shelved.count(total("shelved"));
 }
+let loads = 0, // the loads of the Overview under way
+  owed = false; // a background refresh arrived meanwhile: it runs once when they have ended
 export async function viewOverview(arg, refresh) {
   // `arg`: the kind Needs human is narrowed to (`#overview/dataset`). A refresh keeps the sections and what is
   // open in them: a table loads its page again unless a fold in it is open (a case under "why", a menu of
-  // actions), and the rest is filled anew.
-  const root = $("overviewBody");
-  if (refresh === "stream" && keepTyping(root, again)) return;
+  // actions), and the rest is filled anew. `refresh` "stream" is a background refresh, which nobody asked for
+  // (the stream, the minute): it starts no load while one is under way, and holds back for text being typed.
+  const root = $("overviewBody"),
+    background = refresh === "stream";
+  if (background && loads) {
+    owed = true; // what it tells of may be missing from the answers under way
+    return;
+  }
+  if (background && keepTyping(root, again)) return;
   delete root.dataset.dirty;
-  if (!refresh || !parts) {
+  const built = !refresh || !parts;
+  if (built) {
     needsKind = NEEDS_KINDS.some(([kind]) => kind === arg) ? arg : "";
     parts = build(root);
-  } else for (const box of root.querySelectorAll(".paged")) if (!box.querySelector("details[open]")) box.reload();
-  await fill(parts, refresh === "stream");
+  }
+  const tables = [...root.querySelectorAll(".paged")];
+  const drawn = built
+    ? tables.map(box => box.loading)
+    : tables.map(box => !box.querySelector("details[open]") && box.reload());
+  loads += 1;
+  try {
+    await Promise.all([fill(parts, background), ...drawn]);
+  } finally {
+    loads -= 1;
+    if (!loads && owed) {
+      owed = false;
+      onScreen.streams.overview();
+    }
+  }
 }
 // The stream tells of every stage write: the page follows it at most once in STREAM_MS, at the end of which it
 // draws what changed meanwhile. A draw a person asked for (a route, a button) is never held back.
@@ -483,3 +513,12 @@ onScreen.streams.overview = () => {
   streamAt = Date.now();
   if (onScreen.view === "overview") viewOverview("", "stream");
 };
+// Once a minute the Overview is refreshed whatever the stream said, its cases loaded anew: a repair report grows
+// overdue by time alone, which moves subjects to `needs human` with no write, and a new report announces nothing.
+export function overviewMinute() {
+  if (onScreen.view !== "overview") return;
+  anew = true;
+  onScreen.streams.overview();
+}
+// A health check answered: System says what is away from what the view holds, and nothing is asked for.
+export const overviewHealth = () => parts?.system?.();

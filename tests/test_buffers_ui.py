@@ -181,6 +181,127 @@ globalThis.localStorage = {
 """
 
 
+# The Overview under node, with every request recorded and held until `release()`, the clock in hand and the
+# timers kept until the test lets time pass (`elapse`). `since(n)` is what was asked after the first n requests.
+OVERVIEW_SETUP = (
+    LOCAL_STORAGE
+    + """
+const asked = [];
+let release = () => {}, clock = 1000000;
+const hold = () => new Promise(done => { release = done; });
+let held = Promise.resolve();
+globalThis.fetch = async path => {
+    asked.push(decodeURIComponent(String(path)).replaceAll("+", " ").replace(/limit=50&offset=0&sort=updated&dir=desc&/, ""));
+    await held;
+    return { ok: true, text: async () => "{}" };
+};
+Date.now = () => clock;
+let timers = [];
+globalThis.setTimeout = fn => timers.push(fn);
+globalThis.clearTimeout = id => { if (id) timers[id - 1] = null; };
+const waiting = () => timers.filter(Boolean).length;
+const elapse = ms => { clock += ms; const due = timers.filter(Boolean); timers = []; due.forEach(fn => fn()); };
+const settle = () => new Promise(setImmediate);
+const since = from => asked.slice(from).sort();
+const ONCE = ["/cases?days=7", "/repair", "/subjects?status=in repair", "/subjects?status=needs catalog",
+              "/subjects?status=needs human", "/subjects?status=shelved", "/subjects?status=working"];
+const REFRESH = ONCE.filter(path => path !== "/cases?days=7");
+onScreen.view = "overview";
+"""
+)
+OVERVIEW_IMPORTS = {"actions.js": "onScreen", "overview.js": "viewOverview, overviewHealth, overviewMinute"}
+
+
+def test_the_overview_loads_once_and_a_stream_event_meanwhile_is_followed_after_it() -> None:
+    """Spec page-responsiveness §5.6: a background refresh that arrives while the Overview loads starts no
+    second load. It runs once when that load has ended, and its cases are the ones just loaded."""
+    body = (
+        OVERVIEW_SETUP
+        + """
+    held = hold();
+    const first = viewOverview("");                // a person opens the Overview
+    await settle();
+    const opened = since(0);
+    onScreen.streams.overview();                   // the stream tells of a change while it loads
+    onScreen.streams.overview();
+    await settle();
+    const meanwhile = since(opened.length);
+    release();
+    await first;
+    await settle();
+    const ended = [since(opened.length), waiting()];   // owed, and held like any refresh the stream asks for
+    elapse(10001);
+    await settle();
+    print({ opened, meanwhile, ended, after: since(opened.length), once: ONCE, refresh: REFRESH });
+    """
+    )
+    seen = run_js(body, OVERVIEW_IMPORTS)
+    assert seen["opened"] == seen["once"]
+    assert seen["meanwhile"] == [] and seen["ended"] == [[], 1]
+    assert seen["after"] == seen["refresh"]  # one refresh for the two events, and no second load of the cases
+
+
+def test_the_overview_keeps_its_cases_a_minute_for_the_stream_and_never_for_a_person() -> None:
+    """A stream refresh uses the cases last loaded while they are under a minute old; the minute's refresh and
+    a draw a person asked for load them anew, however fresh they are."""
+    body = (
+        OVERVIEW_SETUP
+        + """
+    const cases = () => asked.filter(path => path.startsWith("/cases")).length;
+    await viewOverview("");
+    await settle();
+    const out = { opened: cases() };
+    clock += 59000;
+    onScreen.streams.overview();                   // the first the stream asks for: not held back
+    await settle();
+    out.stream = cases();
+    await viewOverview("", true);                  // a button's redraw, a second after the cases were used
+    await settle();
+    out.person = cases();
+    overviewMinute();                              // within 10 s of the stream's refresh: held back, then run
+    out.held = [waiting(), cases()];
+    elapse(10001);
+    await settle();
+    out.minute = cases();
+    clock += 61000;
+    onScreen.streams.overview();                   // the cases are over a minute old
+    await settle();
+    out.old = cases();
+    print(out);
+    """
+    )
+    seen = run_js(body, OVERVIEW_IMPORTS)
+    assert seen == {"opened": 1, "stream": 1, "person": 2, "held": [1, 2], "minute": 3, "old": 4}
+
+
+def test_a_health_answer_draws_the_system_section_and_asks_for_nothing() -> None:
+    """The Overview says what is away from what it holds: a health check that answers after the view was drawn
+    costs no request, and System never says all is well beside a banner that names a worker."""
+    body = (
+        OVERVIEW_SETUP
+        + """
+    const system = () => textOf(walk(document.getElementById("overviewBody")).find(node => node.attrs["data-fold"] === "system"));
+    await viewOverview("");
+    await settle();
+    const before = [asked.length, system().includes("All services operating")];
+    onScreen.health = { temporal: true, queues: { "mia-data": false } };
+    overviewHealth();
+    await settle();
+    print([before, [asked.length, system().includes("No worker is running for mia-data")]]);
+    """
+    )
+    assert run_js(body, OVERVIEW_IMPORTS) == [[7, True], [7, True]]
+
+
+def test_the_first_health_check_reloads_no_view_and_the_minutes_refreshes_the_overview() -> None:
+    """The check the stream's first open starts finds the view just loaded; each minute's check also refreshes
+    the Overview, which is how an overdue repair report and a new one reach it."""
+    app = squeezed(FILES["app.js"])
+    assert not has("onScreen.streams[onScreen.view]?.()", app)  # a health answer starts no load of the view
+    assert has('if (onScreen.view === "overview") overviewHealth();', app)
+    assert has("setInterval(() => { checkHealth(); overviewMinute(); }, HEALTH_MS)", app)
+
+
 def test_overview_is_the_landing_page_and_names_six_folding_sections() -> None:
     """spec overview §5: one page for the whole system; the tabs Needs you and Cleaner are gone."""
     index = FILES["index.html"]
@@ -273,7 +394,8 @@ def test_overviews_system_section_says_what_is_away_and_a_repair_agent_gone_quie
     assert quiet[0].startswith("No worker is running for mia-buffers") and "a restart is owed" in quiet[1]
     assert quiet[2].startswith("The repair agent last reported") and "nothing is being repaired" in quiet[2]
     assert len(away) == 1 and (well, never) == ([], []) and (late, on_time) == (True, False)
-    assert has("onScreen.streams[onScreen.view]?.()", squeezed(FILES["app.js"]))  # each health check redraws it
+    # each health check's answer draws it again, from what the Overview holds
+    assert has('if (onScreen.view === "overview") overviewHealth();', squeezed(FILES["app.js"]))
 
 
 def test_the_system_section_names_the_release_or_the_branch_and_commit() -> None:
@@ -498,7 +620,10 @@ class FakeNode {
   get children() { return this.kids.filter(kid => kid instanceof FakeNode); }
   get firstChild() { return this.kids[0]; }
   querySelector(selector) { return walk(this).slice(1).find(node => (node.attrs.class || "").split(" ").includes(selector.slice(1))) || null; }
-  querySelectorAll(tag) { return walk(this).slice(1).filter(node => node.tag === tag); }
+  querySelectorAll(selector) {
+    const is = selector.startsWith(".") ? node => (node.attrs.class || "").split(" ").includes(selector.slice(1)) : node => node.tag === selector;
+    return walk(this).slice(1).filter(is);
+  }
   showModal() {}
   close(value) { this.returnValue = value; this.fire("close"); }
 }
@@ -727,7 +852,9 @@ def test_the_page_says_which_workers_are_away_until_they_are_back() -> None:
     assert both[0].endswith("pixi run mia restart snippets autodev") and "waits on it is" in one[0]
     assert none == [] and len(no_temporal) == 1 and no_temporal[0].startswith("Temporal does not answer")
     # the lines are replaced by each check, never faded, and the check repeats
-    assert has('$("down").replaceChildren(') and has("setInterval(checkHealth, HEALTH_MS)")
+    assert has('$("down").replaceChildren(') and has(
+        "setInterval(() => { checkHealth(); overviewMinute(); }, HEALTH_MS)"
+    )
 
 
 def test_needs_you_is_narrowed_by_toggle_buttons_not_a_drop_down() -> None:
