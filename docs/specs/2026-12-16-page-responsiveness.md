@@ -1,6 +1,6 @@
 # MIA: the page answers at once, on the server it has — Spec
 
-**Status:** v0.3 · 2026-12-16 · draft, not approved. The report is the user's (2026-12-16): the page of the
+**Status:** v0.4 · 2026-12-16 · approved by the user 2026-12-16. The report is the user's (2026-12-16): the page of the
 production installation lags, and at times freezes for a few seconds. This spec records what was measured that
 day, the architectures that were weighed against it (§4, kept so the question can be reopened with numbers),
 and the seven changes that were chosen (§5). The user chose the direction on 2026-12-16: keep one process,
@@ -9,7 +9,8 @@ user are marked *call* and gathered in §8. v0.2 takes in a review against the c
 the Overview's timed refresh is for and what may and may not be taken from it (§5.6), the approval checks that
 are named (§5.5), what the slow-request line holds and cannot see (§5.7), a test of the whole sequence of
 requests and two more measurements (§6), and a rollout that is the installation's own (§7). v0.3: the user
-left hidden tabs as they are (2026-12-16; §4.5).
+left hidden tabs as they are (2026-12-16; §4.5). v0.4: the slow-request line holds the query as it was sent
+(the user, 2026-12-16; §5.7).
 
 ## 1. Intent
 
@@ -190,10 +191,10 @@ banner names one that is away.
 ### 5.7 A slow request leaves a line
 
 The handler times `service.handle` and the write of its answer on the monotonic clock, and prints one flushed
-line for a request that took over 0.5 s: `slow GET /cases?days 200 2.31s 2516831B`. The line holds the path
-and the names of the query's parameters, never their values (what a person searched for, a consumer's id), as
-a job record holds its environment by name. A stream is not timed. The threshold is a constant beside the
-handler, not a setting. The line goes where the service's output goes (`mia logs`). *call*
+line for a request that took over 0.5 s: `slow GET /cases?days=7 200 2.31s 2516831B`. The line holds the path
+and the query as they were sent, so it tells one status list from another; the log is the operator's. A
+stream is not timed. The threshold is a constant beside the handler, not a setting. The line goes where the
+service's output goes (`mia logs`). *call*
 
 What the line cannot see: the time a request waits to be connected, which was the largest measured cause
 (§2, cause 1), is over before the handler starts. `docs/deployment.md` therefore names the two checks of the
@@ -214,8 +215,7 @@ Tests count work, never time (ruling of 2026-12-13): each change gets the test t
   its requests once; a stream event while that load is under way sends nothing until the load has ended, then
   one refresh whose cases come from the load before; a health answer sends nothing and draws System; the
   minute's refresh sends `/cases` again; a person's draw sends `/cases` again though a load is a second old.
-- §5.7: a request over the threshold prints its line with parameter names and no values, one under it prints
-  none (the clock is passed in).
+- §5.7: a request over the threshold prints its line, one under it prints none (the clock is passed in).
 
 Measured by hand after the build, over a copy of the production ledger (Appendix), each route alone:
 
@@ -244,12 +244,10 @@ and nothing else differs. Going back is the release before: it reads the same le
 ## 8. Calls open to the user
 
 1. **The slow-request threshold is 0.5 s and a constant (§5.7).**
-2. **The slow-request line names a query's parameters without their values (§5.7).** A line then cannot tell
-   `status=working` from `status=needs human`; the route and the time are what it is for.
-3. **`GET /cases` keeps each case's whole data.** The answer stays near 2.2 MB. A short form for the page (what
+2. **`GET /cases` keeps each case's whole data.** The answer stays near 2.2 MB. A short form for the page (what
    a row shows, the rest from `GET /cases/<id>`) is a small step from §5.4 and is left out until somebody
    uses the page over a slow link (§4.6).
-4. **The targets of §6** are the author's reading of what each change removes, not requirements of the user.
+3. **The targets of §6** are the author's reading of what each change removes, not requirements of the user.
 
 ## Appendix: measuring again
 
