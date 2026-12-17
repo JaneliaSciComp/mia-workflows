@@ -220,9 +220,14 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   reads: the stage job is online and its readers decide (`io.open` by range, `io.fetch` whole), within
   `limits.job_bytes`: what writing a kept crop reads is read when the crop is kept, so a stage that reaches the
   cap writes the crops it kept and never fails for it. The plan estimates what a dataset's crops read (`est. read`,
-  each crop's own voxels at every level, uncompressed; a level's from the scale of the source the harness reads it
-  from, by the prepared row's `raw_scales` and `plan.read_share`, which follows the harness's choice and its
-  minimum for checking a scale: change one and the other) and warns of one over the cap. `check_quota` looks at what the raw cache holds, never at a record's size upstream, and the
+  each crop's own voxels at every level, uncompressed) and warns of one over the cap. Every coarse level is
+  reduced by the harness from the array the binding names, the same way for every dataset, unless the definition
+  asks for the source's levels (`sampling.source_levels`): the rule of a dataset whose prepared row holds scales
+  (`raw_scales`) then says `source_levels`, the harness takes a level from the scale the source stores at exactly
+  the level's factors, as stored, and never reduces a scale further, and the plan estimates that level by
+  `plan.read_share`, which follows the harness's choice and its minimum for checking a scale: change one and
+  the other. Anything new that takes voxels the source made in place of the harness's is asked for by the
+  definition and is in the rule, so its artifacts are apart from the others'. `check_quota` looks at what the raw cache holds, never at a record's size upstream, and the
   raw quota is where staging waits and the keeper evicts, not a ceiling (one record's path and the caps:
   `docs/development.md`, Sourcing on demand). A raw cache on disk is `ready` whatever it holds (`raw_asset`): the
   record's lock, not the row, says a job is writing. Anything new that transfers data is sized by what the planned

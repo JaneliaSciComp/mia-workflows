@@ -1,8 +1,12 @@
 # MIA: a coarse level is read from the source's own pyramid — Spec
 
-**Status:** v0.4 · approved 2026-12-15 · every decision taken (§10) · steps 1 to 5 of §7 built 2026-12-17 on the
+**Status:** v0.5 · approved 2026-12-15 · decisions 7 and 8 of 2026-12-17 change what §1, §5 and §11 say (§10) ·
+steps 1 to 5 of §7 built 2026-12-17 on the
 branches `source-scales` of mia-snippets and of this repository, not merged; step 4's dataset round on the
-development installation and the measurements of §9 are owed. Three things are built otherwise than written here,
+development installation and the measurements of §9 are owed. v0.5: a level is a scale of the source only where
+the buffer's definition asks for the source's levels and the source stores a scale of exactly the level's
+factors; the harness reduces no scale further, and by default it makes every coarse level itself (decisions 7
+and 8). Three more things are built otherwise than written here,
 each after a run on the dataset of step 4: a scale is judged only on a box that holds 16 of its voxels along y and
 x, and one that cannot be judged is not used (§5.3 gave no minimum, and a handful of voxels matched a neighbour by
 chance); a label scale is compared by whether each block of the array holds its id, not with the block's nearest
@@ -351,6 +355,25 @@ is every planned crop kept.
    reader families.
 6. A level taken from a source scale may carry, at a split's boundary, a trace of the neighbouring range a
    few voxels wide, where the source's kernel was wider than its block (§5.5); provenance names such levels.
+
+**The user's (2026-12-17), after the first run on the dataset of §7 step 4:**
+
+7. No scale is reduced further. A level is the scale the source stores at exactly the level's factors, with
+   its voxels as stored, or it is reduced by the harness from the finest scale in one step. §1 and §5 chose the
+   coarsest scale that divides a level and reduced the rest; a second reduction of voxels that a source
+   already reduced, and for some sources compressed with loss, lowers their quality, and training data must
+   not carry that.
+8. Source levels are a choice of the buffer, off by default. A definition asks with
+   `sampling.source_levels: true`; the plan rule of a dataset whose prepared row holds scales then says
+   `source_levels`, under a round whose harness reads scales, and only such a rule makes the harness open a
+   reader's scales. The rule's digest keeps those artifacts apart from the others', so one dataset can be
+   staged both ways. The reason is the measurement: on the same 256³ crop the source's levels differ from the
+   harness's block mean by 6.3 grey levels a voxel at level 2 and 7.1 at level 4 (mean absolute difference, of
+   255; correlation 0.993 and 0.988), and the label ids are equal at level 2 and at 97.9 % of the voxels at
+   level 4. A buffer whose datasets do not all offer scales would otherwise hold coarse levels made two ways,
+   and a model trained on a source's levels would meet others at inference. Decision 1 holds for a buffer
+   that asks. Decision 4's sentence on re-binding holds for the binding alone: a re-bound dataset is staged
+   again, and its levels are the harness's unless the buffer asks.
 
 ## 11. Rollout
 
