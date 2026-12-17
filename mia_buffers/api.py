@@ -461,6 +461,13 @@ def _under(name: str, host: str) -> bool:
     return name == host or covered(name, host)
 
 
+def _held_under(table: dict[str, list], host: str) -> list:
+    """What the table holds for the host and, when the host is a pattern, for every name under it."""
+    if pattern_domain(host) is None:  # nothing is under an exact name
+        return table.get(host, [])
+    return [value for name, values in table.items() if _under(name, host) for value in values]
+
+
 class HostFacts(NamedTuple):
     """What the Hosts routes read every host's entry from, read once per request (`BufferService._host_facts`)."""
 
@@ -470,6 +477,12 @@ class HostFacts(NamedTuple):
     records: dict[str, dict]  # record -> its entry in the newest catalog
     needed: Needed  # host -> the records of the newest catalog that need it
     run: set[str]  # the records that have a dataset subject
+    owned: dict[str, list[dict]]  # the approval rows by the dataset each is for; "": for all datasets
+
+    def rows_of(self, record: str) -> list[dict]:
+        """The rows that can approve a host for the dataset: those for all datasets and its own. With "", the
+        rows for all."""
+        return self.owned.get("", []) + (self.owned.get(record, []) if record else [])
 
 
 class Repairs(NamedTuple):
@@ -838,6 +851,8 @@ class BufferService:
         self._auto_lock = threading.Lock()  # held by `_auto_approve` around its selection and its write
         self._sync_lock = threading.Lock()
         self._record_rows: tuple[str | None, list[dict]] = (None, [])  # a catalog ref's rows never change
+        # (catalog ref, the refused hosts) -> (its records by id, the hosts they need): neither changes for the pair
+        self._catalog_hosts: tuple[Any, tuple[dict[str, dict], Needed]] = (None, ({}, {}))
         self._last_plan: tuple[Any, dict] = (None, {})  # the last plan built, with what it was built from
 
     def _authorized(self, headers: dict[str, str]) -> bool:
@@ -1044,11 +1059,15 @@ class BufferService:
         records: dict[str, dict] = {}
         needed: Needed = {}
         if self.hosts is not None and (ref := self.ledger.latest_catalog()) is not None:
-            # ponytail: one pass over the newest catalog per request; cache by catalog ref if it shows
-            records = {record["id"]: record for _, record in self.ledger.records(ref) if record.get("id")}
-            needed = self.hosts.for_records(records, refused)
+            if self._catalog_hosts[0] != (ref, refused):
+                records = {record["id"]: record for _, record in self.ledger.records(ref) if record.get("id")}
+                self._catalog_hosts = ((ref, refused), (records, self.hosts.for_records(records, refused)))
+            records, needed = self._catalog_hosts[1]
         run = {subject["key"] for subject in self.ledger.find_subjects(kind="dataset")}
-        return HostFacts(rows, base, refused, records, needed, run)
+        owned: dict[str, list[dict]] = {}
+        for row in rows:
+            owned.setdefault(row["record"], []).append(row)
+        return HostFacts(rows, base, refused, records, needed, run, owned)
 
     @staticmethod
     def _waiting(host: str, facts: HostFacts) -> list[str]:
@@ -1056,10 +1075,12 @@ class BufferService:
         none when the base policy cannot be read, which is never an answer of "not approved"."""
         if facts.base is None:
             return []
+        run = [record for record in facts.needed.get(host, []) if record in facts.run]
+        # approved for every dataset by the base policy or a row for all: asked once, not once per dataset
+        if not run or HostCheck.approved_as(host, "", facts.rows_of(""), facts.base) in ("base", "system"):
+            return []
         return [
-            record
-            for record in facts.needed.get(host, [])
-            if record in facts.run and HostCheck.approved_as(host, record, facts.rows, facts.base) is None
+            record for record in run if HostCheck.approved_as(host, record, facts.rows_of(record), facts.base) is None
         ]
 
     def _why(self, host: str, record: str, facts: HostFacts) -> list[str]:
@@ -1077,21 +1098,21 @@ class BufferService:
         need it, which datasets that were run wait for it and why, and what it carried in the window (`minutes`:
         host -> its minutes; a pattern adds up the hosts under its domain)."""
         base = facts.base or []
-        scope = HostCheck.approved_as(host, "", facts.rows, base)
+        scope = HostCheck.approved_as(host, "", facts.rows_of(""), base)
         own = [row for row in facts.rows if row["host"] == host and row["record"] and row["state"] == "approved"]
         waiting = self._waiting(host, facts)
-        carried = [minute for name, found in minutes.items() if _under(name, host) for minute in found]
+        carried = _held_under(minutes, host)
         system = scope == "system"
         if scope not in ("base", "system"):
             scope = "datasets" if own else "waiting" if waiting else None
         return {
             "host": host,
             "scope": scope,
-            "approval": HostCheck.approving_row(host, "", facts.rows, base) if system else None,
+            "approval": HostCheck.approving_row(host, "", facts.rows_of(""), base) if system else None,
             "rows": len(own),
             "by": sorted({row["by"] for row in own}),
             "withdrawn": [row for row in facts.rows if row["host"] == host and row["state"] == "withdrawn"],
-            "datasets": len({record for name, ids in facts.needed.items() if _under(name, host) for record in ids}),
+            "datasets": len(set(_held_under(facts.needed, host))),
             "waiting": waiting,
             "why": sorted({why for record in waiting for why in self._why(host, record, facts)}),
             "summary": summary(carried) if carried else None,
@@ -1136,7 +1157,7 @@ class BufferService:
                 "why": self._why(host, record, facts),
                 "state": None
                 if facts.base is None
-                else HostCheck.approved_as(host, record, facts.rows, facts.base) or "waiting",
+                else HostCheck.approved_as(host, record, facts.rows_of(record), facts.base) or "waiting",
                 "status": statuses.get(record),
             }
             for record in sorted(records)

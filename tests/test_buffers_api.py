@@ -4713,6 +4713,56 @@ def test_the_hosts_list_says_how_each_host_is_approved_and_what_it_carried(tmp_p
     assert "a.fam.example.org" not in hosts
 
 
+def test_a_host_is_checked_against_the_rows_that_can_approve_it(tmp_path, _home, monkeypatch):
+    """Spec page-responsiveness §5.5: a row approves a host for all datasets or for its own, so a check about a
+    dataset is given those rows and no other dataset's, and a check about all datasets the rows for all."""
+    s, _ = _sharing(tmp_path)
+    for record in ("rec-a", "rec-b", "rec-g"):
+        s.ledger.create_subject("dataset", record)
+    for payload in (
+        {"action": "approve", "hosts": ["sys.example.org"], "all": True},
+        {"action": "approve", "hosts": ["data.example.org"], "records": ["rec-a", "rec-b"]},
+    ):
+        assert _hosts_action(s, payload)[0] == 200
+    assert _refuse(s, "rec-g", ["data.example.org"])[0] == 200  # rec-g waits for a host two others hold a row for
+    given = []
+    check = HostCheck.approved_as
+
+    def watched(host, record, rows, base):
+        given.append((record, {row["record"] for row in rows}))
+        return check(host, record, rows, base)
+
+    monkeypatch.setattr(HostCheck, "approved_as", staticmethod(watched))
+    listed = {entry["host"]: entry for entry in call(s, "GET", "/hosts")[1]["hosts"]}
+    assert listed["data.example.org"]["waiting"] == ["rec-g"] and listed["g.example.org"]["waiting"] == ["rec-g"]
+    page = call(s, "GET", "/hosts/data.example.org")[1]
+    assert {row["record"]: row["state"] for row in page["datasets"]} == {
+        "rec-a": "dataset",
+        "rec-b": "dataset",
+        "rec-g": "waiting",
+    }
+    assert {record for record, _ in given} == {"", "rec-a", "rec-b", "rec-g"}
+    assert all(records <= {"", record} for record, records in given), given
+
+
+def test_the_hosts_a_catalog_needs_are_read_once_per_catalog_and_refusals(tmp_path, _home, monkeypatch):
+    """Which hosts each record of a catalog needs changes only with the catalog and with what jobs were refused:
+    the Hosts routes read the catalog's records again only then."""
+    s, _ = _sharing(tmp_path)
+    s.ledger.create_subject("dataset", "rec-g")
+    reads = []
+    records = s.ledger.records
+    monkeypatch.setattr(s.ledger, "records", lambda ref: reads.append(ref) or records(ref))
+
+    def waiting():
+        return {entry["host"] for entry in call(s, "GET", "/hosts")[1]["hosts"] if entry["waiting"]}
+
+    assert waiting() == waiting() == {"g.example.org", RAW_GITHUB} and len(reads) == 1
+    assert call(s, "GET", "/hosts/g.example.org")[0] == 200 and len(reads) == 1
+    assert _refuse(s, "rec-g", ["late.example.org"])[0] == 200  # a job of rec-g is refused one more host
+    assert waiting() == {"g.example.org", "late.example.org", RAW_GITHUB} and len(reads) == 2
+
+
 def test_the_hosts_list_answers_when_the_base_policy_cannot_be_read(tmp_path, _home):
     """Nothing is said to wait when the base policy cannot be read: a host it allows is never `not approved`."""
     s, _ = _sharing(tmp_path)
