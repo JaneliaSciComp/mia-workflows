@@ -1,18 +1,17 @@
 # MIA: the page answers at once, on the server it has — Spec
 
-**Status:** v0.5 · 2026-12-16 · approved by the user 2026-12-16; built on the branch `page-responsiveness`,
-measured (§6), not yet merged. The report is the user's (2026-12-16): the page of the production installation
-lags, and at times freezes for a few seconds. This spec records what was measured that day, the architectures
-that were weighed against it (§4, kept so the question can be reopened with numbers), and the seven changes
-that were chosen (§5). The user chose the direction on 2026-12-16: keep one process, threads and SQLite, fix
-the causes, add a log of slow requests. Choices that are the author's and open to the user are marked *call*
-and gathered in §8. v0.2 takes in a review against the code (Codex, 2026-12-16): what the Overview's timed
-refresh is for and what may and may not be taken from it (§5.6), the approval checks that are named (§5.5),
-what the slow-request line holds and cannot see (§5.7), a test of the whole sequence of requests and two more
-measurements (§6), and a rollout that is the installation's own (§7). v0.3: the user left hidden tabs as they
-are (2026-12-16; §4.5). v0.4: the slow-request line holds the query as it was sent (the user, 2026-12-16;
-§5.7). v0.5: what was measured after the build (§6), and §5.6 as built: a refresh that waited for a load is
-held like any refresh the stream asks for, and the cases are kept, not a load of them.
+**Status:** v0.5 · 2026-12-16 · approved by the user 2026-12-16; built, measured (§6), merged onto `dev` and live on the
+dev installation since 2026-12-17. The report is the user's (2026-12-16): the page of the production installation lags,
+and at times freezes for a few seconds. This spec records what was measured that day, the architectures that were
+weighed against it (§4, kept so the question can be reopened with numbers), and the seven changes that were chosen (§5).
+The user chose the direction on 2026-12-16: keep one process, threads and SQLite, fix the causes, add a log of slow
+requests. Choices that are the author's and open to the user are marked *call* and gathered in §8. v0.2 takes in a
+review against the code (Codex, 2026-12-16): what the Overview's timed refresh is for and what may and may not be taken
+from it (§5.6), the approval checks that are named (§5.5), what the slow-request line holds and cannot see (§5.7), a
+test of the whole sequence of requests and two more measurements (§6), and a rollout that is the installation's own
+(§7). v0.3: the user left hidden tabs as they are (2026-12-16; §4.5). v0.4: the slow-request line holds the query as it
+was sent (the user, 2026-12-16; §5.7). v0.5: what was measured after the build (§6), and §5.6 as built: a refresh that
+waited for a load is held like any refresh the stream asks for, and the cases are kept, not a load of them.
 
 ## 1. Intent
 
