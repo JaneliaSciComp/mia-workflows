@@ -3377,9 +3377,18 @@ class BufferService:
         )
 
 
-def make_server(service: BufferService, host: str, port: int) -> ThreadingHTTPServer:
+SLOW_S = 0.5  # a request that took longer leaves a line in the service's output
+
+
+def make_server(
+    service: BufferService, host: str, port: int, clock: Callable[[], float] = time.monotonic
+) -> ThreadingHTTPServer:
+    """The service over HTTP, a thread per request. A request slower than `SLOW_S` by `clock` prints one line:
+    what was asked, the status, the seconds from the handler's start to the answer's last byte, and its size."""
+
     class Handler(BaseHTTPRequestHandler):
         def _dispatch(self) -> None:
+            started = clock()
             parts = urlsplit(self.path)
             length = int(self.headers.get("Content-Length") or 0)
             body = self.rfile.read(length) if length else b""
@@ -3413,13 +3422,20 @@ def make_server(service: BufferService, host: str, port: int) -> ThreadingHTTPSe
             self.end_headers()
             if data:
                 self.wfile.write(data)
+            if (took := clock() - started) > SLOW_S:
+                print(f"slow {self.command} {self.path} {status} {took:.2f}s {len(data)}B", flush=True)
 
         do_GET = do_PUT = do_POST = do_DELETE = _dispatch
 
         def log_message(self, format: str, *args: object) -> None:  # quiet; the ledger is the record
             return
 
-    return ThreadingHTTPServer((host, port), Handler)
+    class Server(ThreadingHTTPServer):
+        # the page sends its requests in bursts, each on a connection of its own: a queue it overflows drops the
+        # attempt, and the kernel tries again a second later
+        request_queue_size = 128
+
+    return Server((host, port), Handler)
 
 
 def ledger_path(cfg: Config) -> Path:

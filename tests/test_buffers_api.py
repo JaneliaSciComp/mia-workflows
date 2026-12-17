@@ -1520,6 +1520,39 @@ def test_stream_over_http_and_a_reader_that_leaves(tmp_path):
         server.shutdown()
 
 
+# --- the listener and the slow-request line (spec page-responsiveness §5.1, §5.7) ---
+
+
+def test_the_listener_queues_a_burst_of_connections(tmp_path):
+    server = make_server(BufferService(Ledger(tmp_path / "l.sqlite")), "127.0.0.1", 0)
+    try:
+        assert server.request_queue_size == 128  # the default of 5 drops a page's burst, which is retried a second on
+    finally:
+        server.server_close()
+
+
+def served_once(tmp_path, capsys, seconds, path="/subjects?status=working"):
+    """What the service printed for one GET that took `seconds` by the clock it was given."""
+    ticks = iter([100.0, 100.0 + seconds])
+    server = make_server(BufferService(Ledger(tmp_path / "l.sqlite")), "127.0.0.1", 0, clock=lambda: next(ticks))
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+    try:
+        answer = httpx.get(f"http://127.0.0.1:{server.server_address[1]}{path}")
+    finally:
+        server.shutdown()
+        server.server_close()  # joins the request's thread: its line is printed by now
+    return answer, capsys.readouterr().out
+
+
+def test_a_slow_request_leaves_a_line_with_its_query(tmp_path, capsys):
+    answer, printed = served_once(tmp_path, capsys, 2.31)
+    assert printed == f"slow GET /subjects?status=working 200 2.31s {len(answer.content)}B\n"
+
+
+def test_a_quick_request_leaves_no_line(tmp_path, capsys):
+    assert served_once(tmp_path, capsys, 0.5)[1] == ""  # at the threshold is not over it
+
+
 # --- the timeline: what a round writes instead of an issue comment (spec webapp-actions §4.3, §7) ---
 
 
