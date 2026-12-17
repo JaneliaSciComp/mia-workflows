@@ -1038,6 +1038,11 @@ class Ledger:
                 return self._cases(self._db, f"WHERE state IN ({marks})", states)
             return self._cases(self._db, f"WHERE state IN ({marks}) OR updated > ?", (*states, since))
 
+    def case(self, case_id: int) -> dict | None:
+        with self._lock:
+            found = self._cases(self._db, "WHERE id = ?", (case_id,))
+        return found[0] if found else None
+
     def cases_of(self, kind: str, number: int) -> list[dict]:
         """Every case about one subject, whatever its state, newest first."""
         with self._lock:

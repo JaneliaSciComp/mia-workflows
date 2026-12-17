@@ -772,6 +772,7 @@ ROUTES = [
     ("POST", re.compile(r"^/cases$"), "open_case", "worker"),
     ("PUT", re.compile(r"^/cases/(\d+)$"), "update_case", "worker"),
     ("GET", re.compile(r"^/cases$"), "cases", "read"),
+    ("GET", re.compile(r"^/cases/(\d+)$"), "case", "read"),
     ("PUT", re.compile(r"^/repair$"), "put_repair_report", "worker"),
     ("GET", re.compile(r"^/repair$"), "repair_report", "read"),
     ("PUT", re.compile(r"^/workers/([^/]+)$"), "put_worker", "worker"),
@@ -2644,7 +2645,8 @@ class BufferService:
 
     def _cases(self, *, query: dict[str, str], body: bytes) -> Response:
         """The cases, newest first: `state` (comma-separated; default: every state that is not over) and, with
-        `days`, also every case updated within that many days."""
+        `days`, also every case updated within that many days. Without the records of their jobs, which are
+        looked up on disk: `GET /cases/<id>` gives one case's."""
         states = tuple(part for part in query.get("state", ",".join(CASES_OPEN)).split(",") if part)
         if unknown := [state for state in states if state not in CASE_STATES]:
             raise HttpError(422, f"state must be among {list(CASE_STATES)}, got {unknown}")
@@ -2652,10 +2654,14 @@ class BufferService:
             since = time.time() - float(query["days"]) * 86400 if "days" in query else None
         except ValueError:
             raise HttpError(422, "days must be a number") from None
-        cases = self.ledger.cases(states, since)
-        for case in cases:
-            case["jobs"] = self._case_jobs(case)
-        return 200, {"cases": cases}, {}
+        return 200, {"cases": self.ledger.cases(states, since)}, {}
+
+    def _case(self, case_id: str, *, query: dict[str, str], body: bytes) -> Response:
+        """One case with `jobs`, the addresses of the job records it is about (`_case_jobs`)."""
+        case = self.ledger.case(int(case_id))
+        if case is None:
+            raise HttpError(404, f"no case {case_id}")
+        return 200, {**case, "jobs": self._case_jobs(case)}, {}
 
     def _case_jobs(self, case: dict) -> list[str]:
         """The addresses of the job records a case is about, as they are on disk now: the jobs of the round it

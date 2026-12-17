@@ -1156,15 +1156,32 @@ def test_case_routes(tmp_path):
     assert [row["repair"]["needs"] for row in call(s, "GET", "/subjects")[1]["subjects"]] == ["approve the host"]
 
 
+def jobs_by_key(s):
+    """Each listed case's job records by the case's key, each read from the case's own route."""
+    listed = call(s, "GET", "/cases")[1]["cases"]
+    return {row["key"]: call(s, "GET", f"/cases/{row['id']}")[1]["jobs"] for row in listed}
+
+
+def test_the_case_list_looks_up_no_job_records(tmp_path, monkeypatch):
+    """Spec page-responsiveness §5.4: the records of a case's jobs are found on disk, a directory listing per
+    case, so the list leaves them out and the one case's route gives them."""
+    s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t", work_root=tmp_path / "work")
+    case = worker(s, "POST", "/cases", {"kind": "dataset", "number": 223, "key": "rec-a", "rule": "diagnosis"})[1]
+    assert call(s, "GET", f"/cases/{case['id']}")[:2] == (200, {**case, "jobs": []})
+    assert call(s, "GET", "/cases/999")[0] == 404
+    monkeypatch.setattr(s, "_case_jobs", lambda case: pytest.fail("the list looked for job records"))
+    assert call(s, "GET", "/cases", {"days": "7"})[:2] == (200, {"cases": [case]})
+
+
 def test_a_case_lists_the_records_of_its_rounds_jobs_and_of_its_own(tmp_path):
-    """`GET /cases` gives each case the addresses of the job records it is about: those of the round it saw, then
-    those of the repair agent's own jobs for it. A symlink or a name the page could not address is left out."""
+    """`GET /cases/<id>` gives the case the addresses of the job records it is about: those of the round it saw,
+    then those of the repair agent's own jobs for it. A symlink or a name the page could not address is left out."""
     work = tmp_path / "work"
     s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t", work_root=work)
     seen = {"kind": "dataset", "number": 223, "key": "rec-a", "rule": "diagnosis", "data": {"round": "i223-e1"}}
     case = worker(s, "POST", "/cases", seen)[1]
     worker(s, "POST", "/cases", {"kind": "snippets", "key": "issue-41", "rule": "left-over snippet work"})
-    assert [row["jobs"] for row in call(s, "GET", "/cases")[1]["cases"]] == [[], []]  # no record yet
+    assert jobs_by_key(s) == {"rec-a": [], "issue-41": []}  # no record yet
     for where in ("issue-223/i223-e1/match-1", "issue-223/i223-e1/crops-1", f"repair/case-{case['id']}/diagnose-0"):
         path = record_path(work, where)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -1173,7 +1190,7 @@ def test_a_case_lists_the_records_of_its_rounds_jobs_and_of_its_own(tmp_path):
     record_path(work, "issue-223/i223-e0/match-1").write_bytes(b"record")
     record_path(work, "issue-223/i223-e1/linked").symlink_to(record_path(work, "issue-223/i223-e1/match-1"))
     record_path(work, "issue-223/i223-e1/.hidden").write_bytes(b"record")
-    jobs = {row["key"]: row["jobs"] for row in call(s, "GET", "/cases")[1]["cases"]}
+    jobs = jobs_by_key(s)
     assert jobs == {
         "rec-a": ["issue-223/i223-e1/crops-1", "issue-223/i223-e1/match-1", f"repair/case-{case['id']}/diagnose-0"],
         "issue-41": [],
@@ -1184,7 +1201,7 @@ def test_a_case_lists_the_records_of_its_rounds_jobs_and_of_its_own(tmp_path):
     earlier = record_path(work, f"cleaner/case-{case['id']}/diagnose-1")
     earlier.parent.mkdir(parents=True)
     earlier.write_bytes(b"record")
-    listed = {row["key"]: row["jobs"] for row in call(s, "GET", "/cases")[1]["cases"]}["rec-a"]
+    listed = jobs_by_key(s)["rec-a"]
     assert listed[2:] == [f"repair/case-{case['id']}/diagnose-0", f"cleaner/case-{case['id']}/diagnose-1"]
     assert s.handle("GET", f"/jobs/{listed[3]}", {}, b"")[0] == 200
 
@@ -1211,7 +1228,7 @@ def test_the_snippets_services_job_records_are_served_and_listed_on_the_cases_th
     worker(s, "POST", "/cases", {"kind": "dataset", "number": 223, "key": "rec-a", "rule": "diagnosis", "data": data})
     worker(s, "POST", "/cases", {"kind": "snippets", "key": "issue-41", "rule": "left-over snippet work"})
     worker(s, "POST", "/cases", {"kind": "dataset", "number": 9, "key": "rec-b", "rule": "x", "data": {"party": {}}})
-    jobs = {row["key"]: row["jobs"] for row in call(s, "GET", "/cases")[1]["cases"]}
+    jobs = jobs_by_key(s)
     assert jobs == {
         "rec-a": ["issue-223/i223-e1/match-1", "o__s/issue-49/01a1/judge-r1", "o__s/issue-49/01a1/round-1"],
         "issue-41": ["o__s/issue-41/01a0/round-2"],
