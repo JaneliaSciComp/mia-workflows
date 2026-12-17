@@ -1353,7 +1353,8 @@ class Ledger:
 
     def assets(self, kind: str, state: str | None = None, record: str | None = None) -> list[dict]:
         """Every key of `kind` that has a row or a reference: {key, data (None without a row), refs}. With `state`
-        or `record`, only rows whose data has that value; a reference without a row passes no filter."""
+        or `record`, only rows whose data has that value; a reference without a row passes no filter. The kind's
+        references are read once, with the rows."""
         with self._lock:
             if state is None and record is None:
                 rows = self._db.execute(
@@ -1367,8 +1368,11 @@ class Ledger:
                     "AND (? IS NULL OR json_extract(data, '$.record') = ?) ORDER BY key",
                     (kind, state, state, record, record),
                 ).fetchall()
+            refs: dict[str, list[str]] = {}
+            for key, buffer in self._db.execute("SELECT key, buffer FROM refs WHERE kind = ? ORDER BY buffer", (kind,)):
+                refs.setdefault(key, []).append(buffer)
         return [
-            {"key": key, "data": json.loads(data) if data else None, "refs": self.refs(kind, key)} for key, data in rows
+            {"key": key, "data": json.loads(data) if data else None, "refs": refs.get(key, [])} for key, data in rows
         ]
 
     def asset_bytes(self, kind: str) -> int:
