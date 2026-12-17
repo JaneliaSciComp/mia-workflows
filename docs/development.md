@@ -842,7 +842,10 @@ the dataset's own approval. The Hosts tab and a host's page are described under 
    read of each of those arrays cost the crop job (`raw_access`: `chunk`, `plane`, `frame` or `file`, as the opened
    array reported it), and the rule of a dataset names the arrays to gather (`gather`, by their place in the binding):
    those a read of costs a plane and that hold several (`plan.gathered`), and under `gather_frames` those a read of
-   costs a frame of a time series (`plan.gathered_frames`). A row without `raw_access` names none. Under a
+   costs a frame of a time series (`plan.gathered_frames`). A row without `raw_access` names none. Where the
+   reader offers the coarser scales its source stores, the row holds those the crop job checked against each array and
+   its labels (`raw_scales`: the factor per axis of each), for a buffer whose definition asks for the source's
+   levels (`sampling.use_source_multiscales`): the rule of such a dataset then says `use_source_multiscales`. Under a
    `labelled` filter one of those arrays must also have a label (the row's `raw_labels`: how many labels the binding
    pairs with each array it reads), or the record is out with `filter labelled: …`: no draw of it could pass. What a
    dataset's row or its record already says is checked here, in `plan.fit`, and never left for the stage job to find;
@@ -1092,10 +1095,22 @@ with 0 when there is no report. One byte cap reaches the job: `MIA_HARNESS_JOB_B
 transfers from the source. The stage job reads what writing a kept crop will read as soon as the crop is kept, so the job's byte cap is met on a draw: the volume's draws end there, the crops kept are written, and
 the volume's `selection` says `ended: byte_cap`; a stage that kept nothing before the cap fails naming it. A stage reads
 from the source the box of each crop at every level, (patch × factor)² raw pixels per plane, and no more; an array read
-by whole planes is asked for the box that spans its crops on a plane. The round's plan estimates the boxes per dataset
-(`est. read`, uncompressed, beside `est. bytes` for what is written, a crop's own voxels at each level) and warns of
-a dataset estimated over `limits.job_bytes`. For a round pinned to a harness that reads and writes whole chunks
-(`jobspec.parts_round`) both estimates count the up to 2 × 2 chunks a crop lies in per plane.
+by whole planes is asked for the box that spans its crops on a plane. The harness reduces every coarse level from
+that box itself, a block mean for an image and the nearest sample for a label, so that a level is made the same
+way for every dataset. A definition with `sampling.use_source_multiscales: true` asks otherwise: under a rule with
+`use_source_multiscales` a level is the scale the reader offers at exactly the level's factors (mia-snippets SPEC §2),
+with the voxels as the source stores them, which reads a fraction of the box and holds the source's own
+downsampling; a level no scale has is reduced from the array as before, and no scale is reduced further. The
+harness checks each such scale against the array on the first crops it keeps and drops one that is not where it
+says, or that a crop holds fewer than 16 voxels of along y or x. stage.json says per level which scale it is
+(`read_from`), and the line that says a record is servable repeats it (`register.scales_read`). The round's plan
+estimates the boxes per dataset (`est. read`, uncompressed, beside `est. bytes` for what is written, a crop's own
+voxels at each level) and warns of a dataset estimated over `limits.job_bytes`. For a round pinned to a harness that
+reads and writes whole chunks (`jobspec.parts_round`) both estimates count the up to 2 × 2 chunks a crop lies in per
+plane. Under a definition that asks for the source's levels and a pinned harness that reads scales
+(`jobspec.reads_scales`, kept in the pins), the rule of a dataset whose prepared row holds scales says
+`use_source_multiscales`, and a level's box counts as the voxels of the scale it is taken from, by the harness's own
+choice (`plan.read_share`); every other rule has no such key, keeps its digest, and its levels count as the array's.
 
 **How many crops, and where.** The spec's `sampling.crops` is the buffer's distinct crops per split. A dataset's count
 in a split is its weight's share of that, at least 1, rounded up to a power of two and at most

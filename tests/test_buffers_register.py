@@ -18,6 +18,7 @@ from mia_buffers.register import (
     normalize_bounds,
     recipe_for,
     register,
+    scales_read,
     shortfall,
     staged_share,
     volume_bodies,
@@ -480,6 +481,33 @@ def test_a_malformed_selection_scales_nothing(tmp_path, spec_2d, bad):  # noqa: 
     report["volumes"][0]["selection"] = bad
     assert volume_bodies(ROW, staged, spec_2d, report)[0][1]["weight"] == 0.5
     assert shortfall({**report, "unstaged": [{"volume": "v1.zarr", "selection": bad}, "v2", {"volume": 3}]}) == ""
+
+
+def test_the_servable_line_names_the_levels_read_from_the_sources_scales():
+    halved, quartered = {"z": 2, "y": 2, "x": 2}, {"z": 4, "y": 4, "x": 4}
+    levels = [
+        {"factor": 1},
+        {"factor": 2, "read_from": {"factors": halved, "params": {"scale": 1}}},
+        {"factor": 4, "read_from": {"factors": quartered, "params": {"scale": 2}}},
+        {"factor": 8},
+    ]
+    report = {"volumes": [{"path": "v0.zarr", "levels": levels}, {"path": "v1.zarr", "levels": levels}]}
+    assert scales_read(report) == " Read from the source's own scales: level 2 from 2×2×2; level 4 from 4×4×4."
+    assert scales_read({"volumes": [{"levels": [{"factor": 1}, {"factor": 2}]}]}) == ""
+    assert scales_read({**report, "scales_dropped": ["raw 0: scale …", "label gt: scale …"]}).endswith(
+        " The harness dropped 2 of the reader's scales (stage.json `scales_dropped`)."
+    )
+    plane = {"factor": 2, "read_from": {"factors": {"y": 2, "x": 2}}}
+    assert scales_read({"volumes": [{"levels": [plane]}]}) == " Read from the source's own scales: level 2 from 2×2."
+    for odd in (  # a job's file: what is not whole numbers along z, y, x says nothing
+        {"factor": 2, "read_from": {"factors": {"y": "<b>", "x": 2}}},
+        {"factor": 2, "read_from": {"factors": {"w": 2}}},
+        {"factor": "2", "read_from": {"factors": halved}},
+        {"factor": 2, "read_from": "the source"},
+        "level",
+    ):
+        assert scales_read({"volumes": [{"levels": [odd]}, "volume"], "scales_dropped": "many"}) == ""
+    assert scales_read({}) == "" and scales_read({"volumes": 3}) == ""
 
 
 def test_shortfall_names_short_and_unstaged_volumes():

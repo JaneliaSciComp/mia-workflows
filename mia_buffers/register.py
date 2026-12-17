@@ -241,6 +241,47 @@ def shortfall(report: dict) -> str:
     return text(f" Short of its plan: {'; '.join(short[:SHORT_SHOWN] + more)}.", 2000) if short else ""
 
 
+def _factors(value: object) -> str | None:
+    """A factor per axis of a stage.json level as `2×2×2` (z, y, x, those it names), or None when it is not whole
+    numbers along some of them."""
+    if not (isinstance(value, dict) and value and set(value) <= set("zyx")):
+        return None
+    if not all(type(factor) is int and 0 < factor < MAX_FACTOR for factor in value.values()):
+        return None
+    return "×".join(str(value[axis]) for axis in "zyx" if axis in value)
+
+
+MAX_FACTOR = 1 << 20  # a factor of a scale along one axis, as a stage job reports it
+
+
+def scales_read(report: dict) -> str:
+    """` Read from the source's own scales: level 2 from 2×2×2; level 4 from 4×4×4.`, to
+    follow the line that says a record is servable: each level of the record's stage.json that is a scale the
+    source stores (`read_from`: the scale's factor per axis),
+    once for each scale the record's volumes read it from, and how many scales the harness dropped
+    (`scales_dropped`). "" when every level was read from the arrays the binding names and none was dropped. It
+    is a job's file: only whole numbers become text."""
+    volumes = report.get("volumes")
+    read: list[str] = []
+    for volume in volumes if isinstance(volumes, list) else []:
+        levels = volume.get("levels") if isinstance(volume, dict) else None
+        for level in levels if isinstance(levels, list) else []:
+            source = level.get("read_from") if isinstance(level, dict) else None
+            if not isinstance(source, dict) or type(level.get("factor")) is not int:
+                continue
+            scale = _factors(source.get("factors"))
+            if scale is None:
+                continue
+            line = f"level {level['factor']} from {scale}"
+            if line not in read:
+                read.append(line)
+    dropped = report.get("scales_dropped")
+    said = [f" Read from the source's own scales: {'; '.join(read[:SHORT_SHOWN])}."] if read else []
+    if isinstance(dropped, list) and dropped:
+        said.append(f" The harness dropped {len(dropped)} of the reader's scales (stage.json `scales_dropped`).")
+    return text("".join(said), 2000) if said else ""
+
+
 def check_volume(volume: object) -> str | None:
     """Why a stage.json volume entry cannot be registered, or None. The stage job is reviewed code, but its output
     is still a job's file: the path must stay inside the staged directory and the keys the body needs must exist."""

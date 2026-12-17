@@ -84,6 +84,7 @@ const defaults = () => ({
   level: 4,
   patchZ: 32,
   patchT: 1, // frames a crop of a time series holds; 1 writes no `t`
+  useSourceMultiscales: false, // a coarse level a source stores is taken as stored, not averaged from the finest
   dedup: true,
   T: 0.5,
   cropsTrain: 100000,
@@ -425,6 +426,7 @@ export function bindControls() {
   bind("level", "level", int, touched);
   bind("patchZ", "patchZ", int, touched);
   bind("patchT", "patchT", int, touched);
+  bind("useSourceMultiscales", "useSourceMultiscales", null, touched);
   bind("dedup", "dedup", null, touched);
   bind("temp", "T", int, touched);
   for (const [id, key] of [

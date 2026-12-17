@@ -78,6 +78,7 @@ from .jobspec import (
     levels_key,
     parts_round,
     plane_round,
+    reads_scales,
     rule_levels_key,
     stage_job,
     stage_version,
@@ -116,12 +117,13 @@ from .plan import (
     _group_key,
     bound_access,
     bound_labels,
+    bound_scales,
     bound_shapes,
     build_plan,
     load_records,
     plan_hash,
 )
-from .register import buffer_config, recipe_for, shortfall, volume_bodies
+from .register import buffer_config, recipe_for, scales_read, shortfall, volume_bodies
 from .repair import standing
 from .select import decide_all
 from .spec import SpecError, load_prep_text, load_spec
@@ -583,6 +585,7 @@ class Activities:
             root=self.cfg.root_of(issue),
             stage_version=stage_version(snapshot),
             axes=harness_axes(snapshot),
+            reads_scales=reads_scales(snapshot),
         )
         write_atomic(round_dir / "pins.json", json.dumps(dataclasses.asdict(pins)))  # last: marks the round admitted
         return pins
@@ -616,6 +619,7 @@ class Activities:
             bound_access(rows),
             parts_round(pins.stage_version),
             time_round(pins.axes),
+            bound_scales(rows) if pins.reads_scales else None,
         )
         plan.tensorizer = tensorizer = PLANE_TENSORIZER if planes else self.cfg.sourcing.tensorizer
         manifest = self.cfg.harness.dir / "tensorizers" / tensorizer / "tensorizer.yaml"
@@ -1500,7 +1504,7 @@ class Activities:
         report = _stage_json(staged)
         if not isinstance(report, dict):
             return RegisterResult(refused={record: "stage.json is missing, unreadable or not a JSON object"})
-        result = RegisterResult(short=shortfall(report))
+        result = RegisterResult(short=shortfall(report) + scales_read(report))
         bodies = volume_bodies(
             self._row(round_id, record),
             staged,

@@ -216,15 +216,22 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   evidence that its writer stopped. A buffer round's dataset tries the lock once, with its stage slot in hand, and
   gives the slot back when another owner holds it: it waits for neither while it holds the other
   (`_source_slot_first` in `mia_buffers/workflows.py`). Hand-run harness commands bypass it.
-- **A buffer reads what its crops touch.** No job of a buffer round downloads a record or a file ahead of its
-  reads: the stage job is online and its readers decide (`io.open` by range, `io.fetch` whole), within
-  `limits.job_bytes`: what writing a kept crop reads is read when the crop is kept, so a stage that reaches the
-  cap writes the crops it kept and never fails for it. The plan estimates what a dataset's crops read (`est. read`,
-  each crop's own voxels at every level, uncompressed) and warns of one over the cap. `check_quota` looks at what the raw cache holds, never at a record's size upstream, and the
+- **A buffer reads what its crops touch.** No job of a buffer round downloads a record or a file ahead of its reads: the
+  stage job is online and its readers decide (`io.open` by range, `io.fetch` whole), within `limits.job_bytes`: what
+  writing a kept crop reads is read when the crop is kept, so a stage that reaches the cap writes the crops it kept and
+  never fails for it. The plan estimates what a dataset's crops read (`est. read`, each crop's own voxels at every
+  level, uncompressed) and warns of one over the cap. Every coarse level is reduced by the harness from the array the
+  binding names, the same way for every dataset, unless the definition asks for the source's levels
+  (`sampling.use_source_multiscales`): the rule of a dataset whose prepared row holds scales (`raw_scales`) then says
+  `use_source_multiscales`, the harness takes a level from the scale the source stores at exactly the level's factors,
+  as stored, and never reduces a scale further, and the plan estimates that level by `plan.read_share`, which follows
+  the harness's choice and its minimum for checking a scale: change one and the other. Anything new that takes voxels
+  the source made in place of the harness's is asked for by the definition and is in the rule, so its artifacts are
+  apart from the others'. `check_quota` looks at what the raw cache holds, never at a record's size upstream, and the
   raw quota is where staging waits and the keeper evicts, not a ceiling (one record's path and the caps:
   `docs/development.md`, Sourcing on demand). A raw cache on disk is `ready` whatever it holds (`raw_asset`): the
-  record's lock, not the row, says a job is writing. Anything new that transfers data is sized by what the planned
-  crops touch; the one read beyond them is a filter's test of a draw it rejects, within the same cap.
+  record's lock, not the row, says a job is writing. Anything new that transfers data is sized by what the planned crops
+  touch; the one read beyond them is a filter's test of a draw it rejects, within the same cap.
 - **A chunk holds what its crops cover, and the rule says which arrays are gathered.** A stage reads from the
   source the box of each crop at each level and writes a chunk once, with the parts of it that crops cover and
   the fill value beside them: only a planned sample's region is the source, and the reader takes it from the

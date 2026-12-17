@@ -73,6 +73,13 @@ def time_round(axes: str) -> bool:
     return "t" in axes
 
 
+def reads_scales(snapshot: Path) -> bool:
+    """Whether the harness at `snapshot` (`harness_snapshot`) takes a coarse level from a scale its reader offers
+    under a rule with `use_source_multiscales`: it holds the module that does. The planner asks this through the round's
+    pin before it writes that key into a rule, and for its estimate of what a stage reads."""
+    return (snapshot / "src" / "mia_harness" / "scales.py").is_file()
+
+
 def levels_key(patch: int, levels: list[int], size: dict[str, int] | None = None) -> str:
     """The staged layout's directory key of a record: a pyramid depends on its crop's edge, its size along the
     axes beyond y and x (`p256-z32-l1-2-4`; none for a plane crop) and the levels."""

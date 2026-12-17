@@ -866,6 +866,34 @@ async def test_a_harness_commit_that_keeps_the_staging_version_keeps_the_volume(
     assert pinned(stage_version="", harness_commit="i" * 40) != pinned(stage_version="")  # as it was: by the commit
 
 
+async def test_a_round_estimates_its_reads_by_the_scales_its_pinned_harness_reads(acts, tmp_path):
+    """A round's harness is pinned at admission and a dataset may be bound to a reader of scales after it: under a
+    definition that asks for the source's levels, the estimate counts a row's scales only under a pin that reads
+    them."""
+    acts.registry.put_dataset(BCSS, raw_scales=[[{"y": 2, "x": 2}, {"y": 4, "x": 4}]])
+    set_spec(acts, spec_text().replace("use_source_multiscales: false", "use_source_multiscales: true"))
+    pins = await admitted(acts)
+    assert not pins.reads_scales
+    await acts.plan(7, ROUND, pins)
+    round_dir = acts.cfg.paths.state_dir / "rounds" / ROUND
+
+    def planned() -> dict:
+        rows = json.loads((round_dir / "plan.json").read_text())["rows"]
+        return next(row for row in rows if row["id"] == BCSS)
+
+    finest = planned()
+    assert "use_source_multiscales" not in finest["plan_rule"]  # a harness that reads no scales is not asked for them
+    await acts.plan(7, ROUND, dataclasses.replace(pins, reads_scales=True))
+    # levels 2 and 4 from the source's scales: what each reads is in test_buffers_plan
+    assert planned()["source_bytes"] < finest["source_bytes"]
+    assert planned()["plan_rule"]["use_source_multiscales"] is True
+    module = tmp_path / "hsnap" / "src" / "mia_harness" / "scales.py"  # the snapshot of the pinned commit
+    module.parent.mkdir(parents=True, exist_ok=True)
+    module.write_text("")
+    (round_dir / "pins.json").unlink()
+    assert (await admitted(acts)).reads_scales
+
+
 async def planned_and_bound(acts, record_id: str = U937) -> None:
     """Admit and plan the round and copy the record's binding in: the staged directory's id is built from it."""
     await acts.plan(7, ROUND, await admitted(acts))
