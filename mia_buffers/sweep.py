@@ -182,6 +182,7 @@ class Sweep:
         """One subject's or one case's part of the pass: its failure is the report's, never the pass's."""
         if activity.in_activity():
             activity.heartbeat(what)  # a pass that outlives its timeout is cancelled here, before the next begins
+            await asyncio.sleep(0)  # the worker sends it when the loop runs, and holds at most 1000 until then
         try:
             await work
         except Exception as error:
