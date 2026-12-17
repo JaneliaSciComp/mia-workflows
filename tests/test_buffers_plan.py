@@ -803,6 +803,10 @@ def test_plan_digest_with_gather_golden():
         "gather": [0],
     }
     assert plan_digest(rule) == "830dd7d1617b56c48cfce4b6a0f64088d75641919256389ca766deaddbd83433"
+    # and of a rule of eight frames by 32 planes whose first raw is gathered by frame (its `tests/test_time.py`)
+    frames = {key: value for key, value in rule.items() if key != "gather"}
+    frames |= {"size": {"t": 8, "z": 32}, "gather_frames": [0]}
+    assert plan_digest(frames) == "c8220f5e1ee89757997d9192c1c61e1deab19c33b57c524e199ac2d564994401"
 
 
 def test_a_rule_has_filters_only_when_the_definition_does(spec_2d):
