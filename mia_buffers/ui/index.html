@@ -57,7 +57,9 @@
       <label class="inline">patch <select id="patch"><option>64</option><option>128</option><option>256</option><option>512</option></select></label>
       <label class="inline">coarsest level <select id="level"><option>1</option><option>2</option><option>4</option><option>8</option><option>16</option><option>32</option></select></label>
       <label class="inline">z patch <select id="patchZ"><option>1</option><option>8</option><option>16</option><option>32</option><option>64</option><option>128</option><option>256</option></select></label>
-      <div class="footprint" id="footprint"></div></fieldset>
+      <div class="footprint" id="footprint"></div>
+      <label class="inline"><input type="checkbox" id="sourceLevels"> coarse levels from the source's own pyramid</label>
+      <div class="small">off: every coarse level is averaged here from the finest, the same way for every dataset · on: a level a source stores is taken as the source made it, which reads less and differs from that average</div></fieldset>
     <fieldset><legend>Dedup</legend>
       <label class="inline"><input type="checkbox" id="dedup"> one record per DOI</label></fieldset>
     <fieldset><legend>Weighting temperature <span id="tVal" class="footprint"></span></legend>

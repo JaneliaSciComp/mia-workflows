@@ -2060,7 +2060,7 @@ def test_the_controls_are_filled_from_a_spec_and_say_what_they_cannot_hold() -> 
     ref, controls = "a" * 40, {
         "name": "em pool", "paths": "datasets/2D/** */u937.yaml", "dims": ["2D", "3D"], "lic": ["CC0-1.0", "MIT"],
         "allowUnknown": True, "annRequired": True, "sources": ["manual", "proofread"], "minVox": 1000000,
-        "patch": 128, "level": 8, "patchZ": 16, "dedup": False, "T": 0.25,
+        "patch": 128, "level": 8, "patchZ": 16, "sourceLevels": True, "dedup": False, "T": 0.25,
         "cropsTrain": 5000, "cropsVal": 300, "cropsTest": 200, "maxCrops": 64, "holdout": "u937 bcss",
         "exclude": ["bcss", "u937"], "filterContent": True, "filterLabelled": True,
     }  # fmt: skip
@@ -2092,6 +2092,9 @@ def test_the_controls_are_filled_from_a_spec_and_say_what_they_cannot_hold() -> 
     ]
     hand_controls, hand_text = lost
     assert (hand_controls["filterContent"], hand_controls["filterLabelled"]) == (False, False)
+    # a definition asks for the source's levels in one line, and one that does not has no such line
+    assert load_spec_text(written).sampling.source_levels and "  source_levels: true\n" in written
+    assert hand_controls["sourceLevels"] is False and "source_levels" not in hand_text
     assert hand_controls["name"] == "microscopy-foundation-pretrain" and hand_controls["level"] == 4
     assert load_spec_text(written).select.exclude.ids == ["bcss", "u937"]  # an unchecked dataset is an exclusion
     differs = run_js(
@@ -2986,7 +2989,7 @@ def test_a_new_buffer_skips_blank_crops_and_the_controls_carry_what_only_the_yam
 def test_the_designer_has_the_filter_controls() -> None:
     ui = Path(__file__).parent.parent / "mia_buffers" / "ui"
     index, designer = (ui / "index.html").read_text(), (ui / "designer.js").read_text()
-    for name in ("filterContent", "filterLabelled"):
+    for name in ("filterContent", "filterLabelled", "sourceLevels"):
         assert f'id="{name}"' in index and f'bind("{name}", "{name}"' in designer
     assert "labelledPercent" not in index + designer  # the annotation filter is a checkbox: it takes no number
 
