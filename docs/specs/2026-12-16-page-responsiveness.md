@@ -1,11 +1,15 @@
 # MIA: the page answers at once, on the server it has — Spec
 
-**Status:** v0.1 · 2026-12-16 · draft, not approved. The report is the user's (2026-12-16): the page of the
+**Status:** v0.2 · 2026-12-16 · draft, not approved. The report is the user's (2026-12-16): the page of the
 production installation lags, and at times freezes for a few seconds. This spec records what was measured that
 day, the architectures that were weighed against it (§4, kept so the question can be reopened with numbers),
 and the seven changes that were chosen (§5). The user chose the direction on 2026-12-16: keep one process,
 threads and SQLite, fix the causes, add a log of slow requests. Choices that are the author's and open to the
-user are marked *call* and gathered in §8.
+user are marked *call* and gathered in §8. v0.2 takes in a review against the code (Codex, 2026-12-16): what
+the Overview's timed refresh is for and what may and may not be taken from it (§5.6), which refreshes a hidden
+tab holds back (§5.6), the approval checks that are named (§5.5), what the slow-request line holds and cannot
+see (§5.7), a test of the whole sequence of requests and two more measurements (§6), and a rollout that is the
+installation's own (§7).
 
 ## 1. Intent
 
@@ -140,28 +144,61 @@ No worker reads `jobs` from `GET /cases` (the repair agent's own `jobs` are a sw
 ### 5.5 A host is checked against the rows that can approve it
 
 A row approves a host for a dataset only when it is for all datasets or for that dataset. `HostFacts` holds
-the approval rows by the dataset they are for, and a check about a dataset (`_waiting`, `_host_entry`, `_why`)
-is given the rows for all datasets and the dataset's own; whether the base policy allows a host is asked once
-per host. `HostCheck.approved_as` and what every route answers are unchanged. If `/hosts` still misses its
-target (§6), the catalog's part of `_host_facts` (which hosts each record needs) is kept per catalog ref and
+the approval rows by the dataset they are for. The checks about one dataset (`_waiting`, and the `state` of
+each dataset in `_host_levels`) are given the rows for all datasets and the dataset's own; the check about all
+datasets (`_host_entry`) is given the rows for all. Whether the base policy allows a host is asked once per
+host. `HostCheck.approved_as` and what every route answers are unchanged. If `/hosts` still misses its target
+(§6), the catalog's part of `_host_facts` (which hosts each record needs) is kept per catalog ref and
 refused-hosts value, as the note in that function says.
 
-### 5.6 The Overview asks once, and a hidden tab asks for nothing
+### 5.6 The Overview asks once at a time, and a hidden tab asks for nothing
 
-- **One cases load.** The cases the Overview keeps for 60 s are kept beside the view, not in what one draw
-  built, as the load in flight: a second draw within that time waits for the same answer. A draw a person
-  asked for (a route, a button) after the 60 s loads anew, as today.
-- **A health check redraws only on a change.** `checkHealth` calls a view's stream handler when what is away
-  (`downLines`) differs from what the last check found, and not on the first check after boot, whose view was
-  just loaded.
-- **Hidden tabs.** While `document.hidden`, a stream event and a timed refresh (the Buffers list, a buffer's
-  page) only mark the view as behind; when the tab is shown again it refreshes once if it is behind. *call*
+**What the timed refresh is for, and stays.** Once a minute the health check also refreshes the view on
+screen. Two things reach the Overview only that way: a repair report grows overdue by time alone, which moves
+subjects from `in repair` to `needs human` with no write (`_repairs`), and a new repair report announces
+nothing on the stream (`_put_report`). So a visible Overview is refreshed once a minute, whatever the stream
+said, and that refresh loads everything anew, the cases included. A visible Overview is then at most about a
+minute behind what no stream event tells of.
+
+**Two kinds of draw.** A draw a person asked for (a route, a button, the reload after an action) always loads
+anew and is never held back. Every other refresh is a background refresh: a stream event, the stream's
+reopening, the minute's refresh, the Overview's held-back stream refresh, the 30 s refresh of the Buffers list
+and of a buffer's page, the retry of a subject's page that did not load, and the look when an asked action's
+wait ends.
+
+**One load of the Overview at a time.** A background refresh that arrives while the Overview is loading starts
+no second load: it runs once when that load has ended, and after the stream's hold (10 s) like any other.
+This is what happens to a stream event during boot: the change it tells of may be missing from the answers
+under way, so its refresh is owed, later and once.
+
+**The cases.** A background refresh uses the cases the Overview last loaded while they are under 60 s old, or
+waits for a load of them that is under way; the minute's refresh and a person's draw load them anew. The
+cases are kept beside the view, not in what one draw built. Until the next minute's refresh the case lists can
+be behind the counts and the tables next to them, as they can today.
+
+**The health check's answer.** When a health check answers, the Overview draws its System section again from
+what it holds (the last report, the cases, the new health) and sends nothing. The check that the stream's
+first open starts therefore costs the view no request, and System never says that all services run while the
+banner names one that is away.
+
+**Hidden tabs.** *call* While `document.hidden`, no background refresh sends a request: each only marks the
+tab as behind. The stream stays connected, so nothing is lost and nothing reconnects. When the tab is shown
+again it checks health once and, if it is behind, refreshes the view on screen once, as a background refresh:
+text a person typed is kept as it is today (`keepTyping`). Every source above goes through one entry of the
+page that decides this, and the Buffers list and a buffer's page, which have a redraw of their own, are
+refreshed through it too.
 
 ### 5.7 A slow request leaves a line
 
-The handler times `service.handle` and the write of its answer, and prints one line for a request that took
-over 0.5 s: `slow GET /cases?days=7 200 2.31s 2516831B`. A stream is not timed. The threshold is a constant
-beside the handler, not a setting. The line goes where the service's output goes (`mia logs`). *call*
+The handler times `service.handle` and the write of its answer on the monotonic clock, and prints one flushed
+line for a request that took over 0.5 s: `slow GET /cases?days 200 2.31s 2516831B`. The line holds the path
+and the names of the query's parameters, never their values (what a person searched for, a consumer's id), as
+a job record holds its environment by name. A stream is not timed. The threshold is a constant beside the
+handler, not a setting. The line goes where the service's output goes (`mia logs`). *call*
+
+What the line cannot see: the time a request waits to be connected, which was the largest measured cause
+(§2, cause 1), is over before the handler starts. `docs/deployment.md` therefore names the two checks of the
+listener (Appendix) as what to look at when the page freezes and the log shows nothing slow.
 
 ## 6. How it is checked
 
@@ -173,11 +210,15 @@ Tests count work, never time (ruling of 2026-12-13): each change gets the test t
 - §5.3: `Ledger.assets` answers what it answered, in a fixed number of queries whatever the number of assets.
 - §5.4: `GET /cases` has no `jobs` and lists no directory; `GET /cases/<id>` has them; the page test's list of
   read routes holds the new one; a closed case has no detail in the DOM.
-- §5.5: the Hosts tests pass unchanged, and `approved_as` is called with a dataset's own rows and the rows for
-  all.
-- §5.6: under node, two draws of the Overview within a minute send one `/cases`; a health check with nothing
-  new redraws nothing; a hidden view sends nothing on a stream event and one refresh when shown.
-- §5.7: a request over the threshold prints its line, one under it prints none (the clock is passed in).
+- §5.5: the Hosts tests pass unchanged, and no check about a dataset is given another dataset's rows.
+- §5.6, under node, with the requests the page sends recorded in order: opening the Overview sends each of
+  its requests once; a stream event while that load is under way sends nothing until the load has ended, then
+  one refresh whose cases come from the load before; a health answer sends nothing and draws System; the
+  minute's refresh sends `/cases` again; a person's draw sends `/cases` again though a load is a second old; a
+  hidden tab sends nothing on any background source (each is tried) and one refresh when shown, and none when
+  nothing arrived meanwhile; text typed on the Overview survives the refresh on return.
+- §5.7: a request over the threshold prints its line with parameter names and no values, one under it prints
+  none (the clock is passed in).
 
 Measured by hand after the build, over a copy of the production ledger (Appendix), each route alone:
 
@@ -188,26 +229,34 @@ Measured by hand after the build, over a copy of the production ledger (Appendix
 | `/cases?days=7` | 1 to 4 s | under 0.1 s |
 | `/hosts` | 2.6 s | under 0.5 s |
 | `/catalog/datasets?limit=1`, `/assets/raw?limit=1`, `/decisions?limit=50` | 0.57, 0.31, 0.44 s (locally) | each at most 0.3 s |
-| Requests when the Overview opens | 12, two of them `/cases` | 6, one `/cases` |
+| Requests when the Overview opens, no stream event meanwhile | each of the view's 7 twice | each once: boot 2 (`/meta`, `/catalogs`), health 2 (`/health`, `/repair`), the view 7 |
 | The Overview's requests sent together, slowest | 2.3 s (locally) | under 0.5 s |
+| From a click on a tab to its view drawn (headless browser, each view) | 3 to 5 s on the Overview and Datasets | under 1 s |
+| A trainer's draw alone, and while the Overview's requests are sent (locally) | not measured | no target: recorded here, for §4.4 |
 
 ## 7. Rollout
 
-No change to the ledger's schema, to `mia.yaml`, to a workflow or to an activity's result. buffer-api is
-restarted (`mia restart` of the service that runs it); workers keep running. A page open across the restart
-reconnects its stream and loads the new modules on its next reload; an old page on a new server shows a case
-without job links until then, and nothing else differs. There is no way back to consider: the release before
-reads the same ledger.
+No change to the ledger's schema, to `mia.yaml`, to a workflow or to an activity's result, and nothing to
+migrate. The change is under `mia_buffers/`, so it is built on a branch, merged onto `dev` and followed by
+`mia restart` with the checks every restart gets: a restart of the service restarts its worker with
+buffer-api, and a worker left on the code of before would be reported by the repair agent. Production gets it
+with the next release, by the release procedure. A page open across the restart reconnects its stream; until
+it is reloaded it runs the modules of before against the new server and shows a case without its job links,
+and nothing else differs. Going back is the release before: it reads the same ledger.
 
 ## 8. Calls open to the user
 
-1. **Hidden tabs ask for nothing (§5.6).** The alternative is to let them follow the stream as today, which
-   keeps a tab current the moment it is shown at the cost of every open tab's refreshes.
+1. **Hidden tabs ask for nothing (§5.6).** The alternative is to let them refresh as today, which keeps a tab
+   current the moment it is shown at the cost of every open tab's refreshes. It is the one part of §5 that no
+   measured freeze needs: after §5.2 to §5.4 a refresh of the Overview is cheap. It is in because open tabs
+   add up, and it can be left out without touching the rest.
 2. **The slow-request threshold is 0.5 s and a constant (§5.7).**
-3. **`GET /cases` keeps each case's whole data.** The answer stays near 2.2 MB. A short form for the page (what
+3. **The slow-request line names a query's parameters without their values (§5.7).** A line then cannot tell
+   `status=working` from `status=needs human`; the route and the time are what it is for.
+4. **`GET /cases` keeps each case's whole data.** The answer stays near 2.2 MB. A short form for the page (what
    a row shows, the rest from `GET /cases/<id>`) is a small step from §5.4 and is left out until somebody
    uses the page over a slow link (§4.6).
-4. **The targets of §6** are the author's reading of what each change removes, not requirements of the user.
+5. **The targets of §6** are the author's reading of what each change removes, not requirements of the user.
 
 ## Appendix: measuring again
 
@@ -218,4 +267,7 @@ reads the same ledger.
 - **The listener.** Forty concurrent requests for `/meta` straight to buffer-api's port, reading each one's
   connect time; on the host, `nstat -az TcpExtListenOverflows` and the listener's queue in `ss -ltn`.
 - **The page.** Headless Chromium driven by `playwright-core`: open the Overview, visit each view, and record
-  per view the requests with their times and the main thread's long tasks (`PerformanceObserver`, `longtask`).
+  per view the requests with their times, the main thread's long tasks (`PerformanceObserver`, `longtask`),
+  and the time from the click to the view's last answer drawn.
+- **A trainer beside the page.** Over the local copy served with `make_server`: register a consumer on a
+  buffer the copy serves, time its draws alone, then again while the Overview's requests are sent in a loop.
