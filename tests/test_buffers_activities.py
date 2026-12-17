@@ -259,13 +259,6 @@ async def test_plan_leaves_out_a_dataset_the_labelled_filter_cannot_pass(acts):
     assert [d.record for d in result.pool] == [BCSS]
 
 
-async def test_plan_warns_of_datasets_over_the_stage_cap(acts):
-    acts.cfg.limits.stage_bytes = 1
-    await acts.plan(7, ROUND, await admitted(acts))
-    plan = json.loads((acts.cfg.paths.state_dir / "rounds" / ROUND / "plan.json").read_text())
-    assert any("limits.stage_bytes (1 B)" in warning for warning in plan["warnings"])
-
-
 async def test_plan_without_tensorizer_is_invalid(acts):
     shutil.rmtree(acts.cfg.harness.dir / "tensorizers")
     result = await acts.plan(7, ROUND, await admitted(acts))

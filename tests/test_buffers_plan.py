@@ -419,8 +419,6 @@ def test_the_bytes_estimate_counts_the_label_arrays(spec):
     assert by_record == boxes * (1 + 8 + 8)
     assert planned({HEMIBRAIN: [1]})[0] == boxes * (1 + 8)  # the binding pairs one label with its raw
     assert planned({HEMIBRAIN: [3]})[0] == boxes * (1 + 8 + 8 + 8)  # one more than the record lists: its widest
-    over = build_plan(spec_with(spec, **MIXED), "h", None, records(), stage_bytes=boxes * 2).warnings
-    assert any("limits.stage_bytes" in warning and HEMIBRAIN in warning for warning in over)
 
 
 def test_valid_2d_plan(spec_2d):
@@ -763,17 +761,6 @@ def test_the_plan_table_shows_each_datasets_crops_and_coverage(plan_2d, spec_2d)
     assert f"planned {planned} of requested {sum(spec_2d.sampling.crops.values())} crops; ~" in md
     assert "expectation over each record's items" in md
     assert plan_2d.crops == spec_2d.sampling.crops
-
-
-def test_a_dataset_estimated_over_the_stage_cap_is_a_plan_warning(spec_2d, plan_2d):
-    assert not any("limits.stage_bytes" in warning for warning in plan_2d.warnings)  # no cap given: nothing to say
-    tight = build_plan(spec_2d, "h", None, records(), stage_bytes=1)
-    over = [warning for warning in tight.warnings if "limits.stage_bytes" in warning]
-    assert len(over) == 1 and over[0].startswith("2 datasets are estimated over limits.stage_bytes (1 B)")
-    assert BCSS in over[0] and U937 in over[0] and "sampling.max_crops_per_dataset" in over[0]
-    assert tight.valid  # a warning: the stage job measures the real bytes
-    roomy = build_plan(spec_2d, "h", None, records(), stage_bytes=1e15)
-    assert not any("limits.stage_bytes" in warning for warning in roomy.warnings)
 
 
 FILTERS = [{"name": "content"}, {"name": "labelled"}]

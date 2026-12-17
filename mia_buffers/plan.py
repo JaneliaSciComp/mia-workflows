@@ -556,8 +556,7 @@ def _planned(
 
     The bytes: a crop's own voxels per level and frame, patch² per plane × the bytes of a voxel (the raw's
     channels × itemsize and its labels, `_label_bytes` of `labels`), uncompressed, and never more than the whole
-    pyramids of the record when every array has a shape; the stage job counts the same against
-    `limits.stage_bytes`. The source bytes: the voxels the crop covers at each level, at level `factor` a box of
+    pyramids of the record when every array has a shape. The source bytes: the voxels the crop covers at each level, at level `factor` a box of
     (patch × factor)² raw pixels per raw plane and `factor` raw planes per plane of a deep crop, uncompressed;
     never more than the whole arrays. Without `parts` (a round whose harness reads and writes whole chunks,
     `jobspec.parts_round`) both count the up to four chunks a crop lies in per plane, four times that. The stage
@@ -677,7 +676,6 @@ def build_plan(
     catalog_ref: str | None,
     records: list[tuple[str, dict]],
     prepared: set[str] | None = None,
-    stage_bytes: float | None = None,
     bound: dict[str, list[dict[str, int]]] | None = None,
     labels: dict[str, list[int]] | None = None,
     planes: bool = False,
@@ -690,7 +688,6 @@ def build_plan(
     crops only) every crop is a plane and the buffer's axes are y, x, whatever the definition's sizes.
     With `prepared` (the ids of prepared datasets), a row
     that fits but is not prepared is out of the pool with the rule `not prepared`; None skips that rule. With
-    `stage_bytes` (the deployment's cap on one staged artifact), rows estimated over it are a warning. With
     `bound` (`bound_shapes` of the dataset rows), a record is also fitted against the arrays its binding reads,
     and one that gives no shape is planned from them (`with_measured`);
     with `labels` (`bound_labels` of them), against the labels a `labelled` filter needs, and its bytes count
@@ -783,14 +780,6 @@ def build_plan(
     warnings = list(spec.warnings)
     if "content_hash" in spec.select.dedup.by:
         warnings.append(CONTENT_HASH_WARNING)
-    over = sorted(row.id for row in pool if stage_bytes is not None and row.planned_bytes > stage_bytes)
-    if over and stage_bytes is not None:
-        # the estimate is an upper bound and the stage job measures the real chunks: a warning, not an error
-        warnings.append(
-            f"{len(over)} dataset{'s are' if len(over) > 1 else ' is'} estimated over limits.stage_bytes "
-            f"({human_bytes(int(stage_bytes))}) and may fail to stage: {_some(over)}; "
-            "lower sampling.max_crops_per_dataset"
-        )
     reads = sorted(row.id for row in pool if job_bytes is not None and row.source_bytes > job_bytes)
     if reads and job_bytes is not None:
         # uncompressed: a source's compression decides, and a stage job over the cap keeps the crops it drew
