@@ -359,16 +359,14 @@ class Spec(_Strict):
         return {axis: max(found) for axis in DEEP_AXES if (found := [size[axis] for size in sizes if axis in size])}
 
     def axes(self) -> str:
-        """The buffer's axes, of its tensor: y and x, with z and t before them where the buffer's size is above 1.
-        They follow the selection, never the records that fit."""
+        """The buffer's axes, of its tensor: y and x, with t and z before them, t first, where the buffer's size
+        is above 1. They follow the selection, never the records that fit."""
         return "".join(axis for axis in DEEP_AXES if axis in self.size()) + "yx"
 
 
 DIMS = ("2D", "2D+t", "3D", "3D+t")
 # the axes a crop may be more than one voxel along beyond y and x, in tensor order
-# ponytail: z alone while no reader presents a time axis; "t" goes first here when the harness stages frames, and
-# until then a record whose block asks for several frames is out of the plan (`mia_buffers.plan.fit`)
-DEEP_AXES = ("z",)
+DEEP_AXES = ("t", "z")
 
 
 def _admits(filter_: Filter, dims: str) -> bool:

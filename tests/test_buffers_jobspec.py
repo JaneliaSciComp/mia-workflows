@@ -69,6 +69,20 @@ def test_artifact_id_names_the_harness_by_its_staging_version():
     assert artifact_id(*base[:5], "", "1") != artifact_id(*base[:5], "", "2") != staged
 
 
+def test_the_axes_a_round_reads_are_read_from_the_harness_snapshot(tmp_path):
+    from mia_buffers.jobspec import harness_axes, time_round
+
+    assert harness_axes(tmp_path) == "czyx" and not time_round("czyx")  # a harness from before it named its axes
+    assert not time_round("")  # a pin written before a round kept them
+    named = tmp_path / "src" / "mia_harness" / "AXES"
+    named.parent.mkdir(parents=True)
+    named.write_text("tczyx\n")
+    assert harness_axes(tmp_path) == "tczyx" and time_round("tczyx")
+    named.write_text("t, c, z\n")
+    with pytest.raises(ValueError, match="not a list of axes"):
+        harness_axes(tmp_path)
+
+
 def test_stage_version_is_read_from_the_harness_snapshot(tmp_path):
     assert stage_version(tmp_path) == ""  # a harness from before it named one
     named = tmp_path / "src" / "mia_harness" / "STAGE_VERSION"

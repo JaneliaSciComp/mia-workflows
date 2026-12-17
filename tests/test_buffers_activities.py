@@ -745,6 +745,23 @@ async def test_read_binding_missing_or_wrong_record(acts):
     assert not info.found and "names record 'other'" in info.errors[0]
 
 
+async def test_a_round_whose_harness_reads_no_time_is_handed_no_binding_of_a_series(acts):
+    """A plan may wait for its approval while a dataset is prepared again: the round copies the binding that is
+    saved when it stages, and one pinned to a harness that reads no time axis refuses a dataset bound as a series,
+    so no stage job of it starts."""
+    await acts.plan(7, ROUND, await admitted(acts))
+    assert acts._pins(ROUND).axes == "czyx"  # the test's harness names no axes: what a reader could always present
+    path = write_binding(acts, U937, ["https://zenodo.org/a.tif"])
+    assert (await acts.read_binding(ROUND, U937)).found
+    bound = {"binding": hashlib.sha256(path.read_bytes()).hexdigest(), "access": ["frame"]}
+    (path.parent / "shapes.json").write_text(json.dumps({**bound, "raw": [{"t": 450, "c": 3, "y": 2048, "x": 2048}]}))
+    info = await acts.read_binding(ROUND, U937)
+    assert not info.found and info.errors == [f"{U937}: the round's harness reads no time axis"]
+    pins_file = acts.cfg.paths.state_dir / "rounds" / ROUND / "pins.json"
+    pins_file.write_text(json.dumps({**json.loads(pins_file.read_text()), "axes": "tczyx"}))
+    assert (await acts.read_binding(ROUND, U937)).found  # a round whose harness reads time stages it
+
+
 async def test_read_binding_needs_the_manifest_mia_data_published_for_it(acts):
     """Spec §4.2: a binding.yaml alone (placed by hand, or edited after the crops were verified) is not prepared."""
     await acts.plan(7, ROUND, await admitted(acts))
