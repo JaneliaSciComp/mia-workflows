@@ -601,7 +601,6 @@ class Activities:
         records = await asyncio.to_thread(registry.records, ref)
         rows = await asyncio.to_thread(registry.datasets, "prepared")
         prepared, bound, labels = {row["id"] for row in rows}, bound_shapes(rows), bound_labels(rows)
-        stage_bytes = self.cfg.limits.stage_bytes or self.cfg.limits.job_bytes
         planes = plane_round(pins.stage_version)  # the pinned harness says what the round can be asked
         plan = await asyncio.to_thread(
             build_plan,
@@ -610,7 +609,6 @@ class Activities:
             ref,
             records,
             prepared,
-            stage_bytes,
             bound,
             labels,
             planes,

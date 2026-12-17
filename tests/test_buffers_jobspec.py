@@ -100,22 +100,13 @@ def test_artifact_id_takes_the_plan_digest():
     assert artifact_id(*base, "d" * 64) != artifact_id(*base) and len(artifact_id(*base, "d" * 64)) == 16
 
 
-def test_stage_job_names_the_plan_and_voxel_files_and_the_stage_cap(tmp_path):
-    cfg = _cfg(tmp_path, limits={"job_bytes": 1e6, "stage_bytes": 2e6})
+def test_stage_job_names_the_plan_and_voxel_files(tmp_path):
+    cfg = _cfg(tmp_path)
     spec = stage_job(
         cfg, _args(cfg, cfg.paths.work_root / "w" / "stage-rec", [], str(tmp_path / "out")), tmp_path / "snap"
     )
     assert "--plan plan-rule.json --voxel-size voxel_size.json" in spec.command and "--levels" not in spec.command
     assert "--patch" not in spec.command and "--voxel-size-nm" not in spec.command
-    assert spec.env["MIA_HARNESS_STAGE_BYTES"] == "2000000"
-
-
-def test_stage_cap_defaults_to_job_bytes(tmp_path):
-    cfg = _cfg(tmp_path)
-    spec = stage_job(
-        cfg, _args(cfg, cfg.paths.work_root / "w" / "stage-rec", [], str(tmp_path / "out")), tmp_path / "snap"
-    )
-    assert spec.env["MIA_HARNESS_STAGE_BYTES"] == "1000000"
 
 
 def test_a_stage_job_carries_a_granted_pattern_into_the_harness_list(tmp_path):

@@ -204,7 +204,6 @@ class LimitsCfg(BaseModel):
     revisions). Per disk root is `QuotaCfg`; per request is `AutonomyCfg` (mia_core.config)."""
 
     job_bytes: float = 5e9
-    stage_bytes: float | None = None  # cap on one staged artifact's uncompressed planned bytes; None = job_bytes
     job_walltime_min: int = 120
     agent_max_budget_usd: float = 5
     max_stage_attempts: int = 1

@@ -153,6 +153,5 @@ def stage_job(cfg: Config, args: StageJobArgs, snapshot: Path) -> JobSpec:
     spec.env.update(
         MIA_HARNESS_CACHE_DIR=cache,
         MIA_HARNESS_CACHE_WRITABLE="1" if args.cache_writable else "0",
-        MIA_HARNESS_STAGE_BYTES=str(int(cfg.limits.stage_bytes or cfg.limits.job_bytes)),
     )
     return spec

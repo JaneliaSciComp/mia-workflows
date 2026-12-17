@@ -1088,11 +1088,8 @@ outlast an eviction and open over a share that does not follow links.
 on demand". It writes one sparse OME-Zarr 0.6 pyramid per volume, holding only the chunks the planned samples touch,
 with its derivation recorded in the Zarr's attributes; `check-stage` verifies it against the 0.6 schemas. The job's
 reservation is settled once, after its report is read, with the report's `bytes_fetched` (a failed report's too) and
-with 0 when there is no report. Two byte caps reach the job: `MIA_HARNESS_JOB_BYTES` (`limits.job_bytes`) on what it
-transfers from the source, and `MIA_HARNESS_STAGE_BYTES` (`limits.stage_bytes`, default `limits.job_bytes`) on the
-uncompressed bytes of the source that the artifact it plans to write holds: in each chunk the voxels its crops cover,
-never the fill value beside them. The stage job reads what writing a kept crop will read as soon as
-the crop is kept, so the job's byte cap is met on a draw: the volume's draws end there, the crops kept are written, and
+with 0 when there is no report. One byte cap reaches the job: `MIA_HARNESS_JOB_BYTES` (`limits.job_bytes`) on what it
+transfers from the source. The stage job reads what writing a kept crop will read as soon as the crop is kept, so the job's byte cap is met on a draw: the volume's draws end there, the crops kept are written, and
 the volume's `selection` says `ended: byte_cap`; a stage that kept nothing before the cap fails naming it. A stage reads
 from the source the box of each crop at every level, (patch × factor)² raw pixels per plane, and no more; an array read
 by whole planes is asked for the box that spans its crops on a plane. The round's plan estimates the boxes per dataset
@@ -1102,9 +1099,7 @@ a dataset estimated over `limits.job_bytes`. For a round pinned to a harness tha
 
 **How many crops, and where.** The spec's `sampling.crops` is the buffer's distinct crops per split. A dataset's count
 in a split is its weight's share of that, at least 1, rounded up to a power of two and at most
-`sampling.max_crops_per_dataset` (`plan.crops_for`; the count is the plan rule's `samples`). One artifact must stay
-under `limits.stage_bytes`: the round's plan warns of a dataset whose estimate (its raw array and the label arrays
-staged beside it) is over it, and a stage job over it fails with `plan exceeds stage cap`. The stage job shares the
+`sampling.max_crops_per_dataset` (`plan.crops_for`; the count is the plan rule's `samples`). The stage job shares the
 record's count among its volumes in proportion to the room each holds in the split (the footprints of its range times
 those across the other axes), and places every crop at random: a position whose coarsest footprint lies inside the
 volume and, along the volume's cut axis, inside the split's range. Crops of a split may overlap, but a position drawn
