@@ -1915,6 +1915,29 @@ def test_a_subject_whose_fix_waits_at_the_catalog_needs_nobody_here(phase, shelv
     assert status_of(phase, shelved, {"id": 1, "rule": "record gap", "needs": "merge it", **repair}, acting) == status
 
 
+def test_a_status_list_builds_the_views_of_its_page(tmp_path, monkeypatch):
+    """Spec page-responsiveness §5.2: the list is sorted and cut by the stored rows and their status, and only
+    the rows it returns get their full view."""
+    s = svc(tmp_path)
+    for number in range(1, 8):
+        worker(s, "PUT", f"/subjects/dataset/{number}", {"key": f"rec-{number}", "stage": "blocked"})
+    worker(s, "PUT", "/subjects/dataset/8", {"key": "rec-8"})  # not started: in the counts, not in the list
+    worker(s, "PUT", "/subjects/prep/9", {"key": "prep-9", "stage": "stopped"})
+    whole = call(s, "GET", "/subjects", {"status": "needs human"})[1]
+    assert len(whole["subjects"]) == 8 and "total" not in whole
+    built = []
+    view_of = s._subject_view
+    monkeypatch.setattr(s, "_subject_view", lambda row, *rest: built.append(row["key"]) or view_of(row, *rest))
+    asked = {"status": "needs human", "limit": "3", "offset": "2", "sort": "key", "dir": "desc"}
+    page = call(s, "GET", "/subjects", asked)[1]
+    by_key = sorted(whole["subjects"], key=lambda view: view["key"], reverse=True)
+    assert page["subjects"] == by_key[2:5] and page["total"] == 8
+    assert (page["counts"], page["kinds"]) == (whole["counts"], whole["kinds"])
+    assert sorted(built) == sorted(view["key"] for view in page["subjects"])
+    found = call(s, "GET", "/subjects", {**asked, "offset": "0", "q": "prep"})[1]
+    assert [view["key"] for view in found["subjects"]] == ["prep-9"] and found["total"] == 1
+
+
 def test_a_dataset_that_waits_for_the_catalog_is_listed_under_its_own_status(tmp_path):
     s, _ = _acting(tmp_path)
     worker(s, "PUT", "/subjects/dataset/7", {"key": "rec-a", "stage": "blocked"})

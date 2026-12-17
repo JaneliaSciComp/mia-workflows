@@ -1666,37 +1666,47 @@ class BufferService:
         holds, repairs = self.ledger.shelved(), self._repairs()
         waits = status == "needs human"
         counts: dict[str, dict[str, int]] = {kind: {} for kind in SUBJECT_RULES}
-        views = []
+        # the list before its cut: a buffer as its view, since whether its round waits for files is read from
+        # one (there are few buffers); any other subject as its stored row with its status, which is all that
+        # the sorts and the search read
+        needs: list[dict] = []
         # ponytail: reads every subject; a status column and an index when there are tens of thousands
         for row in self.ledger.find_subjects():
-            # the status needs no view: one is built only for a subject this list may hold
             is_now = self._status_of(row, holds, repairs)
             counts[row["kind"]][is_now] = counts[row["kind"]].get(is_now, 0) + 1
-            if is_now == status or (waits and row["kind"] == "buffer"):  # a buffer may wait for files while working
-                views.append(self._subject_view(row, holds, repairs))
-        for index, view in enumerate(views):
-            if view["kind"] == "buffer" and "dropped" in view["actions"]:
-                # the round's buffer has the id of the go that started it
-                gos = [a for a in self.ledger.actions("buffer", view["number"]) if a["action"] == "go"]
-                board = self.ledger.buffer_datasets(f"i{view['number']}-e{gos[-1]['id']}") if gos else []
-                if drops := [row["record"] for row in board if row["status"] == "waiting-drop"]:
-                    views[index] = {**view, "drops": drops}
+            if row["kind"] != "buffer":
+                if is_now == status:
+                    needs.append({**row, "status": is_now})
+            elif is_now == status or waits:  # a buffer may wait for files while working
+                view = self._subject_view(row, holds, repairs)
+                if "dropped" in view["actions"]:
+                    # the round's buffer has the id of the go that started it
+                    gos = [a for a in self.ledger.actions("buffer", view["number"]) if a["action"] == "go"]
+                    board = self.ledger.buffer_datasets(f"i{view['number']}-e{gos[-1]['id']}") if gos else []
+                    if drops := [row["record"] for row in board if row["status"] == "waiting-drop"]:
+                        view = {**view, "drops": drops}
+                if view["status"] == status or view.get("drops"):
+                    needs.append(view)
+
+        def viewed(rows: list[dict]) -> list[dict]:
+            """Each row as its full view: a buffer has it, any other subject's is built here."""
+            return [row if "phase" in row else self._subject_view(row, holds, repairs) for row in rows]
+
         failed = []
         for action in self.ledger.undelivered(time.time() - 86400):
             found = self.ledger.find_subjects(kind=action["kind"], number=action["number"])
             failed.append({**action, "subject": self._subject_view(found[0], holds, repairs) if found else None})
-        needs = [view for view in views if view["status"] == status or (waits and view.get("drops"))]
-        kinds = {kind: sum(1 for view in needs if view["kind"] == kind) for kind in SUBJECT_RULES}
+        kinds = {kind: sum(1 for row in needs if row["kind"] == kind) for kind in SUBJECT_RULES}
         if (kind := query.get("kind")) is not None:
             if kind not in SUBJECT_RULES:
                 raise HttpError(422, f"kind must be one of {list(SUBJECT_RULES)}, got {kind!r}")
-            needs = [view for view in needs if view["kind"] == kind]
+            needs = [row for row in needs if row["kind"] == kind]
         page = self._page_of(query, SUBJECT_SORTS)
         out = {"failed": failed, "kinds": kinds, "counts": counts}
         if page is None:
-            return 200, {"subjects": needs, **out}, {}
+            return 200, {"subjects": viewed(needs), **out}, {}
         rows, total = paged(needs, page, SUBJECT_SORTS, _subject_haystack)
-        return 200, {"subjects": rows, "total": total, **out}, {}
+        return 200, {"subjects": viewed(rows), "total": total, **out}, {}
 
     def _lookup(self, *, query: dict[str, str], body: bytes) -> Response:
         """From what a person has in hand to the subjects: an issue number (`234`, `#234`) or a subject's own
