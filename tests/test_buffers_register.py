@@ -10,6 +10,7 @@ from mia_buffers.api import BufferService, make_server
 from mia_buffers.ledger import Ledger
 from mia_buffers.register import (
     _cut,
+    _planes,
     _split_planes,
     _split_ranges,
     buffer_config,
@@ -150,6 +151,23 @@ def test_malformed_samples_are_refused(tmp_path, spec_2d, samples):  # noqa: F81
     refused: dict[str, str] = {}
     assert volume_bodies(ROW, staged, spec_2d, report, refused) == []
     assert refused == {"u937/v0.zarr": "samples is not {split: [descriptor]}"}
+
+
+def test_a_candidate_of_several_frames_has_a_centre_in_space_alone(tmp_path):
+    """Along t a crop has a start and no centre (the harness's `select_samples`): the frames are in `starts`."""
+    staged = write_stage_json(tmp_path / "u937")
+    report = json.loads((staged / "stage.json").read_text())
+    frames = {**GOOD_CANDIDATE, "plane": {}, "size": {"t": 8}, "starts": {"1": [17, 0, 0]}}
+    deep = {**frames, "size": {"t": 8, "z": 32}, "centre_nm": [1.0, 2.0, 3.0], "starts": {"1": [17, 0, 0, 0]}}
+    single = {**GOOD_CANDIDATE, "plane": {"t": 17, "z": 3}}  # one frame of a series: its frame beside its plane
+    for candidate in (frames, deep, single):
+        report["volumes"][0]["samples"] = {"train": [candidate]}
+        assert check_volume(report["volumes"][0]) is None
+    for centre in ([1.0, 2.0, 3.0], [1.0, 2.0, 3.0, 4.0]):  # one per axis of `starts`
+        report["volumes"][0]["samples"] = {"train": [{**frames, "centre_nm": centre}]}
+        assert check_volume(report["volumes"][0]) == "samples is not {split: [descriptor]}"
+    report["volumes"][0]["samples"] = {"train": [{**deep, "centre_nm": [1.0, 2.0, 3.0, 4.0]}]}
+    assert check_volume(report["volumes"][0]) == "samples is not {split: [descriptor]}"
 
 
 def test_split_planes_golden():
@@ -574,6 +592,36 @@ def test_split_ranges_golden():
     assert none == ("y", {"test": (0, 0), "train": (0, 0), "val": (0, 0)})
     held = _split_ranges("r/v0.zarr", *STACK, {**SIXTY, "policy": "holdout"})
     assert held == ("z", {"test": (0, 10), "train": (0, 0), "val": (0, 0)})
+
+
+def test_the_cut_of_a_series_golden():
+    """The harness's `tests/test_time.py` pins the same numbers (`test_the_cut_of_a_series_golden`): a series of
+    450 volumes under a crop of one frame is cut into runs of 360, 45 and 45 frames."""
+    volumes = ({"t": 450, "z": 100, "y": 2048, "x": 2048}, {"t": 1, "z": 64, "y": 512, "x": 512})
+    assert _split_ranges("r/v0.zarr", *volumes, EIGHTY) == (
+        "t",
+        {"test": (360, 405), "train": (0, 360), "val": (405, 450)},
+    )
+    movie = _split_ranges("r/v0.zarr", {"t": 450, "y": 2048, "x": 2048}, {"t": 8, "y": 512, "x": 512}, EIGHTY)
+    assert movie == ("t", {"test": (360, 408), "train": (0, 360), "val": (408, 450)})  # 56 footprints: 45, 6, 5
+    short = ({"t": 4, "z": 100, "y": 2048, "x": 2048}, {"t": 1, "z": 64, "y": 512, "x": 512})
+    assert _split_ranges("r/v0.zarr", *short, EIGHTY) == ("t", {"test": (2, 3), "train": (0, 2), "val": (3, 4)})
+
+
+def test_the_cut_of_a_series_counts_its_crops_frames_and_never_scales_them():
+    volume = {"axes": "tczyx", "shape": [450, 1, 100, 2048, 2048]}
+    deep = {**RULE, "levels": [1, 2], "size": {"z": 32}}  # one frame of 64 planes by 512 by 512
+    assert _cut("r/v0.zarr", volume, deep, EIGHTY) == {
+        "axis": "t",
+        "ranges": {"test": [360, 405], "train": [0, 360], "val": [405, 450]},
+    }
+    movie = {"axes": "tcyx", "shape": [450, 1, 2048, 2048]}
+    eight = {**RULE, "levels": [1, 2], "size": {"t": 8}}  # eight frames at both levels: 56 footprints along t
+    assert _cut("r/v0.zarr", movie, eight, EIGHTY) == {
+        "axis": "t",
+        "ranges": {"test": [360, 408], "train": [0, 360], "val": [408, 450]},
+    }
+    assert _planes(volume) == 45000 and _planes(movie) == 450 and _planes({"axes": "cyx", "shape": [1, 9, 9]}) == 1
 
 
 def test_the_order_a_definition_writes_its_fractions_in_changes_no_cut():

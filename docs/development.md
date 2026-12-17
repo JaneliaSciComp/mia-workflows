@@ -839,9 +839,10 @@ the dataset's own approval. The Hosts tab and a host's page are described under 
    arrays its binding reads, which may be smaller ones (a prepared dataset's row carries them as `raw_shapes`: what the
    crop job measured, saved as `shapes.json` beside `manifest.json` with the sha256 of the binding they were read with,
    `mia_data.publish.prepared_row`). A row without `raw_shapes` is fitted on the record alone. The row also says what a
-   read of each of those arrays cost the crop job (`raw_access`: `chunk`, `plane` or `file`, as the opened array
-   reported it), and the rule of a dataset names the arrays to gather (`gather`, by their place in the binding): those a
-   read of costs a plane and that hold several (`plan.gathered`). A row without `raw_access` names none. Where the
+   read of each of those arrays cost the crop job (`raw_access`: `chunk`, `plane`, `frame` or `file`, as the opened
+   array reported it), and the rule of a dataset names the arrays to gather (`gather`, by their place in the binding):
+   those a read of costs a plane and that hold several (`plan.gathered`), and under `gather_frames` those a read of
+   costs a frame of a time series (`plan.gathered_frames`). A row without `raw_access` names none. Where the
    reader offers the coarser scales its source stores, the row holds those the crop job checked against each array and
    its labels (`raw_scales`: the factor per axis of each), for a buffer whose definition asks for the source's
    levels (`sampling.use_source_multiscales`): the rule of such a dataset then says `use_source_multiscales`. Under a
@@ -938,12 +939,25 @@ fit. A pool may hold several dimensionalities. A record's rule carries its crop'
 for a plane crop, so a plane rule keeps its digest), and its levels key names it (`p256-z32-l1-2-4`): a plane
 record of a buffer that also holds deeper crops shares its pyramid with a buffer of planes. A level scales z as
 it scales y and x where the crop is deeper than a plane, and never time; a record under the footprint along any
-axis is out of the plan (`footprint z 128 exceeds 96`), as is one whose block asks for several frames, since
-every reader presents one time point. Chunks are one plane, kept in shards: a shard is one file of 64 planes by
-4 × 4 chunks of one channel, so a crop of 256 planes lies in 4 to 20 files per level and channel and a plane crop
+axis is out of the plan (`footprint z 128 exceeds 96`). Chunks are one plane of one frame, kept in shards: a shard
+is one file of 64 planes by 4 × 4 chunks of one channel (of a series without z, 64 frames; of one with z, the
+planes of one frame), so a crop of 256 planes lies in 4 to 20 files per level and channel and a plane crop
 in 1, 2 or 4. A shard's index says which of its chunks were staged. A chunk holds the source in the parts of it
 that crops cover and the fill value beside them, so only a planned sample's region is the source: the reader
 takes it from the starts the sample's descriptor names.
+
+**Time.** A time series is one array with a `t` axis, which a reader is asked for one frame at a time. A block
+that names `t` (`3D+t: {t: 8, z: 32, y: 256, x: 256}`) gives crops of that many consecutive frames, the same
+frames at every level; the rule's size carries it (`{"t": 8, "z": 32}`), the levels key names it
+(`p256-t8-z32-l1`) and the buffer's axes have t first. A block with time that names no `t` gives crops of one
+frame, from any frame: such a rule has no size along t, and the sample's `plane` names its frame. Along t the
+plan asks the dataset's binding, never its record, which may say 450 frames while the binding reads one: the
+footprint is the crop's frames, held against the bound arrays' extents (`raw_shapes`; one frame for an array
+without t and for a row without shapes: `footprint t 8 exceeds 1`), a record with time is weighed on its bound
+arrays, each once, as frames by footprints deep by footprints across, and the estimates multiply by the crop's
+frames. A dataset that is not prepared is not asked for frames. A long series is cut along t, into runs of
+frames per split. A dataset prepared as one time point serves that time point until a Restart binds it as a
+series, which is a new binding and so a new artifact.
 
 **The pin says what a round can be asked.** A round pins its harness, and with it a staging version, when it is
 admitted. One pinned to a harness that stages plane crops only (`jobspec.plane_round`) is a plane round at every
@@ -951,7 +965,11 @@ step: no rule has a size, the axes are y, x, the tensorizer is `muvit-2d`, and r
 planes to the splits (`register._split_planes`) as that harness did. Any other round gets `sourcing.tensorizer`,
 which must take the buffer's axes (`axes` among its manifest's `params`) when the buffer has a size. One pinned
 to a harness that reads whole chunks around a crop (`jobspec.parts_round` says no) has no rule that gathers and
-is estimated to read those chunks.
+is estimated to read those chunks. The pin also names the axes the harness's readers may present
+(`BufferPins.axes`, from the `AXES` file beside the harness's `api.py`; c, z, y and x for a harness without the
+file): a round whose harness reads no time (`jobspec.time_round` says no) leaves a dataset whose row has a t out
+of its plan (`the round's harness reads no time axis`), gives no rule a size along t, and `read_binding` refuses
+such a row when the round stages, since the dataset may have been bound again after the plan.
 
 **One ticker.** Lock and quota waits share one timer per round: it ticks every `poll_minutes`, doubling while no
 dataset changes status, to at most 30 minutes, and runs only while someone waits. mia-data keeps its own backoff.
@@ -1073,10 +1091,8 @@ outlast an eviction and open over a share that does not follow links.
 on demand". It writes one sparse OME-Zarr 0.6 pyramid per volume, holding only the chunks the planned samples touch,
 with its derivation recorded in the Zarr's attributes; `check-stage` verifies it against the 0.6 schemas. The job's
 reservation is settled once, after its report is read, with the report's `bytes_fetched` (a failed report's too) and
-with 0 when there is no report. Two byte caps reach the job: `MIA_HARNESS_JOB_BYTES` (`limits.job_bytes`) on what it
-transfers from the source, and `MIA_HARNESS_STAGE_BYTES` (`limits.stage_bytes`, default `limits.job_bytes`) on the
-uncompressed bytes of the artifact it plans to write. The stage job reads what writing a kept crop will read as soon as
-the crop is kept, so the job's byte cap is met on a draw: the volume's draws end there, the crops kept are written, and
+with 0 when there is no report. One byte cap reaches the job: `MIA_HARNESS_JOB_BYTES` (`limits.job_bytes`) on what it
+transfers from the source. The stage job reads what writing a kept crop will read as soon as the crop is kept, so the job's byte cap is met on a draw: the volume's draws end there, the crops kept are written, and
 the volume's `selection` says `ended: byte_cap`; a stage that kept nothing before the cap fails naming it. A stage reads
 from the source the box of each crop at every level, (patch × factor)² raw pixels per plane, and no more; an array read
 by whole planes is asked for the box that spans its crops on a plane. The harness reduces every coarse level from
@@ -1087,19 +1103,18 @@ with the voxels as the source stores them, which reads a fraction of the box and
 downsampling; a level no scale has is reduced from the array as before, and no scale is reduced further. The
 harness checks each such scale against the array on the first crops it keeps and drops one that is not where it
 says, or that a crop holds fewer than 16 voxels of along y or x. stage.json says per level which scale it is
-(`read_from`), and the line that says a record is servable repeats it (`register.scales_read`). The round's plan estimates the
-boxes per dataset (`est. read`, uncompressed, beside `est. bytes` for what is written, which counts the up to 2 × 2
-chunks a crop lies in per plane) and warns of a dataset estimated over `limits.job_bytes`. Under a definition that asks
-for the source's levels and a pinned harness that reads scales (`jobspec.reads_scales`, kept in the pins), the rule of a
-dataset whose prepared row holds scales says `use_source_multiscales`, and a level's box counts as the voxels of the
-scale it is taken from, by the harness's own choice (`plan.read_share`); every other rule has no such key, keeps its
-digest, and its levels count as the array's.
+(`read_from`), and the line that says a record is servable repeats it (`register.scales_read`). The round's plan
+estimates the boxes per dataset (`est. read`, uncompressed, beside `est. bytes` for what is written, a crop's own
+voxels at each level) and warns of a dataset estimated over `limits.job_bytes`. For a round pinned to a harness that
+reads and writes whole chunks (`jobspec.parts_round`) both estimates count the up to 2 × 2 chunks a crop lies in per
+plane. Under a definition that asks for the source's levels and a pinned harness that reads scales
+(`jobspec.reads_scales`, kept in the pins), the rule of a dataset whose prepared row holds scales says
+`use_source_multiscales`, and a level's box counts as the voxels of the scale it is taken from, by the harness's own
+choice (`plan.read_share`); every other rule has no such key, keeps its digest, and its levels count as the array's.
 
 **How many crops, and where.** The spec's `sampling.crops` is the buffer's distinct crops per split. A dataset's count
 in a split is its weight's share of that, at least 1, rounded up to a power of two and at most
-`sampling.max_crops_per_dataset` (`plan.crops_for`; the count is the plan rule's `samples`). One artifact must stay
-under `limits.stage_bytes`: the round's plan warns of a dataset whose estimate (its raw array and the label arrays
-staged beside it) is over it, and a stage job over it fails with `plan exceeds stage cap`. The stage job shares the
+`sampling.max_crops_per_dataset` (`plan.crops_for`; the count is the plan rule's `samples`). The stage job shares the
 record's count among its volumes in proportion to the room each holds in the split (the footprints of its range times
 those across the other axes), and places every crop at random: a position whose coarsest footprint lies inside the
 volume and, along the volume's cut axis, inside the split's range. Crops of a split may overlap, but a position drawn

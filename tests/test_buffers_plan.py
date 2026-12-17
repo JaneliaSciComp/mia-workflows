@@ -6,10 +6,11 @@ from pathlib import Path
 import pytest
 import yaml
 
-from mia_buffers.jobspec import parts_round
+from mia_buffers.jobspec import parts_round, rule_levels_key
 from mia_buffers.plan import (
     NO_LABELLED_FIT,
     NO_LABELS,
+    NO_TIME,
     NOT_PREPARED,
     UNKNOWN_SHAPE_NOTE,
     Fit,
@@ -22,6 +23,7 @@ from mia_buffers.plan import (
     crops_for,
     fit,
     gathered,
+    gathered_frames,
     plan_digest,
     positions,
     read_share,
@@ -191,6 +193,25 @@ def test_split_counts():
 
 
 MIXED = {"select.where.annotations.source": "any", "sampling.patch.c": 1}
+# the blocks with time, as crops of one frame and of eight
+ONE_FRAME = {"sampling.patch.2D+t": {"y": 256, "x": 256}, "sampling.patch.3D+t": {"z": 32, "y": 256, "x": 256}}
+EIGHT = {
+    "sampling.patch.2D+t": {"t": 8, "y": 256, "x": 256},
+    "sampling.patch.3D+t": {"t": 8, "z": 32, "y": 256, "x": 256},
+}
+MOVIE, STILL = {"t": 450, "c": 3, "y": 2048, "x": 2048}, {"c": 3, "y": 2048, "x": 2048}  # a binding's array
+
+
+def series(files: int = 450) -> list[tuple[str, dict]]:
+    """The catalog with the confocal record as a time series of `files` files."""
+    changed = records()
+    for _, record in changed:
+        if record["id"] == U937:
+            record["imaging"]["dimensionality"] = "2D+t"
+            record["data"]["n_items"] = files
+    return changed
+
+
 # every record's share of a split is above the cap, so a rule's samples do not depend on who else is in the pool
 CAPPED = {"sampling.crops": {"train": 10**6, "val": 10**6, "test": 10**6}, "sampling.max_crops_per_dataset": 4}
 
@@ -198,11 +219,15 @@ CAPPED = {"sampling.crops": {"train": 10**6, "val": 10**6, "test": 10**6}, "samp
 def test_a_pool_of_planes_and_deep_crops_plans(spec):
     plan = build_plan(spec_with(spec, **MIXED), "h", None, records())
     assert plan.valid and {row.dims for row in plan.rows if row.in_pool} == {"2D", "3D"}
-    assert (plan.axes, plan.size) == ("zyx", {"z": 32})
+    assert (plan.axes, plan.size) == ("tzyx", {"t": 12, "z": 32})  # the blocks with time name twelve frames
     deep, plane = plan.rows_by_id[HEMIBRAIN], plan.rows_by_id[U937]
     assert deep.plan_rule["size"] == {"z": 32} and "size" not in plane.plan_rule  # a plane rule keeps its digest
-    assert "crops 2D: 256 × 256 · 3D: 32 × 256 × 256; axes z, y, x" in plan.render_markdown()
-    assert plan.to_dict()["axes"] == "zyx" and plan.to_dict()["tensorizer"] == ""
+    assert "crops 2D: 256 × 256 · 3D: 32 × 256 × 256; axes t, z, y, x" in plan.render_markdown()
+    assert plan.to_dict()["axes"] == "tzyx" and plan.to_dict()["tensorizer"] == ""
+    still = build_plan(spec_with(spec, **MIXED, **ONE_FRAME), "h", None, records())
+    assert (still.axes, still.size) == ("zyx", {"z": 32})  # a definition of single frames has no t among its axes
+    for record in (HEMIBRAIN, U937):  # and a record without time has one rule under both
+        assert still.rows_by_id[record].plan_digest == plan.rows_by_id[record].plan_digest
 
 
 def test_a_plane_record_has_the_rule_it_has_in_a_buffer_of_planes(spec, spec_2d_mixed):
@@ -220,7 +245,92 @@ def test_the_axes_follow_the_selection_and_not_the_records_that_fit(spec):
             record["technical"]["arrays"] = [{**record["technical"]["arrays"][0], "shape": [96, 39725, 34427]}]
     plan = build_plan(spec_with(spec, **MIXED), "h", None, shallow)
     assert plan.rows_by_id[HEMIBRAIN].fit.reason == "footprint z 128 exceeds 96"
-    assert {row.dims for row in plan.rows if row.in_pool} == {"2D"} and plan.axes == "zyx"
+    assert {row.dims for row in plan.rows if row.in_pool} == {"2D"} and plan.axes == "tzyx"
+
+
+def test_fit_along_t_asks_the_bound_arrays_for_the_crops_frames(spec):
+    movie, eight = dataclasses.replace(F[U937], dims="2D+t"), spec_with(spec, **EIGHT)
+    assert fit(movie, eight, [MOVIE]).ok and fit(movie, eight, [STILL, MOVIE]).ok  # one array holds the frames
+    assert fit(movie, eight, [{**MOVIE, "t": 5}]).reason == "footprint t 8 exceeds 5"
+    assert fit(movie, eight, [STILL]).reason == "footprint t 8 exceeds 1"  # bound to one time point
+    assert fit(movie, eight, frames=False).ok  # not prepared: no binding says which frames it serves
+    assert fit(F[U937], eight, [STILL]).ok and fit(F[HEMIBRAIN], eight).ok  # a record without time asks nothing of t
+    # a round whose harness reads no time: a dataset bound as a series is out, the others are as they were
+    assert fit(movie, eight, [MOVIE], time=False).reason == NO_TIME
+    assert fit(movie, spec_with(spec, **ONE_FRAME), [MOVIE], time=False).reason == NO_TIME
+    assert fit(movie, eight, [STILL], time=False).reason == "footprint t 8 exceeds 1"
+    assert fit(movie, eight, time=False, frames=False).reason == "footprint t 8 exceeds 1"
+    assert fit(movie, spec_with(spec, **ONE_FRAME), [STILL], time=False).ok
+
+
+def test_a_series_weighs_the_frames_its_binding_reads_and_its_files_once(spec):
+    """A record may say 450 frames while its binding reads one: bound to one time point it weighs one frame's
+    positions, bound again as one array of 450 frames it weighs those of 450, the files counted once."""
+    one = spec_with(spec, **MIXED, **ONE_FRAME)
+
+    def weighed(bound: dict | None, files: int = 450) -> int:
+        return build_plan(one, "h", None, series(files), bound=bound).rows_by_id[U937].positions
+
+    assert weighed({U937: [STILL]}) == 4 == weighed({U937: [STILL]}, files=1)  # 2048 holds two footprints of 1024
+    assert weighed({U937: [MOVIE]}) == 450 * 4 == weighed({U937: [MOVIE]}, files=1)
+    assert weighed({U937: [MOVIE, STILL]}) == 451 * 4  # each bound array once
+    eight = build_plan(spec_with(spec, **MIXED, **EIGHT), "h", None, series(), bound={U937: [MOVIE]})
+    assert eight.rows_by_id[U937].positions == (450 // 8) * 4
+    assert weighed(None) == weighed(None, files=450) > weighed(None, files=1)  # a row that holds no shapes: as it was
+    still = build_plan(one, "h", None, records(), bound={U937: [STILL]}).rows_by_id[U937]
+    assert still.positions == build_plan(one, "h", None, records()).rows_by_id[U937].positions  # no time: the record
+
+
+def test_a_rule_carries_the_size_along_t_and_the_levels_key_names_it(spec):
+    plan = build_plan(spec_with(spec, **MIXED, **EIGHT), "h", None, series(), bound={U937: [MOVIE]})
+    rule = plan.rows_by_id[U937].plan_rule
+    assert rule["size"] == {"t": 8} and rule_levels_key(rule) == "p256-t8-l1-2-4"
+    assert (plan.axes, plan.size) == ("tzyx", {"t": 8, "z": 32})
+    assert "2D+t: 8 × 256 × 256" in plan.render_markdown()
+    frame = build_plan(spec_with(spec, **MIXED, **ONE_FRAME), "h", None, series(), bound={U937: [MOVIE]})
+    assert "size" not in frame.rows_by_id[U937].plan_rule  # a crop of one frame is a plane rule, from any frame
+    assert plan.rows_by_id[HEMIBRAIN].plan_rule["size"] == {"z": 32}
+
+
+def test_a_round_whose_harness_reads_no_time_plans_no_series_and_no_frames(spec):
+    eight = spec_with(spec, **MIXED, **EIGHT)
+    plan = build_plan(eight, "h", None, series(), bound={U937: [MOVIE]}, access={U937: ["frame"]}, time=False)
+    assert plan.rows_by_id[U937].fit.reason == NO_TIME and not plan.rows_by_id[U937].in_pool
+    assert (plan.axes, plan.size) == ("zyx", {"z": 32})
+    rules = [row.plan_rule for row in plan.rows if row.in_pool]
+    assert rules and not any("t" in rule.get("size", {}) or "gather_frames" in rule for rule in rules)
+    # bound to one time point it is the dataset it is to that harness: in under a block of one frame, with the
+    # rule of a plane and the weight its record gives it
+    one = spec_with(spec, **MIXED, **ONE_FRAME)
+    still = build_plan(one, "h", None, series(), bound={U937: [STILL]}, time=False).rows_by_id[U937]
+    assert still.in_pool and "size" not in still.plan_rule
+    assert still.positions == build_plan(one, "h", None, series()).rows_by_id[U937].positions
+
+
+def test_the_estimates_multiply_by_the_frames(spec):
+    bound = {U937: [MOVIE]}
+    one = build_plan(spec_with(spec, **MIXED, **ONE_FRAME, **CAPPED), "h", None, series(), bound=bound)
+    eight = build_plan(spec_with(spec, **MIXED, **EIGHT, **CAPPED), "h", None, series(), bound=bound)
+    frame, frames = one.rows_by_id[U937], eight.rows_by_id[U937]
+    assert frames.planned == frame.planned and sum(frame.planned.values())
+    assert frames.planned_bytes == 8 * frame.planned_bytes and frames.source_bytes == 8 * frame.source_bytes
+
+
+def test_the_arrays_gathered_by_frame_are_those_a_read_of_costs_a_frame(spec):
+    volumes, volume, movie = (
+        {"t": 40, "z": 30, "y": 600, "x": 700},
+        {"z": 30, "y": 600, "x": 700},
+        {"t": 40, "y": 9, "x": 9},
+    )
+    assert gathered_frames([volumes, volume, volumes], ["frame", "frame", "plane"]) == [0]  # one frame: no choice
+    assert gathered([volumes, volume, movie, {"y": 9, "x": 9}], ["plane"] * 4) == [0, 1, 2]  # a frame is a unit too
+    assert gathered_frames([volumes], None) == [] and gathered_frames(None, ["frame"]) == []
+    one = spec_with(spec, **MIXED, **ONE_FRAME)
+    plain = build_plan(one, "h", None, series(), bound={U937: [MOVIE]}).rows_by_id[U937]
+    row = build_plan(one, "h", None, series(), bound={U937: [MOVIE]}, access={U937: ["frame"]}).rows_by_id[U937]
+    assert row.plan_rule == {**plain.plan_rule, "gather_frames": [0]} and row.plan_digest != plain.plan_digest
+    whole = build_plan(one, "h", None, series(), bound={U937: [MOVIE]}, access={U937: ["frame"]}, parts=False)
+    assert whole.rows_by_id[U937].plan_rule == plain.plan_rule  # a harness that reads whole chunks gathers nothing
 
 
 def test_a_round_whose_harness_stages_planes_plans_planes(spec):
@@ -245,7 +355,7 @@ def test_fit_under_a_size(spec):
 
 def test_a_time_series_is_out_under_several_frames_and_in_under_one(spec):
     series = dataclasses.replace(F[U937], dims="2D+t")
-    assert fit(series, spec).reason == "footprint t 12 exceeds 1"  # every reader presents one time point
+    assert fit(series, spec).reason == "footprint t 12 exceeds 1"  # a row that holds no shapes serves one frame
     assert fit(series, spec_with(spec, **{"sampling.patch.2D+t": {"y": 256, "x": 256}})).ok
     assert fit(series, spec_with(spec, **{"sampling.patch.2D+t": {"t": 1, "y": 256, "x": 256}})).ok
     assert fit(series, spec, planes=True).ok  # a plane round takes single frames, whatever the block says
@@ -257,7 +367,10 @@ def test_the_bytes_estimate_counts_the_planes_of_a_crop(spec):
     crops = sum(deep.planned.values())
     assert deep.planned == flat.planned and crops == sum(deep.plan_rule["samples"].values())
     voxel = 1 + 8 + 8  # the raw's uint8 and the record's two uint64 label arrays
-    assert deep.planned_bytes == 3 * crops * 4 * 256**2 * 32 * voxel == 32 * flat.planned_bytes  # levels, chunks, depth
+    assert deep.planned_bytes == 3 * crops * 256**2 * 32 * voxel == 32 * flat.planned_bytes  # levels, depth
+    # a round whose harness writes whole chunks stages the up to four chunks a crop lies in per plane
+    whole = build_plan(spec_with(spec, **MIXED), "h", None, records(), parts=False).rows_by_id[HEMIBRAIN]
+    assert whole.planned_bytes == 4 * deep.planned_bytes
 
 
 def test_the_source_estimate_counts_the_chunks_a_crops_write_reads(spec):
@@ -275,13 +388,12 @@ def test_the_source_estimate_counts_the_chunks_a_crops_write_reads(spec):
 
 
 def test_the_source_estimate_counts_a_crops_own_voxels(spec):
-    """A stage reads the box of each crop at each level: a quarter of the four chunks around it. What it stages
-    is still counted in chunks."""
+    """A stage reads the box of each crop at each level and stages it: a quarter of the four chunks around it."""
     for planes in (False, True):  # a deep rule and a plane one
         row = build_plan(spec_with(spec, **MIXED), "h", None, records(), planes=planes).rows_by_id[HEMIBRAIN]
         old = build_plan(spec_with(spec, **MIXED), "h", None, records(), planes=planes, parts=False)
         assert 4 * row.source_bytes == old.rows_by_id[HEMIBRAIN].source_bytes
-        assert row.planned_bytes == old.rows_by_id[HEMIBRAIN].planned_bytes
+        assert 4 * row.planned_bytes == old.rows_by_id[HEMIBRAIN].planned_bytes
     box = 256**2 * (1 + 8 + 8)
     assert row.source_bytes == sum(row.planned.values()) * box * (1 + 2**2 + 4**2)
     assert parts_round("4") and not any(parts_round(version) for version in ("", "1", "2", "3"))
@@ -343,14 +455,12 @@ def test_the_bytes_estimate_counts_the_label_arrays(spec):
 
     def planned(labels: dict[str, list[int]] | None) -> tuple[int, int]:
         row = build_plan(spec_with(spec, **MIXED), "h", None, records(), labels=labels).rows_by_id[HEMIBRAIN]
-        return row.planned_bytes, 3 * sum(row.planned.values()) * 4 * 256**2 * 32
+        return row.planned_bytes, 3 * sum(row.planned.values()) * 256**2 * 32
 
-    by_record, chunks = planned(None)  # no binding known: every label array the record lists
-    assert by_record == chunks * (1 + 8 + 8)
-    assert planned({HEMIBRAIN: [1]})[0] == chunks * (1 + 8)  # the binding pairs one label with its raw
-    assert planned({HEMIBRAIN: [3]})[0] == chunks * (1 + 8 + 8 + 8)  # one more than the record lists: its widest
-    over = build_plan(spec_with(spec, **MIXED), "h", None, records(), stage_bytes=chunks * 2).warnings
-    assert any("limits.stage_bytes" in warning and HEMIBRAIN in warning for warning in over)
+    by_record, boxes = planned(None)  # no binding known: every label array the record lists
+    assert by_record == boxes * (1 + 8 + 8)
+    assert planned({HEMIBRAIN: [1]})[0] == boxes * (1 + 8)  # the binding pairs one label with its raw
+    assert planned({HEMIBRAIN: [3]})[0] == boxes * (1 + 8 + 8 + 8)  # one more than the record lists: its widest
 
 
 def test_valid_2d_plan(spec_2d):
@@ -593,11 +703,11 @@ def test_planned_is_the_share_a_record_can_supply(plan_2d, spec_2d):
     assert u937.planned == {
         name: round(count * (1 - (1 - fractions[name]) ** 25)) for name, count in u937.plan_rule["samples"].items()
     }
-    # up to 4 chunks per crop per level, never more than the record's whole pyramids (25 planes of 2048², 3 channels)
+    # a crop's own voxels per level, never more than the record's whole pyramids (25 planes of 2048², 3 channels)
     crops = sum(u937.planned.values())
     voxel = 3 * 2 + 2 + 2 + 1  # three uint16 channels and the record's label arrays: two uint16, one uint8
     whole = int(25 * 2048 * 2048 * voxel * (1 + 1 / 4 + 1 / 16))
-    assert u937.planned_bytes == min(3 * crops * 4 * 256 * 256 * voxel, whole)
+    assert u937.planned_bytes == min(3 * crops * 256 * 256 * voxel, whole)
     assert plan_2d.valid
 
 
@@ -695,17 +805,6 @@ def test_the_plan_table_shows_each_datasets_crops_and_coverage(plan_2d, spec_2d)
     assert plan_2d.crops == spec_2d.sampling.crops
 
 
-def test_a_dataset_estimated_over_the_stage_cap_is_a_plan_warning(spec_2d, plan_2d):
-    assert not any("limits.stage_bytes" in warning for warning in plan_2d.warnings)  # no cap given: nothing to say
-    tight = build_plan(spec_2d, "h", None, records(), stage_bytes=1)
-    over = [warning for warning in tight.warnings if "limits.stage_bytes" in warning]
-    assert len(over) == 1 and over[0].startswith("2 datasets are estimated over limits.stage_bytes (1 B)")
-    assert BCSS in over[0] and U937 in over[0] and "sampling.max_crops_per_dataset" in over[0]
-    assert tight.valid  # a warning: the stage job measures the real bytes
-    roomy = build_plan(spec_2d, "h", None, records(), stage_bytes=1e15)
-    assert not any("limits.stage_bytes" in warning for warning in roomy.warnings)
-
-
 FILTERS = [{"name": "content"}, {"name": "labelled"}]
 
 
@@ -735,6 +834,10 @@ def test_plan_digest_with_gather_golden():
         "gather": [0],
     }
     assert plan_digest(rule) == "830dd7d1617b56c48cfce4b6a0f64088d75641919256389ca766deaddbd83433"
+    # and of a rule of eight frames by 32 planes whose first raw is gathered by frame (its `tests/test_time.py`)
+    frames = {key: value for key, value in rule.items() if key != "gather"}
+    frames |= {"size": {"t": 8, "z": 32}, "gather_frames": [0]}
+    assert plan_digest(frames) == "c8220f5e1ee89757997d9192c1c61e1deab19c33b57c524e199ac2d564994401"
 
 
 def test_a_rule_has_filters_only_when_the_definition_does(spec_2d):

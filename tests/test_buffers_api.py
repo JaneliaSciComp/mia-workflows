@@ -4920,6 +4920,69 @@ def test_a_level_outside_the_volume_or_its_splits_range_is_refused(tmp_path):
     )
 
 
+SERIES_CFG = {**CFG, "size": {"t": 8, "z": 32}, "tensorizer": "muvit-nd", "tensorizer_params": {"axes": "tzyx"}}
+FRAMES = 40  # of a series cut along t
+
+
+def frames_candidate(frame: int, frames: int = 8) -> dict:
+    """A crop of `frames` frames by 32 planes as the harness writes it: the frames it starts at are the same at
+    every level, and its centre is in space alone."""
+    deep = deep_candidate(0)
+    starts = {level: [frame, *start] for level, start in deep["starts"].items()}
+    return {**deep, "size": {"t": frames, "z": 32}, "starts": starts}
+
+
+def series_body(samples: dict, **changed) -> dict:
+    """A volume of 40 frames of 512 planes whose first 32 frames are train's."""
+    flat = body("series", planes=512)
+    levels = [
+        {
+            **level,
+            "shape": [FRAMES, *level["shape"]],
+            "scale_nm": {"t": 1.0, **level["scale_nm"]},
+            "translation_nm": {"t": 0.0, **level["translation_nm"]},
+        }
+        for level in flat["levels"]
+    ]
+    cut = {"axis": "t", "ranges": {"train": [0, 32], "val": [32, 40]}}
+    placed = {"split_planes": {"train": [], "val": []}, "cut": cut, "size": {"t": 8, "z": 32}, "dims": "3D+t"}
+    shaped = {"axes": "tczyx", "shape": [FRAMES, *flat["shape"]], "levels": levels}
+    return {**flat, **shaped, **placed, "samples": samples, **changed}
+
+
+def test_a_candidate_that_reads_a_frame_outside_its_splits_range_is_refused(tmp_path):
+    s = svc(tmp_path)
+    assert call(s, "PUT", "/buffers/b", payload=SERIES_CFG)[0] == 200
+    approve(s)
+    assert put(
+        s, series_body({"train": [frames_candidate(0), frames_candidate(24)], "val": [frames_candidate(32)]})
+    ) == (
+        200,
+        "",
+    )
+    assert put(s, series_body({"train": [frames_candidate(28)]})) == (
+        422,
+        "train candidate 0: t 28..36 is outside the split's range 0..32",  # its last frames are val's
+    )
+    assert put(s, series_body({"val": [frames_candidate(36)]})) == (
+        422,
+        "val candidate 0: t 36..44 is outside the volume (40)",
+    )
+    other = frames_candidate(32)
+    other["starts"]["2"][0] = 16  # a level that holds other frames than the crop's: train's
+    assert put(s, series_body({"val": [other]}))[1] == "val candidate 0: t 16..24 is outside the split's range 32..40"
+    # a crop of one frame from a series: its frame is in `plane`, where a plane crop's plane is
+    single = svc(tmp_path / "single")
+    assert call(single, "PUT", "/buffers/b", payload=DEEP_CFG)[0] == 200
+    approve(single)
+    one = {"size": {"z": 32}}
+    assert put(single, series_body({"train": [{**deep_candidate(0), "plane": {"t": 31}}]}, **one)) == (200, "")
+    assert put(single, series_body({"train": [{**deep_candidate(0), "plane": {"t": 32}}]}, **one)) == (
+        422,
+        "train candidate 0: t 32..33 is outside the split's range 0..32",
+    )
+
+
 def test_a_buffer_with_a_size_takes_no_volume_without_a_cut_or_candidates(tmp_path):
     s = deep_service(tmp_path)
     reason = "a buffer with a size takes only volumes with a cut and candidates"

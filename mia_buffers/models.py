@@ -22,6 +22,7 @@ class BufferPins:
     env_digest: str
     root: str = ""  # the root request charged for this round (`<repo>#<issue>`); "" in a history that has none
     stage_version: str = ""  # what the pinned harness names its staged output; "" when it names none
+    axes: str = ""  # the axes a reader may present to the pinned harness (`jobspec.harness_axes`); "" in a pin without
     reads_scales: bool = False  # whether the pinned harness reads a coarse level from a scale of the source
 
 

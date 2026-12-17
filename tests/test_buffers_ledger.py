@@ -209,6 +209,30 @@ def test_a_volume_re_registered_with_other_candidates_clears_the_frozen_lists_in
     assert led.put_volume("b", dataclasses.replace(planned, artifact="art2", samples={"val": ({"plane": 1},)})) == 1
 
 
+def test_an_artifact_built_again_with_other_crops_has_them_in_every_buffer_that_holds_it(tmp_path):
+    """An artifact has one list of candidates: a pyramid staged again under its id may hold other crops (its draws
+    end at the job's byte cap). When one buffer registers the second build, every buffer that holds the artifact
+    has the new candidates and none keeps a frozen row of the old ones, so no draw names a crop that is not staged."""
+    led = Ledger(tmp_path / "l.sqlite")
+    first = dataclasses.replace(vol("rec/a"), artifact="art1", samples={"val": ({"plane": 0}, {"plane": 1})})
+    for buffer in ("b1", "b2", "b3"):
+        led.put_buffer(buffer, {})
+    led.put_volume("b1", first)
+    led.put_volume("b2", dataclasses.replace(first, weight=0.5))
+    led.put_volume("b3", dataclasses.replace(first, artifact="art0"))  # the same record under another recipe
+    for buffer in ("b1", "b2", "b3"):
+        led.extend_frozen(buffer, "val", [{"volume": "rec/a", "candidate": 1, "seq": 0}])
+    assert led.volumes("b2")[0].samples == first.samples  # read, so kept: the write below must replace it
+    second = dataclasses.replace(first, samples={"val": ({"plane": 7},)})
+    assert led.put_volume("b1", second) == 1
+    for buffer in ("b1", "b2"):
+        assert led.volumes(buffer)[0].samples == {"val": ({"plane": 7},)} and led.frozen(buffer, "val") == []
+    assert led.volumes("b2")[0].weight == 0.25  # half the candidates: half the weight it had
+    assert led.volumes("b3")[0].samples == first.samples and len(led.frozen("b3", "val")) == 1
+    led.extend_frozen("b2", "val", [{"volume": "rec/a", "candidate": 0, "seq": 0}])
+    assert led.put_volume("b1", second) == 0 and len(led.frozen("b2", "val")) == 1  # the same crops: nothing moves
+
+
 def test_backup_is_a_consistent_copy(tmp_path):
     led = Ledger(tmp_path / "l.sqlite")
     led.put_buffer("b", {"x": 1})

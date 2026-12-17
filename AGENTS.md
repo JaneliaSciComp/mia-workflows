@@ -237,9 +237,10 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   the fill value beside them: only a planned sample's region is the source, and the reader takes it from the
   starts the descriptor names, never from its centre. Crops are placed at random, each by itself, and may
   overlap: nothing places them on a grid. Where a read costs a plane, the crops of a volume come from as few
-  planes as hold them, and that is decided by the rule (`gather`, from the prepared row's `raw_access`, in
-  `plan.gathered`), never by the access an opened array reports in a job: a reader may report another in the
-  next one, and two jobs of one artifact must place their crops alike. A round pinned to a harness that reads
+  planes as hold them, and where it costs a frame of a time series, from as few frames. That is decided by the
+  rule (`gather` and `gather_frames`, from the prepared row's `raw_access`, in `plan.gathered` and
+  `plan.gathered_frames`), never by the access an opened array reports in a job: a reader may report another in
+  the next one, and two jobs of one artifact must place their crops alike. A round pinned to a harness that reads
   whole chunks gets neither (`jobspec.parts_round`). Anything new that reads a staged volume reads planned
   samples; anything new that decides where crops fall puts what it decides by into the rule.
 - **Only the keeper deletes.** The buffers worker's `MiaCacheKeeper` is the only code that removes anything under
@@ -250,7 +251,10 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   never evicted between a round's look and its reference. Anything new that references a staged artifact holds
   the record's lock while it does.
 - **A staged artifact is saved by the worker's rename and never written again.** Stage jobs write
-  `.building-<artifact>-<job key>`; a rebuild lands under the same id through the same rename.
+  `.building-<artifact>-<job key>`; a rebuild lands under the same id through the same rename. A rebuild may hold
+  other crops than the build before it (its draws end at the job's byte cap), so an artifact has one list of
+  candidates: the registration of a volume gives it to every buffer that holds the artifact and removes their
+  frozen lists in the same write (`Ledger.put_volume`).
 - **An artifact id is a recipe hash.** Binding, levels key, voxel size, the harness's staging version and plan
   digest. The levels key is a record's, and names its crop's size beyond y and x (`p256-z32-l1-2-4`). The staging
   version is one value in the harness (`STAGE_VERSION` beside `stage.py`), which a round
@@ -276,6 +280,18 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   round pinned to a harness that stages plane crops only is a plane round at every step
   (`jobspec.plane_round`): anything new that depends on what the harness can stage asks that function, never
   the time of a restart. Levels scale z where a crop is deeper than a plane, and never time.
+- **Time is an axis, and along it the plan reads the binding, never the record.** A time series is one array
+  with a `t` axis, read a frame at a time; a block that names `t` gives crops of that many frames, the same
+  frames at every level, and one that names none gives crops of one frame from any frame (the frame is in the
+  sample's `plane`). What frames a dataset serves is what its binding reads: the fit, the weight and the
+  estimates along t come from the prepared row's `raw_shapes`, one frame where a bound array has no t or the row
+  holds no shapes, whatever the record says (`plan.fit`, `plan.positions`). A dataset bound to one time point
+  stays prepared and serves that time point; a Restart binds it as a series (`prompts/match.md`,
+  `prompts/advise.md`), under a new binding hash. A round's pin names the axes its harness reads
+  (`BufferPins.axes`, from the harness's `AXES` file): one whose harness reads no time (`jobspec.time_round`)
+  plans no dataset whose row has a t and no size along t, and `read_binding` refuses such a row again when the
+  round stages. Anything new that depends on a time axis asks `time_round`; anything new that counts frames
+  counts the bound arrays'.
 - **The plan refuses what is already known; only the stage job knows what a filter keeps.** A dataset that its
   record or its registry row says cannot be staged under the definition is out of the plan with the reason
   (`plan.fit`: no array that holds the footprint, no voxel size, under a `labelled` filter no label on such an

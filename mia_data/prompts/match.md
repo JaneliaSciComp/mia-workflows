@@ -61,6 +61,18 @@ All in the current directory:
    the key folds it into `semantic`). So manually drawn cell instance masks are `manual_gt-cell-instance`, and a
    binary nuclear mask of unknown provenance is `unknown-nucleus-semantic`. A class you cannot tell from the
    inputs is `blocked`; an unlisted provenance is not, it is `unknown`.
+   **A record with time is bound whole.** When the record says the data has time (`imaging.dimensionality`
+   `2D+t` or `3D+t`, or a number of frames or time points), bind each array to a reader that presents every
+   frame as one array with a `t` axis, whatever the files are: one file that holds every frame, a file per
+   frame, an archive member per frame. A file per frame goes into one array's `urls`, never into an array
+   each. Never bind one time point, one file of a series, or a stack whose planes are the frames read as
+   `z`: `harness describe` and `smoke.json` give the axes a reader presents, and a series shows a `t` there
+   as long as the record's frames. The reader gives the frames in the order they were taken, and frame i of
+   a label is frame i of its raw; its README says what it takes the order from. Where no snippet in
+   `catalog/` reads the format that way, including where one reads it as one time point, the outcome is
+   `needs_snippet`, and `what_fails` says that the series is to be presented as one array with `t`, what in
+   the source gives the order of the frames (an index in the file, a number in the name), and which snippet
+   reads the format as one time point: the new one supersedes it.
 5. Test it:
 
        harness smoke binding.yaml --snippets ./snapshot --record record.yaml --out smoke.json

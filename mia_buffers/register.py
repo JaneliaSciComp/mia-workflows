@@ -313,8 +313,9 @@ def check_volume(volume: object) -> str | None:
 
 def _is_candidate(candidate: object) -> bool:
     """A planned sample as the harness writes it: a plane dict, a size along the axes it is deeper than a voxel
-    along (none for a plane crop), a finite centre in nm along those axes and y and x, int levels and patch, and
-    the per-level starts dict; served to consumers verbatim, so typed here."""
+    along (none for a plane crop), a finite centre in nm along the axes of space it is placed on (y and x, and z
+    for a size along z; along t a crop has a start and no centre), int levels and patch, and the per-level starts
+    dict; served to consumers verbatim, so typed here."""
     if not isinstance(candidate, dict):
         return False
     centre, levels, size = candidate.get("centre_nm"), candidate.get("levels"), candidate.get("size", {})
@@ -323,7 +324,7 @@ def _is_candidate(candidate: object) -> bool:
         and isinstance(size, dict)
         and all(axis in ("t", "z") and type(n) is int and n > 1 for axis, n in size.items())
         and isinstance(centre, list)
-        and len(centre) == 2 + len(size)
+        and len(centre) == 2 + ("z" in size)
         and all(type(value) in (int, float) and math.isfinite(value) for value in centre)
         and isinstance(levels, list)
         and all(type(level) is int for level in levels)
@@ -451,8 +452,9 @@ def volume_bodies(
 
 
 def _planes(volume: dict) -> int:
-    axes, shape = volume["axes"], volume["shape"]
-    return int(shape[axes.index("z")]) if "z" in axes else 1
+    """The planes a volume holds, those of every frame: what a record's weight is shared among its volumes by."""
+    extents = dict(zip(volume["axes"], volume["shape"], strict=True))
+    return int(extents.get("t", 1)) * int(extents.get("z", 1))
 
 
 def _channels(volume: dict) -> int:

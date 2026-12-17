@@ -259,13 +259,6 @@ async def test_plan_leaves_out_a_dataset_the_labelled_filter_cannot_pass(acts):
     assert [d.record for d in result.pool] == [BCSS]
 
 
-async def test_plan_warns_of_datasets_over_the_stage_cap(acts):
-    acts.cfg.limits.stage_bytes = 1
-    await acts.plan(7, ROUND, await admitted(acts))
-    plan = json.loads((acts.cfg.paths.state_dir / "rounds" / ROUND / "plan.json").read_text())
-    assert any("limits.stage_bytes (1 B)" in warning for warning in plan["warnings"])
-
-
 async def test_plan_without_tensorizer_is_invalid(acts):
     shutil.rmtree(acts.cfg.harness.dir / "tensorizers")
     result = await acts.plan(7, ROUND, await admitted(acts))
@@ -743,6 +736,23 @@ async def test_read_binding_missing_or_wrong_record(acts):
     reindex(path.parent, {})
     info = await acts.read_binding(ROUND, U937)
     assert not info.found and "names record 'other'" in info.errors[0]
+
+
+async def test_a_round_whose_harness_reads_no_time_is_handed_no_binding_of_a_series(acts):
+    """A plan may wait for its approval while a dataset is prepared again: the round copies the binding that is
+    saved when it stages, and one pinned to a harness that reads no time axis refuses a dataset bound as a series,
+    so no stage job of it starts."""
+    await acts.plan(7, ROUND, await admitted(acts))
+    assert acts._pins(ROUND).axes == "czyx"  # the test's harness names no axes: what a reader could always present
+    path = write_binding(acts, U937, ["https://zenodo.org/a.tif"])
+    assert (await acts.read_binding(ROUND, U937)).found
+    bound = {"binding": hashlib.sha256(path.read_bytes()).hexdigest(), "access": ["frame"]}
+    (path.parent / "shapes.json").write_text(json.dumps({**bound, "raw": [{"t": 450, "c": 3, "y": 2048, "x": 2048}]}))
+    info = await acts.read_binding(ROUND, U937)
+    assert not info.found and info.errors == [f"{U937}: the round's harness reads no time axis"]
+    pins_file = acts.cfg.paths.state_dir / "rounds" / ROUND / "pins.json"
+    pins_file.write_text(json.dumps({**json.loads(pins_file.read_text()), "axes": "tczyx"}))
+    assert (await acts.read_binding(ROUND, U937)).found  # a round whose harness reads time stages it
 
 
 async def test_read_binding_needs_the_manifest_mia_data_published_for_it(acts):

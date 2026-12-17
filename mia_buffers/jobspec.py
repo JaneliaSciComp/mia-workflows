@@ -49,6 +49,30 @@ def parts_round(stage_version: str) -> bool:
     return stage_version not in WHOLE_CHUNK_VERSIONS
 
 
+AXES_RE = re.compile(r"[a-z]{2,8}")
+AXES_WITHOUT_TIME = "czyx"  # what a reader may present to a harness that names no axes
+
+
+def harness_axes(snapshot: Path) -> str:
+    """The letters a reader of the harness at `snapshot` (`harness_snapshot`) may present as axes, from the file
+    its `api.py` reads them from; c, z, y and x for a harness that has no such file."""
+    named = snapshot / "src" / "mia_harness" / "AXES"
+    if not named.is_file():
+        return AXES_WITHOUT_TIME
+    axes = named.read_text().strip()
+    if not AXES_RE.fullmatch(axes):
+        raise ValueError(f"{named}: not a list of axes: {axes[:60]!r}")
+    return axes
+
+
+def time_round(axes: str) -> bool:
+    """Whether a round pinned to a harness whose readers may present these axes reads a time series: its harness
+    takes an array with a t axis, stages crops from any frame and crops of several frames. A round whose pin
+    names no time treats every record as one without: a dataset bound as a series is out of its plan and no rule
+    of it has a size along t. The planner and `read_binding` ask this, so what a round is follows its pin."""
+    return "t" in axes
+
+
 def reads_scales(snapshot: Path) -> bool:
     """Whether the harness at `snapshot` (`harness_snapshot`) takes a coarse level from a scale its reader offers
     under a rule with `use_source_multiscales`: it holds the module that does. The planner asks this through the round's
@@ -136,6 +160,5 @@ def stage_job(cfg: Config, args: StageJobArgs, snapshot: Path) -> JobSpec:
     spec.env.update(
         MIA_HARNESS_CACHE_DIR=cache,
         MIA_HARNESS_CACHE_WRITABLE="1" if args.cache_writable else "0",
-        MIA_HARNESS_STAGE_BYTES=str(int(cfg.limits.stage_bytes or cfg.limits.job_bytes)),
     )
     return spec

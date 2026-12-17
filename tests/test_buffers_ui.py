@@ -2060,7 +2060,8 @@ def test_the_controls_are_filled_from_a_spec_and_say_what_they_cannot_hold() -> 
     ref, controls = "a" * 40, {
         "name": "em pool", "paths": "datasets/2D/** */u937.yaml", "dims": ["2D", "3D"], "lic": ["CC0-1.0", "MIT"],
         "allowUnknown": True, "annRequired": True, "sources": ["manual", "proofread"], "minVox": 1000000,
-        "patch": 128, "level": 8, "patchZ": 16, "useSourceMultiscales": True, "dedup": False, "T": 0.25,
+        "patch": 128, "level": 8, "patchZ": 16, "patchT": 1, "useSourceMultiscales": True, "dedup": False,
+        "T": 0.25,
         "cropsTrain": 5000, "cropsVal": 300, "cropsTest": 200, "maxCrops": 64, "holdout": "u937 bcss",
         "exclude": ["bcss", "u937"], "filterContent": True, "filterLabelled": True,
     }  # fmt: skip
@@ -2103,6 +2104,46 @@ def test_the_controls_are_filled_from_a_spec_and_say_what_they_cannot_hold() -> 
         {"hand": parsed(by_hand), "rewritten": parsed(hand_text)},
     )
     assert "sampling.patch.c" in differs and "name" not in differs and "select.where.license.in" not in differs
+
+
+def test_the_designer_writes_t_into_the_blocks_that_have_time_and_none_at_one_frame() -> None:
+    """The `t patch` of the designer: at 1 the definition it writes is the one it wrote before it had the field,
+    above 1 the blocks of a time series name the frames of a crop, and the controls read it back."""
+    from mia_buffers.spec import load_spec_text
+
+    controls = {
+        "name": "series", "paths": "datasets/**", "dims": ["2D", "2D+t", "3D", "3D+t"], "lic": ["CC0-1.0"],
+        "allowUnknown": False, "annRequired": False, "sources": ["manual"], "minVox": 0,
+        "patch": 256, "level": 2, "patchZ": 32, "dedup": True, "T": 0.5,
+        "cropsTrain": 100, "cropsVal": 10, "cropsTest": 10, "maxCrops": 64, "holdout": "",
+    }  # fmt: skip
+    filled = (
+        "const filled = c => ({ ...c, dims: new Set(c.dims), lic: new Set(c.lic), sources: new Set(c.sources) });\n"
+    )
+    before, one, eight = run_js(
+        filled + "print([input.controls, { ...input.controls, patchT: 1 }, { ...input.controls, patchT: 8 }]"
+        ".map(c => toSpecYaml(filled(c), 'a'.repeat(40), 'o/catalog')));",
+        {"spec.js": "toSpecYaml"},
+        {"controls": controls},
+    )
+    assert one == before and "{t: " not in one  # controls without the field, and the field at 1: the same text
+    patch = load_spec_text(eight).sampling.patch.model_dump(by_alias=True, exclude_none=True)
+    assert patch["2D+t"] == {"t": 8, "y": 256, "x": 256} and patch["3D+t"] == {"t": 8, "z": 32, "y": 256, "x": 256}
+    assert patch["2D"] == {"y": 256, "x": 256} and patch["3D"] == {"z": 32, "y": 256, "x": 256}
+    spec = load_spec_text(eight)
+    assert (spec.axes(), spec.size()) == ("tzyx", {"t": 8, "z": 32}) and load_spec_text(one).axes() == "zyx"
+    read = run_js(
+        "print([fromSpec(input.eight).patchT, fromSpec(input.one).patchT]);",
+        {"spec.js": "fromSpec"},
+        {name: load_spec_text(text).model_dump(mode="json", by_alias=True, exclude={"warnings"})
+         for name, text in (("eight", eight), ("one", one))},
+    )  # fmt: skip
+    assert read == [8, 1]
+    index, designer = FILES["index.html"], squeezed(FILES["designer.js"])
+    options = "".join(f"<option>{frames}</option>" for frames in (1, 2, 4, 8, 16, 32))
+    assert f'id="patchTField">t patch <select id="patchT">{options}</select>' in index
+    shown = squeezed('$("patchTField").hidden = !(C.dims.has("2D+t") || C.dims.has("3D+t"));')
+    assert shown in designer  # the field is there when a dimensionality with time is selected
 
 
 def test_a_buffer_is_one_page_and_the_tabs_name_no_spec_and_no_preparation() -> None:
@@ -3059,6 +3100,9 @@ def test_a_peek_shows_every_level_side_by_side_with_its_size() -> None:
         bare,
     )
     assert out == ["×1256 px acrossdataset recvolume v0.zarr · centre 10 nm, 20 nm (y, x) · train split", 1]
+    bare["descriptor"]["plane"] = {"t": 17, "z": 4}  # a crop of one frame of a time series
+    said = run_js("print(textOf(peekView(input)));", {"peek.js": "peekView"}, bare)
+    assert "volume v0.zarr · frame 17 · plane z 4 · centre" in said
 
 
 def test_lengths_read_in_the_unit_that_fits() -> None:

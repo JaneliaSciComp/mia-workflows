@@ -17,7 +17,10 @@ const picture = (data, alt) => el("img", { src: "data:image/png;base64," + data,
 // what a peek answered: a row of the image's levels, a row per label layer, then what the crop is of
 export function peekView(peek) {
   const { descriptor, dataset, levels, labels } = peek,
-    plane = Object.entries(descriptor.plane || {}).map(([axis, index]) => `plane ${axis} ${index}`),
+    // where a crop is one voxel deep: its plane, and of a time series its frame
+    plane = Object.entries(descriptor.plane || {}).map(([axis, index]) =>
+      axis === "t" ? `frame ${index}` : `plane ${axis} ${index}`,
+    ),
     centre = (descriptor.centre_nm || []).map(length).join(", ");
   return el(
     "div",

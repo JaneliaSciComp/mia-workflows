@@ -83,6 +83,7 @@ const defaults = () => ({
   patch: 256,
   level: 4,
   patchZ: 32,
+  patchT: 1, // frames a crop of a time series holds; 1 writes no `t`
   useSourceMultiscales: false, // a coarse level a source stores is taken as stored, not averaged from the finest
   dedup: true,
   T: 0.5,
@@ -170,6 +171,7 @@ function touched() {
   TEXT = null;
   INVALID = null;
   showText();
+  showSeries();
   schedulePlan();
   onDesign();
 }
@@ -177,6 +179,10 @@ function touched() {
 function showText() {
   const box = $("specText");
   if (document.activeElement !== box) box.value = definition();
+}
+// the frames of a crop are asked only of a definition that selects a time series
+function showSeries() {
+  $("patchTField").hidden = !(C.dims.has("2D+t") || C.dims.has("3D+t"));
 }
 function showLock() {
   $("controlsLock").disabled = LOCKED || LOST.length > 0;
@@ -187,6 +193,7 @@ const SHOW = []; // one function per control: make it show what C holds
 function showAll() {
   SHOW.forEach(show => show());
   showText();
+  showSeries();
   showLock();
 }
 // Open a definition: a saved buffer's text, or (null) a new one from the defaults and `preset`.
@@ -418,6 +425,7 @@ export function bindControls() {
   bind("patch", "patch", int, touched);
   bind("level", "level", int, touched);
   bind("patchZ", "patchZ", int, touched);
+  bind("patchT", "patchT", int, touched);
   bind("useSourceMultiscales", "useSourceMultiscales", null, touched);
   bind("dedup", "dedup", null, touched);
   bind("temp", "T", int, touched);
@@ -514,10 +522,12 @@ function renderPlanMessages() {
 function renderDesigner() {
   // the numbers over the whole plan, as the server summed them (`summary`)
   const F = C.patch * C.level,
-    deep = C.patchZ > 1 && (C.dims.has("3D") || C.dims.has("3D+t"));
+    deep = C.patchZ > 1 && (C.dims.has("3D") || C.dims.has("3D+t")),
+    series = C.dims.has("2D+t") || C.dims.has("3D+t");
   $("footprint").textContent =
     `footprint ${num(F)} px = ${C.patch} × ${C.level} · levels ${levelsOf(C.level).join(", ")}` +
-    (deep ? ` · 3D crops ${C.patchZ} planes deep, ${num(C.patchZ * C.level)} at the coarsest level` : "");
+    (deep ? ` · 3D crops ${C.patchZ} planes deep, ${num(C.patchZ * C.level)} at the coarsest level` : "") +
+    (series && C.patchT > 1 ? ` · crops of a time series ${C.patchT} frames long at every level` : "");
   $("tVal").textContent = C.T.toFixed(2);
   renderPlanMessages();
   const plan = S.plan,

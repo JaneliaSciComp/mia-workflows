@@ -212,6 +212,7 @@ dialog.ask textarea{display:block;width:100%;box-sizing:border-box;margin:10px 0
 .filters input[type=number]{width:7em}
 .filters select,.filters input[type=text],.filters input[type=number]{border:1px solid var(--axis);border-radius:6px;padding:3px 6px;background:var(--surface)}
 .filters label.inline{display:inline-flex;gap:6px;align-items:center;font-size:13px}
+.filters label.inline[hidden]{display:none}
 .footprint{font-family:var(--mono);font-size:13px;color:var(--fg2)}
 input[type=range]{accent-color:var(--accent);width:140px;vertical-align:middle}
 .actions{display:flex;flex-wrap:wrap;gap:8px 10px;align-items:center;margin-bottom:16px}
