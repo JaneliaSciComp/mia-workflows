@@ -195,8 +195,6 @@ class CropsCfg(BaseModel):
     size: int = 256
     per_round: int = 16
     test_per_round: int = 4
-    per_plane: int = 4
-    per_file: int = 8
 
 
 class LimitsCfg(BaseModel):
@@ -206,7 +204,6 @@ class LimitsCfg(BaseModel):
     job_bytes: float = 5e9
     job_walltime_min: int = 120
     agent_max_budget_usd: float = 5
-    max_stage_attempts: int = 1
     max_pr_revisions: int = 5
     debug_cycles: int = 1  # how often a round that stopped is run again by itself before it rests; 0 = never
     debug_wait_min: int = 5  # how long a round that stopped waits before its new round starts
@@ -297,10 +294,8 @@ class Config(BaseModel):
 
     def _check_limits(self) -> None:
         for name, value in vars(self.limits).items():
-            if value is not None and not (math.isfinite(value) and value > 0):
+            if not (math.isfinite(value) and value > 0):
                 raise ValueError(f"limits.{name} must be finite and positive")
-        if self.limits.max_stage_attempts != 1:
-            raise ValueError("limits.max_stage_attempts: only 1 is supported (a failed job ends the round)")
 
     def _check_agent(self) -> None:
         """The agent section is autodev's; mia-data's jobs never read these fields, so setting them is a mistake."""
