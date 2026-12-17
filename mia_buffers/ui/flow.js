@@ -966,16 +966,16 @@ function serveStep(pane, subject, redraw, wanted) {
           el(
             "p",
             { class: "small" },
-            version.consumers_seen
+            ...(version.consumers_seen
               ? ["A training run last drew from it ", when(version.consumers_seen), "."]
-              : "No training run has drawn from it yet.",
-            newer
+              : ["No training run has drawn from it yet."]),
+            ...(newer
               ? [
                   " The buffer has a newer serving version: ",
                   el("a", { href: versionHash(subject, newer) }, el("span", { class: "mono" }, newer)),
                   ".",
                 ]
-              : null,
+              : []),
           ),
           late,
           el(

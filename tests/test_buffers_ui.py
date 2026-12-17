@@ -822,7 +822,11 @@ def test_the_heading_says_the_state_of_the_version_shown_and_the_serve_step_is_a
     # the step is about the version shown: when a training run last drew from it, and the buffer's newer serving
     # version when there is one. Its state is the pill in the heading: the step names no state of its own
     assert has("newer = version && subject.serving && subject.serving !== version.id ? subject.serving : null", serve)
-    assert has('["A training run last drew from it ", when(version.consumers_seen), "."]', serve)
+    # each sentence is spread into the paragraph: `el` appends a child as it is, and an array would print as text
+    assert has(
+        '...(version.consumers_seen ? ["A training run last drew from it ", when(version.consumers_seen), "."]', serve
+    )
+    assert has("...(newer ? [", serve)
     assert has('el("a", { href: versionHash(subject, newer) }', serve) and "idle" not in serve
     assert has('shown.live && subject.actions.includes("go")', serve)  # a new version is planned from the live one
     assert has('can: x => x.status === "servable"', flow) and has("() => ({ included: 1 })", flow)
