@@ -1,16 +1,18 @@
 # MIA: the page answers at once, on the server it has — Spec
 
-**Status:** v0.4 · 2026-12-16 · approved by the user 2026-12-16. The report is the user's (2026-12-16): the page of the
-production installation lags, and at times freezes for a few seconds. This spec records what was measured that
-day, the architectures that were weighed against it (§4, kept so the question can be reopened with numbers),
-and the seven changes that were chosen (§5). The user chose the direction on 2026-12-16: keep one process,
-threads and SQLite, fix the causes, add a log of slow requests. Choices that are the author's and open to the
-user are marked *call* and gathered in §8. v0.2 takes in a review against the code (Codex, 2026-12-16): what
-the Overview's timed refresh is for and what may and may not be taken from it (§5.6), the approval checks that
-are named (§5.5), what the slow-request line holds and cannot see (§5.7), a test of the whole sequence of
-requests and two more measurements (§6), and a rollout that is the installation's own (§7). v0.3: the user
-left hidden tabs as they are (2026-12-16; §4.5). v0.4: the slow-request line holds the query as it was sent
-(the user, 2026-12-16; §5.7).
+**Status:** v0.5 · 2026-12-16 · approved by the user 2026-12-16; built on the branch `page-responsiveness`,
+measured (§6), not yet merged. The report is the user's (2026-12-16): the page of the production installation
+lags, and at times freezes for a few seconds. This spec records what was measured that day, the architectures
+that were weighed against it (§4, kept so the question can be reopened with numbers), and the seven changes
+that were chosen (§5). The user chose the direction on 2026-12-16: keep one process, threads and SQLite, fix
+the causes, add a log of slow requests. Choices that are the author's and open to the user are marked *call*
+and gathered in §8. v0.2 takes in a review against the code (Codex, 2026-12-16): what the Overview's timed
+refresh is for and what may and may not be taken from it (§5.6), the approval checks that are named (§5.5),
+what the slow-request line holds and cannot see (§5.7), a test of the whole sequence of requests and two more
+measurements (§6), and a rollout that is the installation's own (§7). v0.3: the user left hidden tabs as they
+are (2026-12-16; §4.5). v0.4: the slow-request line holds the query as it was sent (the user, 2026-12-16;
+§5.7). v0.5: what was measured after the build (§6), and §5.6 as built: a refresh that waited for a load is
+held like any refresh the stream asks for, and the cases are kept, not a load of them.
 
 ## 1. Intent
 
@@ -173,15 +175,15 @@ reopening, the minute's refresh, the Overview's held-back stream refresh, the 30
 and of a buffer's page, the retry of a subject's page that did not load, and the look when an asked action's
 wait ends.
 
-**One load of the Overview at a time.** A background refresh that arrives while the Overview is loading starts
-no second load: it runs once when that load has ended, and after the stream's hold (10 s) like any other.
-This is what happens to a stream event during boot: the change it tells of may be missing from the answers
-under way, so its refresh is owed, later and once.
+**One load of the Overview at a time.** A background refresh that arrives while the Overview is loading (its
+tables included) starts no second load: it runs once when that load has ended, held like any refresh the
+stream asks for (at most one in 10 s). This is what happens to a stream event during boot: the change it tells
+of may be missing from the answers under way, so its refresh is owed, later and once.
 
-**The cases.** A background refresh uses the cases the Overview last loaded while they are under 60 s old, or
-waits for a load of them that is under way; the minute's refresh and a person's draw load them anew. The
-cases are kept beside the view, not in what one draw built. Until the next minute's refresh the case lists can
-be behind the counts and the tables next to them, as they can today.
+**The cases.** A background refresh uses the cases the Overview last loaded while they are under 60 s old; the
+minute's refresh and a person's draw load them anew. The cases are kept beside the view, not in what one draw
+built. Until the next minute's refresh the case lists can be behind the counts and the tables next to them, as
+they can today.
 
 **The health check's answer.** When a health check answers, the Overview draws its System section again from
 what it holds (the last report, the cases, the new health) and sends nothing. The check that the stream's
@@ -217,19 +219,30 @@ Tests count work, never time (ruling of 2026-12-13): each change gets the test t
   minute's refresh sends `/cases` again; a person's draw sends `/cases` again though a load is a second old.
 - §5.7: a request over the threshold prints its line, one under it prints none (the clock is passed in).
 
-Measured by hand after the build, over a copy of the production ledger (Appendix), each route alone:
+Measured by hand over a copy of the production ledger (Appendix), each route alone, on 2026-12-16 before the
+build and after it:
 
-| What | 2026-12-16 | Target |
-|---|---|---|
-| 40 concurrent connections to `/meta`: connects over 0.9 s | 15 to 19 | 0 |
-| `/subjects?status=needs human&limit=50` | 0.23 s | under 0.1 s |
-| `/cases?days=7` | 1 to 4 s | under 0.1 s |
-| `/hosts` | 2.6 s | under 0.5 s |
-| `/catalog/datasets?limit=1`, `/assets/raw?limit=1`, `/decisions?limit=50` | 0.57, 0.31, 0.44 s (locally) | each at most 0.3 s |
-| Requests when the Overview opens, no stream event meanwhile | each of the view's 7 twice | each once: boot 2 (`/meta`, `/catalogs`), health 2 (`/health`, `/repair`), the view 7 |
-| The Overview's requests sent together, slowest | 2.3 s (locally) | under 0.5 s |
-| From a click on a tab to its view drawn (headless browser, each view) | 3 to 5 s on the Overview and Datasets | under 1 s |
-| A trainer's draw alone, and while the Overview's requests are sent (locally) | not measured | no target: recorded here, for §4.4 |
+| What | Before | Target | After |
+|---|---|---|---|
+| 40 concurrent connections to `/meta`: connects over 0.9 s | 15 to 19 (production), 19 to 21 (locally) | 0 | 0 |
+| `/subjects?status=needs human&limit=50` | 0.22 s | under 0.1 s | 0.08 s |
+| `/cases?days=7` | 1 to 4 s | under 0.1 s | 0.03 s |
+| `/hosts` | 2.2 to 2.6 s | under 0.5 s | 0.9 to 1.0 s: missed |
+| `/catalog/datasets?limit=1`, `/assets/raw?limit=1`, `/decisions?limit=50` | 0.50, 0.28, 0.37 s | each at most 0.3 s | 0.19, 0.13, 0.23 s |
+| Requests when the Overview opens, no stream event meanwhile | each of the view's 7 twice | each once: boot 2 (`/meta`, `/catalogs`), health 2 (`/health`, `/repair`), the view 7 | each once |
+| The Overview's requests sent together, slowest | 2.3 s | under 0.5 s | 0.34 s |
+| From a click on a tab to its last answer (headless browser, each view) | 3 to 5 s on the Overview and Datasets (production) | under 1 s | Overview 0.4 to 0.5 s, Datasets 0.9 s, Hosts 1.0 s, the others under 0.4 s |
+| The Overview's DOM nodes | 45,000 | none set | 12,000 |
+| A trainer's draw of 8 crops alone, and while the Overview's requests are sent in a loop | 5 ms, 12 ms | no target: for §4.4 | 6 ms, 10 ms |
+
+Every answer measured has the size it had before, the cases' `jobs` aside. A trainer's draws are not measurably
+delayed by page traffic, before or after: §4.4's trigger is not met.
+
+**`/hosts` misses its target.** The approval checks went from 5.7 million to 74,000 and the catalog's part is
+kept (§5.5). What is left is not the measured cause: each request reads the window's transfer rows (55,000 for
+the default week), parses three JSON fields of each and adds them up by minute and host, which is most of
+the 0.9 s. Summing them in SQL, or keeping a host's summary per minute as it is written, would remove it; neither
+is in this spec.
 
 ## 7. Rollout
 

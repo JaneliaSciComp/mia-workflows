@@ -153,6 +153,21 @@ What a change owes an installation by hand beyond the restart (labels to create 
 key in `mia.yaml`) is in the Rollout section of its spec under [`specs/`](specs/), with the checks for
 afterwards. Before a release, read the Rollout sections of the changes it carries.
 
+## When the page is slow
+
+buffer-api prints one line for each request that took over half a second, with what was asked, the status, the
+seconds and the size of the answer (`slow GET /cases?days=7 200 2.31s 2516831B`): `mia logs <service> api`. A
+request that is quick alone and slow in company says that the one Python core is the limit
+([`specs/2026-12-16-page-responsiveness.md`](specs/2026-12-16-page-responsiveness.md), §4.4).
+
+The line cannot see a request that waited to be connected: that wait is over before buffer-api starts on it.
+When the page freezes for whole seconds and the log shows nothing slow, look at the listener on the host:
+
+```
+nstat -az TcpExtListenOverflows TcpExtListenDrops   # connection attempts the kernel dropped; they are retried after 1 s
+ss -ltn 'sport = :<port of service.url>'            # Send-Q is the listener's queue (128)
+```
+
 ## Host approvals
 
 An installation keeps the hosts its jobs may reach in buffer-api's ledger (`<local_root>/service/buffers.sqlite`, table
