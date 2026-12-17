@@ -83,7 +83,7 @@ const defaults = () => ({
   patch: 256,
   level: 4,
   patchZ: 32,
-  sourceLevels: false, // a coarse level a source stores is taken as stored, not averaged from the finest
+  useSourceMultiscales: false, // a coarse level a source stores is taken as stored, not averaged from the finest
   dedup: true,
   T: 0.5,
   cropsTrain: 100000,
@@ -418,7 +418,7 @@ export function bindControls() {
   bind("patch", "patch", int, touched);
   bind("level", "level", int, touched);
   bind("patchZ", "patchZ", int, touched);
-  bind("sourceLevels", "sourceLevels", null, touched);
+  bind("useSourceMultiscales", "useSourceMultiscales", null, touched);
   bind("dedup", "dedup", null, touched);
   bind("temp", "T", int, touched);
   for (const [id, key] of [

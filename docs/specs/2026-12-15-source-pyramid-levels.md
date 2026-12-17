@@ -364,8 +364,8 @@ is every planned crop kept.
    already reduced, and for some sources compressed with loss, lowers their quality, and training data must
    not carry that.
 8. Source levels are a choice of the buffer, off by default. A definition asks with
-   `sampling.source_levels: true`; the plan rule of a dataset whose prepared row holds scales then says
-   `source_levels`, under a round whose harness reads scales, and only such a rule makes the harness open a
+   `sampling.use_source_multiscales: true`; the plan rule of a dataset whose prepared row holds scales then says
+   `use_source_multiscales`, under a round whose harness reads scales, and only such a rule makes the harness open a
    reader's scales. The rule's digest keeps those artifacts apart from the others', so one dataset can be
    staged both ways. The reason is the measurement: on the same 256³ crop the source's levels differ from the
    harness's block mean by 6.3 grey levels a voxel at level 2 and 7.1 at level 4 (mean absolute difference, of

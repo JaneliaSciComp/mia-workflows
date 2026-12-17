@@ -861,7 +861,7 @@ async def test_a_round_estimates_its_reads_by_the_scales_its_pinned_harness_read
     definition that asks for the source's levels, the estimate counts a row's scales only under a pin that reads
     them."""
     acts.registry.put_dataset(BCSS, raw_scales=[[{"y": 2, "x": 2}, {"y": 4, "x": 4}]])
-    set_spec(acts, spec_text().replace("source_levels: false", "source_levels: true"))
+    set_spec(acts, spec_text().replace("use_source_multiscales: false", "use_source_multiscales: true"))
     pins = await admitted(acts)
     assert not pins.reads_scales
     await acts.plan(7, ROUND, pins)
@@ -872,10 +872,11 @@ async def test_a_round_estimates_its_reads_by_the_scales_its_pinned_harness_read
         return next(row for row in rows if row["id"] == BCSS)
 
     finest = planned()
-    assert "source_levels" not in finest["plan_rule"]  # a harness that reads no scales is not asked for them
+    assert "use_source_multiscales" not in finest["plan_rule"]  # a harness that reads no scales is not asked for them
     await acts.plan(7, ROUND, dataclasses.replace(pins, reads_scales=True))
     # levels 2 and 4 from the source's scales: what each reads is in test_buffers_plan
-    assert planned()["source_bytes"] < finest["source_bytes"] and planned()["plan_rule"]["source_levels"] is True
+    assert planned()["source_bytes"] < finest["source_bytes"]
+    assert planned()["plan_rule"]["use_source_multiscales"] is True
     module = tmp_path / "hsnap" / "src" / "mia_harness" / "scales.py"  # the snapshot of the pinned commit
     module.parent.mkdir(parents=True, exist_ok=True)
     module.write_text("")

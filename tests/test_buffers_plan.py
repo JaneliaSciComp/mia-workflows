@@ -312,18 +312,18 @@ def test_a_level_is_estimated_to_read_the_scale_it_is_taken_from(spec):
     finest = build_plan(spec_with(spec, **MIXED), "h", None, records()).rows_by_id[HEMIBRAIN]
     # a definition that does not ask: the row's scales change neither the rule nor the estimate
     unasked = build_plan(spec_with(spec, **MIXED), "h", None, records(), scales=scales).rows_by_id[HEMIBRAIN]
-    assert "source_levels" not in unasked.plan_rule and unasked.plan_digest == finest.plan_digest
+    assert "use_source_multiscales" not in unasked.plan_rule and unasked.plan_digest == finest.plan_digest
     assert unasked.source_bytes == finest.source_bytes
-    asking = spec_with(spec, **MIXED, **{"sampling.source_levels": True})
+    asking = spec_with(spec, **MIXED, **{"sampling.use_source_multiscales": True})
     asked = build_plan(asking, "h", None, records(), scales=scales)
     scaled = asked.rows_by_id[HEMIBRAIN]
-    assert scaled.plan_rule["source_levels"] is True and scaled.plan_digest != finest.plan_digest
+    assert scaled.plan_rule["use_source_multiscales"] is True and scaled.plan_digest != finest.plan_digest
     assert scaled.planned_bytes == finest.planned_bytes
     assert 73 * scaled.source_bytes == 3 * finest.source_bytes  # 1 + 1 + 1 against 1 + 8 + 64
     # a dataset whose row holds no scales keeps its rule, and so its artifact, under a definition that asks; so
     # does every dataset of a round whose harness reads no scales (`scales` None)
     others = [row for row in asked.rows if row.plan_rule and row.id != HEMIBRAIN]
-    assert others and not any("source_levels" in row.plan_rule for row in others)
+    assert others and not any("use_source_multiscales" in row.plan_rule for row in others)
     assert build_plan(asking, "h", None, records()).rows_by_id[HEMIBRAIN].plan_digest == finest.plan_digest
 
 
