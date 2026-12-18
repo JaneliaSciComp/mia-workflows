@@ -1,10 +1,12 @@
 # MIA: the snippet catalog as it grows — Spec
 
-**Status:** draft v0.1 · 2026-12-18 · not approved; nothing is built. The question is the user's (2026-12-18): the
+**Status:** draft v0.2 · 2026-12-18 · not approved; nothing is built. The question is the user's (2026-12-18): the
 snippets repository holds several hundred snippets now; how does that scale, how are snippets matched, and what
 should change. This spec records what was measured that day (§2), weighs a review by Codex the user passed on (§3),
 and says what to build (§4) and what to leave, with what would reopen each (§5). Choices that are the author's and
-open to the user are marked *call* and gathered in §8.
+open to the user are marked *call* and gathered in §8. v0.2 takes in a reading against the code by a second
+agent: which activities already keep off the loop (§4.2), who makes the link (§4.1), what "superseded" means for
+the rule and what a snippets issue names (§4.3), and the fallback if a linked catalog cannot be searched (§6).
 
 ## 1. Intent
 
@@ -44,7 +46,8 @@ The prompt grew over the same weeks, so the catalog explains only part of the ri
 `snippet.yaml` of the pinned snapshot and writes the visible ones into the workspace, on the worker's event loop:
 about 3 s a call (read 0.6 s, parse 1.1 s, write 1.5 s; note of 2026-12-16). A request that opened 200 rounds
 blocked the loop for eight minutes; 269 workflow tasks failed or timed out in that time, and every round went on
-afterwards. `_check_binding` and the save step parse the same files again.
+afterwards. `_check_binding` parses the same files again, and so does the binding check of `mia_data/cli.py`;
+the save step reads `WITHDRAWN.yaml` on the loop.
 
 **Where two snippets do one job.**
 
@@ -88,38 +91,47 @@ files.
   withdrawn names with their reasons, and for each superseded snippet the names that supersede it.
 - It is built from the snapshot under the snapshot's lock, into a temporary directory that is renamed into place,
   and made read-only, as a snapshot is. A caller that finds the directory uses it.
-- An agent's workspace gets `catalog` as a link to that directory, as it gets `snapshot`. The job mounts the
-  directory read-only and Claude Code is given it beside the snapshot. A workspace that an earlier attempt left
-  with a directory of copies at `catalog` gets the link in its place.
+- The activity that prepares an agent's workspace sees that the catalog exists and removes a directory of copies
+  an earlier attempt left at `catalog`. The job's command makes `catalog` a link to the commit's directory,
+  beside the `snapshot` link it makes today (`_agent_job`); the job mounts the directory read-only and Claude
+  Code is given it beside the snapshot.
 - The worker reads `names.json` through one function, kept per commit in the process and run in a thread.
-  `_check_binding`, the save step's withdrawn check and `adopt_pr_binding` ask that function. Only the builder of
-  a catalog parses the `snippet.yaml` files.
+  `_check_binding`, the save step's withdrawn check, `adopt_pr_binding` and the binding check of
+  `mia_data/cli.py` ask that function. Only the builder of a catalog parses the `snippet.yaml` files.
 - A catalog is 1.3 MB beside a snapshot of 21 MB. Nothing removes either.
 
 No workflow changes: the same activities run in the same order with the same results.
 
 ### 4.2 The workspace builders keep off the loop
 
-The file work of the activities that build an agent's workspace or copy a round's files runs in a thread:
-`prepare_match`, `prepare_advise` and `prepare_debug` (through `_agent_inputs` and `_catalog_text`),
-`share_evidence` and `propose_fix`. With §4.1 a round start reads one small file and writes a link where it wrote
-five hundred files.
+The file work of the activities that build an agent's workspace runs in a thread: `prepare_match`,
+`prepare_advise` (with `_catalog_text`) and `prepare_debug`, each through `_agent_inputs`, and `propose_fix`.
+`share_evidence` copies in a thread already. With §4.1 a round start writes no catalog file where it wrote five
+hundred.
 
 *Call:* the other activities with a file read or write of their own on the loop (the note of 2026-12-16 counts
 nineteen in all) stay as they are until a measurement names one.
 
 ### 4.3 A reader has one newest version
 
-A new snippet may supersede only a snippet that nothing supersedes yet. One that wants to replace a snippet which
-already has a successor supersedes the successor, and reads what it reads.
+A new snippet may supersede only snippets a match is offered: ones that are neither withdrawn nor superseded by
+a snippet that is not withdrawn. That is the list `visible_snippets` gives today, so the rule has no definition
+of its own. One that wants to replace a snippet which already has a successor supersedes the successor, and reads
+what it reads. Where a snippet has several newest versions (the six forks), superseding one of them passes.
 
 - **mia-snippets, `ci/check_pr.py`:** a pull request that adds a snippet whose `supersedes` names a snippet some
-  snippet of the base already supersedes fails, and the message names the snippet to supersede in its place.
+  snippet of the base already supersedes fails, and the message names the offered snippets that descend from it.
   `SPEC.md` §1 states the rule. This covers pull requests written by hand and the one that takes work to the prod
   repository.
 - **mia-data, `adopt_pr_binding`:** the head of an open pull request that breaks the rule against the base
   branch as it stands fails its test, as a wrongly named snippet does, and the developer is told which snippet to
   supersede. How the worker learns the base's lineage (the catalog of the base's head, §4.1) is the builder's.
+- **mia-data, `open_snippet_issue`:** an issue that asks for a snippet to supersede a binding's reader (a
+  reviewer rejected its crops) names the newest versions of that reader at the round's pin, from `names.json`,
+  where the reader has any. The newer reader is not tried on the dataset first: a person's Restart matches
+  among the offered snippets.
+- A snippet that became superseded after the round's pin is found by the check alone: the head fails once and
+  the developer builds on the newer one. That costs one more developer round in those cases.
 - The six forks that exist stay. Each newest version is a valid reader, and a later snippet may supersede several
   (`supersedes` takes a list).
 
@@ -168,20 +180,23 @@ No worker check is added: the agent does this today in every case measured.
 
 ## 6. Tests and measurement
 
-- `prepare_match` on a snapshot leaves `catalog` a link to the commit's directory, with one file per offered
-  snippet and `names.json`; a second call for the same commit builds nothing; a workspace that held copies holds
-  the link afterwards.
+- `prepare_match` on a snapshot leaves the commit's catalog built, with one file per offered snippet and
+  `names.json`; a second call for the same commit builds nothing; a workspace that held copies at `catalog`
+  holds none afterwards, and the job's command links `catalog` to the commit's directory.
 - `_check_binding` accepts and refuses the same bindings as before, for a new match and for a tested binding
   that names a superseded snippet, and never parses a `snippet.yaml`.
 - `adopt_pr_binding` fails the head of an open pull request whose snippet supersedes a snippet the base already
-  supersedes, names the snippet to supersede, and passes one that supersedes the newest version. A merged pull
-  request is not failed.
+  supersedes, names the snippets to supersede, and passes one that supersedes a newest version or a snippet
+  whose only successor is withdrawn. A merged pull request is not failed.
+- `open_snippet_issue` for a rejected binding whose reader has a successor at the pin names the successor.
 - `ci/test_check_pr.py` in mia-snippets: the same two cases, and a list in `supersedes`.
 - The replay fixtures pass unchanged.
 - After the next request that opens a hundred rounds or more on dev: the worker's log holds no `TMPRL1101` for
   those rounds, and the `limits` activity's median latency in the first ten minutes stays under half a second
   (the method of the note of 2026-12-16).
-- One match on dev before the merge, to see that the job reads the linked catalog inside its sandbox.
+- One match on dev before the merge, to see that the job lists, searches (`Grep`, `Glob`, `grep`) and reads the
+  linked catalog inside its sandbox. If a tool does not follow the link, the workspace keeps its copies, written
+  in a thread from the commit's catalog: the parse still happens once per commit.
 
 ## 7. Order and rollout
 
@@ -196,9 +211,9 @@ touched.
 
 ## 8. Calls open to the user
 
-1. Only the five workspace builders move their file work to a thread now (§4.2).
-2. The rule of one newest version is checked in two places, CI and `adopt_pr_binding` (§4.3), and the six
-   existing forks are left.
+1. Only the four workspace builders move their file work to a thread now (§4.2).
+2. The rule of one newest version is checked in two places, CI and `adopt_pr_binding`, a rework issue names
+   the newest version at the pin without trying it first, and the six existing forks are left (§4.3).
 3. No index and no shortlist until one of the three numbers of §5.1 is reached.
 4. No second match before a snippet is commissioned (§5.2).
 5. The split of image and annotation snippets stays undecided, as the draft of 2026-11-16 left it (§5.6).
