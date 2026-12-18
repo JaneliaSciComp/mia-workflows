@@ -2,6 +2,9 @@
 <header>
   <div class="eyebrow">Reference</div>
   <h1>MIA Buffers: reference</h1>
+  <p>The Reference is for developers and administrators who need an exact answer. It holds the rules, routes,
+  stages and files of the system, named as the code names them. Look something up here. To learn how the system
+  works, read a guide first.</p>
   <aside><b>Look up a contract</b>
     <ul>
       <li>Design a buffer: <a href="#docs/reference/11">YAML fields and defaults</a> ·
@@ -15,8 +18,7 @@
     </ul>
   </aside>
   <p>
-    The rules, routes, stages and files of the system, named as the code names them. This is where to look
-    something up. The <a href="#docs/architecture">developer guide</a> explains how the system is built and is the
+    The <a href="#docs/architecture">developer guide</a> explains how the system is built and is the
     place to start. The <a href="#docs/admin">administrator guide</a> explains how to run an installation, and the
     <a href="#docs">user guide</a> how to create a buffer and use it in training.
   </p>
@@ -40,7 +42,12 @@
 </ol></nav>
 
 <h2 id="chapter-reference-1">1. Identifiers and workflow invariants</h2>
+<p>An identifier names one thing: a dataset, a round, a set of crops, a version of a buffer or a staged pyramid. An
+invariant is a rule that every change to a workflow, to the service or to the page keeps. Code or a test enforces
+each one.</p>
 <h3 id="reference-identifiers">Which identifier goes where?</h3>
+<p>The system names a dataset, a round, a set of crops, a version of a buffer and its staged data with different
+identifiers. Some are easy to confuse.</p>
 <table><thead><tr><th>Term</th><th>Meaning and use</th></tr></thead><tbody>
 <tr><td>Record ID</td><td>One catalog dataset. Use it in dataset actions and exclusions. A binding connects a reader to this record's arrays.</td></tr>
 <tr><td>Subject</td><td>Dataset, buffer definition or preparation request. A key identifies it within its kind; the number identifies its workflow and timeline. A revision identifies the state you saw.</td></tr>
@@ -50,6 +57,8 @@
 <tr><td>Artifact / volume</td><td>A recipe hash identifies reusable staged data; a volume identifies an individual pyramid registered under a version. A rebuild can change the candidate list.</td></tr>
 </tbody></table>
 <h3 id="reference-activity-results-are-wire-format">Activity results are wire format</h3>
+<p>An activity is a step of a workflow that has a side effect. Temporal stores what an activity returns in the
+workflow's history and reads it back on replay.</p>
 <p>The dataclasses in <code>models.py</code> that activities return are serialized into Temporal workflow histories.
 <code>PrSnapshot</code>, <code>VerifyResult</code> and <code>MatchResult</code> are among them. Renaming or removing a
 field breaks replay of every in-flight workflow and fails the replay tests. Add fields with defaults, and never
@@ -57,44 +66,58 @@ rename one. <code>VerifyResult.n</code> is the standing example of a name kept f
 <p>Activity inputs, such as <code>JobArgs</code> and <code>StageInput</code>, are not replayed. They can change when
 worker and workflow are deployed together.</p>
 <h3 id="reference-workflow-code-must-stay-deterministic-and-the-replay-tests-enforce-it">Workflow code must stay deterministic, and the replay tests enforce it</h3>
-<p>The files <code>tests/fixtures/*history.json</code> are recorded histories of the workflows. If a change alters the
+<p>Temporal replays a workflow from its recorded history. The workflow's code must issue the same commands in the same
+order each time.
+The files <code>tests/fixtures/*history.json</code> are recorded histories of the workflows. If a change alters the
 sequence of commands a workflow issues, <code>test_replay_*</code> fails.</p>
 <p>When the change is intentional, guard the new behaviour with <code>workflow.patched()</code>, so that a running
 workflow keeps the path it started on. Then re-record the fixture. The commands are in the repository's <a
 href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/docs/development.md"
 ><code>docs/development.md</code></a>.</p>
 <h3 id="reference-keep-the-workflows-thin">Keep the workflows thin</h3>
-<p>Decisions that only need data in hand are plain functions, tested directly (<code>decide.py</code>,
+<p>A workflow's code decides the order of a round's steps, and little else.
+Decisions that only need data in hand are plain functions, tested directly (<code>decide.py</code>,
 <code>crop_test.judge</code>). Everything with a side effect is an activity. An activity is called by name, so the
 workflow module never imports the activity implementations.</p>
 <h3 id="reference-anything-a-sandboxed-job-wrote-is-untrusted">Anything a sandboxed job wrote is untrusted</h3>
-<p>Read it through <code>read_untrusted</code>, which is size-limited and reads no symlinks. Reduce it to a small typed
-result before it enters workflow history. Run it through <code>neutralize</code> before posting it to GitHub.</p>
+<p>A job runs in a sandbox, and the files it leaves in its workspace may hold anything.
+Read the file through <code>read_untrusted</code>, which is size-limited and reads no symlinks. Reduce it to a
+small typed result before it enters workflow history. Run it through <code>neutralize</code> before posting it to
+GitHub.</p>
 <h3 id="reference-the-stage-tables-are-the-state-machine">The stage tables are the state machine</h3>
-<p><code>STAGE_ACTIONS</code> stands beside each <code>STAGES</code>, in <code>mia_data/config.py</code> and
+<p>Every subject (a dataset, a buffer or a preparation request) is at one stage. One table per kind of subject says
+what each stage allows.
+<code>STAGE_ACTIONS</code> stands beside each <code>STAGES</code>, in <code>mia_data/config.py</code> and
 <code>mia_buffers/config.py</code>. It says which actions a stage accepts and whether a round is in progress there.
 buffer-api refuses any other action, and the page offers only these. A new stage or action goes into the table
 first.</p>
 <p>See the <a href="#docs/reference/12">stage tables</a> for each subject, including approval,
 cancellation and the rules for shelving. Do not infer permitted actions from a status string.</p>
 <h3 id="reference-every-stage-write-is-awaited">Every stage write is awaited</h3>
-<p><code>set_stage</code> writes the subject's stage, its timeline entry and the dataset's registry row, and the
+<p>A round tells buffer-api each time it moves its subject to another stage. It does not go on until that write
+succeeds.
+<code>set_stage</code> writes the subject's stage, its timeline entry and the dataset's registry row, and the
 workflow waits for it. The registry's stage is what buffer-api checks an action against and what the page shows as
 waiting on a person, so it may not lag the round. With buffer-api away the activity fails and Temporal retries
 it.</p>
 <h3 id="reference-a-round-writes-the-registry-never-its-issue-nothing-reads-an-issue">A round writes the registry, never its issue; nothing reads an issue</h3>
-<p>Stages, comments and refusals are timeline entries (<code>Activities._post</code>), and nothing copies them to
+<p>A round reports to buffer-api's registry, and a person acts through the page. GitHub issues of the data and buffers
+repositories play no part.
+Stages, comments and refusals are timeline entries (<code>Activities._post</code>), and nothing copies them to
 GitHub (The registry: The mirror is off).</p>
 <p>No label, comment, body, close or reopen of a data or buffers issue is input. A new feature gets an action route
 and a button, never a label. autodev and the snippets repo stay on GitHub.</p>
 <h3 id="reference-the-page-holds-no-token">The page holds no token</h3>
-<p>The page's buttons call <code>action</code> routes. An action route takes no token, takes JSON only and from this
+<p>buffer-api's worker routes need a bearer token. The page never gets one.
+The page's buttons call <code>action</code> routes. An action route takes no token, takes JSON only and from this
 origin only, and is checked against the stage table. The page can also call read and consumer routes, and
 <code>tests/test_buffers_ui.py</code> enforces it.</p>
 <p>An action can ask a workflow to do something. It cannot write what a workflow found, which stays behind the worker
 token.</p>
 <h3 id="reference-serving-is-authorized-never-inferred">Serving is authorized, never inferred</h3>
-<p><code>BufferService._serving</code> is an allowlist. A consumer draws only while the version's state is
+<p>A version of a buffer hands out crops only in a state that an explicit list allows. In any other state the service
+refuses the consumer.
+<code>BufferService._serving</code> is an allowlist. A consumer draws only while the version's state is
 <code>serving</code> (One list of states, below). The other answers are:</p>
 <ul>
 <li><code>retired</code> is 410;</li>
@@ -107,7 +130,9 @@ on purpose. The client's <code>BufferNotApproved</code> message repeats the serv
 <p><code>mia-buffers register</code> writes <code>serving</code> itself. Running it again with the same arguments
 re-puts the config and volumes and writes the event again. Frozen lists survive under the same artifact.</p>
 <h3 id="reference-one-list-of-states">One list of states</h3>
-<p>A buffer's version is in one state, which is the kind of its newest event. The states are
+<p>A buffer and its versions share one vocabulary of states. Every part of the system stores and shows a state under
+the same word.
+A buffer's version is in one state, which is the kind of its newest event. The states are
 <code>VERSION_STATES</code> in <code>mia_buffers/config.py</code>: <code>planning</code>, <code>plan-review</code>,
 <code>sourcing</code>, <code>staged</code>, <code>serving</code>, <code>stopped</code>, <code>retired</code>.</p>
 <p>A buffer's stage is one of the same words while its workflow holds a round or a version. It can also be
@@ -122,18 +147,23 @@ one that serves as it is. A buffer's row names the newest of them as
 <p>The service normalizes state names on incoming writes and at startup
 (<code>OLD_WORDS</code>, <code>stage_word</code>). This keeps in-flight histories compatible.</p>
 <h3 id="reference-a-lost-lock-kills-the-job">A lost lock kills the job</h3>
-<p><code>heartbeat_through</code> raises <code>LockLost</code> when the raw lock lapsed or changed hands.
+<p>A job writes a record's raw cache only while its worker holds the record's raw lock. The worker renews the lock each
+time it polls the job.
+<code>heartbeat_through</code> raises <code>LockLost</code> when the raw lock lapsed or changed hands.
 <code>CsubJobs.wait</code> kills the job (<code>csub kill</code>) before the error propagates. Both
 <code>await_job</code> activities turn the error into a non-retryable <code>ApplicationError</code> of type
 <code>LockLost</code>, which the workflows route to <code>stopped</code> or a failed dataset.</p>
 <p>The job is killed even when the loss shows on the terminal poll. A workspace whose lock was lost is never read
 from.</p>
 <h3 id="reference-shared-helpers-take-a-deployment-not-a-config">Shared helpers take a <code>Deployment</code>, not a <code>Config</code></h3>
-<p>autodev's auth, Temporal connection, logging and ops helpers are annotated with the <code>Deployment</code>
+<p>The packages share autodev's helpers, and each package has its own config class.
+autodev's auth, Temporal connection, logging and ops helpers are annotated with the <code>Deployment</code>
 protocol in <code>autodev/config.py</code>, which every package's config satisfies. If a helper needs a new config
 field, add it to the protocol and to the configs.</p>
 <h3 id="reference-a-stage-pass-writes-its-start-and-its-result">A stage pass writes its start and its result</h3>
-<p>A round is a series of stage passes. There is a pass for every stage whose word in its stage table is
+<p>A stage pass is one stay of a round at a stage where it works or waits. Each pass writes two timeline entries: one
+when it starts, and one that says how it ended.
+A round is a series of stage passes. There is a pass for every stage whose word in its stage table is
 <code>working</code> or <code>waiting</code> (<code>mia_data.config.round_open</code>,
 <code>mia_buffers.config.stage_pass</code>).</p>
 <p>A pass's start entry is the stage line and one sentence. The sentence is the round's own detail, else the stage's
@@ -161,8 +191,9 @@ outcomes table, per-dataset notices and a judge's verdict.</p>
 <p>All of it is behind <code>workflow.patched(&quot;stage-results&quot;)</code>. A run that takes the patch mid-round
 has no pass open and writes plain stage entries until its next pass starts.</p>
 <h2 id="chapter-reference-2">2. The registry</h2>
-<p>buffer-api's ledger is the registry both pipelines share. Its file is
-<code>&lt;local_root&gt;/service/buffers.sqlite</code>. It holds:</p>
+<p>The registry is the state that both pipelines read and write. mia-data prepares datasets, and mia-buffers builds
+buffers from them. buffer-api keeps the registry in its ledger and serves it over HTTP.
+The ledger is one file, <code>&lt;local_root&gt;/service/buffers.sqlite</code>. It holds:</p>
 <ul>
 <li>one row per <b>dataset</b>. Its state is <code>in-progress</code>, <code>stopped</code>, <code>prepared</code> or
 <code>revoked</code>, and it holds the folder, binding hash and crop count of the dataset's saved crops;</li>
@@ -177,7 +208,8 @@ each body by the hash of its text. <code>record_bodies</code> holds a body once,
 <li><b>assessments</b> and <b>budgets</b>.</li>
 </ul>
 <h3 id="reference-the-state-of-a-datasets-row">The state of a dataset's row</h3>
-<p>The state of a dataset's row says what holds of the data and nothing more. The stage decides it
+<p>Each dataset has one row in the registry. The row carries a state.
+The state of a dataset's row says what holds of the data and nothing more. The stage decides it
 (<code>mia_data.config.dataset_state</code>):</p>
 <ul>
 <li><code>in-progress</code> while a round is open, which means working, or waiting at <code>review</code>;</li>
@@ -202,7 +234,8 @@ planner's pool is the <code>prepared</code> rows.</p>
 ended <code>done</code> or that have none. It gives the other records the folder's facts only. It never merges over
 a <code>revoked</code> row, and it reports such a row as <code>revoked_kept</code>.</p>
 <h3 id="reference-capability-levels">Capability levels</h3>
-<p>Each route has a capability level, and the service enforces it per route (<code>ROUTES</code> in
+<p>The routes of buffer-api differ in who may call them.
+Each route has a capability level, and the service enforces it per route (<code>ROUTES</code> in
 <code>mia_buffers/api.py</code>). The levels are:</p>
 <ul>
 <li><b>Consumer routes</b> need no token. Registration and draws require a serving version
@@ -217,7 +250,9 @@ request whose <code>Origin</code> is another site's is refused.</li>
 <code>mia_core.registry.Registry</code>, never a bare httpx call.</li>
 </ul>
 <h3 id="reference-assessments">Assessments</h3>
-<p>Every gate decision is an append-only assessment, shaped by <code>mia_core.judge.policy.new_assessment</code>.
+<p>An assessment is a stored verdict. A person or a judge gives it on a set of crops, a pull request head or a staged
+artifact.
+Every gate decision is an append-only assessment, shaped by <code>mia_core.judge.policy.new_assessment</code>.
 The routes are:</p>
 <ul>
 <li><code>PUT /assessments/&lt;id&gt;</code> is a worker route. The body's <code>id</code> must be the path's, and
@@ -228,7 +263,8 @@ is ignored, so a retry is harmless.</li>
 newest first.</li>
 </ul>
 <h3 id="reference-budgets">Budgets</h3>
-<p>Jobs are charged to their root request. The routes are:</p>
+<p>A budget counts what the jobs of one root reserve and spend. The root is the subject that caused the rounds.
+Jobs are charged to their root request. The routes are:</p>
 <ul>
 <li><code>POST /budgets/&lt;root&gt;/reserve</code> is a worker route. It takes
 <code>{reservation_id, kind, usd, caps}</code> and answers <code>{ok, reason, usage}</code>. It is atomic against
@@ -242,16 +278,20 @@ and <code>max_jobs</code>. A known reservation id answers <code>ok</code> withou
 <code>{root, since, reserved_usd, spent_usd, fetched_bytes, staged_bytes, jobs, running,
 open: {id: {kind, usd, at}}, closed: [id]}</code>.</p>
 <h3 id="reference-the-volumes-of-a-buffer">The volumes of a buffer</h3>
-<p>A volume leaves a buffer with <code>DELETE /buffers/&lt;b&gt;/volumes/&lt;vid&gt;</code>, a worker route. It drops
+<p>A volume is one staged pyramid, registered under a version of a buffer.
+A volume leaves a buffer with <code>DELETE /buffers/&lt;b&gt;/volumes/&lt;vid&gt;</code>, a worker route. It drops
 the volume's frozen rows and a staged reference no other volume needs. <code>GET /buffers/&lt;b&gt;/volumes</code> is
 a read route and lists <code>{id, artifact, record, missing}</code> rows. <code>GET /buffers/&lt;b&gt;/status</code>
 names the <code>quarantined</code> volumes, which are those whose artifact row is quarantined.</p>
 <h3 id="reference-hosts">Hosts</h3>
-<p><code>PUT /transfers/&lt;job address&gt;</code> is a worker route with the body <code>{service, rows}</code>. It
+<p>The registry keeps what each job transferred from each host: one row per host, minute and job. Host approvals are in
+<a href="#docs/reference/4">Hosts</a>.
+<code>PUT /transfers/&lt;job address&gt;</code> is a worker route with the body <code>{service, rows}</code>. It
 stores the rows of that job row by row in the table <code>transfers</code>, whose key is host, minute and job. A row
 put again replaces itself, and rows absent from a later put stay.</p>
 <h3 id="reference-the-list-of-hosts">The list of hosts</h3>
-<p><code>GET /hosts?days=7</code> lists every host that has an approval row, that the base policy names exactly, or
+<p>One read route fills the Hosts page.
+<code>GET /hosts?days=7</code> lists every host that has an approval row, that the base policy names exactly, or
 that a dataset that was run waits for. A host that only carried something is not listed. <code>base_read</code> is
 false when the base policy cannot be read. Each host says:</p>
 <ul>
@@ -265,7 +305,8 @@ false when the base policy cannot be read. Each host says:</p>
 the last minute seen. A pattern's summary adds up the hosts under its domain.</li>
 </ul>
 <h3 id="reference-one-host">One host</h3>
-<p><code>GET /hosts/&lt;host&gt;?days=7</code> gives one host over the same window: what it carried by load level,
+<p>A single host has two read routes of its own.
+<code>GET /hosts/&lt;host&gt;?days=7</code> gives one host over the same window: what it carried by load level,
 as <code>levels</code>, and the entry the list has for it, as <code>approval</code>. For a pattern, the levels add up
 the hosts under its domain. It also gives each dataset that needs the host or holds a row for it. Each such dataset
 comes with why, how the host is approved for that dataset, and the dataset's status.</p>
@@ -275,13 +316,16 @@ day before <code>to</code>, and the span is at most 7 days.</p>
 <p>The three <code>GET</code> routes are read routes. The arithmetic is in <code>mia_buffers/throughput.py</code>.
 The routes compute and label nothing.</p>
 <h3 id="reference-load-levels">Load levels</h3>
-<p>A minute's level is its mean connections open, which is <code>connection_seconds / 60</code>, rounded. So three
+<p>A load level says how many connections the installation's jobs hold open to a host during one minute.
+A minute's level is its mean connections open, which is <code>connection_seconds / 60</code>, rounded. So three
 connections open for twenty seconds and one open for the whole minute are both level 1. <code>peak</code> added
 over jobs is only an upper bound.</p>
 <p>The levels are the loads that rounds ran at. A host's limit is found by raising
 <code>sourcing.per_source</code> for a while.</p>
 <h3 id="reference-jobs-that-leave-no-rows">Jobs that leave no rows</h3>
-<p>Some jobs leave no rows:</p>
+<p>A host's figures add up the transfer rows that jobs deliver to the ledger. A job that delivers none is missing from
+them.
+Some jobs leave no rows:</p>
 <ul>
 <li>a job the installation kills itself: a cancelled round, the repair agent's kill, or a lost raw-cache lock;</li>
 <li>a job whose record kept none (<code>transfers_refused</code>);</li>
@@ -308,7 +352,8 @@ human is needed: <code>shelved</code>, <code>needs catalog</code>, <code>in repa
 <p>Every worker decision reads the phase and the hold (<code>mia_buffers.repair.standing</code>). The exception is a
 preparation request, which stops following a dataset whose status says a human is needed.</p>
 <h3 id="reference-how-the-status-is-computed">How the status is computed</h3>
-<p>buffer-api computes the status for each view (<code>status_of</code>). It reads the phase, the hold and
+<p>A subject's status is the one word that tells a person who moves the subject next.
+buffer-api computes the status for each view (<code>status_of</code>). It reads the phase, the hold and
 <code>repair</code>, which is the repair agent's case about the subject as it stands:</p>
 <ul>
 <li>A case in work while the agent acts makes the status <code>in repair</code>. The agent acts when its last sweep
@@ -320,13 +365,16 @@ the subject's record (the case's <code>awaits</code>). The person who has to act
 <code>needs human</code>.</li>
 </ul>
 <h3 id="reference-a-set-the-crop-judge-is-looking-at">A set the crop judge is looking at</h3>
-<p>One subject that waits is not waiting for a person. A dataset at <code>review</code> whose set an active crop
+<p>A dataset at <code>review</code> waits for a verdict on a set of crops. An active crop judge gives its verdict
+before anyone asks a person.
+One subject that waits is not waiting for a person. A dataset at <code>review</code> whose set an active crop
 judge is still looking at reads <code>working</code> (<code>judge_looks</code>).</p>
 <p>The dataset's round names that set in the subject's data, as <code>sets.judging</code>, with the stage write that
 puts the set under review. The round writes the sets again, alone, before it waits for a person. A verdict of the
 judge that takes the round on is an approval or a set sent back, and the stage write that follows says it.</p>
 <h3 id="reference-why-a-person-is-needed">Why a person is needed</h3>
-<p>A view whose status is <code>needs human</code> carries <code>stage_entry</code>. It is the body of the newest
+<p>The page says why a subject has the status <i>needs human</i>.
+A view whose status is <code>needs human</code> carries <code>stage_entry</code>. It is the body of the newest
 timeline entry that set the subject's stage. The page says in its words why a person is needed (<code>whyOf</code>
 in <code>subjects.js</code>).</p>
 <h3 id="reference-reading-subjects">Reading subjects</h3>
@@ -345,7 +393,8 @@ it is written.</li>
 <p>A subject's number comes from the clock: it is whole seconds since 2026-01-01. Action ids are milliseconds since
 the epoch. So a ledger restored from a backup issues no id twice.</p>
 <h3 id="reference-the-timeline">The timeline</h3>
-<p><code>set_stage</code>, <code>comment</code>, <code>comment_plan</code>, <code>comment_prep</code>,
+<p>A subject's timeline lists what happened to it: the stages it reached, the comments of its rounds and the refusals.
+<code>set_stage</code>, <code>comment</code>, <code>comment_plan</code>, <code>comment_prep</code>,
 <code>comment_drop</code> and <code>refuse_label</code> write the subject's stage and a <b>timeline entry</b> to the
 registry. The route is <code>POST /timeline/&lt;kind&gt;/&lt;number&gt;</code>, a worker route, with the body
 <code>{body, marker, round, stage, data}</code>. A write does this:</p>
@@ -360,10 +409,12 @@ was asked is still unanswered.</p>
 <code>{subject, entries, actions, cases}</code>. The actions are the subject's. The cases are every repair case
 about the subject, whatever its state, with its job records.</p>
 <h3 id="reference-the-mirror-is-off">The mirror is off</h3>
-<p>Workers run <code>mirror_off</code> to finish outstanding mirror runs without posting.
+<p>The mirror is the code that copies a subject's timeline and stage to a GitHub issue. It is switched off.
+Workers run <code>mirror_off</code> to finish outstanding mirror runs without posting.
 The registry timeline is authoritative. Only the snippets development loop uses GitHub issues for reader work.</p>
 <h3 id="reference-actions">Actions</h3>
-<p>A button on the page is a <code>POST</code> to an action route. For a dataset it is
+<p>An action asks something of a subject, such as <code>go</code>, <code>cancel</code> or <code>approve</code>.
+A button on the page is a <code>POST</code> to an action route. For a dataset it is
 <code>POST /datasets/&lt;record&gt;/actions</code> with <code>{action, key, revision, note}</code>. An action also
 carries what it alone takes: a dataset's verdict its <code>set</code>, a <code>stop</code> its <code>run</code>, and
 an action that starts jobs the hosts to approve (<a href="#docs/reference/4">Hosts</a>). The model is
@@ -396,14 +447,16 @@ token and name its <code>actor</code> and the <code>root</code> the round is cha
 <p>See <a href="#docs/reference/12">stages and actions</a> for the permitted operations and
 <a href="#docs/reference/13">HTTP API</a> for routes and inputs.</p>
 <h3 id="reference-saving-and-running-a-buffer">Saving and running a buffer</h3>
-<p><code>POST /specs</code> with <code>{spec}</code> saves a buffer as a new subject, every time, at
+<p>A buffer starts as a saved definition. Each save makes a new subject.
+<code>POST /specs</code> with <code>{spec}</code> saves a buffer as a new subject, every time, at
 <code>new</code>. The <code>name</code> in its definition is a label and need not be unique. The definition is the
 text the code calls its spec. The first subject of a name has the name as its key, and a later one has
 <code>buffer-&lt;number&gt;</code>. The subject's view carries <code>name</code>.</p>
 <p>With <code>action: go</code> the route also runs the buffer. <code>plan_first: true</code> makes it a round that
 waits at the plan. It is sent as the workflow's <code>plan</code> signal.</p>
 <h3 id="reference-changing-a-buffers-definition">Changing a buffer's definition</h3>
-<p>The definition changes in two ways.</p>
+<p>A buffer's definition is its YAML text, which the code calls its spec.
+The definition changes in two ways.</p>
 <p><code>edit</code>, with <code>spec</code>, replaces it where the buffer rests. The stage table says where:
 <code>new</code>, <code>retired</code>, <code>stopped</code> and <code>cancelled</code>. buffer-api stores the text
 and its name, raises the subject's revision and writes the timeline entry itself. No workflow hears of it.</p>
@@ -415,7 +468,8 @@ as the service parses it, with defaults filled in.</p>
 <p>The page sends <code>plan_first: true</code>. Review the plan before choosing <b>Run: stage</b>.
 The workflow reads the definition from the action payload at admission and records it in the timeline.</p>
 <h3 id="reference-filing-a-preparation-request">Filing a preparation request</h3>
-<p><code>POST /prep</code> with <code>{spec}</code> files a preparation request as a new subject
+<p>A preparation request asks mia-data to prepare a list of datasets.
+<code>POST /prep</code> with <code>{spec}</code> files a preparation request as a new subject
 <code>prep-&lt;number&gt;</code> and runs it. With <code>buffer: &lt;number&gt;</code>, as a buffer's Prepare step
 sends it, the request's data names that buffer. <code>GET /subjects/prep?buffer=&lt;number&gt;</code> lists a
 buffer's requests. <code>MiaPrep</code> and the request's budget are the same either way.</p>
@@ -441,12 +495,15 @@ latest go this request sent and that are still in a round (<code>prep_cancel</co
 <p>If the registry says a round is in progress and Temporal has no run for it, the cancel route writes
 <code>cancelled</code> itself.</p>
 <h3 id="reference-the-stop-action">The stop action</h3>
-<p><code>stop</code> is the force stop for a run that does not answer a cancel. The route terminates the workflow,
+<p>A round's own workflow carries out a cancel. So a cancel ends nothing when that workflow does not respond.
+<code>stop</code> is the force stop for a run that does not answer a cancel. The route terminates the workflow,
 and a terminate needs no replay. It retires the spec's buffers with their <code>retired</code> events and sets
 <code>retired</code>, or <code>done</code> for a request.</p>
 <p>A stop does not kill a cluster job already running, nor a request's dataset rounds. Its entry says so.</p>
 <h3 id="reference-the-dropped-action">The dropped action</h3>
-<p><code>dropped</code> sends the workflow's <code>dropped(record)</code> signal. It is refused while
+<p>Some datasets of a buffer round wait for files that a person places by hand. The person then presses <i>Files are in
+place</i>, which sends this action.
+<code>dropped</code> sends the workflow's <code>dropped(record)</code> signal. It is refused while
 <code>&lt;raw_root&gt;/&lt;record&gt;/incoming/</code> is empty or holds a file modified in the last minute. The
 workflow takes any non-empty file and records its hash, so a click during a copy would record a truncated file.</p>
 <h3 id="reference-between-a-click-and-the-workflows-answer">Between a click and the workflow's answer</h3>
@@ -460,7 +517,8 @@ asked.</p>
 pressed. <code>asked</code> is kept in memory (<code>BufferService._asked</code>). The stage table is not bent:
 <code>actions</code> lists what the stage accepts.</p>
 <h3 id="reference-how-a-cancel-ends-a-round">How a cancel ends a round</h3>
-<p>This holds for all three workflows. The code is <code>_guard</code>, <code>_cancel_round</code> and
+<p>The round's own workflow carries out a cancel.
+This holds for all three workflows. The code is <code>_guard</code>, <code>_cancel_round</code> and
 <code>_act</code>. The round runs as a task beside the workflow's main coroutine. When a cancel arrives, the
 round starts no new activity: <code>_act</code> stops the task there.</p>
 <p>An activity already in flight is left to answer, up to <code>CANCEL_PATIENCE</code>. So a job it submitted, a lock
@@ -475,22 +533,28 @@ dataset, or in <code>stopped</code> for a buffer or a request, naming the job. S
 cannot swallow a cancel, because the cancel is raised as <code>asyncio.CancelledError</code>. A queued cancel is
 never rolled over (<code>_roll_due</code>).</p>
 <h3 id="reference-planning-from-outside">Planning from outside</h3>
-<p><code>POST /plan</code> plans a spec against the synced catalog and the registry. Datasets that are not
+<p>The service plans a definition without a round and writes nothing. The page's designer and a script call the same
+route.
+<code>POST /plan</code> plans a spec against the synced catalog and the registry. Datasets that are not
 <code>prepared</code> are out of the pool with the rule <code>not prepared</code>. The body is
 <code>{&quot;spec&quot;: &quot;&lt;yaml text&gt;&quot;}</code>. Read the spec from a file:</p>
 <pre>python -c 'import json,sys; print(json.dumps({&quot;spec&quot;: open(sys.argv[1]).read()}))' spec.yaml |
   curl -s -XPOST http://host.example.org:8765/plan --data-binary @-
 </pre>
 <h2 id="chapter-reference-3">3. A buffer round</h2>
-<p>What a round of a buffer does, step by step, and the rules its plan follows. Where a round's configuration comes
-from is in the <a href="#docs/admin/1">Administrator guide</a>. The hosts its jobs may reach are the next
-chapter's.</p>
+<p>A round of a buffer is one run of the buffer's workflow, started by a <code>go</code>. It plans the buffer from its
+definition, stages the crops of each planned dataset and, after approval, serves them as a version of the buffer.
+Where a round's configuration comes from is in the <a href="#docs/admin/1">Administrator guide</a>. The hosts its
+jobs may reach are in <a href="#docs/reference/4">Hosts</a>.</p>
 <h3 id="reference-step-1-the-go">Step 1: start the round</h3>
-<p><b>Continue</b> on Prepare and <b>Plan a new version</b> send <code>go</code> with
+<p>A round starts with a <code>go</code>, an action the page sends.
+<b>Continue</b> on Prepare and <b>Plan a new version</b> send <code>go</code> with
 <code>plan_first: true</code>. Without that flag the workflow can start staging without plan review.
 Approval to serve is a <a href="#docs/reference/the-approve">separate decision</a>.</p>
 <h3 id="reference-step-2-planning">Step 2: planning</h3>
-<p>The worker pins the round, archives the catalog and builds the plan. The pins are in
+<p>Planning is the first stage a round works at. It ends with a plan: the pool of datasets the definition selects, and
+their weights.
+The worker pins the round, archives the catalog and builds the plan. The pins are in
 <code>state_dir/rounds/&lt;round&gt;/</code>, as <code>spec.yaml</code> and <code>pins.json</code>. The catalog is
 archived at <code>catalog.ref</code> under <code>work_root/_catalog/&lt;ref&gt;/</code>. When the registry has never
 seen the round's catalog ref, the activity syncs it first.</p>
@@ -499,6 +563,8 @@ worker agree on &quot;prepared&quot;. It has one row per record that the selecti
 rule under <code>excluded</code>. A record that fits but is not prepared is out with the rule
 <code>not prepared</code>.</p>
 <h3 id="reference-how-the-plan-fits-a-record">How the plan fits a record</h3>
+<p>A record is in the plan only when its arrays can hold the footprint of a crop: the box that the crop's coarsest
+level reads.</p>
 <p>A record is fitted twice. Its largest raw array must hold the coarsest footprint, and so must one of the arrays its
 binding reads, which may be smaller ones. A prepared dataset's row carries those arrays as <code>raw_shapes</code>.
 They are what the crop job measured, saved as <code>shapes.json</code> beside <code>manifest.json</code> with the
@@ -524,24 +590,30 @@ record is out with <code>filter labelled: …</code>, since no draw of it could 
 <p>What a dataset's row or its record already says is checked here, in <code>plan.fit</code>, and never left for the
 stage job to find. The designer's plan runs the same checks before a round exists.</p>
 <h3 id="reference-what-the-plan-checks-for-sourcing">What the plan checks for sourcing</h3>
+<p>Sourcing finds a dataset by its folder under the storage root and gives its stage job a voxel size. The plan checks
+both for every record.</p>
 <p>Everything sourcing needs is checked here. A record that mia-data could not place stays out of the pool with that
 reason, and so does a record whose voxel size is unknown. mia-data cannot place a record that has no modality family.
 That is the rule behind <code>&lt;dataset folder&gt;</code>, which files a record without one organism under
 <code>unknown</code> and one of modality <code>other</code> under the family <code>other</code>.</p>
 <p>Each pool row's voxel size travels to its stage job. For the plane axis a 2D stack keeps, it is 1 nm.</p>
 <h3 id="reference-where-the-plan-goes">Where the plan goes</h3>
-<p><code>plan.md</code> and <code>plan.json</code> land in the round directory and in the browsable
+<p>A round writes its plan as two files and posts it to the buffer's timeline.
+<code>plan.md</code> and <code>plan.json</code> land in the round directory and in the browsable
 <code>work_root/issue-&lt;n&gt;/&lt;round&gt;/</code>. The plan is posted to the timeline with its pool table. The
-table is cut so that the entry stays under 60k characters. A round whose plan is invalid ends in <code>stopped</code>, and so does one with no
-<code>tensorizers/&lt;name&gt;</code> in the harness checkout.</p>
+table is cut so that the entry stays under 60k characters. A round whose plan is invalid ends in
+<code>stopped</code>, and so does one with no <code>tensorizers/&lt;name&gt;</code> in the harness checkout.</p>
 <p>The plan's hash goes to the buffer. It is the sha256 of the <code>plan.json</code> text. The plan names, at its
 top, the buffer's axes, its size along those beyond y and x, and its tensorizer. Everything after it reads them there
 (Crop sizes, below).</p>
 <h3 id="reference-step-3-the-plan-gate">Step 3: the plan gate</h3>
-<p>Only a <code>plan_first</code> round has this step. The stage is <code>plan-review</code>. An <code>approve</code>,
+<p>At the plan gate a round waits for a person to read its plan before it stages anything.
+Only a <code>plan_first</code> round has this step. The stage is <code>plan-review</code>. An <code>approve</code>,
 the page's <i>Run: stage</i>, starts sourcing. A new <code>go</code> with an edited spec plans again.</p>
 <h3 id="reference-step-4-sourcing">Step 4: sourcing</h3>
-<p>The buffer is created in buffer-api. Its id is the round id, <code>i&lt;number&gt;-e&lt;action id&gt;</code>. The
+<p>Sourcing is the stage at which a round stages its datasets. For each dataset of the plan, a stage job reads the
+planned crops from the source and writes one pyramid per volume.
+The buffer is created in buffer-api. Its id is the round id, <code>i&lt;number&gt;-e&lt;action id&gt;</code>. The
 datasets are then sourced in parallel, heaviest first: <code>sourcing.parallel</code> stage jobs at a time,
 <code>sourcing.per_source</code> of them on one host. Each dataset goes through three steps:</p>
 <ol>
@@ -563,8 +635,10 @@ without a job.</p>
 <p>A dataset with no prepared binding fails with &quot;not prepared&quot;. Each dataset ends <code>servable</code>,
 <code>failed</code> or <code>dropped</code>, with an entry.</p>
 <h3 id="reference-a-dataset-whose-files-a-person-places">A dataset whose files a person places</h3>
-<p>A dataset whose hosts are not allowed to jobs, or whose binding uses <code>manual://</code> URLs, waits instead.
-The wait goes like this:</p>
+<p>No job may download the files of some datasets. A person fetches them and places them where the worker picks them
+up.
+A dataset whose hosts are not allowed to jobs, or whose binding uses <code>manual://</code> URLs, waits for its
+files before it is staged. The wait goes like this:</p>
 <ol>
 <li>A timeline entry lists <code>incoming/&lt;name&gt;</code> ← url pairs.</li>
 <li>A person places the files under <code>raw_root/&lt;record&gt;/incoming/</code> and presses <i>Files are in
@@ -574,7 +648,8 @@ place</i>.</li>
 <code>raw_root/&lt;record&gt;/files.json</code>, which the harness reads instead of a HEAD request.</li>
 </ol>
 <h3 id="reference-step-5-staged-then-serving">Step 5: staged, then serving</h3>
-<p>Sourcing runs until the finished datasets carry <code>ready.finished_weight</code> of the sampling weight in play.
+<p>A round leaves sourcing for the stage <code>staged</code>. There it waits for approval to serve.
+Sourcing runs until the finished datasets carry <code>ready.finished_weight</code> of the sampling weight in play.
 The default is 0.9. A finished dataset is servable, failed or dropped.</p>
 <p>In play is every dataset that waits for nothing outside the round. A dataset whose status is
 <code>waiting-drop</code>, <code>blocked</code> (quota), <code>waiting-lock</code> or <code>waiting-dataset</code> is
@@ -593,6 +668,8 @@ unfinished.</li>
 <p>A dataset that finishes updates the board. After approval, it joins the serving version.
 A <code>go</code> is refused (busy) while a stage job runs. A <code>cancel</code> kills what runs.</p>
 <h3 id="reference-the-approve">Approval and the coverage floor</h3>
+<p>Approval is the decision to serve what a round has staged. The coverage floor is the fraction of a weighting group's
+records that later checks require to be servable.</p>
 <p>At <code>staged</code>, approval serves the available data. For each weighting group, exclude dropped records,
 then divide servable records by the remaining count. The workflow saves this fraction in <code>accepted</code>.
 The floor used for subsequent checks is <b>min(ready.min_fraction, accepted fraction)</b>.
@@ -605,7 +682,9 @@ Python example and identifies short groups. No new staging job is needed for app
 the timeout drops the remaining waiters, the buffer stops. Starting a new round at this gate retires
 the staged version. The keeper also retires unapproved staged versions after <code>retire_after_days</code>.</p>
 <h3 id="reference-the-status-board-and-events">The status board and events</h3>
-<p>The workflow writes one row per dataset on every status change. The routes are
+<p>A round reports to buffer-api in two ways. The status board holds one row per dataset of the pool. The version's
+events record its stages.
+The workflow writes one row per dataset on every status change. The routes are
 <code>PUT /buffers/&lt;id&gt;/datasets/&lt;record&gt;</code> and <code>GET /buffers/&lt;id&gt;/datasets</code>, and a
 row holds the <code>DatasetStatus</code> values. A row that is <code>servable</code>, <code>failed</code> or
 <code>dropped</code> has in <code>job</code> the address of the record of the dataset's last job.</p>
@@ -620,7 +699,9 @@ keeps its time.</p>
 Events need no buffer config, since <code>planning</code> and <code>plan-review</code> precede registration.</p>
 <p><code>GET /records?ref=</code> serves the catalog's records. The default is the latest synced ref.</p>
 <h3 id="reference-the-recipe-pin">The recipe pin</h3>
-<p><code>PUT /buffers/&lt;id&gt;</code> carries <code>recipe</code> and <code>plan_hash</code>. The recipe holds the
+<p>A buffer records the recipe its samples are made with: the tensorizer, its parameters and the harness the round
+pinned.
+<code>PUT /buffers/&lt;id&gt;</code> carries <code>recipe</code> and <code>plan_hash</code>. The recipe holds the
 tensorizer, the params, <code>harness_commit</code> and <code>env_digest</code>.</p>
 <p><code>BufferDataset</code> compares the recipe's <code>harness_commit</code> with its checkout and raises on a
 difference. The checkout's commit is <code>MIA_HARNESS_COMMIT</code>, else <code>git rev-parse HEAD</code> in the
@@ -629,7 +710,9 @@ checkout's commit in each sample's <code>meta[&quot;harness_commit&quot;]</code>
 <p>A <code>BufferDataset</code> given no <code>tensorizers</code> reads with those of the installed harness, a release
 that is at no commit. It compares none, and refuses a buffer whose tensorizer that harness does not hold.</p>
 <h3 id="reference-the-split-policy">The split policy</h3>
-<p>Each pool row of the plan carries <code>split = {policy, fractions, seed}</code>. A volume is cut once, into one
+<p>A buffer serves its samples by split, and no two splits share a voxel of the source. The split policy cuts each
+volume into one range per split.
+Each pool row of the plan carries <code>split = {policy, fractions, seed}</code>. A volume is cut once, into one
 range per split. The cut is along the axis that holds the most whole footprints of its record's crop. A footprint is
 the box the coarsest level reads. Of axes that hold equally many, the first of t, z, y, x is taken.</p>
 <p>The ranges are runs of whole footprints shared by the fractions. The sharing is by largest remainder, and a split
@@ -647,7 +730,8 @@ refuses a candidate that reads, at any level, outside the volume or its split's 
 <p>A row without a <code>split</code> gets the spec's fractions and seed with a logged warning. A non-empty
 <code>splits.stratify_by</code> is a plan error.</p>
 <h3 id="reference-crop-sizes">Crop sizes</h3>
-<p>A patch block names a crop's voxels along the axes of its dimensionality, as in
+<p>A buffer's definition gives the size of a crop in voxels, in one block per dimensionality.
+A patch block names a crop's voxels along the axes of its dimensionality, as in
 <code>3D: {z: 32, y: 256, x: 256}</code>. The blocks of the dimensionalities a definition selects name one number per
 axis. The check is <code>spec.shape_errors</code>, asked where a definition is saved and where it is planned. The
 loader never asks, so a round's copy always loads.</p>
@@ -660,14 +744,16 @@ a plane record of a buffer that also holds deeper crops shares its pyramid with 
 <p>A level scales z as it scales y and x where the crop is deeper than a plane, and never time. A record under the
 footprint along any axis is out of the plan (<code>footprint z 128 exceeds 96</code>).</p>
 <h3 id="reference-chunks-and-shards">Chunks and shards</h3>
-<p>Chunks are one plane of one frame, kept in shards. A shard is one file of 64 planes by 4 × 4 chunks of one channel.
+<p>A staged pyramid stores each level as chunks, grouped into shard files.
+Chunks are one plane of one frame, kept in shards. A shard is one file of 64 planes by 4 × 4 chunks of one channel.
 Of a series without z it holds 64 frames, and of one with z the planes of one frame. So a crop of 256 planes lies in 4
 to 20 files per level and channel, and a plane crop in 1, 2 or 4. A shard's index says which of its chunks were
 staged.</p>
 <p>A chunk holds the source in the parts of it that crops cover and the fill value beside them. So only a planned
 sample's region is the source, and the reader takes it from the starts the sample's descriptor names.</p>
 <h3 id="reference-time">Time</h3>
-<p>A time series is one array with a <code>t</code> axis, which a reader is asked for one frame at a time. A block
+<p>Time is an axis of a crop, as z, y and x are.
+A time series is one array with a <code>t</code> axis, which a reader is asked for one frame at a time. A block
 that names <code>t</code>, as in <code>3D+t: {t: 8, z: 32, y: 256, x: 256}</code>, gives crops of that many
 consecutive frames, the same frames at every level. The rule's size carries it
 (<code>{&quot;t&quot;: 8, &quot;z&quot;: 32}</code>), the levels key names it (<code>p256-t8-z32-l1</code>) and the
@@ -687,7 +773,9 @@ across.</li>
 split. A dataset prepared as one time point serves that time point until a Restart binds it as a series, which is a
 new binding and so a new artifact.</p>
 <h3 id="reference-the-pin-says-what-a-round-can-be-asked">The pin says what a round can be asked</h3>
-<p>A round pins its harness, and with it a staging version, when it is admitted.</p>
+<p>A round's jobs run from the harness commit that the round pinned. So a round is asked only for what that harness can
+do.
+A round pins its harness, and with it a staging version, when it is admitted.</p>
 <p>A round pinned to a harness that stages plane crops only is a plane round at every step
 (<code>jobspec.plane_round</code>). In a plane round no rule has a size, the axes are y, x, and the tensorizer is
 <code>muvit-2d</code>. Registration deals each volume's planes to the splits (<code>register._split_planes</code>) as
@@ -707,11 +795,17 @@ and x.</p>
 after the plan.</li>
 </ul>
 <h3 id="reference-one-ticker">One ticker</h3>
-<p>Lock and quota waits share one timer per round. It ticks every <code>poll_minutes</code>, doubling while no dataset
+<p>During sourcing a dataset may wait for its record's raw lock, or for the raw cache to come under its quota. The
+ticker is the timer that wakes those waits.
+Lock and quota waits share one timer per round. It ticks every <code>poll_minutes</code>, doubling while no dataset
 changes status, to at most 30 minutes, and runs only while someone waits. mia-data keeps its own backoff.</p>
 <h2 id="chapter-reference-4">4. Hosts</h2>
+<p>A host is a server on the network, named as a job reaches it. A dataset's job reaches a host only when the host is
+approved for that dataset. An approval is a row of buffer-api's ledger.</p>
 <h3 id="reference-the-brokers-and-their-policy-file">The brokers and their policy file</h3>
-<p>Every broker that <code>mia up</code> starts runs
+<p>Each service has a broker: a csub process beside its worker. The broker submits the worker's jobs to the cluster and
+checks the hosts each job asks for against a policy file.
+Every broker that <code>mia up</code> starts runs
 <code>csub-broker --policy &lt;csub.policy_dir&gt;/broker.toml</code>. The broker checks every job against that one
 file, so it cannot keep a host to one dataset. The file holds every host that is approved for any dataset, and the
 worker decides which of them a job gets.</p>
@@ -744,7 +838,8 @@ domain the host is.</li>
 domain to csub. A pattern's row therefore approves its domain for the same datasets.
 <code>raw.githubusercontent.com</code> is approved by a row of the dataset alone.</p>
 <h3 id="reference-hosts-that-are-never-approved">Hosts that are never approved</h3>
-<p>Nothing approves any of these hosts (<code>HostCheck.never_approved</code>):</p>
+<p>Three kinds of host stay closed to every job. Neither a person, an agent nor automatic approval opens one.
+Nothing approves any of these hosts (<code>HostCheck.never_approved</code>):</p>
 <ul>
 <li>a GitHub host other than <code>raw.githubusercontent.com</code>;</li>
 <li>an IP address;</li>
@@ -754,7 +849,8 @@ domain to csub. A pattern's row therefore approves its domain for the same datas
 addresses and the machine's full name. csub lets a job that is given a name reach every name under it. Approving a
 domain above buffer-api's host would therefore open its action routes, which take no token.</p>
 <h3 id="reference-the-policy-file">The policy file</h3>
-<p>The policy file is generated by <code>mia_core.hosts.generate_policy</code> from three sources:</p>
+<p>The policy file is the list of hosts that the brokers check every job against.
+<code>mia_core.hosts.generate_policy</code> generates the file from three sources:</p>
 <ul>
 <li>the operator's <code>csub.base_policy</code>;</li>
 <li>every host the table holds as <code>approved</code>, for a dataset or for all;</li>
@@ -780,8 +876,9 @@ that are never approved are left out, and a pattern stands in place of the names
 <code>HostCheck.for_records</code>. A host that nobody could name before the run, a redirect target mostly, is learned
 from the refusal.</p>
 <h3 id="reference-noting-a-refused-host">Noting a refused host</h3>
-<p>A dataset job that the harness refuses a host has the host noted for its dataset. The refusal is read from one of
-these:</p>
+<p>A job of a dataset may ask for a host that it was not given. The harness refuses it, and the worker notes the host
+for the job's dataset. The dataset's page then lists it as a host to approve.
+The refusal of a dataset job is read from one of these:</p>
 <ul>
 <li><code>host_not_allowed</code> in <code>smoke.json</code> or the crop job's <code>report.json</code>;</li>
 <li><code>hosts</code> in a match or debug agent's <code>outcome.json</code>.</li>
@@ -790,7 +887,9 @@ these:</p>
 round. The noted hosts are the <code>kv</code> row <code>refused_hosts</code>. The answer says which of the reported hosts
 are new to the dataset and which are approved for it now.</p>
 <h3 id="reference-what-buffer-api-answers-about-a-datasets-hosts">What buffer-api answers about a dataset's hosts</h3>
-<p><code>GET /datasets/&lt;record&gt;/hosts?ask=a.org,b.org</code> is a read route. Its answer has four keys:</p>
+<p>One read route says how a dataset stands with its hosts: which ones its jobs were refused, which are approved for it
+and which it still waits for.
+<code>GET /datasets/&lt;record&gt;/hosts?ask=a.org,b.org</code> is a read route. Its answer has four keys:</p>
 <ul>
 <li><code>hosts</code>: the refused hosts.</li>
 <li><code>approved</code>: the hosts of the dataset's own approved rows.</li>
@@ -813,7 +912,8 @@ reaches.</li>
 approved.</li>
 </ul>
 <h3 id="reference-which-hosts-a-job-gets">Which hosts a job gets</h3>
-<p>Before it submits a dataset's job, the worker asks buffer-api which of the job's hosts, and
+<p>A job reaches only the hosts that its worker names when it submits the job.
+Before it submits a dataset's job, the worker asks buffer-api which of the job's hosts, and
 <code>raw.githubusercontent.com</code>, are usable for the job's dataset. The call is
 <code>Registry.dataset_hosts</code>. It asks about the hosts of the record or binding the job uses rather than
 buffer-api's copy of the catalog.</p>
@@ -830,7 +930,8 @@ approved therefore also reaches <code>data.example.org</code>, whichever dataset
 <p>A job that works on no dataset (a judge, the repair agent's diagnosis) keeps the hosts its configuration
 names.</p>
 <h3 id="reference-approving-and-withdrawing">Approving and withdrawing</h3>
-<p><code>POST /hosts/actions</code> is an action route. It approves or withdraws hosts for the named datasets
+<p>The page's buttons approve a host or withdraw an approval through one action route.
+<code>POST /hosts/actions</code> is an action route. It approves or withdraws hosts for the named datasets
 (<code>records</code>) or for all (<code>all: true</code>), and it starts nothing:</p>
 <pre>{&quot;action&quot;: &quot;approve&quot;,  &quot;hosts&quot;: [&quot;storage.example.org&quot;], &quot;records&quot;: [&quot;rec-a&quot;]}
 {&quot;action&quot;: &quot;withdraw&quot;, &quot;hosts&quot;: [&quot;zenodo.example.org&quot;], &quot;all&quot;: true}
@@ -860,7 +961,9 @@ while another approval keeps the host in the policy:</p>
 <li>a reader's job whose issue was written before the withdrawal.</li>
 </ul>
 <h3 id="reference-approving-hosts-when-a-run-starts">Approving hosts when a run starts</h3>
-<p>Before a run starts, the page posts to <code>/hosts/missing</code>, a read route. For each dataset of the run, the
+<p>The dialog that starts a run lists the hosts its datasets still wait for. The hosts a person checks there are
+approved with the start.
+Before a run starts, the page posts to <code>/hosts/missing</code>, a read route. For each dataset of the run, the
 page lists the hosts that the dataset needs, that are not approved for it and that automatic approval would not
 approve. Which hosts these are depends on the run:</p>
 <ul>
@@ -912,7 +1015,8 @@ can therefore be sent that dataset's files and nothing else. An agent job that w
 directories of <code>agent.extra_mounts</code>, which the operator keeps free of anything that should not leave the
 installation.</p>
 <h3 id="reference-after-a-refusal">After a refusal</h3>
-<p>A match that is refused hosts runs again in its round when those hosts are usable for its dataset by the time its
+<p>A round whose job was refused a host either tries the step again or stops until the host is approved.
+A match that is refused hosts runs again in its round when those hosts are usable for its dataset by the time its
 outcome is read and one of them is new to the dataset. It runs again at most twice (<code>MATCH_AGAIN</code> in
 <code>mia_data/workflows.py</code>).</p>
 <p>Any other stop over hosts ends the round <code>blocked</code>. Its stage write puts the hosts it stopped on into
@@ -930,8 +1034,10 @@ card.</p>
 <p>A stop whose data has no <code>host_stop</code> is read by its text (<code>HOSTS_RE</code> in
 <code>mia_buffers/repair.py</code>). A request sends no <code>go</code> to a stopped dataset that waits for a host.</p>
 <h3 id="reference-a-host-that-names-a-server-per-download">A host that names a server per download</h3>
-<p>A host that names a server per download is approved as a family. Such a host has another name for each link
-(<code>uc&lt;random&gt;.dl.example.org</code>).</p>
+<p>Some hosts answer each download from a server with a name of its own. Approving one exact name does not cover the
+next download.
+A host that names a server per download has another name for each link
+(<code>uc&lt;random&gt;.dl.example.org</code>), and it is approved as a family.</p>
 <p>The round that met the host asks for the family. The match agent, refused a host a redirect led to, runs the
 command once more. When the second name differs from the first in its first label alone, the agent lists the pattern
 <code>*.dl.example.org</code> in its <code>blocked</code> answer's <code>hosts</code>.</p>
@@ -958,7 +1064,8 @@ The worker gives it to the jobs of a dataset it is approved for. The worker also
 issue, so the job that writes the dataset's reader gets it too and no other issue's does. No job gets another GitHub
 host.</p>
 <h3 id="reference-the-hosts-of-an-autodev-job">The hosts of an autodev job</h3>
-<p>An autodev agent job names its <code>agent.allow_hosts</code> plus the hosts its issue names, where the policy
+<p>autodev's agent jobs write a dataset's reader from an issue in the snippets repository.
+An autodev agent job names its <code>agent.allow_hosts</code> plus the hosts its issue names, where the policy
 allows them (<code>autodev.agent.agent_hosts</code>). A job that would need more than csub's 64 is not started, and its
 round fails saying so.</p>
 <p>An issue names hosts with <code>&lt;!-- autodev: hosts a.org b.org --&gt;</code> in its body
@@ -978,12 +1085,16 @@ card shows each host the dataset needs, why, how it is approved and by which row
 this dataset or for all, and withdraw the dataset's own approval. The Hosts tab and a host's page are described
 under The page.</p>
 <h2 id="chapter-reference-5">5. Sourcing on demand</h2>
+<p>Sourcing is the step of a buffer round that stages each dataset of the plan. A stage job reads the dataset's source
+and writes one pyramid per volume.</p>
 <p>A buffer holds a few hundred crops of each dataset, so a round transfers what those crops touch and nothing more.
 No job of a round downloads a record, or one of its files, ahead of its reads. A round has no fetch step, and a
 record's size upstream decides nothing. The plan row keeps that size as <code>bytes</code>, for the page to show. A
 record of terabytes whose planned crops touch a few hundred megabytes costs those megabytes.</p>
 <h3 id="reference-one-record-from-its-plan-row-to-its-volumes">One record, from its plan row to its volumes</h3>
-<p>A dataset holds nothing while it waits: no stage slot behind a lock or a full cache, and no lock behind a slot.
+<p>Sourcing takes every record of the plan through the same seven steps, from reading its binding to registering its
+volumes.
+A dataset holds nothing while it waits: no stage slot behind a lock or a full cache, and no lock behind a slot.
 This path is in <code>_source_cached</code>, <code>_source_slot_first</code> and <code>_stage_held</code> in
 <code>mia_buffers/workflows.py</code>.</p>
 <ol>
@@ -1020,7 +1131,9 @@ job left it. The job's reservation is settled with the <code>bytes_fetched</code
 <li><p><b>Register</b>, then release the lock and the slot.</p></li>
 </ol>
 <h3 id="reference-what-a-read-transfers">What a read transfers</h3>
-<p>The dataset's reader snippet decides, file by file, through the harness's <code>IO</code>
+<p>A stage job reads a dataset's files through the dataset's reader. A reader reads a file in one of two ways: by range
+or whole.
+The dataset's reader snippet decides between the two, file by file, through the harness's <code>IO</code>
 (<code>harness/src/mia_harness/io.py</code> in mia-snippets). mia-data's crop jobs read the same way.</p>
 <table>
 <thead>
@@ -1050,6 +1163,8 @@ job left it. The job's reservation is settled with the <code>bytes_fetched</code
 harness answers so for a server that ignores Range or gives no length, for a deflated zip member and for a format
 with no random access. A file the raw cache already holds whole is read from there and costs nothing.</p>
 <h3 id="reference-what-bounds-it">What bounds it</h3>
+<p>Three limits bound what sourcing transfers and keeps: a cap on one job's transfer, the quota of the raw cache and
+the budget of the round.</p>
 <ul>
 <li><p><b>One job's transfer: <code>limits.job_bytes</code></b> (<code>MIA_HARNESS_JOB_BYTES</code>), ranges and whole
 files together. A stage that meets it ends its draws there and writes the crops it kept. One that kept none fails its
@@ -1064,25 +1179,34 @@ jobs, which ask nothing. The keeper brings it back under on its next pass, as fa
 <code>bytes_fetched</code>, a failed stage's report too. A job that left no report counts as 0.</p></li>
 </ul>
 <h3 id="reference-a-record-whose-files-a-person-dropped">A record whose files a person dropped</h3>
-<p>A record whose files a person dropped is staged offline. It is a record with a <code>manual://</code> url, or with
+<p>No job may download the files of some records. A person places them for the worker, which moves them into the
+record's raw cache. That is a drop.
+A record whose files a person dropped is staged offline. It is a record with a <code>manual://</code> url, or with
 a host that is not approved for the dataset. Offline means no hosts, the raw cache read-only and no quota wait, since
 the record adds nothing to the cache.</p>
 <p>Its files exist nowhere else, so its drop is marked just used (<code>verify_drop</code>) and the keeper's hold rule
 spares it while the record waits for its slot.</p>
 <h3 id="reference-a-rebuild">A rebuild</h3>
-<p>A rebuild of a pyramid that vanished (&quot;While it serves&quot;, Degraded) goes the same way and reads the source
+<p>A serving buffer whose pyramid is missing from disk has the record staged again. That is a rebuild.
+A rebuild of a pyramid that vanished (&quot;While it serves&quot;, Degraded) goes the way a round's stage does
+and reads the source
 again, so it works only while the source still answers. For a record staged offline it first asks whether the raw
 cache still holds the binding's files (<code>raw_ready</code>) and fails with
 <code>pyramid missing and raw cache gone</code> when not.</p>
 <h3 id="reference-where-to-see-what-a-stage-transferred">Where to see what a stage transferred</h3>
-<p>The <code>stage.json</code> beside the pyramid and the staged asset's row (<code>GET /assets/staged?record=</code>)
+<p>The system keeps a count of the bytes each stage job transferred. The files a reader took whole stay in the raw
+cache.
+The <code>stage.json</code> beside the pyramid and the staged asset's row (<code>GET /assets/staged?record=</code>)
 carry <code>bytes_fetched</code>. <code>mia-buffers raw &lt;raw_root&gt;/&lt;record id&gt;</code> lists the files a
 reader took whole, and the Cache tab sums the raw cache.</p>
 <p><code>harness fetch</code>, which downloads every url of a binding, is for a person filling a record's cache by
 hand. No workflow runs it.</p>
 <h2 id="chapter-reference-6">6. The cache</h2>
+<p>The cache is the data the system keeps on shared disk, in two roots. The raw cache holds the source files that a
+reader took whole or a person placed. The staged cache holds the pyramids that buffers serve.</p>
 <h3 id="reference-the-raw-lock">The raw lock</h3>
-<p>No job writes a record's raw cache unless its worker holds the record's raw lock. The lock is the file
+<p>A record's raw cache holds the source files kept for the record. It has one writer at a time.
+No job writes a record's raw cache unless its worker holds the record's raw lock. The lock is the file
 <code>&lt;local_root&gt;/locks/raw/&lt;record&gt;</code>, which holds <code>{owner, taken_at, heartbeat_at,
 ttl_s}</code>. Its TTL is 900 s. Every <code>await_job</code> poll heartbeats it. A stale file is renamed aside as
 <code>&lt;key&gt;.stale-&lt;time&gt;</code>.</p>
@@ -1107,7 +1231,8 @@ try, up to 30 minutes. A buffer round that finds the lock held gives its stage s
 sync</code> on a host other than the workers' sees none of their locks, so there it refuses to run without
 <code>--dry-run</code>.</p>
 <h3 id="reference-the-quota-wait">The quota wait</h3>
-<p>Before its stage slot a dataset waits while the raw cache is over <code>quota.raw_bytes</code>. While it waits it
+<p>The raw cache has a quota. A dataset of a buffer round does not start to stage while the cache is over it.
+Before its stage slot a dataset waits while the raw cache is over <code>quota.raw_bytes</code>. While it waits it
 holds neither a slot nor its record's lock. The check is <code>check_quota</code>. It asks for the registry's total,
 charges nothing for the record and writes nothing on the record's row.</p>
 <p>Once the dataset has waited for a slot or a lock, the quota is asked again with both in hand. If the cache is over,
@@ -1119,7 +1244,8 @@ can take the cache past the quota by that much each. So can mia-data's crop jobs
 &lt;holder&gt; while this buffer waited&quot;).</p>
 <p><code>mia-buffers check</code> verifies the harness checkout has <code>harness stage</code>.</p>
 <h3 id="reference-what-a-raw-cache-holds">What a raw cache holds</h3>
-<p><code>mia_core.assets.cache_missing</code> says whether a cache holds a binding's urls. <code>raw_ready</code> asks
+<p>A binding names its files by url. A record's raw cache may hold all, some or none of them.
+<code>mia_core.assets.cache_missing</code> says whether a cache holds a binding's urls. <code>raw_ready</code> asks
 it before a dropped record is staged again. What counts depends on the url:</p>
 <ul>
 <li>A plain file counts when <code>files.json</code> lists it and its entry is on disk. The listing alone is not
@@ -1128,7 +1254,8 @@ enough, as a HEAD lists a file before a byte of it is kept and a read by range k
 member in the cache and lists it (source <code>members</code>). The zip's own entry proves nothing about members.</li>
 </ul>
 <h3 id="reference-staging">Staging</h3>
-<p>The stage job runs <code>harness stage</code>, then <code>harness check-stage</code>. What it reads, and from
+<p>Staging is the step of a buffer round in which a job writes a dataset's crops to the staged root.
+The stage job runs <code>harness stage</code>, then <code>harness check-stage</code>. What it reads, and from
 where, is under <a href="#docs/reference/5">Sourcing on demand</a>.</p>
 <p>The job writes one sparse OME-Zarr 0.6 pyramid per volume. The pyramid holds only the chunks the planned samples
 touch, and its derivation is recorded in the Zarr's attributes. <code>check-stage</code> verifies it against the 0.6
@@ -1136,18 +1263,22 @@ schemas.</p>
 <p>The job's reservation is settled once, after its report is read. It is settled with the report's
 <code>bytes_fetched</code>, a failed report's too, and with 0 when there is no report.</p>
 <h3 id="reference-the-byte-cap-of-a-stage-job">The byte cap of a stage job</h3>
-<p>One byte cap reaches the job. It is <code>MIA_HARNESS_JOB_BYTES</code> (<code>limits.job_bytes</code>), and it is
+<p>A stage job may transfer only a limited number of bytes from the source.
+One byte cap reaches the job. It is <code>MIA_HARNESS_JOB_BYTES</code> (<code>limits.job_bytes</code>), and it is
 on what the job transfers from the source.</p>
 <p>The stage job reads what writing a kept crop will read as soon as the crop is kept, so the job's byte cap is met on
 a draw. The volume's draws end there, the crops kept are written, and the volume's <code>selection</code> says
 <code>ended: byte_cap</code>. A stage that kept nothing before the cap fails naming it.</p>
 <h3 id="reference-what-a-stage-reads">What a stage reads</h3>
-<p>A stage reads from the source the box of each crop at every level, and no more. That is (patch × factor)² raw
+<p>A stage writes each crop at every level of the definition. A coarser level covers a wider field of the source.
+A stage reads from the source the box of each crop at every level, and no more. That is (patch × factor)² raw
 pixels per plane. An array read by whole planes is asked for the box that spans its crops on a plane.</p>
 <p>The harness reduces every coarse level from that box itself, with a block mean for an image and the nearest sample
 for a label. So a level is made the same way for every dataset.</p>
 <h3 id="reference-levels-from-the-sources-scales">Levels from the source's scales</h3>
-<p>A definition with <code>sampling.use_source_multiscales: true</code> asks otherwise. Under a rule with
+<p>A source may store its array at several scales of its own, each a downsampled copy. The harness normally reduces
+every coarse level from the array itself. A definition can ask it to take a coarse level from such a scale.</p>
+<p>A definition asks for this with <code>sampling.use_source_multiscales: true</code>. Under a rule with
 <code>use_source_multiscales</code>, a level is the scale the reader offers at exactly the level's factors
 (mia-snippets SPEC §2), with the voxels as the source stores them. This reads a fraction of the box and holds the
 source's own downsampling. A level that no scale has is reduced from the array, as above, and no scale is reduced
@@ -1157,7 +1288,10 @@ where it says, or that a crop holds fewer than 16 voxels of along y or x.</p>
 <p><code>stage.json</code> says per level which scale it is, in <code>read_from</code>. The line that says a record is
 servable repeats it (<code>register.scales_read</code>).</p>
 <h3 id="reference-the-plans-estimates-of-a-stage">The plan's estimates of a stage</h3>
-<p>The round's plan estimates the boxes per dataset as <code>est. read</code>, uncompressed. It stands beside
+<p>The plan of a round shows two estimates of bytes for each dataset: what its stage job reads from the source, and
+what it writes.
+The round's plan estimates the boxes that a stage reads, per dataset, as <code>est. read</code>, uncompressed. It
+stands beside
 <code>est. bytes</code>, which is for what is written: a crop's own voxels at each level. The plan warns of a dataset
 estimated over <code>limits.job_bytes</code>.</p>
 <p>For a round pinned to a harness that reads and writes whole chunks (<code>jobspec.parts_round</code>), both
@@ -1168,7 +1302,8 @@ harness reads scales, and the dataset's prepared row holds scales. Whether the h
 the scale it is taken from, by the harness's own choice (<code>plan.read_share</code>). Every other rule has no such
 key and keeps its digest, and its levels count as the array's.</p>
 <h3 id="reference-how-many-crops-and-where">How many crops, and where</h3>
-<p>The spec's <code>sampling.crops</code> is the buffer's distinct crops per split. A dataset's count in a split is
+<p>A buffer's definition says how many crops it wants. The stage job decides where each of them falls.
+The spec's <code>sampling.crops</code> is the buffer's distinct crops per split. A dataset's count in a split is
 its weight's share of that, at least 1, rounded up to a power of two and at most
 <code>sampling.max_crops_per_dataset</code>. The function is <code>plan.crops_for</code>, and the count is the plan
 rule's <code>samples</code>.</p>
@@ -1198,7 +1333,8 @@ holds the footprint.</li>
 <p>A <code>min_fraction</code> on <code>labelled</code> is read and ignored with a warning. The list is kept in name
 order and enters the plan rule only when it is not empty, so a definition without filters keeps its plan digests.</p>
 <h3 id="reference-how-a-filter-is-tested">How a filter is tested</h3>
-<p>Only the stage job can test a crop, and it tests each draw. It tests the labels over the draw's whole footprint
+<p>A filter is a condition of the definition that a crop must meet to be kept.
+Only the stage job can test a crop, and it tests each draw. It tests the labels over the draw's whole footprint
 before the raw's full-resolution box. The whole footprint is the coarsest level's box, so annotation anywhere in the
 crop counts and its finest level may hold none.</p>
 <p>The stage job draws again until one of three things holds:</p>
@@ -1211,7 +1347,8 @@ position counts as rejected;</li>
 <p>So with filters a dataset's planned crops are the most it can stage, and the plan says <code>up to</code>. Rejected
 draws are read within <code>limits.job_bytes</code> like every other read of the job.</p>
 <h3 id="reference-what-a-stage-says-of-its-selection">What a stage says of its selection</h3>
-<p><code>stage.json</code> gives each volume's <code>selection</code>. Per split it says wanted, staged, draws,
+<p>A stage job reports, for each volume, how many crops it was asked for, how many it kept and what ended its draws.
+<code>stage.json</code> gives each volume's <code>selection</code>. Per split it says wanted, staged, draws,
 rejected by reason, and <code>ended</code> where the draws ended early.</p>
 <p><code>stage.json</code> lists a raw that kept nothing under <code>unstaged</code>, with its planes. That raw is not
 written, and its planes still count when registration shares the record's weight among its volumes. A record that kept
@@ -1224,7 +1361,9 @@ short volume is served about as often as any other. The timeline line that says 
 up short and what ended the draws (<code>register.shortfall</code>). Nothing is handed to another volume or
 record.</p>
 <h3 id="reference-an-artifact-id-is-a-recipe-hash">An artifact id is a recipe hash</h3>
-<p>An artifact id is a hash of the recipe (<code>jobspec.artifact_id</code>). The recipe is:</p>
+<p>An artifact is the staged data of one record, saved in a directory that its id names. The same inputs give the same
+id.
+An artifact id is a hash of the recipe (<code>jobspec.artifact_id</code>). The recipe is:</p>
 <ul>
 <li>the binding hash;</li>
 <li>the levels key;</li>
@@ -1234,21 +1373,25 @@ record.</p>
 </ul>
 <p>A pyramid on disk is reused only when all of them match.</p>
 <h3 id="reference-the-staging-version">The staging version</h3>
-<p>The staging version is the content of <code>harness/src/mia_harness/STAGE_VERSION</code> at the commit a round
-pins. The pin is <code>BufferPins.stage_version</code>, read from the commit's snapshot at admission.</p>
+<p>The staging version is a value that the harness keeps to say what its stage job writes. It is one input of an
+artifact id.
+Its value is the content of <code>harness/src/mia_harness/STAGE_VERSION</code> at the commit a round pins. The pin
+is <code>BufferPins.stage_version</code>, read from the commit's snapshot at admission.</p>
 <p>The harness changes the version when its stage job would write other arrays, levels or layout for the same inputs.
 A test of the harness compares what it stages for a fixture with a digest recorded for the version.</p>
 <p>So a harness commit that leaves the version alone restages nothing. The round's jobs still run from the pinned
 commit, and the staged row and the volume's provenance keep the commit and env digest of the job that wrote it.</p>
 <p>A round pinned to a harness that names no staging version identifies its volumes by commit and env digest.</p>
 <h3 id="reference-what-restages-a-volume">What restages a volume</h3>
-<p>Changing how the harness derives samples changes plan digests, so every volume restages. A buffer that re-registers
+<p>A volume is staged again when its artifact id changes, because no pyramid on disk has the new id.
+Changing how the harness derives samples changes plan digests, so every volume restages. A buffer that re-registers
 a volume under a new artifact loses its frozen eval lists by design. A definition's filters are part of the plan rule,
 so setting, changing or dropping one does the same.</p>
 <p>The plan digest holds the record's crop count, which follows its weight. The rounding to a power of two keeps the
 count still while the pool changes a little, and a record whose share crosses a doubling restages.</p>
 <h3 id="reference-save-by-rename">Save by rename</h3>
-<p>A stage job writes <code>&lt;staged root&gt;/&lt;levels key&gt;/&lt;record&gt;/.building-&lt;artifact&gt;-&lt;job
+<p>A staged artifact appears under its final name only once it is complete.
+A stage job writes <code>&lt;staged root&gt;/&lt;levels key&gt;/&lt;record&gt;/.building-&lt;artifact&gt;-&lt;job
 key&gt;</code>, never the final directory.</p>
 <p>When <code>stage.json</code> says <code>ok</code>, the worker checks that its <code>artifact</code> block names
 this job's artifact id. The harness writes that block, and it holds every input the artifact id hashes. The worker
@@ -1256,7 +1399,9 @@ refuses a build with no block or a foreign id. Then it renames the build to <cod
 <p>The saved directory is never written again. A rebuild lands under the same id through the same rename. A retry that
 finds the final directory reuses it.</p>
 <h3 id="reference-dataset-statuses">Dataset statuses</h3>
-<p>During sourcing a dataset's status is one of <code>pending</code>, <code>waiting-dataset</code>,
+<p>While a buffer round sources, it gives each of its datasets a status. These are the round's own words, apart from
+the status of a dataset as a subject.
+During sourcing a dataset's status is one of <code>pending</code>, <code>waiting-dataset</code>,
 <code>waiting-lock</code>, <code>staging</code>, <code>blocked</code> (quota), <code>waiting-drop</code>,
 <code>servable</code>, <code>failed</code> and <code>dropped</code>.</p>
 <p><code>blocked</code> and <code>waiting-drop</code> are dropped at <code>sourcing.dataset_timeout_days</code>, and
@@ -1264,7 +1409,8 @@ finds the final directory reuses it.</p>
 <p>A blocked dataset reads &quot;raw cache over its quota by N bytes&quot;. It waits on what the cache holds, never on
 the record's size upstream, and stays blocked while too little of the cache is free to evict.</p>
 <h3 id="reference-asset-rows">Asset rows</h3>
-<p>A staged row's <code>state</code> is one of <code>staging</code>, <code>ready</code>, <code>partial</code> (a
+<p>The registry keeps an asset row for each raw cache and for each staged artifact.
+A staged row's <code>state</code> is one of <code>staging</code>, <code>ready</code>, <code>partial</code> (a
 failed build), <code>missing</code> and <code>evicted</code>. A raw row's is <code>waiting-drop</code>,
 <code>ready</code>, <code>missing</code> or <code>evicted</code>. A raw row that is <code>ready</code> is at rest on
 disk, whatever jobs left in it.</p>
@@ -1275,7 +1421,8 @@ While a job writes a raw cache, the record's lock, not the row, keeps the keeper
 rows carry <code>files</code>. A revoked staged row carries <code>quarantined</code>, <code>quarantined_at</code> and
 <code>quarantined_by</code>.</p>
 <h3 id="reference-asset-routes">Asset routes</h3>
-<p>Three routes read and write the rows:</p>
+<p>buffer-api serves the asset rows of the registry: one for each raw cache and each staged artifact.
+Three routes read and write the rows:</p>
 <ul>
 <li><code>PUT /assets/&lt;kind&gt;/&lt;key&gt;</code> merges fields into the row.</li>
 <li><code>GET /assets/&lt;kind&gt;?state=&amp;record=</code> filters and adds a <code>bytes</code> total.</li>
@@ -1289,8 +1436,11 @@ rows carry <code>files</code>. A revoked staged row carries <code>quarantined</c
 and the commands that run one by hand are in the <a href="#docs/admin/5">Administrator guide</a>, with how to read a
 raw cache by hand.</p>
 <h2 id="chapter-reference-7">7. While it serves</h2>
+<p>A version of a buffer serves from its <code>serving</code> event until it is retired. In that time training runs
+draw crops from it, and the keeper, a person and the buffer's workflow can each act on it.</p>
 <h3 id="reference-unused-then-retired">Unused, then retired</h3>
-<p>A version that no training run draws from stays <code>serving</code>. Nothing asks a person about it, and the Serve
+<p>The keeper retires a version that no training run has drawn from for long enough.
+A version that no training run draws from stays <code>serving</code>. Nothing asks a person about it, and the Serve
 step says when a consumer last drew.</p>
 <p>The keeper lists the versions with <code>GET /buffers</code> and watches each version of a round that is
 <code>serving</code> or <code>staged</code>. One buffer's failure, such as
@@ -1302,7 +1452,9 @@ buffer config.</p>
 <p>The keeper's <code>retire</code> is about that one version, whether it is the one the workflow holds or one a newer
 round left serving.</p>
 <h3 id="reference-what-a-retire-does">What a retire does</h3>
-<p>Retire calls <code>DELETE /buffers/&lt;id&gt;/refs</code>, which does two things:</p>
+<p>Retiring a version ends its serving. It releases the version's hold on the staged data, archives its draws and
+refuses its consumers.
+Retire calls <code>DELETE /buffers/&lt;id&gt;/refs</code>, which does two things:</p>
 <ul>
 <li>It releases the buffer's refs. The keeper may evict the data once the quota asks.</li>
 <li>It gzips the buffer's draws to <code>&lt;state_dir&gt;/archive/&lt;buffer&gt;.draws.jsonl.gz</code>, from a
@@ -1315,7 +1467,8 @@ recorded meanwhile stays for the next retire.</li>
 <code>retired</code> event, so consumers get 410. The spec's stage stays as it is. The command exits 1 when buffer-api
 refuses.</p>
 <h3 id="reference-a-persons-retire">A person's retire</h3>
-<p>The <code>retire</code> action is accepted at every stage but <code>retired</code>, also from a shelved buffer, and
+<p>A person can retire a buffer wherever it is. The buffer then ends <code>retired</code> with every version released.
+The <code>retire</code> action is accepted at every stage but <code>retired</code>, also from a shelved buffer, and
 always ends at <code>retired</code>. The workflow keeps it in a queue of its own, <code>retire_events</code>, so no
 step of a round refuses it. The workflow acts on it where the buffer is:</p>
 <ul>
@@ -1341,7 +1494,9 @@ dropped where it arrives.</p>
 already holds a person's retire as a lifecycle signal keeps handling them that way until it rolls over: acted on while
 it serves, refused elsewhere.</p>
 <h3 id="reference-which-versions-stay">Which versions stay</h3>
-<p>A new go after a <code>stopped</code> or cancelled round retires that round's version before planning: refs
+<p>A buffer may hold several versions. A <code>go</code> that starts the buffer again retires some of them and leaves
+others.
+A new go after a <code>stopped</code> or cancelled round retires that round's version before planning: refs
 released, <code>retired</code> event, an entry. A go at a gate retires the staged version. A go from
 <code>serving</code> leaves the version that serves as it is, so a training run that names it keeps drawing.</p>
 <p>The page's menu lists a buffer's versions newest first, each with its state. <code>GET /buffers</code> lists each
@@ -1354,7 +1509,8 @@ buffer with:</p>
 <li>today's draws.</li>
 </ul>
 <h3 id="reference-degraded">Degraded</h3>
-<p><code>GET /buffers/&lt;id&gt;/status</code> stats each volume's pyramid directory, when the service has a staged
+<p>A serving version is degraded when the pyramid of one of its volumes is gone from disk.
+<code>GET /buffers/&lt;id&gt;/status</code> stats each volume's pyramid directory, when the service has a staged
 root, and lists the missing ones. <code>draw</code>, <code>next</code> and <code>split</code> skip those. The keeper
 signals <code>degraded(records, reason, buffer)</code>.</p>
 <p>The workflow asks buffer-api which of those records are still missing (<code>missing_records</code>). A re-send for
@@ -1366,6 +1522,8 @@ final directory aside as <code>.building-stale-*</code>.</p>
 <code>stopped</code> only if a weighting group falls below its floor. A record whose files a person dropped fails when
 its raw cache no longer holds them.</p>
 <h3 id="reference-whose-signal">Which version receives a lifecycle signal?</h3>
+<p>A lifecycle signal tells a buffer's workflow that something happened to a serving version: nobody draws from it, one
+of its pyramids is gone, or one of its datasets was revoked.</p>
 <p>The keeper's <code>retire</code>, <code>degraded</code> and <code>revoked</code> name the version they are about.
 The workflow ignores one about another version, with one exception: a version a newer round left serving. A
 <code>go</code> from <code>serving</code> records the version it leaves registered in
@@ -1375,7 +1533,9 @@ The workflow ignores one about another version, with one exception: a version a 
 datasets source, the refusal is &quot;N datasets still sourcing; ask for <code>&lt;action&gt;</code> again once they
 settle&quot;. Otherwise it is &quot;this buffer has no serving version&quot;.</p>
 <h3 id="reference-runs-from-before-the-one-list">Replay compatibility for serving versions</h3>
-<p><code>MiaBuffer</code> has the signals <code>idle</code> and <code>keep</code>, which neither the keeper nor the
+<p>A buffer's workflow that is in flight may hold a history that an earlier release recorded. A replay of it must issue
+the same commands.
+<code>MiaBuffer</code> has the signals <code>idle</code> and <code>keep</code>, which neither the keeper nor the
 page sends. An <code>idle</code> is dropped where it is read and a <code>keep</code> is refused.</p>
 <p>Two <code>workflow.patched</code> calls preserve command order for in-flight histories in
 <code>mia_buffers/workflows.py</code>:</p>
@@ -1390,16 +1550,20 @@ arrives, since the keeper says nothing first.</li>
 <p>The fixtures <code>buffer_history_r.json</code> and <code>buffer_history_d.json</code> are runs of the path before
 and are replayed, never recorded again. <code>buffer_history_serving.json</code> is a run under both patches.</p>
 <h3 id="reference-rebuilds-of-a-shared-artifact">Rebuilds of a shared artifact</h3>
-<p>Two buffers whose datasets share an artifact both see it degraded. The first to take the raw lock rebuilds it. The
+<p>One staged artifact can serve several buffers, so its loss reaches each of them.
+Two buffers whose datasets share an artifact both see it degraded. The first to take the raw lock rebuilds it. The
 second asks buffer-api again under the lock and registers the rebuilt pyramid as it is.</p>
 <p>A failed build next to a saved artifact, which is not a rebuild of it, leaves that artifact's row
 <code>ready</code>.</p>
 <h3 id="reference-samples">Samples</h3>
-<p>A volume's <code>samples</code>, from <code>stage.json</code>, register as candidates. Train draws a candidate by
+<p>A sample is one crop of a staged volume.
+A volume's <code>samples</code>, from <code>stage.json</code>, register as candidates. Train draws a candidate by
 weight. Val and test lists are drawn from the candidates without replacement, so a list can run out. The response then
 says <code>exhausted</code>, and <code>size</code> is capped by the candidates available.</p>
 <h3 id="reference-normalisation-statistics">Normalisation statistics</h3>
-<p><code>harness stage</code> records a sorted sample per raw volume and channel. The sample holds up to 4,096 level-0
+<p>By default each patch is scaled by its own percentiles. A definition can ask for bounds taken over a whole volume or
+dataset. The stage job records a sample of values for that.
+<code>harness stage</code> records a sorted sample per raw volume and channel. The sample holds up to 4,096 level-0
 values from 8 written level-0 chunks per channel. It is at <code>stage.json</code> →
 <code>volumes[].intensity_sample</code>.</p>
 <p>What registration does with the samples depends on the scope:</p>
@@ -1415,7 +1579,8 @@ of the patch's own percentiles, and <code>meta.normalize_scope</code> says which
 <p>A staged directory without a sample has its volumes refused at registration under a non-<code>patch</code> scope,
 with a reason that says to re-stage.</p>
 <h3 id="reference-a-peek">A peek</h3>
-<p><code>GET /buffers/&lt;id&gt;/peek?split=train|val|test</code> is a read route. It answers one crop for a person to
+<p>A peek shows a person one crop of a version as pictures, as a training run receives it.
+<code>GET /buffers/&lt;id&gt;/peek?split=train|val|test</code> is a read route. It answers one crop for a person to
 look at:</p>
 <ul>
 <li>the descriptor a consumer would have been handed, without <code>seq</code>;</li>
@@ -1424,7 +1589,8 @@ look at:</p>
 <li>the dataset's facts from the newest catalog.</li>
 </ul>
 <h3 id="reference-how-a-peek-is-made">How a peek is made</h3>
-<p>buffer-api reads no array itself. <code>mia_buffers.peek.Peeker</code> runs the <code>harness.dir</code> checkout's
+<p>The harness makes the pictures of a peek, in a process that buffer-api starts for each peek.
+buffer-api reads no array itself. <code>mia_buffers.peek.Peeker</code> runs the <code>harness.dir</code> checkout's
 <code>harness tensorize --png</code> and reads the pictures back with <code>read_untrusted</code>. It runs the command
 with:</p>
 <ul>
@@ -1458,7 +1624,9 @@ the next press shows a crop without waiting for a process.</p>
 steps back through them and Next crop forward again. The panel asks the service only past the last one or when another
 split is chosen.</p>
 <h2 id="chapter-reference-8">8. Preparation requests</h2>
-<p>A buffer never asks mia-data for a dataset. A preparation request does. The page files one with
+<p>A preparation request has mia-data prepare a list of datasets. It starts or resumes each dataset's round and tracks
+the dataset through the registry until it comes to rest.
+A buffer never asks mia-data for a dataset. A preparation request does. The page files one with
 <code>POST /prep</code>, for the datasets checked on the Datasets list or for the ones a new buffer's plan needs.</p>
 <p>The spec of a request is YAML. It holds <code>records</code> or <code>select</code>, exactly one of the two:</p>
 <pre>schema_version: 1
@@ -1491,7 +1659,8 @@ last registry state.</li>
 <li><code>cancelled</code>: a person cancelled it.</li>
 </ul>
 <h3 id="reference-what-it-does">Resume or restart the requested datasets</h3>
-<p>Per record, <code>prep_nudge</code> reads the registry first. A shelved row settles the record, and so
+<p>A round of a request goes through its records one by one and decides whether to start each dataset.
+Per record, <code>prep_nudge</code> reads the registry first. A shelved row settles the record, and so
 does a <code>prepared</code> row unless the round restarts its datasets.</p>
 <p>A round either resumes its datasets or restarts them, and <code>PrepPins.again</code> says which. For the
 request's first round it is the <code>restart</code> of the request's text, and a stored request's
@@ -1506,7 +1675,9 @@ that stopped or whose crops wait for a review, and a <code>resume</code> keeps w
 the round instead of settling on what the last one left. A dataset resumed at review keeps its row: a round is
 open there.</p>
 <h3 id="reference-what-a-dataset-is-sent">What a dataset is sent</h3>
-<p>A stopped dataset is sent nothing when its jobs were refused a host that is not approved for it yet. Its note
+<p>For a record that the registry does not settle, the request looks at the dataset's subject. It either sends the
+dataset an action or leaves it alone.
+A stopped dataset is sent nothing when its jobs were refused a host that is not approved for it yet. Its note
 names the hosts, and the Hosts card of its page offers to approve them.</p>
 <p>Otherwise the dataset's subject says where it stands:</p>
 <ul>
@@ -1524,7 +1695,8 @@ its outcome.</p>
 <p>A failed start and a <code>done-unpublished</code> record settle as <code>needs human</code> at once, since a
 person must act either way. The others are followed.</p>
 <h3 id="reference-following-the-records">Following the records</h3>
-<p>The workflow then polls <code>GET /datasets</code> on a backoff: <code>poll_minutes</code>, doubling to 30
+<p>Once a request has started its datasets, it waits for each record to settle.
+The workflow polls <code>GET /datasets</code> on a backoff: <code>poll_minutes</code>, doubling to 30
 minutes. It reads one word for each record (<code>_followed_state</code>). The word is what the record's row says
 of the data (<code>prepared</code>, <code>shelved</code>, <code>revoked</code>, <code>unprepared</code>), else its
 status.</p>
@@ -1554,7 +1726,10 @@ is sourced fails with &quot;not prepared&quot;.</p>
 <p>mia-data's config has <code>evaluate: {enabled: false}</code>. The key <code>evaluate.enabled</code> is a
 switch only: no evaluate job exists.</p>
 <h2 id="chapter-reference-9">9. The repair agent</h2>
-<p><code>MiaRepair</code> runs on the schedule <code>&lt;deployment&gt;-repair</code> every
+<p>The repair agent is the workflow that looks over the whole installation at a fixed interval. It finds the datasets,
+requests and buffers that are stuck or stopped, and runs them again where one of its rules or a diagnosis says how.
+It writes no stage: it sends actions to buffer-api, as a person does.</p>
+<p>The workflow is <code>MiaRepair</code>. It runs on the schedule <code>&lt;deployment&gt;-repair</code> every
 <code>repair.minutes</code>. The command <code>mia-buffers schedule apply</code> creates the schedule, and deletes it
 while <code>repair.mode</code> is <code>off</code>. The workflow has one activity, <code>sweep</code>, in
 <code>mia_buffers/sweep.py</code>. It is a pass over the whole installation. The rules it applies are pure
@@ -1567,6 +1742,9 @@ registers, and its <code>sweep</code> activity would be carried out beside the r
 <p>For operational decisions see <a href="#docs/admin/incident">incident triage</a>. For public status,
 see <a href="#docs/reference/how-the-status-is-computed">status rules</a>.</p>
 <h3 id="reference-what-a-pass-does">Repair pass: checks, evidence and remedies</h3>
+<p>A pass has four steps. It names what is wrong with the installation. It reads the evidence of each subject that is
+quiet or stopped for too long. It decides which rule covers a subject and opens a case. It carries each open case
+through the steps the case has left.</p>
 <ol>
 <li>
 <p><b>The installation first.</b> <code>service_findings</code> reads:</p>
@@ -1738,7 +1916,8 @@ ends <code>dropped</code> or <code>resolved</code> instead. A refused step, one 
 </li>
 </ol>
 <h3 id="reference-what-keeps-a-remedy-on-the-round-it-was-decided-about">Revision and run checks before intervention</h3>
-<p>Before a step the subject is read again. A person's action since the case opened drops the case, and so does a
+<p>A case may be several passes old when its next step is due, and its subject may have moved in between.
+Before a step the subject is read again. A person's action since the case opened drops the case, and so does a
 subject that moved before the case did anything.</p>
 <p>An action goes to buffer-api as the actor <code>repair</code>, and carries:</p>
 <ul>
@@ -1777,7 +1956,9 @@ note to the match agent and matches before it resumes an open snippet PR (<code>
 <code>mia_data/models.py</code>). A cause in this installation's code is a <code>report_defect</code> step: an
 issue in <code>repair.defects_repo</code>, one per defect.</p>
 <h3 id="reference-a-failed-stage">A failed stage</h3>
-<p>A row of a buffer's board whose stage job failed on a prepared dataset at rest is a sighting too. The function
+<p>A buffer stages each of its datasets with a stage job. Such a job may fail while the dataset itself rests at
+<code>done</code>. The repair agent then opens a case about the dataset.
+A row of a buffer's board whose stage job failed on a prepared dataset at rest is a sighting too. The function
 is <code>stage_sighting</code> and the rule is <code>stage failed</code>. The row is sighted when all of these
 hold:</p>
 <ul>
@@ -1802,13 +1983,16 @@ never reads <code>needs human</code> for it. A <code>go</code> nothing took up i
 timeline, and reproduces the failed read with the binding as it is before it briefs. It hands the match agent the
 same probe to run on its binding (<code>prompts/advise.md</code>, <code>prompts/match.md</code>).</p>
 <h3 id="reference-a-new-rule">A new rule</h3>
-<p>A new rule is a pattern or a condition in <code>stop_rule</code> or <code>_quiet</code>, its steps in
+<p>A rule names one way a subject is stuck or stopped, and the steps that answer it.
+A new rule is a pattern or a condition in <code>stop_rule</code> or <code>_quiet</code>, its steps in
 <code>plan_for</code>, and a test in <code>tests/test_buffers_repair.py</code> named after the incident it comes
 from.</p>
 <p>A new step is a branch of <code>Sweep._do</code> that returns what it did, returns None while it has to wait,
 or raises <code>Refused</code>.</p>
 <h2 id="chapter-reference-10">10. The page</h2>
-<p>buffer-api serves one page at <code>/</code> on <code>service.url</code>, with its static files under
+<p>The page is the web page of the system. A person uses it to look at datasets, buffers, the cache and hosts, and to
+send actions.
+buffer-api serves one page at <code>/</code> on <code>service.url</code>, with its static files under
 <code>/ui/</code>. The page holds no token. It fetches read routes, and its buttons call the action routes. It
 also calls <code>POST /plan</code>, which carries the spec text and writes nothing.</p>
 <p><code>tests/test_buffers_ui.py</code> fails if the page does any of these:</p>
@@ -1896,7 +2080,9 @@ page as a whole. A rule about the code is compared without whitespace (<code>has
 so it holds however Biome lays the code out. <code>ui/package.json</code> only tells node that the files are
 modules, and the service does not serve it.</p>
 <h3 id="reference-help-texts">Help texts</h3>
-<p>Every help text shows in the page's one tooltip (<code>dom.js</code>). The pointer brings up the nearest node's
+<p>A help text is the short explanation that shows while the pointer is over a button, a pill, a crop or a column's
+heading.
+Every help text shows in the page's one tooltip (<code>dom.js</code>). The pointer brings up the nearest node's
 own lines or its <code>title</code>. A node gets lines of its own through <code>tipOn</code>, as a pill and a crop
 do. So a new control needs only a <code>title</code>, and the browser's own box never shows.</p>
 <p>Every button has a help text, in <code>BUTTON_HELP</code> and <code>ACTION_HELP</code> in
@@ -1904,10 +2090,13 @@ do. So a new control needs only a <code>title</code>, and the browser's own box 
 <code>title</code>. Any other column takes its text from <code>COLUMN_HELP</code> in <code>table.js</code> by its
 label. A test fails a column or a button that has none.</p>
 <h3 id="reference-the-views">The views</h3>
-<p>Each tab is one kind of thing, and each thing has one page.</p>
+<p>A view is one screen of the page: the list under a tab, or the page of one dataset, request, buffer, version, job or
+host. The tabs are Overview, Datasets, Buffers, Cache, Hosts, Decisions and Docs.
+Each tab is one kind of thing, and each thing has one page.</p>
 <h3 id="reference-overview">Overview</h3>
-<p>Overview is the landing page (<code>overview.js</code>). It is sections that fold and stay as the viewer left
-them:</p>
+<p>Overview is the landing page (<code>overview.js</code>). It says what is wrong with the installation and which
+subjects need a human, wait for the catalog, are in repair, are working or are shelved. It is sections that fold and
+stay as the viewer left them:</p>
 <ul>
 <li><i>System</i> shows the last sweep's findings and the left-behind things the repair agent could not remove.
 Beside them, in a wide window, it shows every kind's subjects counted by status.</li>
@@ -1930,7 +2119,8 @@ the cases last loaded while they are under a minute old.</p>
 the sections, and leaves a table or a case list alone while a fold in it is open. A case is one row until it is
 opened. Its detail is built then, and its job records are asked for then.</p>
 <h3 id="reference-datasets">Datasets</h3>
-<p>Datasets reads <code>/catalog/datasets</code>. It lists every record of the newest catalog, joined with its
+<p>The Datasets tab lists the catalog's datasets, prepared or not.
+Datasets reads <code>/catalog/datasets</code>. It lists every record of the newest catalog, joined with its
 preparation row, raw download, staged artifacts and buffers.</p>
 <p>A row's <code>state</code> is <code>prepared</code>, <code>revoked</code>, <code>shelved</code> or
 <code>unprepared</code>. For any other dataset it is the dataset's status: <code>working</code>,
@@ -1949,7 +2139,8 @@ them. The request is one <code>POST /prep</code> that says <code>again</code>, s
 review get a new round. The definition comes from <code>specFromDatasets</code>, and has one
 <code>*/&lt;id&gt;.yaml</code> glob per dataset in <code>select.paths</code>.</p>
 <h3 id="reference-a-datasets-page">A dataset's page</h3>
-<p>A dataset's page is at <code>#datasets/&lt;record&gt;</code>. It reads:</p>
+<p>Every dataset has a page of its own. Its id links to that page from any table.
+A dataset's page is at <code>#datasets/&lt;record&gt;</code>. It reads:</p>
 <ul>
 <li><code>/catalog/datasets/&lt;record&gt;</code>;</li>
 <li><code>/subjects/dataset/&lt;record&gt;</code>;</li>
@@ -1962,15 +2153,18 @@ review get a new round. The definition comes from <code>specFromDatasets</code>,
 <p>The page shows the dataset's record, preparation, crops, decisions, cache, buffers, hosts, buttons and
 timeline. The hosts are the Hosts card, which the page shows at every stage.</p>
 <h3 id="reference-preparation-requests">Preparation requests</h3>
-<p>Preparation requests are at <code>#preparation</code>. That is a link on the Datasets view, and it has no tab.
+<p>The page has a list of the preparation requests and a page for each one.
+Preparation requests are at <code>#preparation</code>. That is a link on the Datasets view, and it has no tab.
 The view reads <code>/subjects/prep</code>.</p>
 <p>A request's page lists its datasets, which are the records its stored spec names. It reads them from
 <code>/catalog/datasets?request=&lt;number&gt;</code>.</p>
 <h3 id="reference-buffers">Buffers</h3>
-<p>Buffers reads <code>/subjects/buffer</code>. It has one row per buffer, with its step, what it is doing and the
+<p>The Buffers tab lists all buffers.
+Buffers reads <code>/subjects/buffer</code>. It has one row per buffer, with its step, what it is doing and the
 id it serves.</p>
 <h3 id="reference-a-buffers-page">A buffer's page</h3>
-<p>A buffer's page is <code>flow.js</code>. Its address is <code>#buffer/&lt;key&gt;</code> or
+<p>A buffer's page takes a person through the buffer's five steps: Define, Prepare, Plan, Source and Serve.
+A buffer's page is <code>flow.js</code>. Its address is <code>#buffer/&lt;key&gt;</code> or
 <code>#buffer/&lt;key&gt;/&lt;step&gt;</code>, and <code>#buffers/new</code> for a buffer that is not saved yet. An
 old <code>#specs/&lt;key&gt;</code> redirects.</p>
 <p>The page has these parts:</p>
@@ -1985,7 +2179,8 @@ step;</li>
 and every stage a buffer rests at is Prepare. An address may ask for a step already passed, never one ahead. Each
 step draws a footer with the one way back and the one way forward.</p>
 <h3 id="reference-the-version-a-buffers-page-shows">The version a buffer's page shows</h3>
-<p>The page shows one version of the buffer (<code>versionShown</code>), and Plan, Source and Serve are about it.
+<p>A buffer has one version per round.
+The page shows one version of the buffer (<code>versionShown</code>), and Plan, Source and Serve are about it.
 The menu in the heading lists the buffer's versions newest first, from <code>/buffers?spec=&lt;number&gt;</code>.
 Each has its id, its newest event as a state, and when that happened. Picking one opens
 <code>#buffer/&lt;key&gt;/&lt;version&gt;[/&lt;step&gt;]</code>. A buffer with no version has no menu.</p>
@@ -2001,7 +2196,8 @@ cancel, <i>Files are in place</i>, <i>Revoke</i> and <i>Plan a new version</i>. 
 its own state reached (<code>versionReach</code>). That is Serve when it serves, Source when it was registered,
 else Plan.</p>
 <h3 id="reference-the-define-step-of-a-buffers-page">The Define step of a buffer's page</h3>
-<p><i>Define</i> is <code>designer.js</code>. It shows the definition, and under it that definition's plan.</p>
+<p>Define is the first step of a buffer's page. A person writes the buffer's definition there and sees what it selects.
+<i>Define</i> is <code>designer.js</code>. It shows the definition, and under it that definition's plan.</p>
 <p>The definition is one text. It is what the controls write (<code>toSpecYaml</code>). While the YAML tab holds a
 text the controls did not write, the definition is that text (<code>TEXT</code>), and
 <code>POST /specs/parse</code> reads it back into the controls. What the text holds that no control shows makes
@@ -2022,7 +2218,9 @@ counted as <code>summary.record_lacks</code>, with a link to <code>#datasets?lac
 buffer with a changed definition sends <code>edit</code> with the revision the page read. A redraw, from the
 stream or the 30 s poll, never replaces a definition someone is changing (<code>ensureDefinition</code>).</p>
 <h3 id="reference-the-prepare-step-of-a-buffers-page">The Prepare step of a buffer's page</h3>
-<p><i>Prepare</i> lists the plan's rows that fit as the Datasets list lists datasets. It has the same columns
+<p>Prepare is the second step of a buffer's page. It shows which datasets of the buffer's plan are prepared. A person
+can file a preparation request for the ones they check.
+<i>Prepare</i> lists the plan's rows that fit as the Datasets list lists datasets. It has the same columns
 (<code>datasetCols</code>), and <code>plan_view</code> gives a row those fields. It has a check per row and the
 box of the checked (<code>chosenBox</code>). The box's <i>Resume</i> and <i>Restart</i> file the request with
 <code>buffer</code>.</p>
@@ -2035,7 +2233,8 @@ page (<code>planRound</code>).</p>
 <p>The bar of a step's buttons at the window's lower edge brings up no tooltip (<code>foot</code>). A button there
 keeps its help as <code>aria-description</code>.</p>
 <h3 id="reference-the-plan-source-and-serve-steps-of-a-buffers-page">The Plan, Source and Serve steps of a buffer's page</h3>
-<p><i>Plan</i> shows the plan entry of the version's round, found by its marker and round
+<p>Plan, Source and Serve are the last three steps of a buffer's page. All three are about the version the page shows.
+<i>Plan</i> shows the plan entry of the version's round, found by its marker and round
 (<code>roundPlan</code>). It says so when that round has none.</p>
 <p><i>Source</i> says how many of the version's datasets are on disk and counts the others by what they do
 (<code>restLine</code>). That line stands over a bar of the datasets on disk and, in the warning colour, the
@@ -2048,13 +2247,15 @@ included datasets (<code>includedCard</code>). The included datasets come from
 cache and its pyramid. The box of the checked holds <i>Revoke</i>.</p>
 <p>The way back from Plan and Source is a <code>cancel</code>.</p>
 <h3 id="reference-the-heading-and-the-timeline-of-a-buffers-page">The heading and the timeline of a buffer's page</h3>
-<p>Beside the name the heading says the buffer's stage only while the buffer has no version. The menu, at the
+<p>A buffer's page has a heading over its steps and a timeline under them.
+Beside the name the heading says the buffer's stage only while the buffer has no version. The menu, at the
 right before <i>More</i>, says the state of the version shown.</p>
 <p>The timeline under the steps (<code>bufferTimeline</code>) says how many datasets an entry concerns, never
 which. An entry about one dataset is left out. The plan, the staged board and a result are shown without their
 table, their fold of jobs and their list of datasets. The registry holds the entries whole.</p>
 <h3 id="reference-a-versions-page">A version's page</h3>
-<p>A version's page is at <code>#buffers/&lt;id&gt;</code>, and a version is one round's buffer. The page reads
+<p>Each version of a buffer has a page of its own, apart from the buffer's page.
+A version's page is at <code>#buffers/&lt;id&gt;</code>, and a version is one round's buffer. The page reads
 <code>/buffers/&lt;id&gt;/status</code>, <code>/events</code>, <code>/datasets</code>, <code>/volumes</code>,
 <code>/consumers</code> and <code>/usage/&lt;id&gt;</code>.</p>
 <h3 id="reference-a-lifecycle">A lifecycle</h3>
@@ -2080,10 +2281,12 @@ the subject at its stage says. The view gives that entry as <code>stage_entry</c
 <p>The link of this line goes to the entry of the timeline that says so. The line about the newest entry is left
 out when that is the same entry.</p>
 <h3 id="reference-a-timeline">A timeline</h3>
-<p>A timeline is on every subject's page (<code>timelineCard</code> in <code>subjects.js</code>). It shows rounds,
-newest first, each a fold under one line. The line says when the round began, its id, the stage it left the
-subject at and what its newest pass said. The newest round is open. Another opens on a click and stays as a
-person left it while the page redraws.</p>
+<p>A timeline is the history of a subject: the entries that its rounds, people's actions and the repair agent wrote
+about it.
+The timeline is on every subject's page (<code>timelineCard</code> in <code>subjects.js</code>). It shows rounds,
+newest first, each a fold under one line. The line says when the round began, its id, the stage it left the subject
+at and what its newest pass said. The newest round is open. Another opens on a click and stays as a person left it
+while the page redraws.</p>
 <p>In a round a stage pass is one row (<code>rowsOf</code>). The row is the pass's start, its result and the
 action that started it, with the note of its resume. It reads as
 <code>&lt;when&gt; · &lt;stage&gt; (&lt;action&gt; by &lt;actor&gt;) → &lt;where it went&gt; after &lt;how long&gt;</code>
@@ -2107,11 +2310,13 @@ markers are <code>stage &lt;round&gt; &lt;stage&gt; [n]</code>, <code>result &lt
 <code>resume &lt;round&gt; &lt;action&gt;</code> and <code>action &lt;id&gt;</code>. An action that starts no pass,
 and every other entry, is a row of its own.</p>
 <h3 id="reference-a-jobs-record">A job's record</h3>
-<p>A job's record is at <code>#job/&lt;address&gt;</code> and reads <code>/jobs/&lt;address&gt;</code>. The address
-is the job's workspace relative to <code>paths.work_root</code>, slashes included. buffer-api answers with the
-file <code>&lt;work_root&gt;/_jobs/&lt;address&gt;.json.gz</code> as it is on disk. It sends
-<code>Content-Encoding: gzip</code>, and the browser inflates the file. Every segment of the address is a plain
-name, no symlink is followed, and a file over 16 MB is refused.</p>
+<p>Every job leaves a record of what it was asked, what it did and how it ended. The page shows the record in a view of
+its own.</p>
+<p>The view is at <code>#job/&lt;address&gt;</code> and reads <code>/jobs/&lt;address&gt;</code>. The address is the
+job's workspace relative to <code>paths.work_root</code>, slashes included. buffer-api answers with the file
+<code>&lt;work_root&gt;/_jobs/&lt;address&gt;.json.gz</code> as it is on disk. It sends <code>Content-Encoding:
+gzip</code>, and the browser inflates the file. Every segment of the address is a plain name, no symlink is
+followed, and a file over 16 MB is refused.</p>
 <p>The view shows:</p>
 <ul>
 <li>how the job ended and what it used;</li>
@@ -2128,10 +2333,13 @@ is a link into the file browser. A finished job that printed nothing says so.</p
 <p>A record holds what a job printed, so all of it is text: none is read as HTML or as markdown. A job without a
 record is a 404, and the view says so. No tab lists jobs.</p>
 <h3 id="reference-cache">Cache</h3>
-<p>Cache reads <code>/assets/raw|staged</code>, <code>/locks</code>, <code>/keeper</code> and the quotas from
+<p>The Cache tab shows what the raw cache and the staged pyramids hold against their quotas, what the keeper did in its
+last pass, and which workers hold locks.
+Cache reads <code>/assets/raw|staged</code>, <code>/locks</code>, <code>/keeper</code> and the quotas from
 <code>/meta</code>.</p>
 <h3 id="reference-page-hosts">Hosts</h3>
-<p>Hosts reads <code>/hosts</code>. Its first line says whether hosts are approved automatically
+<p>On the Hosts tab a person sees which hosts the datasets' jobs ask for, and approves or withdraws them.
+Hosts reads <code>/hosts</code>. Its first line says whether hosts are approved automatically
 (<code>auto_approve</code> of <code>/meta</code>). It has a field that approves any host or pattern for all
 datasets, and four tables, each with its buttons on <code>/hosts/actions</code>:</p>
 <ul>
@@ -2143,10 +2351,12 @@ datasets, and four tables, each with its buttons on <code>/hosts/actions</code>:
 <p>A host's page is at <code>#hosts/&lt;host&gt;</code> and reads <code>/hosts/&lt;host&gt;</code>. It shows the
 host's approval and buttons, the window in total and by load level, and the host's datasets.</p>
 <h3 id="reference-decisions">Decisions</h3>
-<p>Decisions reads <code>/decisions</code>, newest first, by gate, with the judge/human agreement. A human approve
+<p>The Decisions tab shows every gate decision on record: the verdicts that people and judges gave.
+Decisions reads <code>/decisions</code>, newest first, by gate, with the judge/human agreement. A human approve
 that a later reject overrules is marked by the server.</p>
 <h3 id="reference-docs">Docs</h3>
-<p>Docs is static. Each of its documents is a file of the page, read the first time you open it or search Docs:</p>
+<p>The Docs tab holds the four documents of the system. This Reference is one of them.
+Docs is static. Each of its documents is a file of the page, read the first time you open it or search Docs:</p>
 <ul>
 <li>the user guide, at <code>#docs</code>, is <code>ui/guide.html</code>;</li>
 <li>the Developer guide, at <code>#docs/architecture</code>, is <code>ui/architecture.html</code>;</li>
@@ -2167,9 +2377,12 @@ scroll away.</p>
 <p>What the system does is documented in these four files and nowhere else. A change to a rule, a route or a
 stage changes the chapter of the Reference that describes it.</p>
 <h3 id="reference-the-stream">The stream</h3>
-<p>The page opens <code>GET /stream</code> and refetches what an event names.</p>
+<p>The stream tells the page that something changed. buffer-api sends one event per change, with the kind and the
+number of what changed.
+The page opens <code>GET /stream</code> and refetches what an event names.</p>
 <h3 id="reference-every-table-is-paged-by-the-server">Every table is paged by the server</h3>
-<p>Every table is paged by the server, except the tables of the Hosts page, which list every row of
+<p>A table asks the server for one page of rows at a time. The server sorts, searches and filters.
+Every table is paged by the server, except the tables of the Hosts page, which list every row of
 <code>GET /hosts</code>. A <code>ponytail:</code> in <code>hosts.js</code> names the ceiling.</p>
 <p>A list route called with <code>limit</code> answers one page. It takes:</p>
 <ul>
@@ -2188,7 +2401,8 @@ join (<code>dataset_row</code>) and the plan's summary (<code>plan_view</code>).
 <p>The page's one component is <code>pagedTable</code>, fed by <code>pageOf(path, rowsKey, filters)</code>. It
 sorts on a header click and has a search box and a pager. Its state lasts the session, per table id.</p>
 <h3 id="reference-how-a-table-names-a-dataset">How a table names a dataset</h3>
-<p>The dataset is the first column. Its id links to its page and is the default sort. Then comes
+<p>Every table with a row about a dataset names the dataset in the same columns, in the same order.
+The dataset is the first column. Its id links to its page and is the default sort. Then comes
 <code>issue</code>, then <code>artifact</code> where there is one, then <code>files</code>. The
 <code>issue</code> column is a GitHub mark linking the issue, and is empty without one.</p>
 <p>A registry number is never shown as <code>#&lt;number&gt;</code>. The thing's name links to its page.</p>
@@ -2199,7 +2413,8 @@ timeline entry.</p>
 <p><code>ghIcon</code> is an issue. In a table it is the mark alone, and on the subject's own page it is the mark
 and <code>#&lt;issue&gt;</code>. Its tooltip says that the issue is a copy of the timeline.</p>
 <h3 id="reference-a-subjects-page-says-where-it-stands-with-its-lifecycle">A subject's page says where it stands with its lifecycle</h3>
-<p>A subject's page says where the subject stands with its lifecycle. Under the name comes one row with the links
+<p>A subject is a dataset, a preparation request or a buffer. Each has a page of its own.
+A subject's page says where the subject stands with its lifecycle. Under the name comes one row with the links
 to what the workflows made: its GitHub issue, its workflow in Temporal and its round's crops. Then comes the line
 of stages. The step a round is working at is marked (<code>subject.phase === &quot;working&quot;</code>).</p>
 <p>A subject's own page shows no status word. The line of stages and the buttons say whose turn it is. Overview
@@ -2209,7 +2424,8 @@ groups the subjects by status and the Buffers list shows it. Every other table s
 nothing until some is typed. The dialog hangs off the body, so a redraw of the view behind it keeps what was
 typed.</p>
 <h3 id="reference-a-datasets-page-lists-every-address-of-its-catalog-record-in-its-links-card">A dataset's page lists every address of its catalog record in its Links card</h3>
-<p>A dataset's page lists every address of its catalog record in its Links card. The row under the name has only
+<p>A catalog record names many addresses: the dataset's own page, papers, a download, code and files.
+A dataset's page lists every address of its catalog record in its Links card. The row under the name has only
 what the workflows made: the GitHub issue, the workflow in Temporal, the round's crops and the saved crops.</p>
 <p>The Links card has these, each address once:</p>
 <ul>
@@ -2227,20 +2443,27 @@ what the workflows made: the GitHub issue, the workflow in Temporal, the round's
 <code>claude/dataset/&lt;id&gt;</code>, which is the catalog agents' convention. A record that came into the
 catalog another way finds none.</p>
 <h3 id="reference-an-empty-registry">An empty registry</h3>
-<p>With an empty registry the views say so (&quot;No catalog synced; run
+<p>The registry holds no dataset until a catalog is synced into it.
+With an empty registry the views say so (&quot;No catalog synced; run
 <code>mia-buffers catalog sync</code>.&quot;).</p>
 <h3 id="reference-health-line">Health line</h3>
-<p>The health line is <code>empty / (requests + empty)</code> over the last hour, against the buffer's
+<p>The health line is on a version's page, in its Usage card. It says what share of the last hour's requests for crops
+the version answered empty.
+The share is <code>empty / (requests + empty)</code> over the last hour, against the buffer's
 <code>health.max_empty_fraction</code>. Nothing acts on it.</p>
 <p><code>requests</code> counts <code>next</code> calls that served draws, one <code>ts</code> each. A successful
 <code>split</code> call is not counted. The empty count of the last hour is in memory, so a buffer-api restart
 resets it.</p>
 
 <h2 id="chapter-reference-11">11. Buffer YAML: fields and defaults</h2>
-<p>Unknown keys are rejected. Use <b>Define → YAML</b> for fields outside the controls. Replace the example
+<p>A buffer's definition is a YAML document. It names the catalog commit the buffer reads and the records it selects.
+It says how crops are sampled and split, and when the buffer is approved and retired.
+Unknown keys are rejected. Use <b>Define → YAML</b> for fields outside the controls. Replace the example
 catalog with the repository and commit from your editor. Use <code>POST /specs/parse</code> for syntax and
 defaults, then <code>POST /plan</code> for fit, pool and split checks. Neither starts jobs.</p>
 <h3 id="reference-yaml-example">Complete example: cells in context</h3>
+<p>A complete definition. It selects annotated 2D records under two licences, takes crops of 256 by 256 pixels at three
+levels, and serves only after a person approves it.</p>
 <pre data-example="full-buffer">schema_version: 1
 name: cells-in-context
 catalog:
@@ -2268,6 +2491,8 @@ The form starts with 2D, a 256-square patch, levels [1, 2, 4], a licence list, a
 the content filter, temperature 0.5 over modality then dataset, and 80/10/10 splits.
 The example above deliberately leaves filters off. Check the generated text before replacing it.</aside>
 <h3 id="reference-selection">Catalog and selection</h3>
+<p>These fields name the buffer, pin the catalog to one commit and select the records the buffer may take crops from. A
+default of <i>required</i> means the field has no default and must be written.</p>
 <table class="fields"><thead><tr><th>Field</th><th>Type</th><th>Default</th><th>Rule or effect</th></tr></thead><tbody>
 <tr><td><code>schema_version</code></td><td>integer</td><td><code>required</code></td><td>Only 1.</td></tr>
 <tr><td><code>name</code></td><td>string</td><td><code>required</code></td><td>Display name, not a version ID.</td></tr>
@@ -2295,6 +2520,9 @@ The example above deliberately leaves filters off. Check the generated text befo
 <code>{contains: mouse}</code> for a case-sensitive substring. The grammar also accepts
 <code>{range: [low, high]}</code> for numeric values only (inclusive); do not use ranges on text.</p>
 <h3 id="reference-sampling">Sampling, levels and normalization</h3>
+<p>These fields say how crops are taken from the selected records: the crop size for each dimensionality, the levels,
+the number of crops per split, the weights, the filters and the normalization. All of them are under
+<code>sampling</code>.</p>
 <table class="fields"><thead><tr><th>Field</th><th>Type</th><th>Default</th><th>Rule or effect</th></tr></thead><tbody>
 <tr><td><code>sampling.patch.2D</code></td><td>map</td><td><code>required</code></td><td>Required even if not selected. Positive equal integer y and x.</td></tr>
 <tr><td><code>sampling.patch.2D+t</code></td><td>map</td><td><code>null</code></td><td>Same, optional positive t frames.</td></tr>
@@ -2317,6 +2545,8 @@ The example above deliberately leaves filters off. Check the generated text befo
 <tr><td><code>sampling.seed</code></td><td>integer</td><td><code>0</code></td><td>Sampling seed, not an exact record of draws.</td></tr>
 </tbody></table>
 <h3 id="reference-gates">Splits, approval and lifetime</h3>
+<p>These fields are about the buffer as a whole: how its data divides into splits, how much must be staged before it is
+approved and serves, and when an unused version is retired.</p>
 <table class="fields"><thead><tr><th>Field</th><th>Type</th><th>Default</th><th>Rule or effect</th></tr></thead><tbody>
 <tr><td><code>splits.fractions</code></td><td>map</td><td><code>required</code></td><td>Fractions must sum to 1. A pool must be able to supply each split.</td></tr>
 <tr><td><code>splits.holdout_ids</code></td><td>strings</td><td><code>[]</code></td><td>Reserve entire records for test.</td></tr>
@@ -2347,7 +2577,10 @@ validator writes it.</p>
 </tbody></table>
 <p>Within the labelled filter, <code>min_fraction</code> (optional number, default null) has no effect. One annotated pixel suffices.</p>
 <h2 id="chapter-reference-12">12. Stages and actions</h2>
-<p>The tables give the base rules: the actions each stage accepts. What a subject accepts at the moment is its
+<p>A subject (a dataset, a buffer or a preparation request) is always at one stage. Its stage decides which actions
+buffer-api accepts for it. An action is a request to do something with a subject, such as <code>go</code>,
+<code>approve</code> or <code>cancel</code>. The page's buttons send actions.
+The tables give the base rules: the actions each stage accepts. What a subject accepts at the moment is its
 <code>actions</code>, which can be fewer:</p>
 <ul>
 <li>A dataset whose catalog record lacks what a start needs takes no <code>go</code> and no <code>resume</code>.</li>
@@ -2362,7 +2595,9 @@ the repair case, and says who has to act.</p>
 <code>reject</code> and a <code>shelve</code> carry a note, and a <code>stop</code> names the run as well as the
 subject. See <a href="#docs/reference/actions">action delivery and retries</a>.</p>
 <h3 id="reference-dataset-stages">Dataset stages</h3>
-<p>Start or Restart sends go. At review, judge the displayed examples; at done, rejecting the saved set revokes it and starts rework.</p>
+<p>A dataset's stage says where its preparation stands.
+Start or Restart sends go. At review, judge the displayed examples; at done, rejecting the saved set revokes it
+and starts rework.</p>
 <table data-stages="dataset"><thead><tr><th>Stage</th><th>Phase</th><th>Base actions</th></tr></thead><tbody>
 <tr><td>new</td><td>not started</td><td>go</td></tr>
 <tr><td>matching</td><td>working</td><td>cancel, stop</td></tr>
@@ -2377,7 +2612,9 @@ subject. See <a href="#docs/reference/actions">action delivery and retries</a>.<
 <tr><td>cancelled</td><td>done</td><td>go, resume, revoke</td></tr>
 </tbody></table>
 <h3 id="reference-buffer-stages">Buffer stages</h3>
-<p>Continue and Plan a new version send go. Run: stage and Approve and serve both send approve, at different stages. Files are in place sends dropped. Retire ends all versions.</p>
+<p>A buffer's stage is one of the states of its versions, or <code>new</code> or <code>cancelled</code>.
+Continue and Plan a new version send go. Run: stage and Approve and serve both send approve, at different
+stages. Files are in place sends dropped. Retire ends all versions.</p>
 <table data-stages="buffer"><thead><tr><th>Stage</th><th>Phase</th><th>Base actions</th></tr></thead><tbody>
 <tr><td>new</td><td>not started</td><td>edit, go, retire</td></tr>
 <tr><td>planning</td><td>working</td><td>cancel, retire, stop</td></tr>
@@ -2390,7 +2627,8 @@ subject. See <a href="#docs/reference/actions">action delivery and retries</a>.<
 <tr><td>cancelled</td><td>done</td><td>edit, go, retire</td></tr>
 </tbody></table>
 <h3 id="reference-prep-stages">Preparation request stages</h3>
-<p>Resume keeps completed work. Restart (go) includes prepared records. Check again (recheck) only reads the records.</p>
+<p>A preparation request asks mia-data to prepare the datasets it names, and tracks them until each has settled.
+Resume keeps completed work. Restart (go) includes prepared records. Check again (recheck) only reads the records.</p>
 <table data-stages="prep"><thead><tr><th>Stage</th><th>Phase</th><th>Base actions</th></tr></thead><tbody>
 <tr><td>new</td><td>not started</td><td>go</td></tr>
 <tr><td>requested</td><td>working</td><td>cancel, stop</td></tr>
@@ -2399,7 +2637,10 @@ subject. See <a href="#docs/reference/actions">action delivery and retries</a>.<
 <tr><td>cancelled</td><td>done</td><td>go, resume</td></tr>
 </tbody></table>
 <h3 id="reference-resume-and-restart">Resume and Restart</h3>
-<p>For a dataset, the choice controls which results survive. For a request, it determines how to run each eligible dataset.</p>
+<p>A dataset and a preparation request run again in two ways. The page has a button for each: <i>Resume</i> and
+<i>Restart</i>.
+For a dataset, the choice between the two controls which results survive. For a request, it determines how to
+run each eligible dataset.</p>
 <p><b>Restart</b> is the action <code>go</code>. The round's state is wiped, the round is pinned anew (catalog,
 readers, harness) and every step runs.</p>
 <p><b>Resume</b> is the action <code>resume</code>. The round keeps its id, its pins and every result on its state,
@@ -2416,8 +2657,10 @@ says what it kept.</p>
 <p>A round's results are in its workflow's state. A force stop ends the workflow, and a Resume after one starts from
 the beginning.</p>
 <h3 id="reference-shelving-is-beside-the-stage-tables">Shelving is beside the stage tables</h3>
-<p>To set a subject aside, send <code>shelve</code>, with the reason in
-<code>note</code>. It is accepted whenever the subject's phase is <code>not started</code>, <code>stopped</code> or
+<p>Shelving sets a subject aside. buffer-api keeps the hold beside the subject's stage, so the stage tables do not name
+it.
+To shelve a subject, send <code>shelve</code>, with the reason in <code>note</code>. The action is accepted
+whenever the subject's phase is <code>not started</code>, <code>stopped</code> or
 <code>done</code> and no action is waiting for its workflow's answer. <code>unshelve</code> takes it back.</p>
 <p>You can also shelve a subject awaiting a verdict. Such a subject's phase is
 <code>waiting</code> and its stage takes <code>cancel</code>: a dataset at <code>review</code>, a buffer at
@@ -2448,18 +2691,23 @@ moves itself to <code>done</code> if that now holds. When buffer-api starts it t
 </li>
 </ul>
 <h2 id="chapter-reference-13">13. HTTP API</h2>
+<p>buffer-api is the service that keeps the ledger and serves the page. These are its HTTP routes, each with who may
+call it, what it takes and what it returns.</p>
 <p>Use the installation’s service URL. Replace braces with URL-encoded values. <code>{buffer}</code> denotes a
 version ID, <code>{key}</code> a subject key on subject routes, and <code>{number}</code> its numeric identity.
 Kinds are dataset, buffer and prep for subjects; raw and staged for assets. Query parameters follow
 <code>?</code>; other inputs are JSON fields or models from <code>mia_buffers/api.py</code>.
-A dash means no body or special query. For files such as job records, encode each path component separately. Paged lists accept <code>limit</code> and <code>offset</code>;
+A dash means no body or special query. For files such as job records, encode each path component separately.
+Paged lists accept <code>limit</code> and <code>offset</code>;
 see <a href="#docs/reference/every-table-is-paged-by-the-server">table queries</a>.</p>
 <aside class="warning"><b>Access:</b> read and consumer are open. Action requires JSON and rejects a foreign
 Origin; that is not a login. Worker requires the bearer token, including when naming an action actor or root.
 Use <code>mia_core.registry.Registry</code> for worker calls. Never expose this token in the page.
 See <a href="#docs/reference/capability-levels">capabilities</a>.</aside>
 <h3 id="reference-http-examples">Requests and responses</h3>
-<p>Examples show selected response fields, not complete objects. Check the service and a version before
+<p>Two exchanges with the service, written out. A training run draws from a buffer version, and a person's action
+reaches a dataset.
+Examples show selected response fields, not complete objects. Check the service and a version before
 registering. The last two calls create a consumer and record a draw; use peek for inspection without a draw.</p>
 <pre>GET /health
 200 {"temporal":true,"queues":{"mia-data":true}}
@@ -2480,6 +2728,7 @@ read the timeline to see the result. Reuse the key only for the same decision.</
 {"action":"resume","revision":7,"key":"example-rec-7"}
 202 {"action":"resume","state":"sent"}</pre>
 <h3 id="reference-http-errors">Response codes and next steps</h3>
+<p>The service answers a request that it refuses, or that has nothing to return, with one of these status codes.</p>
 <table><thead><tr><th>HTTP</th><th>Meaning</th><th>Next step</th></tr></thead><tbody>
 <tr><td>204</td><td>Nothing drawable.</td><td>Check available splits, dims and missing or quarantined volumes. Do not parse JSON.</td></tr>
 <tr><td>401 / 403 / 415</td><td>Worker credentials, origin or media type refused.</td><td>Check the caller, host and JSON content type, not the subject.</td></tr>
@@ -2494,6 +2743,9 @@ read the timeline to see the result. Reuse the key only for the same decision.</
 For <code>next</code> and <code>split</code>, n is 1–1,024 (default 1), from is a zero-based offset,
 dims is a comma-separated filter. Encode a literal + as %2B.</p>
 <h3 id="reference-api-training">Training and buffer versions</h3>
+<p>These routes are about one version of a buffer. A training run registers and draws samples through the consumer
+routes. The page reads the version's volumes, datasets, events and usage. A buffer round writes them through the
+worker routes.</p>
 <table class="routes"><thead><tr><th>Route</th><th>Access</th><th>Input</th><th>Returns</th></tr></thead><tbody>
 <tr><td><code>GET /buffers</code></td><td>read</td><td>?spec</td><td>buffers</td></tr>
 <tr><td><code>GET /buffers/{buffer}/status</code></td><td>consumer</td><td>-</td><td>config, servable, missing, quarantined, draws</td></tr>
@@ -2514,6 +2766,8 @@ dims is a comma-separated filter. Encode a literal + as %2B.</p>
 <tr><td><code>DELETE /buffers/{buffer}/refs</code></td><td>worker</td><td>-</td><td>released references and archive result; separate event required</td></tr>
 </tbody></table>
 <h3 id="reference-api-definitions">Definitions, requests and actions</h3>
+<p>A person's decisions on the page reach the service through these routes. Two of them check and plan a buffer's
+definition and start nothing. The others save a buffer, file a preparation request and send actions.</p>
 <table class="routes"><thead><tr><th>Route</th><th>Access</th><th>Input</th><th>Returns</th></tr></thead><tbody>
 <tr><td><code>POST /plan</code></td><td>read</td><td>spec; optional page</td><td>plan or preview; 409 if catalog not synced</td></tr>
 <tr><td><code>POST /specs/parse</code></td><td>read</td><td>spec</td><td>parsed spec with defaults</td></tr>
@@ -2529,7 +2783,9 @@ dims is a comma-separated filter. Encode a literal + as %2B.</p>
 See <a href="#docs/reference/planning-from-outside">planning with curl</a>,
 <a href="#docs/reference/yaml-example">buffer example</a> and <a href="#docs/reference/8">request format</a>.</p>
 <h3 id="reference-api-payloads">ActionBody examples</h3>
-<p>Send one JSON object per decision. These are illustrative payloads. Substitute the revision, key,
+<p>The body of an action is the model <code>ActionBody</code> of <code>mia_buffers/api.py</code>: the name of the
+action and the fields that action needs.
+Send one JSON object per decision. These are illustrative payloads. Substitute the revision, key,
 set and identifiers from your own application. Check the <a href="#docs/reference/12">allowed actions</a> first.</p>
 <pre>{"action":"go","plan_first":true,"key":"plan-32","revision":3}
 {"action":"approve","revision":4,"key":"stage-33"}
@@ -2540,6 +2796,8 @@ set and identifiers from your own application. Check the <a href="#docs/referenc
 shelve a subject and recheck a stopped request. A successful action returns its record; verify the resulting
 stage separately. A stale revision returns 409, a missing verdict revision 422.</p>
 <h3 id="reference-api-catalog">Catalog, datasets and images</h3>
+<p>These routes serve what the service knows about datasets: the synced commits of the catalog and their records, the
+registry's row of each dataset, and the PNG images of crops.</p>
 <table class="routes"><thead><tr><th>Route</th><th>Access</th><th>Input</th><th>Returns</th></tr></thead><tbody>
 <tr><td><code>GET /catalogs</code></td><td>read</td><td>-</td><td>synced refs</td></tr>
 <tr><td><code>GET /records</code></td><td>read</td><td>?ref</td><td>ref and records</td></tr>
@@ -2554,6 +2812,9 @@ stage separately. A stale revision returns 409, a missing verdict revision 422.<
 <tr><td><code>GET /gallery/i{issue}-e{event}/{sha}/{crop_id}/{raw|overlay}.png</code></td><td>read</td><td>-</td><td>round crop PNG</td></tr>
 </tbody></table>
 <h3 id="reference-api-subjects">Subjects and evidence</h3>
+<p>A subject is a dataset, a buffer or a preparation request as the registry tracks it. These routes read a subject
+with its status and its actions, and the evidence about it: its timeline, the records of its jobs and the
+assessments of its gates.</p>
 <table class="routes"><thead><tr><th>Route</th><th>Access</th><th>Input</th><th>Returns</th></tr></thead><tbody>
 <tr><td><code>GET /subjects</code></td><td>read</td><td>?status, kind</td><td>subjects</td></tr>
 <tr><td><code>GET /subjects/{kind}</code></td><td>read</td><td>?buffer for prep</td><td>subjects of one kind</td></tr>
@@ -2571,6 +2832,8 @@ stage separately. A stale revision returns 409, a missing verdict revision 422.<
 <tr><td><code>GET /decisions</code></td><td>read</td><td>?gate</td><td>assessments and agreement</td></tr>
 </tbody></table>
 <h3 id="reference-api-host">Host access and transfers</h3>
+<p>Jobs read source data from hosts that must be approved, and they record what each host answered. These routes
+approve and withdraw hosts, tell a worker which hosts a dataset's jobs may use, and show a host's load.</p>
 <table class="routes"><thead><tr><th>Route</th><th>Access</th><th>Input</th><th>Returns</th></tr></thead><tbody>
 <tr><td><code>POST /hosts/missing</code></td><td>read</td><td>records, prep number or spec key</td><td>hosts awaiting approval</td></tr>
 <tr><td><code>POST /hosts/actions</code></td><td>action</td><td>action, hosts and records or all</td><td>approved or withdrawn</td></tr>
@@ -2582,6 +2845,8 @@ stage separately. A stale revision returns 409, a missing verdict revision 422.<
 <tr><td><code>PUT /transfers/{job}</code></td><td>worker</td><td>service, rows</td><td>job and row count</td></tr>
 </tbody></table>
 <h3 id="reference-api-storage">Storage and budgets</h3>
+<p>These routes cover what the installation holds on disk and what its jobs are charged to: locks, assets, the keeper's
+last report and the budget of each root request.</p>
 <table class="routes"><thead><tr><th>Route</th><th>Access</th><th>Input</th><th>Returns</th></tr></thead><tbody>
 <tr><td><code>GET /locks</code></td><td>read</td><td>-</td><td>lock holders</td></tr>
 <tr><td><code>GET /assets/{kind}</code></td><td>read</td><td>?state, record</td><td>assets and bytes</td></tr>
@@ -2596,6 +2861,9 @@ stage separately. A stale revision returns 409, a missing verdict revision 422.<
 <tr><td><code>POST /budgets/{root}/settle</code></td><td>worker</td><td>reservation_id; usd, fetched_bytes, staged_bytes</td><td>updated budget</td></tr>
 </tbody></table>
 <h3 id="reference-api-health">Health, repair and page</h3>
+<p>These routes are about the installation itself: the health of Temporal and the queues, the workers, the open runs,
+the schedules, and the repair agent's report and cases. The files of the page and its stream of changes are here
+too.</p>
 <table class="routes"><thead><tr><th>Route</th><th>Access</th><th>Input</th><th>Returns</th></tr></thead><tbody>
 <tr><td><code>GET /health</code></td><td>read</td><td>-</td><td>Temporal and queue health</td></tr>
 <tr><td><code>GET /workers</code></td><td>read</td><td>-</td><td>worker reports</td></tr>
@@ -2616,7 +2884,12 @@ stage separately. A stale revision returns 409, a missing verdict revision 422.<
 <tr><td><code>GET /stream</code></td><td>read</td><td>-</td><td>server-sent changes</td></tr>
 </tbody></table>
 <h2 id="chapter-reference-14">14. Dataset readers, review and revocation</h2>
+<p>Three things decide whether a dataset's crops may be used: the reader that produces them, the review that approves
+or rejects them, and the revocation that withdraws an approval. A reader is a <b>snippet</b>, a small program in
+mia-snippets that reads a dataset's files. The <b>harness</b> is the shared code that runs every snippet.</p>
 <h3 id="reference-the-harness-keeps-promises-to-every-dataset-a-snippet-knows-one-source">Harness or snippet: who owns a fix?</h3>
+<p>Two pieces of code read a dataset: the harness, which is the same for every dataset, and a snippet, which knows one
+source. When a dataset cannot be read, the fix belongs to one of the two.</p>
 <p>The harness is the one part no agent can write or repair. So it holds only what every dataset needs: which pixels
 are needed, what is written, the independent checks, the limits and generic transport. A format's variants, one
 dataset's files and one host's quirks go to the snippet, the binding, a rerun or the debugger's briefing. The
@@ -2631,7 +2904,9 @@ defect.</p>
 snippet that is given a param its file does not fit says what the file offers in the error of
 <code>harness smoke</code>. <code>harness describe</code> is where the agent looks when the snippet does not.</p>
 <h3 id="reference-a-new-snippet-is-named-after-its-issue">A new snippet is named after its issue</h3>
-<p>The name is <code>&lt;what-it-reads&gt;-i&lt;K&gt;</code>, K being the mia-snippets issue its pull request is for
+<p>One pull request, for one issue of mia-snippets, adds each snippet that a round asks for. The snippet takes its name
+from that issue.
+The name is <code>&lt;what-it-reads&gt;-i&lt;K&gt;</code>, K being the mia-snippets issue its pull request is for
 (<code>snippet_suffix</code> in <code>mia_data/activities.py</code>). One issue has one pull request, which adds one
 snippet, so no two pull requests add the same name.</p>
 <p>An installation whose <code>github.snippets_repo</code> is a fork sets <code>github.snippet_org</code>, in
@@ -2641,7 +2916,9 @@ there.</p>
 <p>The snippets issue asks for the name. <code>adopt_pr_binding</code> fails an open pull request's head whose
 snippet is named otherwise. A merged snippet keeps the name it has. Nothing reads a name for more than identity.</p>
 <h3 id="reference-the-debugger-starts-every-round-on-a-dataset-run-before">Debugger briefing for repeat rounds</h3>
-<p>The debugger reads the dataset's timeline and its last rounds' job files, looks at the data and writes the match
+<p>The debugger is the agent that starts every round on a dataset that was run before. It alone briefs the match agent,
+which writes the dataset's binding.
+The debugger reads the dataset's timeline and its last rounds' job files, looks at the data and writes the match
 agent's briefing. This applies regardless of who started the round. Any note on the start action becomes
 part of that history. See <code>_advise</code> in
 <code>mia_data/workflows.py</code> with <code>prompts/advise.md</code>.</p>
@@ -2657,6 +2934,8 @@ passes <code>question</code> to <code>_finish</code>.</p>
 href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/docs/mia-data-workflow.md"
 ><code>mia-data-workflow.md</code></a>, The debugger.</p>
 <h3 id="reference-approvals-are-assessments-authorization-is-a-function">Approvals are assessments, authorization is a function</h3>
+<p>An approval or a rejection is stored as an assessment: a row that says who judged what at which gate. Nothing acts
+on a verdict directly. One function reads every assessment about a subject and says whether an action is allowed.</p>
 <p>Every human verdict is written to buffer-api's <code>assessments</code> table before anything acts on it. The
 assessment is <code>by: human:&lt;who&gt;</code>. Its gate is <code>crops</code> for a crop set or PR head, and
 <code>staged</code> for an artifact. A dataset verdict carries <code>action</code>, the id of the action it came
@@ -2672,7 +2951,9 @@ dataset fails, and the buffer serves at its floor or goes <code>stopped</code>.<
 <p>A staged pyramid is never reused (<code>_reuse</code>) while its newest assessment is a reject.
 <code>plan.auto_approve</code> writes no assessment.</p>
 <h3 id="reference-a-judge-sees-evidence-never-the-authors-reasoning">A judge sees evidence, never the author's reasoning</h3>
-<p>A judge job (<code>mia_core/judge</code>) is <code>claude -p</code> with <code>Read,Glob,Grep</code> only and no
+<p>A judge is an agent job that gives a verdict on another agent's work: the crop judge on a set of crops, the review
+judge on a pull request's head.
+A judge job (<code>mia_core/judge</code>) is <code>claude -p</code> with <code>Read,Glob,Grep</code> only and no
 hosts of its own. It runs over an evidence directory that the worker builds (<code>evidence.build</code>). The
 directory holds these, listed with sha256 in <code>evidence.json</code>:</p>
 <ul>
@@ -2694,7 +2975,9 @@ set is sent back for rework.</li>
 <p>The result is an assessment <code>by: judge</code> with the evidence digest, model and prompt version. A
 <code>judge.model</code> other than <code>agent.model</code> is a precaution, not a rule.</p>
 <h3 id="reference-an-active-crop-judge-decides-and-a-person-can-overturn-it">An active crop judge decides, and a person can overturn it</h3>
-<p>With <code>judge.crops.mode: active</code>,
+<p>The crop judge looks at each set of crops that passed its test. An active judge's verdict moves the round without
+asking a person: an approved set is saved, and a doubted one goes back to the developer.
+With <code>judge.crops.mode: active</code>,
 <code>read_judge</code> asks <code>authorized()</code>, with the gate enabled, about the judge's approve. It returns
 <code>JudgeResult.authorized</code> and <code>worst</code>, the worst finding.</p>
 <p>When every crop is <code>ok</code>, the round goes on as after a person's approve (<code>_judge_grants</code> in
@@ -2713,7 +2996,9 @@ default is 1. After that a doubted set waits at <code>review</code>.</p>
 person.</p>
 <p><code>judge.review.mode: active</code> is refused by the config. Nothing grants on the review judge's verdict.</p>
 <h3 id="reference-the-crops-are-right-as-they-are-is-an-outcome-the-developer-states-and-autodev-validates">&quot;The crops are right as they are&quot; is an outcome the developer states and autodev validates</h3>
-<p>A request for rework names itself (<code>Request: &lt;set id&gt;#&lt;n&gt;</code>) and lists its findings. The
+<p>The developer, autodev's agent, may be asked to rework a set of crops and find that nothing needs to change. That
+answer counts only when the agent states it in a file and autodev validates it.
+A request for rework names itself (<code>Request: &lt;set id&gt;#&lt;n&gt;</code>) and lists its findings. The
 agent that finds nothing to change makes no commits and writes <code>no_change.json</code> in its checkout, answering
 every finding.</p>
 <p>autodev accepts the file only for that request, from a run that ended by itself
@@ -2729,7 +3014,9 @@ answer.</li>
 <p>A round of autodev's with no commits and no such marker says nothing about the crops. On a pull request it still
 brings a person's own revision request back to them.</p>
 <h3 id="reference-sets-outlive-their-round-and-a-verdict-names-its-set">Sets outlive their round, and a verdict names its set</h3>
-<p><code>DatasetState.held</code> is the set that was sent back, by the judge or a person, and not yet superseded by
+<p>A dataset's workflow keeps more sets of crops than the one under review. The set that was sent back and the saved
+set stay on its state after their round ended. So a verdict says which set it is about.
+<code>DatasetState.held</code> is the set that was sent back, by the judge or a person, and not yet superseded by
 an approved one. <code>DatasetState.saved</code> is the saved set. Each is a <code>CropSet</code>: the round, the
 test, the pins, the binding.</p>
 <p>The stage write puts the set under review and the saved one into the subject's <code>data.sets</code>
@@ -2742,7 +3029,9 @@ when that answer brings it back to <code>review</code> its round becomes the sta
 <p>For one set a person's newest verdict decides. Once a person has spoken, <code>authorized()</code> leaves out what
 <code>MACHINE_AUTHORS</code> wrote. These authors are the judge and <code>policy:developer</code>.</p>
 <h3 id="reference-a-persons-verdict-never-waits-for-the-crop-judge">A person's verdict never waits for the crop judge</h3>
-<p>The judge runs as a task beside the round's (<code>_judged</code>, patch <code>verdict-first</code>). The round
+<p>While the crop judge looks at a set of crops, a person may give a verdict on the same set. The round acts on the
+person's verdict without waiting for the judge's.
+The judge runs as a task beside the round's (<code>_judged</code>, patch <code>verdict-first</code>). The round
 waits for the judge's verdict or for a person's action, whichever comes first.</p>
 <p>A person's action is acted on at once. The judge's job runs on, and its verdict is read as shadow whatever the mode, so it
 grants nothing after a person decided. Its assessment and entry are written.</p>
@@ -2750,7 +3039,8 @@ grants nothing after a person decided. Its assessment and entry are written.</p>
 A cancel kills the judge's job with the round's (<code>_cancel_round</code>). No run rolls over while a judge looks
 (<code>_roll_due</code>).</p>
 <h3 id="reference-shadow-never-blocks">Shadow never blocks</h3>
-<p>With <code>judge.&lt;gate&gt;.mode: shadow</code> the judge runs on every live round: the crop judge after a
+<p>A judge in shadow mode gives its verdict for the record only. The verdict is written and decides nothing.
+With <code>judge.&lt;gate&gt;.mode: shadow</code> the judge runs on every live round: the crop judge after a
 passing set, the review judge after a pushed head. Its assessment and comment are written, and the round goes on to
 the human gate.</p>
 <p><code>authorized()</code> ignores a judge's approve for a gate that is not <code>active</code>. A judge job that
@@ -2761,7 +3051,9 @@ operator's switches, the pause and the root budget, outrank it.</p>
 evaluation set. <code>mia exec mia-data collect-judge-set &lt;dir&gt;</code> builds the crops set from human-reviewed
 rounds on disk.</p>
 <h3 id="reference-revocation-deletes-nothing-and-stops-everything">Dataset revocation and quarantine</h3>
-<p><code>revoke</code> on a dataset is the page's <i>Revoke</i>. It is accepted once the dataset has saved crops. The
+<p>A revocation withdraws the approval of a dataset's saved crops. It deletes nothing. It marks the dataset's row and
+quarantines the artifacts staged from the record, and no buffer draws from them afterwards.
+<code>revoke</code> on a dataset is the page's <i>Revoke</i>. It is accepted once the dataset has saved crops. The
 activity looks for <code>manifest.json</code> in the dataset folder, and a dataset with none has the action
 refused.</p>
 <p>The <code>revoke_dataset</code> activity does this:</p>
@@ -2782,7 +3074,8 @@ serving version whose status lists quarantined volumes, it sends the <code>revok
 unregisters those volumes, fails the dataset with the reason and serves on at its floor, or ends in
 <code>stopped</code> below it. <i>Retire</i> stops it altogether.</p>
 <h3 id="reference-only-a-repair-supersedes-a-revocation">Only a repair supersedes a revocation</h3>
-<p>A board approve never writes over an artifact whose newest assessment is a reject. Only a repair supersedes a
+<p>A revocation leaves a dataset's row revoked and its staged artifacts quarantined.
+A board approve never writes over an artifact whose newest assessment is a reject. Only a repair supersedes a
 revocation.</p>
 <p>A new <code>go</code> on the dataset that saves its crops removes <code>revoked.json</code>, and the next stage
 write makes the row prepared again. The save repairs by recipe:</p>
@@ -2800,8 +3093,11 @@ path at once.</p>
 <aside class="warning"><b>Shared artifact:</b> all versions referencing a quarantined artifact lose access to it,
 even when the action targets just one buffer. Other recipes for the same record are not targeted by a buffer revoke.</aside>
 <h2 id="chapter-reference-15">15. Job records, transfers and budgets</h2>
+<p>A job is a command that a worker submits to the cluster through csub: an agent, a crop job or a stage job. Every job
+leaves a record, reports what it asked of each host, and is charged to a budget.</p>
 <h3 id="reference-every-job-leaves-a-record">Job records and their limits</h3>
-<p><code>CsubJobs</code>, given the service's <code>work_root</code>, writes
+<p>A job record is one compressed JSON file. It holds what was asked of the job and how it ended.
+<code>CsubJobs</code>, given the service's <code>work_root</code>, writes
 <code>&lt;work_root&gt;/_jobs/&lt;workspace relative to work_root&gt;.json.gz</code>
 (<code>mia_core/jobrecord.py</code>). At submit it writes the request, with <code>env</code> as names only, and
 csub's answer. When the wait sees the job end, it writes:</p>
@@ -2824,7 +3120,9 @@ page renders it at <code>#job/&lt;address&gt;</code>.</p>
 snippets repo. That root is <code>snippets_work_root</code>, which the <code>mia.yaml</code> loader fills when that
 service has a root of its own. Its addresses begin with <code>&lt;owner&gt;__&lt;repo&gt;/</code>.</p>
 <h3 id="reference-what-a-job-asked-of-a-host">What a job asked of a host</h3>
-<p><code>CsubJobs.submit</code> sets <code>MIA_HARNESS_TRANSFERS_DIR</code> to <code>&lt;workspace&gt;/transfers</code>
+<p>The harness counts what a job asks of each host, minute by minute: the requests, the bytes and the answers. The job
+runner collects the counts when the job ends.
+<code>CsubJobs.submit</code> sets <code>MIA_HARNESS_TRANSFERS_DIR</code> to <code>&lt;workspace&gt;/transfers</code>
 for every job. The harness writes one line per host and clock minute to a <code>.jsonl</code> file there. A line
 holds:</p>
 <ul>
@@ -2864,7 +3162,9 @@ nothing.</p>
 killed it) is settled with the bytes of its record's transfers (<code>jobrecord.transferred_bytes</code>), and its
 result entry says the same. A buffer's stage job that left no report counts as 0.</p>
 <h3 id="reference-budgets-attach-to-the-root-request">Budgets attach to the root request</h3>
-<p>Every round is charged to one root, <code>&lt;repo&gt;#&lt;number&gt;</code>, which is the subject that caused it.
+<p>A budget is the ledger's account of what one request has caused: the jobs it ran, what they cost and what they
+fetched. The caps are in <code>autonomy.root</code>.
+Every round is charged to one root, <code>&lt;repo&gt;#&lt;number&gt;</code>, which is the subject that caused it.
 The root is pinned at admission. A preparation request passes its root to the datasets it starts.
 A buffer does not start dataset preparation.</p>
 <p>Before every job the workflow asks <code>paused</code>, then <code>reserve</code> against the caps in

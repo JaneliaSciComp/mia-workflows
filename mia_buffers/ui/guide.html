@@ -2,6 +2,13 @@
 <header>
   <div class="eyebrow">User guide</div>
   <h1>From datasets to training samples</h1>
+  <p>This guide is for AI scientists who train models on microscopy images. Use it to:</p>
+  <ul>
+    <li>prepare datasets and review their example crops;</li>
+    <li>define a buffer, the pool of crops for one experiment, and check its plan;</li>
+    <li>stage the buffer and read it from a training job;</li>
+    <li>follow the work and find out why a result differs from what you expected.</li>
+  </ul>
   <aside><b>Start here</b>
     <ul>
       <li><b>Train with an existing buffer:</b> open <a href="#buffers">Buffers</a>, choose a serving version,
@@ -31,8 +38,7 @@
     experiments can sample from it without repeating that work.
   </p>
   <p>
-    This guide explains how AI scientists can select datasets, review samples and train a model with a buffer. The companion
-    <a href="#docs/architecture">Developer guide</a> explains how the system is built, the
+    The companion <a href="#docs/architecture">Developer guide</a> explains how the system is built, the
     <a href="#docs/admin">Administrator guide</a> how it is run, and the <a href="#docs/reference">Reference</a> holds the rules
     and routes.
   </p>
@@ -92,6 +98,7 @@
 </figcaption>
 </figure>
 <h3 id="guide-the-five-steps-on-the-buffer-page">The five steps on the buffer page</h3>
+<p>A buffer's page has five steps. You work through them in order.</p>
 <table class="buffer-steps"><thead><tr><th>Step</th><th>Scientific question</th><th>Result</th></tr></thead><tbody>
 <tr><td>1 · Define</td><td>Which images and fields of view suit this model, and which matching sources belong in the experiment?</td><td>A saved buffer definition with selection and sampling rules and any exclusions.</td></tr>
 <tr><td>2 · Prepare</td><td>Which sources have a checked reader?</td><td>Datasets ready for the buffer plan, or a request for additional preparation.</td></tr>
@@ -101,6 +108,9 @@
 </tbody></table>
 <h3 id="guide-where-people-make-decisions">Where people make decisions</h3>
 <p>
+  The pipeline runs by itself between the points where it waits for a person.
+  For a buffer there are two: the buffer plan, before anything is staged, and the staged result, before training
+  uses it.
   Review the proposed mix of imaging methods against your scientific question. Check again after staging:
   even if most of the planned crops are available, a missing imaging method may be reason to wait before training.
 </p>
@@ -121,6 +131,8 @@
 </p>
 <h3 id="guide-start-preparation">Start preparation</h3>
 <p>
+  You start preparation from the Datasets tab or from a buffer's Prepare step. Either
+  way, the records you choose become a preparation request.
   Open <a href="#datasets">Datasets</a>, check the records you need and choose <b>Resume</b>.
   This starts new records, continues unfinished work and skips prepared records. The <b>Prepare</b> step
   on a buffer offers the same choice for matching datasets. Open the resulting preparation request to follow each record.
@@ -196,6 +208,7 @@ you do not have to diagnose the reader.</aside>
 </p>
 
 <h3 id="guide-experiment">A worked experiment: cell detail in its tissue context</h3>
+<p>One example runs through the rest of this guide: a buffer for identifying cells in tissue.</p>
 <p>
   Open <a href="#buffers/new">New buffer</a>. Suppose you want to identify cells in tissue
   using single-channel, two-dimensional images from two imaging methods. A small patch shows fine structure, but a model
@@ -244,6 +257,7 @@ you do not have to diagnose the reader.</aside>
 </figcaption>
 </figure>
 <h3 id="guide-choices">Choose settings for your experiment</h3>
+<p>Each setting answers a question about your experiment.</p>
 <table><thead><tr><th>Question</th><th>Decision</th></tr></thead><tbody>
 <tr><td>How large is the structure?</td><td>The width a crop covers is the patch width times the native pixel
 spacing times the level's factor. Work out the smallest and the largest field across the sources you expect. The
@@ -268,6 +282,7 @@ stores at exactly the same factors, which reduces what is read. The source's own
 values, so leave the setting off when every dataset should be reduced the same way.</td></tr>
 </tbody></table>
 <h3 id="guide-how-the-choices-translate-to-yaml">How the choices translate to YAML</h3>
+<p>The worked experiment becomes the YAML in this example.</p>
 <p>
   Name the buffer <code>cells-in-context</code>. In <b>YAML</b>, keep the generated header through
   the catalog commit and replace the rest with the example. Check the preview before saving.
@@ -322,6 +337,8 @@ plan: {auto_approve: false}</pre>
   The plan excludes it under this filter and explains why. A filter may leave a dataset with fewer samples. It does not make another dataset contribute the missing samples.
 </p>
 <h2 id="chapter-guide-4">4. Prepare datasets and review the buffer plan</h2>
+<p>The Prepare step shows which of the matching datasets are prepared. The Plan step shows what
+  the buffer would stage, before any source data is read.</p>
 <p>
   Select <b>Save buffer and continue</b>. The Prepare step lists matching datasets and their preparation stages. A buffer only plans over datasets that are
   prepared when the buffer round starts. Select matching records and choose <b>Resume</b> or <b>Restart</b> to
@@ -398,6 +415,8 @@ all examples of a key tissue, wait for outstanding jobs or resolve failures and 
 For a pipeline smoke test, the 15 available datasets may suffice. If so, choose <b>Approve and serve</b>
 and record the shortfall. Meeting a percentage alone does not establish scientific coverage.</aside>
 <h3 id="guide-coverage">When can I approve, and what am I accepting?</h3>
+<p>Two settings of the buffer definition govern approval. One sets how much of each group must be
+  servable. The other sets when you can decide.</p>
 <p>
   <code>ready.min_fraction</code> is the fraction of datasets that must be servable in each group. Dropped records
   are left out of the denominator. This fraction is not a sampling weight or a count of patches. With
@@ -429,6 +448,7 @@ a validation or test list already drawn does not expand just because a dataset a
 </p>
 <h3 id="guide-when-another-dataset-becomes-available">When another dataset becomes available</h3>
 <p>
+  A buffer version keeps the buffer plan it was built from.
   Suppose a training job uses a buffer version built from five prepared datasets. If a sixth matching dataset
   becomes prepared later, it does not join the existing buffer plan. Select <b>Plan a new version</b>
   to include it. Once the new buffer version is approved, training code can request its ID. The running job
@@ -441,6 +461,9 @@ a validation or test list already drawn does not expand just because a dataset a
 </p>
 
 <h2 id="chapter-guide-6">6. Use a buffer in training</h2>
+<p>A training job reads from a serving buffer version through the Python client
+  <code>mia-buffers</code>. The service tells the job which samples to read, and the job reads their pixels from shared
+  storage.</p>
 <p>
   In <a href="#buffers">Buffers</a>, open the version marked <b>serving</b>. On <b>Serve</b>, copy the URL and ID
   from the Python example, not the buffer name. Check <b>Next crop</b> on train before running code.
@@ -488,6 +511,7 @@ print(len(validation))  # actual list size, not the requested count</pre>
 </p>
 <h3 id="guide-buffers-with-depth-or-time">Buffers with depth or time</h3>
 <p>
+  A crop can be deeper than one plane and longer than one frame.
   A selected patch adds a z or t axis only if its size exceeds 1.
   With a t size of 1 a crop can come from any frame the reader exposes. If the reader exposes only one time point,
   restart preparation to bind the series before making a new plan. A buffer of planes gives the shapes above. A
@@ -536,6 +560,8 @@ print(len(validation))  # actual list size, not the requested count</pre>
 </p>
 
 <h3 id="guide-choose-the-action-at-the-right-scope">Choose the action at the right scope</h3>
+<p>The actions differ in how far they reach: one record, one crop
+  set, staged data that versions share, or a whole buffer.</p>
 <table><thead><tr><th>Intent</th><th>Action and consequence</th></tr></thead><tbody>
 <tr><td>Set aside a record without judging its quality.</td><td><b>Shelve</b> records a reason. A preparation request can finish without that record. Unshelving does not prepare it.</td></tr>
 <tr><td>Correct a reader error found after review.</td><td><b>Reject</b> on the dataset identifies the saved crop set, withdraws it and starts rework. A new verdict must name the new crop set.</td></tr>
@@ -577,7 +603,9 @@ identities and inputs you used; a version ID and random seed alone are insuffici
 For a commit check, use a matching checkout with <code>tensorizers=</code> and a known revision.
 See <a href="#docs/reference/the-recipe-pin">the recipe pin</a>.</p>
 <h3 id="guide-stopped">Resume, Restart or wait?</h3>
-<p>Read the first line and timeline on the dataset page. At <code>debugging</code> wait for the automatic
+<p>A stopped dataset or request can run again in three ways. Sometimes the right move is to
+wait.
+Read the first line and timeline on the dataset page. At <code>debugging</code> wait for the automatic
 retry unless you need <b>Restart now</b>. The debugger inspects previous jobs and the source before briefing
 the reader agent. Retries cannot replace a required approval.</p>
 <ul>
