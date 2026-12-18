@@ -170,7 +170,8 @@ def test_the_docs_are_served_and_link_their_chapters_and_label_their_figures() -
         guide = FILES[f"{name}.html"]
         chapters = re.findall(rf'<h2 id="chapter-{name}-(\d+)">', guide)
         assert chapters == [str(number) for number in range(1, len(chapters) + 1)]
-        assert chapters and chapters == re.findall(rf'href="#docs/{name}/(\d+)"', guide)
+        contents = re.search(r'<nav class="contents".*?</nav>', guide, re.S)  # its text may link its own chapters too
+        assert chapters and contents and chapters == re.findall(rf'href="#docs/{name}/(\d+)"', contents[0])
         for figure in re.findall(r"<figure.*?</figure>", guide, re.S):
             assert 'role="img" aria-label=' in figure and "<figcaption>" in figure
         # a guide is parsed into nodes: it loads nothing, runs nothing, and links only to itself, to the other

@@ -57,6 +57,8 @@ first.</p>
 <li>A buffer's round at <code>sourcing</code> and <code>staged</code> also accepts what feeds it,
 <code>dropped</code>.</li>
 </ul>
+<p>A buffer at <code>serving</code> takes <code>dropped</code> too. A dataset that waited for its files at the approve
+keeps its place and joins when they land.</p>
 <h3>Resume and Restart</h3>
 <p>A dataset and a preparation request are run again in one of two ways. The spec is
 <code>2026-11-18-resume-restart.md</code>.</p>
@@ -149,10 +151,12 @@ same word (<code>set_stage</code>). The page shows a state as it is stored, and 
 <code>mia_buffers/api.py</code>). The keeper watches the versions that are <code>serving</code> or
 <code>staged</code>.</p>
 <p>Several versions of a buffer may serve at once. A go from <code>serving</code> plans a new version and leaves the
-one that serves as it is. A buffer's row names the newest of them (<code>serving</code>).</p>
+one that serves as it is. A buffer's row names the newest of them as
+<code>serving</code>: the id of the version that consumers draw from, which is what a training run names.</p>
 <p>A run that began while a state had another word still writes that word and carries it in its state. Every stage
 and event write takes that word and stores the word of now (<code>OLD_WORDS</code>, <code>stage_word</code>). When
-buffer-api starts it renames the rows it stored, and the mirror takes the old stage labels off an issue.</p>
+buffer-api starts it renames the rows it stored. A pass of the mirror takes the old stage labels off an issue
+(<a href="#docs/reference/2">The registry</a>: The mirror is off).</p>
 <h3>A lost lock kills the job</h3>
 <p><code>heartbeat_through</code> raises <code>LockLost</code> when the raw lock lapsed or changed hands.
 <code>CsubJobs.wait</code> kills the job (<code>csub kill</code>) before the error propagates. Both
@@ -330,7 +334,8 @@ path at once.</p>
 from <code>STAGE_SENTENCES</code>. Its result entry, <code>**Result:** …</code>, says what happened and links the
 record of every job the pass submitted (<code>render_jobs</code>).</p>
 <p>A job whose finding has an entry of its own is linked there, in the same <code>**Jobs:**</code> line, and not by
-the pass. This is the <code>own_entry</code> of <code>_job</code>, and the job is the crop judge's.</p>
+the pass. <code>_job</code> is told so with <code>own_entry</code>, and the crop judge's job is the one that has
+it.</p>
 <p>The workflow keeps the open pass in its state (<code>pass_stage</code>, <code>passes</code>,
 <code>pass_jobs</code>, <code>result</code>). <code>_found</code> sets what it found, and a job's workspace is added
 when its submit returns. The stage activity gets the state with every write. It writes the open pass's result before
@@ -480,7 +485,9 @@ matching manifest. In that last case the row's <code>reason</code> says so;</li>
 </ul>
 <p>A new round on a prepared dataset takes it out of <code>prepared</code> until that round ends <code>done</code>.</p>
 <p>Who has to act is the dataset's status, not its state. buffer-api gives the status with the row it serves, as
-<code>status</code>, for a dataset that has a subject. A preparation request settles on it. The Datasets list, its
+<code>status</code>, for a dataset that has a subject. A preparation request follows a dataset whose status is
+<code>working</code>, <code>in repair</code> or <code>needs catalog</code>, and stops following one whose status is
+<code>needs human</code> (<code>_followed_state</code>). The Datasets list, its
 filter, a buffer's Datasets and Prepare steps and the counts show <code>prepared</code>, <code>revoked</code>,
 <code>shelved</code> and <code>unprepared</code> as they are, and the status for every other dataset
 (<code>explore.shown_state</code>).</p>
@@ -554,8 +561,9 @@ false when the base policy cannot be read. Each host says:</p>
 the last minute seen. A pattern's summary adds up the hosts under its domain.</li>
 </ul>
 <h3>One host</h3>
-<p><code>GET /hosts/&lt;host&gt;?days=7</code> gives the same host by load level, and that host's entry of the list as
-<code>approval</code>. It also gives each dataset that needs the host or holds a row for it. Each such dataset
+<p><code>GET /hosts/&lt;host&gt;?days=7</code> gives one host over the same window: what it carried by load level,
+as <code>levels</code>, and the entry the list has for it, as <code>approval</code>. For a pattern, the levels add up
+the hosts under its domain. It also gives each dataset that needs the host or holds a row for it. Each such dataset
 comes with why, how the host is approved for that dataset, and the dataset's status.</p>
 <p><code>GET /hosts/&lt;host&gt;/minutes?from=&amp;to=</code> gives the host's minutes added over jobs.
 <code>from</code> and <code>to</code> are in unix seconds. <code>to</code> is by default now and <code>from</code> a
@@ -633,7 +641,7 @@ it is written.</li>
 </ul>
 <p>A subject's number comes from the clock: it is whole seconds since 2026-01-01. Action ids are milliseconds since
 the epoch. So a ledger restored from a backup issues no id twice.</p>
-<h3>The timeline and the mirror</h3>
+<h3>The timeline</h3>
 <p><code>set_stage</code>, <code>comment</code>, <code>comment_plan</code>, <code>comment_prep</code>,
 <code>comment_drop</code> and <code>refuse_label</code> write the subject's stage and a <b>timeline entry</b> to the
 registry. The route is <code>POST /timeline/&lt;kind&gt;/&lt;number&gt;</code>, a worker route, with the body
@@ -670,7 +678,7 @@ back. mia-data's worker runs the mirror for datasets, and mia-buffers' worker ru
 through a GitHub client of its own that sends one write every <code>WRITE_GAP_S</code>. That is 9 s, so 400 writes
 an hour, under GitHub's 500 content-creating requests an hour.</p>
 <p>A rate-limit answer holds every request of that client for as long as GitHub says, else a minute that doubles
-with each such answer in a row up to 15. So a burst of entries reaches GitHub over hours, and the rounds'
+with each such answer in a row, up to 15 minutes. So a burst of entries reaches GitHub over hours, and the rounds'
 activities never wait behind a pass.</p>
 <p>buffer-api therefore needs to reach Temporal. It uses <code>temporal.address</code> of its own service block. For
 buffers and requests it uses its own namespace and task queue. For datasets it uses the namespace and name of the
@@ -680,8 +688,10 @@ start kicks every subject that has an entry not yet posted.</p>
 <p><code>init-labels</code> of each app creates the stage labels the mirror sets.</p>
 <h3>Actions</h3>
 <p>A button on the page is a <code>POST</code> to an action route. For a dataset it is
-<code>POST /datasets/&lt;record&gt;/actions</code> with <code>{action, key, revision, note}</code>. With
-<code>curl</code>:</p>
+<code>POST /datasets/&lt;record&gt;/actions</code> with <code>{action, key, revision, note}</code>. An action also
+carries what it alone takes: a dataset's verdict its <code>set</code>, a <code>stop</code> its <code>run</code>, and
+an action that starts jobs the hosts to approve (<a href="#docs/reference/4">Hosts</a>). The model is
+<code>ActionBody</code> in <code>mia_buffers/api.py</code>. With <code>curl</code>:</p>
 <pre>curl -X POST -H 'Content-Type: application/json' -d '{&quot;action&quot;: &quot;go&quot;}' &lt;service&gt;/datasets/&lt;record&gt;/actions
 </pre>
 <p>In one request the service does the following:</p>
@@ -690,7 +700,8 @@ start kicks every subject that has an entry not yet posted.</p>
 take.</li>
 <li>For <code>approve</code> and <code>reject</code>, and for any other action that names a <code>revision</code>, it
 compares the <code>revision</code> with the subject's. The answer is <code>409</code> when the subject moved on since the
-page showed it.</li>
+page showed it. An <code>approve</code> or a <code>reject</code> that names no revision is answered with
+<code>422</code>.</li>
 <li>It records the action as <code>pending</code>. The action's id is the workflow's event id.</li>
 <li>It starts the kind's workflow with the action as its signal. A <code>cancel</code> is a plain signal to the
 running workflow.</li>
@@ -774,7 +785,7 @@ dataset from <code>matching</code> to <code>merging</code>. A cancel does this:<
 </ul>
 <p>A buffer that is <code>serving</code> has no round in progress. The route refuses the cancel, and the workflow
 refuses one that crossed. A buffer's <code>retire</code> ends a round the same way and then rests at
-<code>retired</code> (While it serves).</p>
+<code>retired</code> (<a href="#docs/reference/7">While it serves</a>).</p>
 <p>Cancelling a request also cancels the dataset rounds it started, and no others. These are the datasets whose
 latest go this request sent and that are still in a round (<code>prep_cancel</code>).</p>
 <p>If the registry says a round is in progress and Temporal has no run for it, the cancel route writes
@@ -856,7 +867,7 @@ rule of a dataset names the arrays to gather, by their place in the binding:</p>
 array and its labels, as <code>raw_scales</code>: the factor per axis of each. They are for a buffer whose definition
 asks for the source's levels (<code>sampling.use_source_multiscales</code>). Under such a definition, the rule of a
 dataset whose row holds them says <code>use_source_multiscales</code>.</p>
-<p>Under a <code>labelled</code> filter one of the arrays the binding reads must also have a label. The row's
+<p>Under a <code>labelled</code> filter one of the arrays that hold the footprint must also have a label. The row's
 <code>raw_labels</code> says how many labels the binding pairs with each array it reads. Without such an array the
 record is out with <code>filter labelled: …</code>, since no draw of it could pass.</p>
 <p>What a dataset's row or its record already says is checked here, in <code>plan.fit</code>, and never left for the
@@ -869,8 +880,8 @@ That is the rule behind <code>&lt;dataset folder&gt;</code>, which files a recor
 <p>Each pool row's voxel size travels to its stage job. For the plane axis a 2D stack keeps, it is 1 nm.</p>
 <h3>Where the plan goes</h3>
 <p><code>plan.md</code> and <code>plan.json</code> land in the round directory and in the browsable
-<code>work_root/issue-&lt;n&gt;/&lt;round&gt;/</code>. The plan is posted to the timeline with its pool table, cut at
-60k characters. A round whose plan is invalid ends in <code>stopped</code>, and so does one with no
+<code>work_root/issue-&lt;n&gt;/&lt;round&gt;/</code>. The plan is posted to the timeline with its pool table. The
+table is cut so that the entry stays under 60k characters. A round whose plan is invalid ends in <code>stopped</code>, and so does one with no
 <code>tensorizers/&lt;name&gt;</code> in the harness checkout.</p>
 <p>The plan's hash goes to the buffer. It is the sha256 of the <code>plan.json</code> text. The plan names, at its
 top, the buffer's axes, its size along those beyond y and x, and its tensorizer. Everything after it reads them there
@@ -914,8 +925,9 @@ place</i>.</li>
 <h3>Step 5: staged, then serving</h3>
 <p>Sourcing runs until the finished datasets carry <code>ready.finished_weight</code> of the sampling weight in play.
 The default is 0.9. A finished dataset is servable, failed or dropped.</p>
-<p>In play is every dataset that waits for nothing outside the round. A dataset waiting on a drop, quota, a lock or
-its dataset is on neither side of the share, so a plan larger than the disk opens on what can run now. At 1 the gate
+<p>In play is every dataset that waits for nothing outside the round. A dataset whose status is
+<code>waiting-drop</code>, <code>blocked</code> (quota), <code>waiting-lock</code> or <code>waiting-dataset</code> is
+on neither side of the share, so a plan larger than the disk opens on what can run now. At 1 the gate
 opens when no dataset has a job left.</p>
 <p>With something servable the stage is <code>staged</code> and the board is posted. The board holds:</p>
 <ul>
@@ -1186,7 +1198,8 @@ rows stay, so withdrawing the approval for all later leaves them as they were. A
 nothing.</p>
 <p>Each named dataset that has a subject gets a timeline entry <code>**Hosts approved:** … for this dataset</code>. An
 approval for all writes one, ending <code>for all datasets</code>, to each dataset that waited for the host.</p>
-<p>A withdraw sets the approved rows to <code>withdrawn</code>, keeping when and by whom, and regenerates the policy.
+<p>A withdraw sets the approved rows to <code>withdrawn</code>, with when they were withdrawn and by whom, and
+regenerates the policy.
 It writes <code>**Hosts withdrawn:**</code> to each named dataset. A withdrawal for all writes no entry, since one host
 can be needed by dozens of datasets. A host that the base policy or the package hosts allow has no row and cannot
 be withdrawn.</p>
@@ -1220,7 +1233,8 @@ datasets whatever the choice.</p>
 too.</p>
 <h3>Automatic approval</h3>
 <p>With <code>network.auto_approve: true</code>, buffer-api approves hosts for a dataset by itself. The setting is off
-by default, and <code>/meta</code> says which. Such an approval is recorded as by <code>auto</code>. The function is
+by default, and <code>/meta</code> says whether it is on
+(<code>auto_approve</code>). Such an approval is recorded as by <code>auto</code>. The function is
 <code>_auto_approve</code>, and it approves at two moments:</p>
 <ul>
 <li>When one of the actions above that start jobs is accepted. It approves for each dataset of the run, whoever sent
@@ -1435,7 +1449,8 @@ holds no lock.</li>
 </ul>
 <p>A round that reuses a pyramid on disk registers it under the same lock, so the keeper evicts none between a round's
 look and its reference. Whichever takes the lock first decides, and a round that finds the pyramid gone stages it.</p>
-<p>Snapshot extraction uses <code>snapshot/&lt;sha&gt;</code>. <code>GET /locks</code> lists the holders.</p>
+<p>Fetching and extracting the snapshot of a commit takes the lock <code>snapshot/&lt;sha&gt;</code>, so one process
+does it for a commit at a time. <code>GET /locks</code> lists the holders.</p>
 <p>A worker waiting for a lock, or for quota, polls after <code>poll_minutes</code> and doubles the wait with each
 try, up to 30 minutes. A buffer round that finds the lock held gives its stage slot back until its next try.</p>
 <p>Hand-run harness commands bypass all of this. Run them only on records no round is touching. <code>assets
@@ -1464,7 +1479,7 @@ member in the cache and lists it (source <code>members</code>). The zip's own en
 </ul>
 <h3>Staging</h3>
 <p>The stage job runs <code>harness stage</code>, then <code>harness check-stage</code>. What it reads, and from
-where, is under &quot;Sourcing on demand&quot;.</p>
+where, is under <a href="#docs/reference/5">Sourcing on demand</a>.</p>
 <p>The job writes one sparse OME-Zarr 0.6 pyramid per volume. The pyramid holds only the chunks the planned samples
 touch, and its derivation is recorded in the Zarr's attributes. <code>check-stage</code> verifies it against the 0.6
 schemas.</p>
@@ -1539,7 +1554,8 @@ crop counts and its finest level may hold none.</p>
 <p>The stage job draws again until one of three things holds:</p>
 <ul>
 <li>the split's count is kept;</li>
-<li>2000 draws in a row were rejected (<code>plan.GIVE_UP</code> in the harness; a repeated position is one);</li>
+<li>2000 draws in a row were rejected (<code>plan.GIVE_UP</code> in the harness), where a draw that repeats a
+position counts as rejected;</li>
 <li>the job's byte cap is reached.</li>
 </ul>
 <p>So with filters a dataset's planned crops are the most it can stage, and the plan says <code>up to</code>. Rejected
@@ -1551,7 +1567,8 @@ rejected by reason, and <code>ended</code> where the draws ended early.</p>
 written, and its planes still count when registration shares the record's weight among its volumes. A record that kept
 nothing at all fails its stage job, naming the filters.</p>
 <p>A volume without filters has a <code>selection</code> when it kept fewer crops than it was owed or its crops were
-gathered (<code>units</code>: the planes a split drew from).</p>
+gathered. The selection of a gathered volume says, as <code>units</code>, how many planes or frames each split's
+crops start on.</p>
 <p>Registration multiplies a volume's weight by staged / wanted (<code>register.staged_share</code>), so a crop of a
 short volume is served about as often as any other. The timeline line that says a record is servable names what came
 up short and what ended the draws (<code>register.shortfall</code>). Nothing is handed to another volume or
@@ -1625,7 +1642,8 @@ raw cache by hand.</p>
 <h3>Unused, then retired</h3>
 <p>A version that no training run draws from stays <code>serving</code>. Nothing asks a person about it, and the Serve
 step says when a consumer last drew.</p>
-<p>The keeper reads <code>GET /buffers</code> for each serving version of a round. One buffer's failure, such as
+<p>The keeper lists the versions with <code>GET /buffers</code> and watches each version of a round that is
+<code>serving</code> or <code>staged</code>. One buffer's failure, such as
 buffer-api refusing its status, is an error entry, and the others are still watched.</p>
 <p>A version is unused since the later of its newest event and the last consumer seen. Once that is longer ago than
 <code>idle.hours</code> plus <code>retire_after_days</code>, the keeper signals <code>retire</code>. Both thresholds
@@ -1798,7 +1816,7 @@ kind: preparation
 catalog: {repo: &lt;owner/catalog&gt;, ref: &lt;40-hex commit&gt;}
 records: [&lt;record id&gt;, ...]     # an explicit list, or
 select: {...}                   # the buffer spec's select block, run over the git catalog snapshot at catalog.ref
-again: false                    # optional; true also gives a new round to datasets that are prepared or at review
+restart: false                  # optional; true also gives a new round to datasets that are prepared or at review
 timeout_days: 14                # optional, default 14
 max_records: 25                 # optional; a request for more records must say so here (each is an agent run)
 </pre>
@@ -1823,8 +1841,8 @@ last registry state.</li>
 <li><code>cancelled</code>: a person cancelled it.</li>
 </ul>
 <h3>What it does</h3>
-<p>Per record, <code>prep_nudge</code> reads the registry first. A row that is <code>prepared</code> or shelved
-settles the record.</p>
+<p>Per record, <code>prep_nudge</code> reads the registry first. A shelved row settles the record, and so
+does a <code>prepared</code> row unless the round restarts its datasets.</p>
 <p>A round either resumes its datasets or restarts them, and <code>PrepPins.again</code> says which. For the
 request's first round it is the <code>restart</code> of the request's text, and a stored request's
 <code>again</code> reads the same. After that the action decides: a <code>resume</code> resumes the datasets and a
@@ -1891,8 +1909,9 @@ switch only: no evaluate job exists.</p>
 while <code>repair.mode</code> is <code>off</code>. The workflow has one activity, <code>sweep</code>, in
 <code>mia_buffers/sweep.py</code>. It is a pass over the whole installation. The rules it applies are pure
 functions in <code>mia_buffers/repair.py</code>.</p>
-<p>Before it creates that schedule the command deletes a <code>&lt;deployment&gt;-cleaner</code> schedule and
-terminates every open run of <code>MiaCleaner</code>. <code>MiaCleaner</code> is a workflow type no worker
+<p>Before it creates that schedule the command deletes a <code>&lt;deployment&gt;-poll</code> and a
+<code>&lt;deployment&gt;-cleaner</code> schedule where one exists, since no worker registers the workflow type either
+starts. It also terminates every open run of <code>MiaCleaner</code>. <code>MiaCleaner</code> is a workflow type no worker
 registers, and its <code>sweep</code> activity would be carried out beside the repair agent's own. A
 <code>mia.yaml</code> that holds a <code>cleaner:</code> block is refused.</p>
 <p>The specs are:</p>
@@ -1963,7 +1982,7 @@ directory. It asks for:</p>
 <li>one mapping;</li>
 <li>a reason for every changed field;</li>
 <li>the record's identity and its file's place untouched;</li>
-<li>no comment, anchor, alias or key given twice;</li>
+<li>no comment, no anchor, no alias and no key given twice;</li>
 <li>no name of this installation's directories, hosts or round;</li>
 <li>the record unchanged in the catalog since the round read it.</li>
 </ul>
@@ -1984,11 +2003,11 @@ declined, a check failed, or <code>repair.fix_days</code> (14) passed in silence
 them holds no place among the cases in work, and its dataset reads <code>needs catalog</code>.</p>
 <p>A stop whose round names a host that still waits for an approval is <code>host not approved</code> first. No
 round passes without the host, whatever else it waits for.</p>
-<p>A dataset whose case gave up waiting for hosts (<code>host not approved</code>) is resumed once, in the pass
+<p>A dataset whose case gave up waiting for hosts (<code>host not approved</code>) is resumed one time, in the pass
 that finds each host its round stopped on approved for the dataset. Those hosts are the case's
 <code>hosts</code>, which come from the round's <code>host_stop</code>. This is the rule
 <code>host approved since</code> (<code>_hosts_approved</code>). A case from a stop with no
-<code>host_stop</code> is read by its text. It is resumed once none of the hosts its jobs were refused waits and
+<code>host_stop</code> is read by its text. It is resumed when none of the hosts its jobs were refused waits and
 at least one is approved for it.</p>
 <p>What a later stop says never opens that case: a stop that names an approved host is read by the other
 rules.</p>
@@ -2248,6 +2267,9 @@ them:</p>
 Beside them, in a wide window, it shows every kind's subjects counted by status.</li>
 <li><i>Needs human</i> reads <code>/subjects</code>. It shows the subjects with that status, why, and the buttons
 that answer it. It also shows the actions that were not delivered.</li>
+<li><i>Waits for the catalog</i> reads <code>/subjects?status=needs catalog</code>. It shows the datasets for whose
+catalog record a fix was proposed to the catalog as a pull request. Each is run again once the catalog has taken
+the fix, and none of them waits for a person here.</li>
 <li><i>In repair</i> and <i>Repairs in the last week</i> read <code>/cases</code>.</li>
 <li><i>Working</i> and <i>Shelved</i> read <code>/subjects?status=</code>.</li>
 </ul>
@@ -2269,8 +2291,9 @@ preparation row, raw download, staged artifacts and buffers.</p>
 <code>in repair</code>, <code>needs catalog</code>, <code>needs human</code> or <code>done</code>.</p>
 <p>The list filters by state, modality, dims, licence and what the record lacks. The filter <code>lacks</code>
 takes <code>data URL</code>, <code>array shape</code>, <code>voxel size</code>, <code>readable record</code>,
-<code>anything</code> or <code>nothing</code>. <code>record_row</code> names what a record lacks, whatever buffer
-asks, and the row shows each as a pill. The address <code>#datasets?state=&lt;state&gt;</code> opens the list with
+<code>anything</code> or <code>nothing</code>. <code>record_row</code> names everything a record lacks,
+whichever buffer would ask for the dataset, and the row shows each as a pill.
+The address <code>#datasets?state=&lt;state&gt;</code> opens the list with
 a filter set.</p>
 <p>Every row has a check, and the check in the header checks the page that is showing. While something is
 checked, a box says how many datasets are selected and offers <i>Prepare</i> and <i>Create buffer</i>
@@ -2383,8 +2406,7 @@ cache and its pyramid. The box of the checked holds <i>Revoke</i>.</p>
 right before <i>More</i>, says the state of the version shown.</p>
 <p>The timeline under the steps (<code>bufferTimeline</code>) says how many datasets an entry concerns, never
 which. An entry about one dataset is left out. The plan, the staged board and a result are shown without their
-table, their fold of jobs and their list of datasets. The registry and the issue on GitHub hold the entries
-whole.</p>
+table, their fold of jobs and their list of datasets. The registry holds the entries whole.</p>
 <h3>A version's page</h3>
 <p>A version's page is at <code>#buffers/&lt;id&gt;</code>, and a version is one round's buffer. The page reads
 <code>/buffers/&lt;id&gt;/status</code>, <code>/events</code>, <code>/datasets</code>, <code>/volumes</code>,
