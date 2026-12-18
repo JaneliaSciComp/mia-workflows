@@ -93,6 +93,7 @@ export async function viewCache() {
       card(
         "Totals against the quotas",
         quota.hold_hours ? `A free asset is held ${num(quota.hold_hours)} h before the keeper may evict it.` : null,
+        el("a", { href: "#docs/admin/5" }, "How to check capacity and eviction"),
         meter("raw cache", raw?.bytes || 0, quota.raw_bytes),
         meter("staged pyramids", staged?.bytes || 0, quota.staged_bytes),
         quota.headroom_bytes
