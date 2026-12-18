@@ -1,12 +1,13 @@
 # MIA: one limit per host for every job, learned from what the host does — Spec
 
-**Status:** v0.2 · 2026-12-18 · draft for approval; v0.2 takes in a review of v0.1, whose seven findings were
-each checked against the code and hold (§5.1 to §5.5, §9). The direction is the user's (2026-12-18): preparation and
-staging share a single limit per host, and the limit is learned for each host from what that host can handle.
-What is marked *call* is the author's, and §10 lists the decisions that are the user's to make. Rests on the
-[host throughput](2026-11-21-host-throughput.md) spec (the ledger's per-minute rows are what the limit is
-learned from), the autonomous-gates spec (§8: a job reserves in its request's budget before it runs) and the
-[stage on demand](2026-11-20-stage-on-demand.md) spec (a stage job reads its source while it runs).
+**Status:** v0.3 · 2026-12-18 · draft for approval. v0.2 took in a review of v0.1, whose seven findings were each
+checked against the code and hold (§5.1 to §5.5, §9). v0.3 says where a limit is shown (§5.8, the user's). The
+direction is the user's (2026-12-18): preparation and staging share a single limit per host, and the limit is
+learned for each host from what that host can handle. What is marked *call* is the author's, and §10 lists the
+decisions that are the user's to make. Rests on the [host throughput](2026-11-21-host-throughput.md) spec (the
+ledger's per-minute rows are what the limit is learned from), the autonomous-gates spec (§8: a job reserves in its
+request's budget before it runs) and the [stage on demand](2026-11-20-stage-on-demand.md) spec (a stage job reads
+its source while it runs).
 
 ## 1. Intent
 
@@ -256,13 +257,21 @@ There is no setting per host (*call*, §10).
 
 ### 5.8 What a person sees
 
-- **The Hosts page** gives each host its slots held now, the limit that holds, the limit learned and one
-  sentence of why, for example "7: at 8 its jobs waited 44% of their time, over 62 minutes" or "3: not yet
-  used at 3 for 30 minutes". `GET /hosts` carries the same.
+A learned limit is a number nobody typed, so it is shown wherever a host is (the user, 2026-12-18).
+
+- **The Hosts page** has a column per host for its slots held now and the limit that holds.
+- **A host's page** gives the slots held now, the limit that holds, the limit learned and one sentence of why,
+  for example "7: at 8 its jobs waited 44% of their time, over 62 minutes" or "3: not yet used at 3 for 30
+  minutes". Under it, the levels the limit was read from: per level the minutes of evidence, the wait share and
+  whether the level is clean or full. The jobs that wait for the host are listed with their datasets.
+- **A dataset's Hosts card** links each host's name to the host's page, so the way from a dataset that waits
+  to the reason is one click.
 - **A waiting dataset** names the host: a buffer's dataset in its row of the Source step, a dataset round in
-  its open pass.
+  its open pass. The name links to the host's page.
 - **The Source step** says how many jobs a round runs at once and points to the Hosts page for the hosts'
   limits, where it gives `per_source` today.
+
+`GET /hosts` and `GET /hosts/<host>` carry what the two pages show.
 
 ### 5.9 What it cannot do
 
