@@ -1731,6 +1731,40 @@ async def test_reserve_and_settle_charge_the_root(tmp_path, token_server):  # no
     assert (await t.a.reserve("", "k", "match", 5.0)) == Reservation(True, "no budget")
 
 
+async def test_a_jobs_reservation_names_the_hosts_the_job_is_given(tmp_path):
+    """Spec host-slots §5.1: a job takes a slot on every host it is given for its dataset, a redirect target a
+    job was refused and a person approved included, and on no package host. The reservation and the submit
+    read the hosts from one function."""
+    t = _setup(tmp_path)  # the base policy allows *.example.org
+    pins, ws = await _match_ws(t, {"outcome": "blocked", "reason": "refused", "hosts": ["cdn.example.org"]})
+    await t.a.read_match(str(ws))  # notes the refused host for the dataset
+    root, args = "o/data#7", JobArgs(str(ws), ROUND, pins)
+    key = job_key(1, ROUND, "match", 1)
+    assert await t.a.reserve(root, key, "match", 5.0, args) == Reservation(True)
+    assert t.ledger.slots_held() == {"cdn.example.org": 1, "data.example.org": 1}
+    await t.a.submit(key, "match", args)
+    (job,) = t.csub.submitted
+    assert set(job["allow_hosts"]) - set(t.cfg.network.package_hosts) == {"cdn.example.org", "data.example.org"}
+    record = t.ledger.budget(root)["open"][key]["record"]
+    assert record and t.cfg.paths.work_root / record == ws  # where the job's record will be
+    assert (await t.a.reserve(root, "judge-1", "judge", 1.0, args)).ok  # a judge is given no host
+    assert sum(t.ledger.slots_held().values()) == 2
+    for name in ("match-2", "match-3"):
+        assert (await t.a.reserve(root, name, "match", 5.0, args)).ok
+    full = await t.a.reserve(root, "match-4", "match", 5.0, args)
+    assert (full.ok, full.wait, full.host) == (False, True, "cdn.example.org")
+    assert await t.a.slot_room(root, ["cdn.example.org", ""]) == {"cdn.example.org": 0, "": 16}
+    await t.a.settle(root, key)
+    assert await t.a.slot_room(root, ["cdn.example.org"]) == {"cdn.example.org": 1}
+
+
+async def test_a_reservation_of_a_job_that_will_be_refused_a_host_takes_no_slot(tmp_path):
+    t = _setup(tmp_path, base=())  # nothing approves data.example.org for rec-1
+    pins, ws = await _match_ws(t, None)
+    assert (await t.a.reserve("o/data#7", "match-1", "match", 5.0, JobArgs(str(ws), ROUND, pins))).ok
+    assert t.ledger.slots_held() == {}
+
+
 async def test_a_budget_books_what_is_paid_not_what_claude_code_counts(tmp_path, token_server):  # noqa: F811
     """Incident 2026-11-16: 20 match runs that cost $1.92 were booked at $100, their reservations at list price,
     and the request's other 134 datasets were refused."""

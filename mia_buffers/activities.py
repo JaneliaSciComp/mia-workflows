@@ -395,12 +395,7 @@ class Activities:
     async def slot_room(self, root: str, names: list[str]) -> dict[str, int]:
         """How many more jobs may start now under each of `names`: "" is the root's concurrency cap, any other
         name a host's slots. A round that was told to wait reads this before one of its datasets asks again."""
-        caps = self.cfg.autonomy.caps()
-        out = await asyncio.to_thread(self.registry.room, root, caps, [name for name in names if name])
-        room = {str(host): int(free) for host, free in out["hosts"].items()}
-        if "" in names:
-            room[""] = 1 if out["jobs"] is None else int(out["jobs"])  # no cap: nothing to wait for
-        return room
+        return await asyncio.to_thread(self.registry.free, root, self.cfg.autonomy.caps(), names)
 
     @activity.defn(name="settle")
     async def settle(self, root: str, reservation_id: str, usd: float | None = None, fetched_bytes: int = 0) -> None:

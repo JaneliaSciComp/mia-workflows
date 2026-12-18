@@ -423,13 +423,26 @@ host's limit (<code>_slot_limit</code> in <code>mia_buffers/api.py</code>) and r
 neither a host nor a pattern. A pattern is counted under its own name. <code>/meta</code> gives the three
 settings as <code>host_slots</code>.</p>
 <h3 id="reference-a-rounds-wait">A round's wait for a slot</h3>
+<p>A job that is told to wait holds nothing while it waits, and its round looks before it asks again. A look is
+<code>POST /budgets/&lt;root&gt;/room</code> (the activity <code>slot_room</code>), every five minutes
+(<code>SLOT_WAIT</code>). It takes nothing, so the reservation that follows can still be refused.</p>
+<p>A dataset round asks for the hosts its job is given: <code>Activities._slot_hosts</code> in
+<code>mia_data/activities.py</code> reads them from the function that <code>submit</code> builds the job with
+(<code>_given</code>), so the two cannot differ. A job that <code>submit</code> will refuse for a host takes no slot.
+A verify job and a judge are given no host.</p>
+<ul>
+<li>A job with no lock (the match agent, the debugger) looks until a slot is free and asks again
+(<code>_free</code> in <code>mia_data/workflows.py</code>).</li>
+<li>A crop job that writes the raw cache asks with the record's lock in hand. Told to wait, the round gives the lock
+back, looks until a slot is free, and starts over from the lock (<code>_crop</code>). The lock's lease is 15
+minutes and only a running job's wait renews it, so no lock is held through a wait.</li>
+</ul>
 <p>A buffer round runs many datasets in one workflow, and every activity it starts is kept in the workflow's history.
 So its datasets do not each ask again for a slot. The round looks once for all of them:</p>
 <ul>
 <li>A reservation that is told to wait marks its host as full for the round. A refusal by
 <code>max_concurrent_jobs</code> marks the root.</li>
-<li>While something is marked, the round reads <code>POST /budgets/&lt;root&gt;/room</code> every five minutes
-(<code>SLOT_WAIT</code>, the activity <code>slot_room</code>) for the marked names.</li>
+<li>While something is marked, the round looks every five minutes at the marked names.</li>
 <li>Each free slot the look finds lets one waiting dataset go on to its stage slot, its lock and its reservation.
 The others wait for the next look.</li>
 <li>A look takes nothing. A dataset that goes on can still be refused, when a job of another round took the slot
@@ -3611,7 +3624,8 @@ The root is pinned at admission.</p>
 <code>settle</code> charges the job its reservation.</p>
 <p>A refusal names the root, the cap and the usage. In mia-data it ends the round, and in mia-buffers it fails that
 dataset alone.</p>
-<p>The concurrency cap alone makes the job wait and ask again. The wait is <code>poll_minutes</code>, doubling to 30.
+<p>Two refusals make the job wait and ask again: the concurrency cap and a host with no slot free (Host slots). The
+round then looks every five minutes whether a slot is free, and asks again once one is (A round's wait for a slot).
 The budget row notes the job in <code>waiting</code>, with the time of the refusal, until the job is reserved.</p>
 <p>The caps bound an episode of work. If a root has nothing running and its budget is older than
 <code>max_days</code>, it starts a fresh epoch at its next job. The caps stop a root that is busy for

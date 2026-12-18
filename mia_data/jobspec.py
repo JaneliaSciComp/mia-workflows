@@ -106,7 +106,8 @@ class HostsNotAllowed(RuntimeError):
         )
 
 
-def _snapshot_dir(cfg: Config, sha: str) -> Path:
+def snapshot_path(cfg: Config, sha: str) -> Path:
+    """Where the snapshot of mia-snippets at `sha` is, once `snapshot` made it."""
     return cfg.paths.work_root / "_snapshots" / sha
 
 
@@ -120,7 +121,7 @@ def snapshot(cfg: Config, sha: str, tokens: Callable[[], str | None] = lambda: N
         git_url=github.snippets_git_url or f"https://github.com/{github.snippets_repo}.git",
         sha=sha,
         paths=["snippets", "WITHDRAWN.yaml", "SPEC.md"],
-        dest=_snapshot_dir(cfg, sha),
+        dest=snapshot_path(cfg, sha),
         tokens=tokens,
     )
 
@@ -452,7 +453,7 @@ def _agent_job(cfg: Config, kind: str, args: JobArgs) -> JobSpec:
     urls = record_urls(record)
     if kind == "debug" and (workspace / BINDING_FILE).is_file():
         urls = urls + _binding(workspace, BINDING_FILE)[1]
-    snapshot_dir = _snapshot_dir(cfg, pins.snippets_commit)
+    snapshot_dir = snapshot_path(cfg, pins.snippets_commit)
     body = (
         f"ln -sfn {quote(str(snapshot_dir))} snapshot && \\\n"
         f'claude -p "$(cat prompt.md)" --model {quote(cfg.agent.model)} '

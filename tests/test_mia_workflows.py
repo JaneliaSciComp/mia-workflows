@@ -109,6 +109,7 @@ class Mocks(Held):
         slow_stages=(),
         paused=False,
         reservations=None,
+        rooms=None,
         assess_authorized=True,
         submit_error=None,
         revocation=None,
@@ -151,6 +152,8 @@ class Mocks(Held):
         self.test_ok_by, self.pr_now, self.trees, self.revisions = test_ok_by or {}, pr_now, trees or {}, revisions
         self.lock_busy = lock_busy  # how many take_lock calls find the raw cache held by someone else
         self.paused, self.reservations = paused, reservations or {}  # job kind -> Reservation (default ok)
+        self.rooms = rooms  # slot_room's answers in turn (the last repeats); default: one free under every name
+        self.asked: list[tuple[str, JobArgs | None]] = []  # (key, the job's arguments) of each reserve
         self.assess_authorized = assess_authorized  # what the policy answers to an approve
         self.submit_error = submit_error  # a message, or the ApplicationError itself: every submit raises it
         self.revocation = revocation or Revocation("as-r", ["art1"], ["i3-e4"])  # what revoke_dataset answers
@@ -401,9 +404,17 @@ class Mocks(Held):
             return turn({"p": self.paused}, "p", False)  # a list: answers in turn, the last repeats
 
         @activity.defn(name="reserve")
-        async def reserve(root: str, reservation_id: str, kind: str, usd: float) -> Reservation:
+        async def reserve(
+            root: str, reservation_id: str, kind: str, usd: float, args: JobArgs | None = None
+        ) -> Reservation:
             rec("reserve", root, reservation_id, kind, usd)
+            self.asked.append((reservation_id, args))
             return turn(self.reservations, kind, Reservation(True))
+
+        @activity.defn(name="slot_room")
+        async def slot_room(root: str, names: list[str]) -> dict[str, int]:
+            rec("slot_room", names)
+            return turn({"rooms": self.rooms}, "rooms", None) or dict.fromkeys(names, 1)
 
         @activity.defn(name="settle")
         async def settle(root: str, reservation_id: str, usd: float | None = None, fetched_bytes: int = 0) -> None:
@@ -494,6 +505,7 @@ class Mocks(Held):
             adopt_pr_binding,
             paused,
             reserve,
+            slot_room,
             settle,
             assess,
             revoke_dataset,
@@ -2955,14 +2967,58 @@ async def test_a_pause_mid_round_stops_at_the_next_job(env):
     assert m.of("prepare_match")  # the round got past admission and stopped at its first job
 
 
-async def test_a_concurrency_refusal_waits_and_tries_again(env):
+HOST_FULL = Reservation(
+    False, "files.example.org: 3 jobs hold a slot, its limit is 3", wait=True, host="files.example.org"
+)
+
+
+async def test_a_job_told_to_wait_looks_every_five_minutes_and_asks_when_a_slot_is_free(env):
+    """Spec host-slots §5.2, §5.3: a job's reservation carries the job, whose hosts it takes a slot on. Told to
+    wait, the round looks every five minutes whether the host has a slot free, one activity a look, and asks
+    again once it has."""
+    m = Mocks(reservations={"match": [HOST_FULL, Reservation(True)]}, rooms=[{"files.example.org": 0}, {}])
+    async with started(env, m) as h:
+        await until(lambda: m.of("reserve"))
+        await settled(h, m)
+        assert not m.of("submit") and not m.of("slot_room")
+        await env.sleep(timedelta(minutes=5))
+        await until(lambda: len(m.of("slot_room")) == 1)
+        await settled(h, m)
+        assert len(m.of("reserve")) == 1  # still full: nothing asked
+        await env.sleep(timedelta(minutes=5))
+        await idle(h, m, "review")
+    assert m.of("slot_room") == [(["files.example.org"],)] * 2
+    assert [a[2] for a in m.of("reserve")][:2] == ["match", "match"] and len(m.of("submit")) == 3
+    key, args = m.asked[0]
+    assert key == m.of("submit")[0][0] and args == m.of("submit")[0][2]  # the job that is submitted, as it is
+
+
+async def test_a_job_over_the_roots_jobs_at_once_looks_for_room_too(env):
     busy = Reservation(False, "root o/data#7: 20 jobs running, max_concurrent_jobs 20", wait=True)
     m = Mocks(reservations={"match": [busy, Reservation(True)]})
     async with started(env, m) as h:
         await until(lambda: m.of("reserve"))
-        await env.sleep(timedelta(minutes=3))  # past the first wait (poll_minutes)
+        await env.sleep(timedelta(minutes=5))
         await idle(h, m, "review")
-    assert [a[2] for a in m.of("reserve")][:2] == ["match", "match"] and len(m.of("submit")) == 3
+    assert m.of("slot_room") == [([""],)] and len(m.of("submit")) == 3
+
+
+async def test_a_trusted_crop_job_told_to_wait_gives_its_lock_back(env):
+    """Spec host-slots §5.3: the crop job's reservation is asked for with the record's raw lock in hand, and no
+    lock is held through a wait: its lease is 15 minutes and only a running job's wait renews it."""
+    m = Mocks(reservations={"crop": [HOST_FULL, Reservation(True)]})
+    async with started(env, m) as h:
+        await until(lambda: m.of("release_lock"))
+        await settled(h, m)
+        assert [a[1] for a in m.of("submit")] == ["match"]  # no crop job, and nothing in hand
+        await env.sleep(timedelta(minutes=5))
+        await idle(h, m, "review")
+    crop = [
+        name for name, args in m.calls if name in ("take_lock", "release_lock", "slot_room") or args[1:2] == ("crop",)
+    ]
+    assert crop == ["take_lock", "release_lock", "slot_room", "take_lock", "submit", "release_lock"]
+    assert [a[2] for a in m.of("reserve")] == ["match", "crop", "crop", "verify"]
+    assert [a[1] for a in m.of("settle")] == [a[0] for a in m.of("submit")]  # each job that ran settled once
 
 
 # --- the crop judge in shadow (spec autonomous-gates §9) -------------------------------------------------

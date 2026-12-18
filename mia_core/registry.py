@@ -365,6 +365,16 @@ class Registry:
         body = {"caps": caps, "hosts": list(hosts)}
         return self.request("POST", f"/budgets/{quote(root, safe='')}/room", json=body)
 
+    def free(self, root: str, caps: dict[str, float], names: Sequence[str]) -> dict[str, int]:
+        """How many more jobs may start now under each of `names`: "" is the root's jobs at once (1 with no
+        such cap: nothing to wait for), any other name a host's slots. A round that was told to wait reads this
+        before it asks again."""
+        found = self.room(root, caps, [name for name in names if name])
+        free = {str(host): int(slots) for host, slots in found["hosts"].items()}
+        if "" in names:
+            free[""] = 1 if found["jobs"] is None else int(found["jobs"])
+        return free
+
     def settle(
         self, root: str, reservation_id: str, *, usd: float | None = None, fetched_bytes: int = 0, staged_bytes: int = 0
     ) -> dict:
