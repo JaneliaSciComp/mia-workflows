@@ -975,6 +975,7 @@ def test_meta_route(tmp_path):
         "quota": {},
         "keeper": {},
         "sourcing": {},
+        "host_slots": {},
         "auto_approve": False,
         "lines": {
             "dataset": ["new", "matching", "developing", "testing", "review", "merging", "done"],
@@ -1372,6 +1373,53 @@ def test_budget_routes(tmp_path):
     assert call(s, "GET", f"/budgets/{root}")[1]["spent_usd"] == 1.5 and call(s, "GET", "/budgets/nobody")[0] == 404
     assert [row["root"] for row in call(s, "GET", "/budgets")[1]["budgets"]] == ["o/buffers#7"]
     assert worker(s, "POST", f"/budgets/{root}/reserve", {"kind": "x"})[0] == 422
+
+
+def _reserve_on(s, name, hosts, record=""):
+    """Reserve `name` under one root for a job that is given `hosts`; the answer."""
+    body = {"reservation_id": name, "kind": "stage", "hosts": hosts, "record": record}
+    return worker(s, "POST", "/budgets/o%2Fbuffers%237/reserve", body)
+
+
+def test_a_reservation_names_its_hosts_and_is_refused_for_a_full_one(tmp_path):
+    """Spec host-slots §5.2: a host holds `network.host_slots.start` (3) jobs; the fourth is told to wait, and the
+    answer names the host. A settle frees the slot."""
+    s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t")
+    for name in ("job-1", "job-2", "job-3"):
+        assert _reserve_on(s, name, ["Files.Example.ORG"], f"r/{name}")[1]["ok"]
+    status, refused, _ = _reserve_on(s, "job-4", ["files.example.org", "mirror.example.org"])
+    assert status == 200 and (refused["ok"], refused["wait"], refused["host"]) == (False, True, "files.example.org")
+    assert refused["reason"] == "files.example.org: 3 jobs hold a slot, its limit is 3"
+    assert s.ledger.slots_held() == {"files.example.org": 3}  # nothing on the host that had room
+    worker(s, "POST", "/budgets/o%2Fbuffers%237/settle", {"reservation_id": "job-1"})
+    assert _reserve_on(s, "job-4", ["files.example.org", "mirror.example.org"])[1]["ok"]
+    assert s.ledger.slots_held() == {"files.example.org": 3, "mirror.example.org": 1}
+    assert s.ledger.budget("o/buffers#7")["open"]["job-2"]["record"] == "r/job-2"
+
+
+def test_a_reservation_with_a_name_that_is_no_host_is_refused(tmp_path):
+    s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t")
+    for bad in (["not a host"], ["files.example.org", "../x"], "files.example.org"):
+        assert _reserve_on(s, "job-1", bad)[0] == 422
+    assert s.ledger.budget("o/buffers#7") is None and s.ledger.slots_held() == {}
+    assert _reserve_on(s, "job-1", ["*.dl.files.example"])[1]["ok"]  # a pattern is counted as it is given
+    assert s.ledger.slots_held() == {"*.dl.files.example": 1}
+
+
+def test_the_hosts_routes_say_slots_held_and_the_limit(tmp_path):
+    """Spec host-slots §5.8: the list and a host's own route say how many jobs hold a slot and the limit that
+    holds; the host's route also lists the jobs that wait for it."""
+    s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t")
+    for name in ("job-1", "job-2", "job-3"):
+        _reserve_on(s, name, ["files.example.org"])
+    _reserve_on(s, "job-4", ["files.example.org"])
+    listed = {entry["host"]: entry for entry in call(s, "GET", "/hosts")[1]["hosts"]}
+    assert listed["files.example.org"]["slots"] == {"held": 3, "limit": 3}  # listed though it carried nothing yet
+    one = call(s, "GET", "/hosts/files.example.org")[1]
+    assert (one["slots"]["held"], one["slots"]["limit"]) == (3, 3)
+    assert [(wait["reservation"], wait["root"]) for wait in one["slots"]["waiting"]] == [("job-4", "o/buffers#7")]
+    idle = call(s, "GET", "/hosts/idle.example.org")[1]["slots"]
+    assert (idle["held"], idle["limit"], idle["waiting"]) == (0, 3, [])
 
 
 def test_volumes_routes_and_quarantined_status(tmp_path):

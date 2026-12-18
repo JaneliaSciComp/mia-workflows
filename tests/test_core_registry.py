@@ -181,7 +181,7 @@ def test_assessment_budget_and_volume_paths():
     reg.put_assessment({"id": "a1", "gate": "crops"})
     reg.assessments(subject_kind="artifact", subject_ref="art1")
     reg.assessments(by="judge", before="a0", limit=5)
-    reg.reserve("o/r#7", "job-1", "match", 5.0, {"max_usd": 10})
+    reg.reserve("o/r#7", "job-1", "match", 5.0, {"max_usd": 10}, ["files.example.org"], "r/match-1")
     reg.settle("o/r#7", "job-1", usd=1.0, fetched_bytes=3)
     reg.delete_volume("b", "rec/v0.zarr")
     reg.volumes("b")
@@ -195,6 +195,14 @@ def test_assessment_budget_and_volume_paths():
         ("GET", "/buffers/b/volumes"),
     ]
     assert json.loads(seen[4].content) == {"reservation_id": "job-1", "usd": 1.0, "fetched_bytes": 3, "staged_bytes": 0}
+    assert json.loads(seen[3].content) == {
+        "reservation_id": "job-1",
+        "kind": "match",
+        "usd": 5.0,
+        "caps": {"max_usd": 10},
+        "hosts": ["files.example.org"],  # the hosts the job is given, each a slot
+        "record": "r/match-1",  # the address its record will have
+    }
 
 
 def test_subject_calls():

@@ -343,9 +343,20 @@ class Registry:
     def assessment(self, assessment_id: str) -> dict | None:
         return self._lookup(f"/assessments/{quote(assessment_id, safe='')}")
 
-    def reserve(self, root: str, reservation_id: str, kind: str, usd: float, caps: dict[str, float]) -> dict:
-        """Charge a job to its root: {ok, reason, usage}."""
+    def reserve(
+        self,
+        root: str,
+        reservation_id: str,
+        kind: str,
+        usd: float,
+        caps: dict[str, float],
+        hosts: Sequence[str] = (),
+        record: str = "",
+    ) -> dict:
+        """Charge a job to its root and take its slot on each of `hosts`, the hosts it is given for its dataset:
+        {ok, reason, wait, usage, host}. `record` is the address its record will have."""
         body = {"reservation_id": reservation_id, "kind": kind, "usd": usd, "caps": caps}
+        body |= {"hosts": list(hosts), "record": record}
         return self.request("POST", f"/budgets/{quote(root, safe='')}/reserve", json=body)
 
     def settle(

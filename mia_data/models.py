@@ -393,7 +393,8 @@ class Reservation:
 
     ok: bool
     reason: str = ""
-    wait: bool = False  # the refusal is the concurrency cap: wait and ask again rather than fail
+    wait: bool = False  # the refusal paces work (the concurrency cap, a full host): wait and ask again, never fail
+    host: str = ""  # the host that had no free slot, when that is the refusal
 
 
 @dataclass

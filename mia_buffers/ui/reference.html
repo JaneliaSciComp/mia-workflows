@@ -293,7 +293,8 @@ newest first.</li>
 Jobs are charged to their root request. The routes are:</p>
 <ul>
 <li><code>POST /budgets/&lt;root&gt;/reserve</code> is a worker route. It takes
-<code>{reservation_id, kind, usd, caps}</code> and answers <code>{ok, reason, wait, usage, host}</code>. It is atomic
+<code>{reservation_id, kind, usd, caps, hosts, record}</code> and answers
+<code>{ok, reason, wait, usage, host}</code>. It is atomic
 against the caps <code>max_days</code>, <code>max_usd</code>, <code>max_fetch_bytes</code>,
 <code>max_concurrent_jobs</code> and <code>max_jobs</code>. A known reservation id answers <code>ok</code> without
 charging again. The same call takes the job's host slots (Host slots, below).</li>
@@ -329,7 +330,8 @@ job.</p>
 <ul>
 <li>the host has an approval row;</li>
 <li>the base policy names the host exactly;</li>
-<li>a dataset that was run waits for the host.</li>
+<li>a dataset that was run waits for the host;</li>
+<li>a job holds a slot on the host.</li>
 </ul>
 <p>The route does not list a host that only carried something. <code>base_read</code> is false when the base policy
 cannot be read. Each host says:</p>
@@ -341,7 +343,9 @@ cannot be read. Each host says:</p>
 <li>how many datasets of the newest catalog need it;</li>
 <li>which datasets that were run wait for it, and why;</li>
 <li>its <code>summary</code> over the window: minutes with load, bytes, bytes per second, requests, the answers and
-the last minute seen. A pattern's summary adds up the hosts under its domain.</li>
+the last minute seen. A pattern's summary adds up the hosts under its domain;</li>
+<li>its <code>slots</code>: how many jobs hold one now (<code>held</code>) and the <code>limit</code> that holds
+(Host slots, below).</li>
 </ul>
 <h3 id="reference-one-host">One host</h3>
 <p>A single host has two read routes of its own.</p>
@@ -350,6 +354,9 @@ the last minute seen. A pattern's summary adds up the hosts under its domain.</l
 <li>what the host carried by load level, as <code>levels</code>. For a pattern, the levels add up the hosts under its
 domain;</li>
 <li>the entry the list has for the host, as <code>approval</code>;</li>
+<li>its <code>slots</code>: <code>held</code>, <code>limit</code> and <code>waiting</code>, the jobs that were refused
+a slot on the host and asked within the last hour, each with its <code>reservation</code>, its <code>root</code> and
+when it last asked (<code>at</code>);</li>
 <li>each dataset that needs the host or holds a row for it. Each such dataset comes with why, how the host is approved
 for that dataset, and the dataset's status.</li>
 </ul>
@@ -409,6 +416,10 @@ and when it last asked. A job that has not asked for an hour is no longer listed
 <li><code>host_slots.max</code> (12) is the most jobs any host gets. It is not under <code>start</code>.</li>
 <li><code>host_slots.learn</code> (false) says whether a host's learned limit is the one that holds.</li>
 </ul>
+<p>The reserve route names the job's hosts and the address of its record. buffer-api gives the ledger each
+host's limit (<code>_slot_limit</code> in <code>mia_buffers/api.py</code>) and refuses with 422 a name that is
+neither a host nor a pattern. A pattern is counted under its own name. <code>/meta</code> gives the three
+settings as <code>host_slots</code>.</p>
 <h3 id="reference-subjects">Subjects</h3>
 <p>A dataset, a buffer spec and a preparation request are each a <b>subject</b>:
 <code>{kind, number, key, stage, revision, issue, data}</code>. Three fields describe its progress:</p>
@@ -3228,7 +3239,7 @@ last report and the budget of each root request.</p>
 <tr><td><code>PUT /keeper</code></td><td>worker</td><td>report</td><td>saved report</td></tr>
 <tr><td><code>GET /budgets</code></td><td>read</td><td>-</td><td>budgets</td></tr>
 <tr><td><code>GET /budgets/{root}</code></td><td>read</td><td>-</td><td>one budget</td></tr>
-<tr><td><code>POST /budgets/{root}/reserve</code></td><td>worker</td><td>reservation_id, kind; usd, caps</td><td>reservation decision</td></tr>
+<tr><td><code>POST /budgets/{root}/reserve</code></td><td>worker</td><td>reservation_id, kind; usd, caps, hosts, record</td><td>reservation decision</td></tr>
 <tr><td><code>POST /budgets/{root}/settle</code></td><td>worker</td><td>reservation_id; usd, fetched_bytes, staged_bytes</td><td>updated budget</td></tr>
 </tbody></table>
 <h3 id="reference-api-health">Health, repair and page</h3>
