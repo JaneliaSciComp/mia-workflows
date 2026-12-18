@@ -353,6 +353,8 @@ td:has(img.thumb){padding-top:2px;padding-bottom:2px}
 .docs pre .c{color:var(--muted)}
 .docs ul{padding-left:1.2em}
 .docs li{margin:2px 0}
+.docs li > p,.docs li > ul,.docs li > ol{margin:6px 0 10px}  /* a list item that holds paragraphs or a list of its own */
+.docs li > p:first-child{margin-top:0}
 .docs a{color:var(--accent)}
 .docs table{border-collapse:collapse;font-size:13.5px;margin:14px 0 0;max-width:100%}
 .docs th, .docs td{text-align:left;padding:6px 10px;border-bottom:1px solid var(--line);vertical-align:top}
