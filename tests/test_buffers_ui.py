@@ -2388,29 +2388,32 @@ def test_the_source_step_says_what_an_approve_at_a_gate_with_jobs_running_serves
     assert has('"Approval serves what is on disk now." + joinLater(board)', flow)
 
 
-def test_the_serve_step_names_the_datasets_still_to_land_and_those_that_landed_after_it_began_to_serve() -> None:
-    """Spec finished-weight §5.5, §5.6: a version may serve while its last stage jobs run. The step names the
-    datasets still being staged with their share of the weight in play, and those that became servable after the
-    version's first `serving` event, which a validation or test list read before then was drawn without."""
+def test_the_serve_step_counts_the_datasets_still_to_land_and_names_none() -> None:
+    """Spec finished-weight §5.5, §5.6: a version may serve while its last stage jobs run. The step says how many
+    datasets are still being staged, with their share of the weight in play, and that a validation or test list
+    read before they land is drawn without them. It names no dataset (the table under it does) and says nothing
+    of those on disk: a board row's time is its last write, which buffer-api's start renews for every row."""
     board = [
-        {"record": "a", "status": "servable", "weight": 0.9, "updated_at": 50},
-        {"record": "late", "status": "servable", "weight": 0.04, "updated_at": 150},
+        {"record": "a", "status": "servable", "weight": 0.9, "updated_at": 500},
         {"record": "slow", "status": "staging", "weight": 0.06, "updated_at": 90},
+        {"record": "queued", "status": "pending", "weight": 0.04, "updated_at": 90},
         {"record": "big", "status": "blocked", "weight": 1.0, "updated_at": 10},
     ]
-    events = [{"kind": "serving", "at": 200}, {"kind": "serving", "at": 100}, {"kind": "staged", "at": 80}]
-    body = "print([lateLines(input.board, input.events), lateLines(input.board.slice(0, 1), input.events),"
-    body += " lateLines(input.board, [])]);"
-    both, none, unserved = run_js(body, {"flow.js": "lateLines"}, {"board": board, "events": events})
-    assert both == [
+    body = "print([stagingLine(input), stagingLine(input.slice(0, 2)), stagingLine(input.slice(0, 1)),"
+    body += " stagingLine(input.slice(0, 2).map(d => ({ status: d.status })))]);"
+    two, one, none, bare = run_js(body, {"flow.js": "stagingLine"}, board)
+    assert two == (
+        "2 datasets with 10% of the sampling weight in play are still being staged and join this version as they"
+        " land. A validation or test list read before then is drawn without them."
+    )
+    assert one == (
         "1 dataset with 6% of the sampling weight in play is still being staged and joins this version as it"
-        " lands: slow.",
-        "Became servable after this version began to serve: late. A validation or test list read before a"
-        " dataset landed was drawn without it.",
-    ]
-    assert none == [] and len(unserved) == 1  # a version that never served has nothing that landed after
+        " lands. A validation or test list read before then is drawn without it."
+    )
+    assert none == ""  # every dataset on disk: the step says nothing, however late a row was written
+    assert bare.startswith("1 dataset is still being staged")  # a plan with no weights
     flow = squeezed(FILES["flow.js"])
-    assert has("lateLines(board, events?.events || [])", flow)
+    assert has("stagingLine(board)", flow) and not has("/events?limit=200", flow)
     assert has('el("a", { href: "#job/" + x.job }, x.job.replace(/^.*\\//, ""))', squeezed(FILES["buffers.js"]))
 
 
