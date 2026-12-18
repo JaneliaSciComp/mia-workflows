@@ -7,9 +7,10 @@ checks, untrusted-output helpers, the job record), `autodev/` (GitHub issue → 
 agent, the buffer-api service with its ledger, registry and page, and the `BufferDataset` client). `mia_data` imports
 from `autodev`, `mia_buffers` from both, never the reverse; every package may import `mia_core`, which imports none of
 them. A fifth, `mia_ops/`, is the `mia` command that starts, stops and releases the services. What the system does
-is documented in the page's Docs tab and nowhere else: three guides that are files of the page, for users
-(`mia_buffers/ui/guide.html`), developers (`architecture.html`: how it is built, then the reference) and
-administrators (`admin.html`), each changed in the commit that changes what it describes. Running the checks,
+is documented in the page's Docs tab and nowhere else: four documents that are files of the page: guides for users
+(`mia_buffers/ui/guide.html`), developers (`architecture.html`: how it is built) and administrators
+(`admin.html`), and the reference (`reference.html`: the rules, routes, stages and files), each changed in the
+commit that changes what it describes. Running the checks,
 replay fixtures and packaging: [`docs/development.md`](docs/development.md); what each part is for: the
 [README](README.md).
 
@@ -233,7 +234,7 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   the source made in place of the harness's is asked for by the definition and is in the rule, so its artifacts are
   apart from the others'. `check_quota` looks at what the raw cache holds, never at a record's size upstream, and the
   raw quota is where staging waits and the keeper evicts, not a ceiling (one record's path and the caps:
-  the Developer guide, Sourcing on demand). A raw cache on disk is `ready` whatever it holds (`raw_asset`): the
+  the Reference, Sourcing on demand). A raw cache on disk is `ready` whatever it holds (`raw_asset`): the
   record's lock, not the row, says a job is writing. Anything new that transfers data is sized by what the planned crops
   touch; the one read beyond them is a filter's test of a draw it rejects, within the same cap.
 - **A chunk holds what its crops cover, and the rule says which arrays are gathered.** A stage reads from the
@@ -317,7 +318,7 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   it). An action can ask a workflow to do something; it cannot write what a workflow found, which stays behind the
   worker token.
 - **The page has no build step.** `mia_buffers/ui/` is `index.html`, `app.css` and ES modules the browser loads as
-  they are. A module imports only modules above it in the table of the Developer guide (The page), never in a
+  they are. A module imports only modules above it in the table of the Reference (The page), never in a
   circle; the tests import the modules under node, so a module must not touch the DOM when it is imported beyond
   what `dom.js` does. What a job or a record wrote is inserted as text, never parsed as HTML.
 - **A host is approved for one dataset or for all.** An approval is a row of the ledger's `host_approvals`: a host or a

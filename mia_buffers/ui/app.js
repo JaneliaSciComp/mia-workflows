@@ -15,14 +15,14 @@ import { viewFlow } from "./flow.js";
 import { viewHosts } from "./hosts.js";
 
 // ---- the Docs view
-// Static: show one of the three documents and mark its sub-tab. A document is a file of the page (guide.html,
-// architecture.html, admin.html), read when it is first shown. It is this package's own HTML, so it is parsed into nodes;
+// Static: show one of the four documents and mark its sub-tab. A document is a file of the page (guide.html,
+// architecture.html, admin.html, reference.html), read when it is first shown. It is this package's own HTML, so it is parsed into nodes;
 // nothing a job or a record wrote is ever shown this way. A guide's contents stand to the left of its text and stay
-// there while the text scrolls, with the chapter on screen marked.
+// there while the text scrolls, with the chapter on screen marked; the sub-tabs stay under the top bar.
 const docsLoads = new Map();
 async function viewDocs(arg) {
   const [name, chapter] = arg.split("/");
-  const doc = ["architecture", "admin"].includes(name) ? name : "guide";
+  const doc = ["architecture", "admin", "reference"].includes(name) ? name : "guide";
   const routeHash = location.hash;
   document.querySelectorAll("[data-doc]").forEach(a => {
     a.hidden = a.dataset.doc !== doc;
@@ -47,7 +47,7 @@ function markChapter() {
   const article = document.querySelector('[data-view="docs"]:not([hidden]) [data-doc]:not([hidden])');
   if (!article) return;
   const headings = [...article.querySelectorAll("h2[id]")];
-  const line = document.querySelector(".topbar").offsetHeight + 24;
+  const line = document.querySelector(".docs .subtabs").getBoundingClientRect().bottom + 24;
   const atFoot = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2;
   const current = atFoot ? headings.at(-1) : headings.findLast(heading => heading.getBoundingClientRect().top <= line);
   for (const link of article.querySelectorAll(".contents a")) {

@@ -72,7 +72,7 @@ job submit) hold up every round's next step.</li>
 </ul>
 <p><b>The <code>mia-buffers</code> block.</b> The buffers deployment reads its block of <code>mia.yaml</code> (<code>mia.yaml.example</code>; <code>buffers_repo</code> names the
 buffer and request workflows, in their ids and budget roots, and no issue is written there; <code>storage_root</code> is mia-data's, <code>raw_root</code> defaults to mia-data's <code>&lt;work_root&gt;/_cache</code> so a file
-either pipeline's reader took whole is cached once for both). <code>mia up mia-buffers</code> starts the broker (on the generated csub policy: <a href="#docs/architecture/9">Developer guide, Hosts</a>), buffer-api (<code>mia-buffers serve</code> on the host, bound to the host and port of <code>service.url</code>, log <code>mia logs mia-buffers api</code>) and the sandboxed
+either pipeline's reader took whole is cached once for both). <code>mia up mia-buffers</code> starts the broker (on the generated csub policy: <a href="#docs/reference/4">Reference, Hosts</a>), buffer-api (<code>mia-buffers serve</code> on the host, bound to the host and port of <code>service.url</code>, log <code>mia logs mia-buffers api</code>) and the sandboxed
 worker, which may reach that host through the sandbox proxy. <code>service.url</code> must name the host (not <code>localhost</code>: the
 sandbox bypasses its proxy for loopback names, and inside it they point at the sandbox's own empty loopback). Where a
 proxy serves the page under another address (https on 443), <code>service.public_url</code> names it: every link to the page
@@ -144,7 +144,7 @@ mia exec mia-buffers datasets sync                        # rebuild the prepared
   Two shared roots hold what jobs fetched and staged: the raw cache (<code>raw_root</code>: source files a reader took
   whole or a person placed) and the staged cache (<code>staged_root</code>: the pyramids buffers serve). The keeper is
   the only code that deletes under them. What the caches hold and how a round uses them is in the
-  <a href="#docs/architecture/11">Developer guide, The cache</a>.
+  <a href="#docs/reference/6">Reference, The cache</a>.
 </p>
 <p><b>The keeper.</b> <code>MiaCacheKeeper</code> runs on the schedule <code>&lt;deployment&gt;-keeper</code> every <code>keeper.minutes</code>
 (<code>mia-buffers schedule</code>, which <code>mia up</code> runs). One pass:</p>
@@ -159,7 +159,7 @@ free assets only: no refs, <code>ready</code>, unused for <code>hold_hours</code
 mia-data round in progress on the record and the record's lock not held. An evicted row keeps <code>state: evicted</code>,
 <code>bytes: 0</code>. A directory is renamed to <code>.building-evicted-*</code> before removal, so a half-removed artifact is
 never reused;</li>
-<li>the lifecycle signals of serving and staged versions (<a href="#docs/architecture/12">Developer guide, While it serves</a>);</li>
+<li>the lifecycle signals of serving and staged versions (<a href="#docs/reference/7">Reference, While it serves</a>);</li>
 <li>a catalog sync of <code>main</code> when older than <code>keeper.catalog_sync_hours</code> (mark file
 <code>&lt;state_dir&gt;/keeper/catalog-synced-at</code>).</li>
 </ol>
@@ -198,7 +198,7 @@ outlast an eviction and open over a share that does not follow links.</p>
   on the case, and a dataset at <code>done</code> never reads <b>needs human</b> because of it.
 </p>
 <p>
-  The rules, the cases and the diagnosis are in the <a href="#docs/architecture/14">Developer guide, The repair agent</a>.
+  The rules, the cases and the diagnosis are in the <a href="#docs/reference/9">Reference, The repair agent</a>.
 </p>
 <h2 id="chapter-admin-7">7. Serve a buffer by hand</h2>
 <p>The <code>MiaBuffer</code> workflow runs these steps for a round; each can also be run by hand.</p>
@@ -228,7 +228,7 @@ reads pixels.</p>
 </li>
 <li>
 <p><b>Register.</b> <code>mia-buffers register plan.json &lt;spec&gt; --staged-root &lt;staged root&gt; --url http://host:8765 --buffer &lt;id&gt; --config mia.yaml [--plan-hash &lt;hash&gt;]</code> creates the buffer and
-registers every pooled, staged volume. Each volume is cut by its plan row's <code>split</code> policy and rule (<a href="#docs/architecture/8">Developer guide, A buffer round</a>: The split policy). The buffer pins its recipe (tensorizer, params, the harness commit and env digest read from the
+registers every pooled, staged volume. Each volume is cut by its plan row's <code>split</code> policy and rule (<a href="#docs/reference/3">Reference, A buffer round</a>: The split policy). The buffer pins its recipe (tensorizer, params, the harness commit and env digest read from the
 configuration's harness pin) and the plan's hash (default: sha256 of the plan file's text). Unstaged records
 are listed as skipped, volumes the coarsest crop does not fit as refused. It then writes the <code>serving</code>
 event, without which buffer-api refuses consumers.</p>

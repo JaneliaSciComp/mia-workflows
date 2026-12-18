@@ -22,7 +22,7 @@ UI_DIR = Path(str(resources.files("mia_buffers") / "ui")).resolve()
 FILES = {
     entry.name: entry.read_text() for entry in sorted(UI_DIR.iterdir()) if entry.suffix in (".html", ".js", ".css")
 }
-GUIDES = ("guide", "architecture", "admin")
+GUIDES = ("guide", "architecture", "admin", "reference")
 PAGE = "\n".join(text for name, text in FILES.items() if name.removesuffix(".html") not in GUIDES)
 
 
@@ -160,11 +160,12 @@ def test_the_docs_are_served_and_link_their_chapters_and_label_their_figures() -
     # a version's page links the buffer whose number its id names, never one whose issue has that number
     assert has('find(x => x.kind === "buffer" && x.number === Number(n))', squeezed(FILES["buffers.js"]))
     assert re.findall(r'data-doc-tab="(\w+)"', FILES["index.html"]) == list(GUIDES)
-    assert has('["architecture", "admin"].includes(name) ? name : "guide"')
+    assert has('["architecture", "admin", "reference"].includes(name) ? name : "guide"')
     # a guide's contents stand beside its text and mark the chapter on screen; a guide that is not shown stays hidden
     assert has("article.replaceChildren(...(contents ? [contents] : []), body)")
     assert has('window.addEventListener("scroll", markChapter, { passive: true })')
     assert has(".docs article[hidden]{display:none}") and has(".docs .contents{position:sticky")
+    assert has(".docs .subtabs{position:sticky;top:var(--topbar-h,60px)")  # the sub-tabs stay under the top bar
     for name in GUIDES:
         guide = FILES[f"{name}.html"]
         chapters = re.findall(rf'<h2 id="chapter-{name}-(\d+)">', guide)

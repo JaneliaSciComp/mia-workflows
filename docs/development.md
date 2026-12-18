@@ -5,14 +5,15 @@ Agents start from [`AGENTS.md`](../AGENTS.md), which is the short version of the
 
 ## Where the documentation is
 
-What the system does is documented in the page itself, under its **Docs** tab, and nowhere else. The three guides
+What the system does is documented in the page itself, under its **Docs** tab, and nowhere else. The four documents
 are files of the page, served by buffer-api and changed with the code they describe:
 
-| guide | file | for |
+| document | file | for |
 |---|---|---|
 | User guide | [`mia_buffers/ui/guide.html`](../mia_buffers/ui/guide.html) | preparing datasets, defining and serving a buffer, training from one |
-| Developer guide | [`mia_buffers/ui/architecture.html`](../mia_buffers/ui/architecture.html) | how the system is built, then the reference: the rules, the registry and its routes, a buffer round, hosts, sourcing, the cache, serving, preparation requests, the repair agent and the page |
+| Developer guide | [`mia_buffers/ui/architecture.html`](../mia_buffers/ui/architecture.html) | how the system is built and how to change it safely |
 | Administrator guide | [`mia_buffers/ui/admin.html`](../mia_buffers/ui/admin.html) | configuring an installation, starting and stopping it, its caches and the keeper, serving a buffer by hand, recovery |
+| Reference | [`mia_buffers/ui/reference.html`](../mia_buffers/ui/reference.html) | the rules, the registry and its routes, a buffer round, hosts, sourcing, the cache, serving, preparation requests, the repair agent and the page |
 
 A change to a rule, a route, a stage or a setting changes the guide that describes it in the same commit. A
 dataset's round is walked through in [`mia-data-workflow.md`](mia-data-workflow.md); installing, the relay and a

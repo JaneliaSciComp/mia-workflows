@@ -10,8 +10,9 @@ The three meet in **buffer-api**'s registry and its web page, where a person sta
 [`docs/autodev-local-setup.md`](docs/autodev-local-setup.md). Running it under a bot identity:
 [`docs/github-app.md`](docs/github-app.md). Installations, releases and the relay:
 [`docs/deployment.md`](docs/deployment.md). How to use, administer and change mia-data and mia-buffers is in the
-page itself, under **Docs**: a user guide, an administrator guide and a developer guide, which are the files
-`guide.html`, `admin.html` and `architecture.html` of [`mia_buffers/ui/`](mia_buffers/ui/).
+page itself, under **Docs**: a user guide, an administrator guide, a developer guide and a reference, which are
+the files `guide.html`, `admin.html`, `architecture.html` and `reference.html` of
+[`mia_buffers/ui/`](mia_buffers/ui/).
 
 ## autodev
 
@@ -88,7 +89,7 @@ workspace, and takes a file whole only where ranges will not do (a server that i
 member). Only a file taken whole lands in the raw cache, where later jobs find it. One job transfers at most
 `limits.job_bytes`; the raw quota is where staging waits while the cache is over it, never a charge for the
 record; and a dataset whose files a person placed by hand is staged from the cache with no network. The path of
-one record, the caps and what a rebuild reads: the Developer guide, Sourcing on demand.
+one record, the caps and what a rebuild reads: the Reference, Sourcing on demand.
 
 **A crop has a size along every axis of its data.** The catalog's dimensionalities are 2D, 2D+t, 3D and 3D+t, and
 a spec names a patch block for each it selects: `3D: {z: 32, y: 256, x: 256}` gives crops 32 planes deep,
