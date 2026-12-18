@@ -1,8 +1,8 @@
 # MIA: a coarse level is read from the source's own pyramid — Spec
 
 **Status:** v0.5 · approved 2026-12-15 · decisions 7 and 8 of 2026-12-17 change what §1, §5 and §11 say (§10) ·
-steps 1 to 5 of §7 built 2026-12-17 on the
-branches `source-scales` of mia-snippets and of this repository, not merged; step 4's dataset round on the
+steps 1 to 5 of §7 built 2026-12-17 and
+merged onto `dev` of mia-snippets and of this repository; step 4's dataset round on the
 development installation and the measurements of §9 are owed. v0.5: a level is a scale of the source only where
 the buffer's definition asks for the source's levels and the source stores a scale of exactly the level's
 factors; the harness reduces no scale further, and by default it makes every coarse level itself (decisions 7
