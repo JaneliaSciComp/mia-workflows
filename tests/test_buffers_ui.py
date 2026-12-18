@@ -16,12 +16,14 @@ import yaml
 from mia_buffers.api import ROUTES
 from mia_buffers.spec import load_spec_text
 
-# every file the browser is given, by name, and all of them as one text: what the page is, for a rule about it
+# every file the browser is given, by name. The page is its code as one text, for a rule about it; the guides of
+# the Docs view are prose about the system, which names tokens, hosts and functions, and have rules of their own
 UI_DIR = Path(str(resources.files("mia_buffers") / "ui")).resolve()
 FILES = {
     entry.name: entry.read_text() for entry in sorted(UI_DIR.iterdir()) if entry.suffix in (".html", ".js", ".css")
 }
-PAGE = "\n".join(FILES.values())
+GUIDES = ("guide", "architecture", "admin")
+PAGE = "\n".join(text for name, text in FILES.items() if name.removesuffix(".html") not in GUIDES)
 
 
 def squeezed(text: str) -> str:
@@ -157,12 +159,28 @@ def test_the_docs_are_served_and_link_their_chapters_and_label_their_figures() -
     assert "<code>debugging</code>" in FILES["guide.html"] and "<b>Next crop</b>" in FILES["guide.html"]
     # a version's page links the buffer whose number its id names, never one whose issue has that number
     assert has('find(x => x.kind === "buffer" && x.number === Number(n))', squeezed(FILES["buffers.js"]))
-    for name in ("guide", "architecture"):
+    assert re.findall(r'data-doc-tab="(\w+)"', FILES["index.html"]) == list(GUIDES)
+    assert has('["architecture", "admin"].includes(name) ? name : "guide"')
+    for name in GUIDES:
         guide = FILES[f"{name}.html"]
         chapters = re.findall(rf'<h2 id="chapter-{name}-(\d+)">', guide)
+        assert chapters == [str(number) for number in range(1, len(chapters) + 1)]
         assert chapters and chapters == re.findall(rf'href="#docs/{name}/(\d+)"', guide)
         for figure in re.findall(r"<figure.*?</figure>", guide, re.S):
             assert 'role="img" aria-label=' in figure and "<figcaption>" in figure
+        # a guide is parsed into nodes: it loads nothing, runs nothing, and links only to itself, to the other
+        # guides' chapters, to the page's views and to GitHub
+        assert not re.search(r"<(script|img|iframe|link|style|form|object|embed)\b|\son\w+=|\bsrc=", guide, re.I)
+        links = re.findall(r'href="([^"]*)"', guide)
+        chapters_of = {
+            other: re.findall(rf'<h2 id="chapter-{other}-(\d+)">', FILES[f"{other}.html"]) for other in GUIDES
+        }
+        for link in links:
+            if link.startswith("#docs/"):
+                other, _, number = link.removeprefix("#docs/").partition("/")
+                assert other in GUIDES and (not number or number in chapters_of[other]), link
+            else:
+                assert link.startswith(("#", "https://github.com/", "https://doi.org/")), link
 
 
 def test_user_guide_sampling_example_is_a_valid_definition_fragment() -> None:
@@ -444,7 +462,8 @@ def test_what_needs_a_human_says_why() -> None:
 
 def test_the_page_names_the_repair_agent_and_one_status_for_a_humans_turn() -> None:
     shown = "\n".join(text for name, text in FILES.items() if name != "app.css")
-    said = re.sub(r"//[^\n]*|<!--.*?-->", "", shown, flags=re.S)  # a comment may name the module
+    # a comment may name the module, and a guide may name a workflow type or a file as the code names it
+    said = re.sub(r"//[^\n]*|<!--.*?-->|<code>[^<]*</code>", "", shown, flags=re.S)
     for old in ("Cleaner", "the cleaner", "Needs you", "needs you", "waits for you", "needs a person"):
         assert old not in said, old
     assert "Repair agent" in said and "repair agent" in said and "needs human" in said

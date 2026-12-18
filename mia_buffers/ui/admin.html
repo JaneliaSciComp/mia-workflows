@@ -1,0 +1,284 @@
+<!-- The Docs view's Administrator guide: configuring, running and repairing an installation. -->
+<header>
+  <div class="eyebrow">Administrator guide</div>
+  <h1>MIA Buffers: run an installation</h1>
+  <p>
+    For the person who configures an installation, starts and stops its services, watches its caches and finds out
+    why work stopped. The <a href="#docs">user guide</a> explains how to prepare datasets and serve a buffer from the
+    page, and the <a href="#docs/architecture">developer guide</a> how the system is built.
+  </p>
+</header>
+<nav class="contents" aria-label="Chapters"><strong>In this guide</strong><ol>
+  <li><a href="#docs/admin/1">Configure an installation</a></li>
+  <li><a href="#docs/admin/2">Start, stop and observe</a></li>
+  <li><a href="#docs/admin/3">Commission and verify a deployment</a></li>
+  <li><a href="#docs/admin/4">Locate the evidence before restarting work</a></li>
+  <li><a href="#docs/admin/5">Caches and the keeper</a></li>
+  <li><a href="#docs/admin/6">How repair decisions are bounded</a></li>
+  <li><a href="#docs/admin/7">Serve a buffer by hand</a></li>
+  <li><a href="#docs/admin/8">Release and recovery</a></li>
+</ol></nav>
+
+<h2 id="chapter-admin-1">1. Configure an installation</h2>
+<p>
+  <code>mia.yaml</code> is the deployment configuration. <code>mia.yaml.example</code> documents the settings.
+  Service-specific blocks overlay shared settings, and <code>MIA_CONFIG</code> can select a different file. An
+  installation needs the configured Temporal service, worker environments, a snippets checkout, cluster access,
+  shared storage, a broker policy and the appropriate GitHub credentials.
+</p>
+<p>
+  Place <code>paths.local_root</code> and managed <code>temporal.state_dir</code> on host-local disk. Protect the
+  service token file, which authorizes worker writes. Keep the broker policy directory separate from paths mounted
+  read-write into worker sandboxes, and keep the ledger's directory out of them too, since the ledger holds the host
+  approvals the generated policy is built from. The operator's base policy remains distinct from the generated broker
+  policy.
+</p>
+<p>
+  <code>limits</code> controls individual jobs. <code>quota</code> controls cache management. <code>autonomy</code>
+  sets request-wide budgets and the pause switch. For example, <code>limits.job_bytes</code> bounds a single job’s
+  transfer, while <code>autonomy.root.max_fetch_bytes</code> bounds the work charged to a request across jobs. The
+  raw quota is a threshold for eviction and waiting, not a maximum upstream dataset size. A concurrency limit makes
+  a job wait. Reaching a spending cap can stop the round.
+</p>
+<h3>The settings</h3>
+<p>One file configures every deployment: <code>mia.yaml</code> (copy <code>mia.yaml.example</code>; <code>MIA_CONFIG</code> names another file). Its
+top-level sections are shared; each block under <code>services</code> overlays them for one service, and the service name is its
+<code>deployment</code>. Run an application by hand with <code>MIA_SERVICE=&lt;name&gt; &lt;app&gt; check</code>; through <code>mia</code>, <code>mia exec &lt;service&gt; check</code>
+sets <code>MIA_SERVICE</code> for you.</p>
+<ul>
+<li><b><code>paths.local_root</code></b> is needed by the mia-data and mia-buffers services and must be host-local disk, not NFS
+(<code>mia up</code> refuses otherwise). It holds <code>locks/</code> and buffer-api's SQLite ledger,
+<code>&lt;local_root&gt;/service/buffers.sqlite</code>, which is backed up on a timer under <code>&lt;state_dir&gt;/backups/</code>. The path is
+used as written, links unfollowed (on an image-mode host <code>/opt</code> is a link to <code>var/opt</code>): <code>mia up</code> binds
+<code>locks/</code> into each worker's sandbox at that path, the same directory for every worker, and a worker that finds
+no <code>locks/</code> there refuses to take a lock.</li>
+<li><b><code>service</code></b> names buffer-api (<code>url</code>). mia-data and mia-buffers both need it: every stage, timeline entry and
+action of a round lives there, and a worker without it refuses to start.</li>
+<li><b><code>service.token_file</code></b> (mode 600; <code>mia init-token</code> creates it) holds the buffer-api worker token and is mounted
+read-only into the workers. mia-buffers needs it; <code>mia up</code> refuses to start it without.</li>
+<li><b>Three blocks bound three scopes.</b> <code>limits</code> is per job (one csub job's bytes, walltime and attempts, one agent
+run's cost, one round's PR revisions). <code>quota</code> is per disk root (the shared caches' size, kept by the keeper's
+evictions). <code>autonomy</code> is per request (what every job of one root adds up to) plus the operator's switches:
+<code>pause</code> (<code>mia pause</code> and <code>mia resume</code> edit it in place, comments kept; every worker re-reads the file before each
+job), <code>quarantine_days</code>, and the <code>root</code> caps a request may spend in all (<code>max_usd</code>, <code>max_fetch_bytes</code>, <code>max_jobs</code>,
+<code>max_concurrent_jobs</code>, <code>max_days</code>). <code>max_usd</code> is money paid: an agent job is reserved at its per-run cap and
+settled at the cost Claude Code reports for it (<code>JobDone.cost_usd</code>, list price), both times
+<code>autonomy.price_factor</code>; a job whose cost nobody read keeps its reservation as its cost.</li>
+<li><b>A worker's own limits are in <code>temporal</code>.</b> <code>max_activities</code> is how many activities a worker runs at once on
+its main queue, and <code>max_awaits</code> how many cluster jobs it waits for at once on its await queue; a service's block
+may set its own. A worker that waits for fewer jobs than its requests may run together (<code>max_concurrent_jobs</code> for
+each request in work) leaves slots reserved and idle, and one with few places for activities lets a slow one (a
+job submit) hold up every round's next step.</li>
+</ul>
+<p><b>The <code>mia-buffers</code> block.</b> The buffers deployment reads its block of <code>mia.yaml</code> (<code>mia.yaml.example</code>; <code>buffers_repo</code> names the
+buffer and request workflows, in their ids and budget roots, and no issue is written there; <code>storage_root</code> is mia-data's, <code>raw_root</code> defaults to mia-data's <code>&lt;work_root&gt;/_cache</code> so a file
+either pipeline's reader took whole is cached once for both). <code>mia up mia-buffers</code> starts the broker (on the generated csub policy: <a href="#docs/architecture/9">Developer guide, Hosts</a>), buffer-api (<code>mia-buffers serve</code> on the host, bound to the host and port of <code>service.url</code>, log <code>mia logs mia-buffers api</code>) and the sandboxed
+worker, which may reach that host through the sandbox proxy. <code>service.url</code> must name the host (not <code>localhost</code>: the
+sandbox bypasses its proxy for loopback names, and inside it they point at the sandbox's own empty loopback). Where a
+proxy serves the page under another address (https on 443), <code>service.public_url</code> names it: every link to the page
+(timeline entries, a job's record) and the URL a consumer is shown start with it, while buffer-api
+listens on <code>service.url</code> and the workers call it there. By hand:
+<code>mia-buffers init-labels</code>, <code>mia-buffers serve</code>, <code>mia-buffers worker</code>, <code>mia-buffers schedule apply</code>.</p>
+<h2 id="chapter-admin-2">2. Start, stop and observe</h2>
+<p>
+  Use <code>pixi run mia up</code> to start the configured stack and <code>pixi run mia down</code> to stop it.
+  Workers stop gracefully and hand activities back to Temporal. Among application services, the API starts before
+  the workers and stops after they drain. Managed Temporal starts before the applications.
+  <code>pixi run mia restart</code> restarts application services without restarting Temporal unless it is named.
+  Consult <code>pixi run mia --help</code> and the repository deployment guide for service selection, deployment and
+  recovery details.
+</p>
+<p>
+  The page reports health and installation findings. A round may report “paused by the operator” when autonomy is
+  paused. The repair agent checks service problems before acting on subjects and uses the same revision-checked
+  action routes as a person. It leaves subjects behind service failures alone. Review the timeline, linked job
+  record and service health before intervening. Cancel a round before considering force stop. Force stop does not
+  kill a job already running.
+</p>
+<p>
+  The API makes scheduled SQLite backups under <code>state_dir/backups</code>. If the live ledger is missing and
+  backups exist, startup refuses to create an empty ledger and identifies the newest backup. The operator verifies
+  the intended installation and restores the chosen backup to the configured ledger path before starting the API.
+  This restores registry data, not Temporal history or image files. The recovery plan must cover those separately.
+</p>
+
+<h3>Health and restarts</h3>
+<p><b>Health.</b> <code>GET /health</code> says whether Temporal answers and whether a worker polls the task queue of each service
+in <code>mia.yaml</code> (a queue carries its service's name). The page asks every minute and keeps a line at its top for as
+long as one is away, with the <code>mia restart</code> that brings it back. Temporal remembers a poller for about five minutes,
+so a worker that stops is reported that long after; one that never started is reported at once.
+<code>GET /run/&lt;kind&gt;/&lt;number&gt;</code> is the Temporal status of a subject's latest run.</p>
+<p><b>Restarts.</b> <code>mia restart</code> restarts the services and leaves Temporal running unless it is named. <code>mia down</code> stops
+the service that runs buffer-api last; <code>mia up</code> starts it first, and its worker only once buffer-api takes
+connections (<code>api_started</code>), so no worker runs against a registry that does not answer. A worker is stopped, not
+killed: <code>mia down</code> sends its process SIGTERM and waits for it (<code>drain</code>). The worker's task queues stop together
+(<code>mia_core.temporal.until_stopped</code>), a running activity gets <code>DRAIN</code> (10 s) to finish, and one still running then
+is cancelled and handed back to Temporal, which gives it to the next worker at once. A worker that dies any other
+way leaves each running activity to its timeout: a job wait three minutes (its heartbeat), a job submit two
+(<code>heartbeats</code>, <code>BEAT_TIMEOUT</code>), any other its <code>seconds</code>. The jobs on the cluster run on through all of it: a wait
+finds its job again by id, and a submit is at most once per key. An activity that a workflow gives a heartbeat
+timeout (<code>beats=True</code> in <code>_act</code>) carries <code>@heartbeats</code>; <code>tests/test_core_temporal.py</code> holds the two together.</p>
+<p><b>Restart order.</b> buffer-api first, then the workers: <code>BufferConfig</code> is strict, so a worker that sends a config
+key the running service does not know gets 422 on <code>PUT /buffers/&lt;id&gt;</code>.</p>
+<h2 id="chapter-admin-3">3. Commission and verify a deployment</h2>
+<ol>
+<li>The operator installs the locked Pixi environment and provides the sandbox and mia-snippets checkouts. The harness checkout must be visible to cluster jobs. Staged paths must resolve on training nodes as well as on the worker.</li>
+<li>The operator configures service blocks, work and storage roots, repositories, and the csub base policy. If the service host cannot submit to LSF directly, the relay connects to a submit host over SSH. Production and development require separate state, policies and credentials.</li>
+<li><code>pixi run mia init-token</code> creates the worker secret named by <code>service.token_file</code>. The API URL must be reachable from the worker sandbox. A loopback address inside that sandbox does not reach the host service.</li>
+<li>For each configured service, <code>pixi run mia exec SERVICE check</code> checks its configuration. After startup, <code>pixi run mia ps</code> shows processes. Overview reports whether workers actually poll their queues. A process listing alone cannot confirm that a workflow can advance.</li>
+</ol>
+<h3>Fill an empty ledger</h3>
+<p><b>Sync commands</b>, for a service with an empty ledger or one that missed writes:</p>
+<pre>mia exec mia-buffers catalog sync [--ref &lt;catalog sha&gt;]   # load the catalog records of a commit
+mia exec mia-buffers datasets sync                        # rebuild the prepared rows from storage_root
+</pre>
+<h2 id="chapter-admin-4">4. Locate the evidence before restarting work</h2>
+<table><thead><tr><th>Question</th><th>Where to look</th></tr></thead><tbody>
+<tr><td>What decision is outstanding?</td><td>Overview shows the computed status. The subject timeline records the current stage pass and the reason the previous pass ended.</td></tr>
+<tr><td>What happened on the cluster?</td><td>The timeline's Jobs link opens the job record. It contains the request, csub reply, outcome, usage and log ends. The worker writes these compressed records under <code>work_root/_jobs</code>. Transfer evidence belongs to the job that performed it.</td></tr>
+<tr><td>Is there an installation problem?</td><td><code>pixi run mia logs mia-buffers api</code> shows the service log. <code>pixi run mia logs SERVICE worker</code> and <code>pixi run mia logs SERVICE broker</code> distinguish a missing worker from a submission problem.</td></tr>
+<tr><td>Is storage occupied or actually in use?</td><td>The Cache tab shows assets and references. <code>pixi run mia exec mia-buffers assets sync --dry-run</code> reports what a keeper pass would do without removing data.</td></tr>
+</tbody></table>
+<h2 id="chapter-admin-5">5. Caches and the keeper</h2>
+<p>
+  Two shared roots hold what jobs fetched and staged: the raw cache (<code>raw_root</code>: source files a reader took
+  whole or a person placed) and the staged cache (<code>staged_root</code>: the pyramids buffers serve). The keeper is
+  the only code that deletes under them. What the caches hold and how a round uses them is in the
+  <a href="#docs/architecture/11">Developer guide, The cache</a>.
+</p>
+<p><b>The keeper.</b> <code>MiaCacheKeeper</code> runs on the schedule <code>&lt;deployment&gt;-keeper</code> every <code>keeper.minutes</code>
+(<code>mia-buffers schedule</code>, which <code>mia up</code> runs). One pass:</p>
+<ol>
+<li>datasets sync and assets sync (each with a 10-minute timeout);</li>
+<li>stale builds: a <code>staging</code> row whose csub job is gone becomes <code>missing</code>;</li>
+<li><code>.building-*</code> directories older than <code>quota.hold_hours</code> are removed (a build whose artifact row says <code>staging</code>
+is spared, whatever its age), and so are empty raw directories (a job's mount point that never received a file;
+the scan does not register one, and drops the row of one it had);</li>
+<li>eviction per root until usage is under <code>quota.&lt;kind&gt;_bytes - quota.headroom_bytes</code>, oldest <code>last_used</code> first,
+free assets only: no refs, <code>ready</code>, unused for <code>hold_hours</code>, not within its quarantine hold, and for raw no
+mia-data round in progress on the record and the record's lock not held. An evicted row keeps <code>state: evicted</code>,
+<code>bytes: 0</code>. A directory is renamed to <code>.building-evicted-*</code> before removal, so a half-removed artifact is
+never reused;</li>
+<li>the lifecycle signals of serving and staged versions (<a href="#docs/architecture/12">Developer guide, While it serves</a>);</li>
+<li>a catalog sync of <code>main</code> when older than <code>keeper.catalog_sync_hours</code> (mark file
+<code>&lt;state_dir&gt;/keeper/catalog-synced-at</code>).</li>
+</ol>
+<p>The activity heartbeats every minute from a background task, whatever step it is in. Its report goes to the
+registry (<code>PUT /keeper</code>) and the Cache tab shows it.</p>
+<p><code>quota.*_bytes: 0</code> means unlimited (the default). When nothing is evictable and a root is still over quota, the
+report says by how much. Only the buffers worker's keeper deletes under the roots; buffer-api never does. Keep
+<code>quota.hold_hours</code> above the queue wait plus the stage walltime, for a build whose row write was lost.</p>
+<pre>mia exec mia-buffers assets sync --dry-run   # report what a pass would do
+mia exec mia-buffers assets sync             # a pass by hand; refused on a host without &lt;local_root&gt;/locks
+</pre>
+<p><code>--dry-run</code> still runs the two syncs (reads and idempotent writes) and the catalog sync with its mark, but deletes
+nothing and writes no eviction, stale-build or over-quota state.</p>
+<p><b>Reading a raw cache by hand.</b> A cache entry is the upstream file's own bytes (a zip member inflated and
+CRC-checked) under a hash of its URL and validators. <code>mia-buffers raw &lt;raw_root&gt;/&lt;record id&gt;</code> prints each entry
+with the name it had upstream (<code>&lt;zip name&gt;/&lt;member path&gt;</code> for a member), and <code>--to &lt;folder&gt;</code> makes that folder with
+a symlink per file, which any viewer opens by its own name. With <code>--copy</code> the folder holds copies instead: they
+outlast an eviction and open over a share that does not follow links.</p>
+<h2 id="chapter-admin-6">6. How repair decisions are bounded</h2>
+<p>
+  A stage describes where a round is. A phase says whether it is working, waiting, stopped, done or not started. The
+  API combines that phase with shelving and the repair case to compute the status on Overview. A repair case is a
+  record of attempted remedies, not a second list of tasks for people.
+</p>
+<p>
+  The repair agent first looks for installation-wide problems such as an unavailable worker. For a subject it can
+  act on, it reads the revision, chooses from a fixed set of remedies and submits a keyed action. It cannot write a
+  success stage or declare a dataset prepared. It will not start another round over a live job left by the old one
+  or override a person who intervened after the case opened. A repair requiring new pins must restart the dataset
+  rather than resume it.
+</p>
+<p>
+  A stage job that failed on a prepared dataset also opens a case, about that dataset. A read-only agent always
+  diagnoses it. Only the cause <code>data</code> leads to an action: the dataset is restarted with the diagnosis
+  as its note, and that round's debugger reproduces the failed read before it briefs. Any other cause is recorded
+  on the case, and a dataset at <code>done</code> never reads <b>needs human</b> because of it.
+</p>
+<p>
+  The rules, the cases and the diagnosis are in the <a href="#docs/architecture/14">Developer guide, The repair agent</a>.
+</p>
+<h2 id="chapter-admin-7">7. Serve a buffer by hand</h2>
+<p>The <code>MiaBuffer</code> workflow runs these steps for a round; each can also be run by hand.</p>
+<ol>
+<li>
+<p><b>Plan.</b> <code>mia-buffers plan docs/specs/buffer-2d-gray.example.yaml --catalog-dir &lt;catalog checkout&gt; --json plan.json</code> writes the data pool with a weight, a voxel size (documented or assumed) and a channel recipe per
+record.</p>
+</li>
+<li>
+<p><b>Stage</b> each dataset you want to serve with the mia-snippets harness (see that repo's <code>SPEC.md</code> §7):
+<code>harness stage binding.yaml --snippets &lt;snippets dir&gt; --record record.yaml --plan plan-rule.json --voxel-size voxel_size.json --out &lt;staged root&gt;/&lt;record id&gt;/</code>. The output holds <code>stage.json</code> and one sparse
+OME-Zarr 0.6 image <code>v&lt;i&gt;.zarr</code> per raw volume, with only the chunks of the planned samples written. The worker
+path (<code>prepare_stage</code>) writes <code>plan-rule.json</code> and <code>voxel_size.json</code> next to the job; for a manual stage write
+them by hand:</p>
+<pre>plan-rule.json    {&quot;artifact_id&quot;: &quot;&lt;artifact id&gt;&quot;, &quot;levels_key&quot;: &quot;&lt;levels key&gt;&quot;, &quot;harness_commit&quot;: &quot;&lt;sha&gt;&quot;,
+                   &quot;env_digest&quot;: &quot;&lt;digest&gt;&quot;, &quot;rule&quot;: {&lt;the plan row's plan_rule&gt;}}
+voxel_size.json   {&quot;x&quot;: {&quot;nm&quot;: 8.0, &quot;source&quot;: &quot;record&quot;}, &quot;y&quot;: {...}, &quot;z&quot;: {&quot;nm&quot;: 8.0, &quot;source&quot;: &quot;assumed&quot;,
+                   &quot;basis&quot;: &quot;&lt;why&gt;&quot;}}      # source: record | assumed | synthetic | file; basis is optional
+</pre>
+<p><code>file</code> is the harness's own (it reads the size from the image file); the worker never writes it.</p>
+</li>
+<li>
+<p><b>Serve.</b> <code>mia-buffers serve</code> runs buffer-api from the configuration: host and port from <code>service.url</code>, the
+ledger at <code>&lt;local_root&gt;/service/buffers.sqlite</code>, backups under <code>&lt;state_dir&gt;/backups/</code> every <code>keeper.minutes</code>,
+and every worker write needs the token from <code>service.token_file</code>. It holds no GitHub credential and never
+reads pixels.</p>
+</li>
+<li>
+<p><b>Register.</b> <code>mia-buffers register plan.json &lt;spec&gt; --staged-root &lt;staged root&gt; --url http://host:8765 --buffer &lt;id&gt; --config mia.yaml [--plan-hash &lt;hash&gt;]</code> creates the buffer and
+registers every pooled, staged volume. Each volume is cut by its plan row's <code>split</code> policy and rule (<a href="#docs/architecture/8">Developer guide, A buffer round</a>: The split policy). The buffer pins its recipe (tensorizer, params, the harness commit and env digest read from the
+configuration's harness pin) and the plan's hash (default: sha256 of the plan file's text). Unstaged records
+are listed as skipped, volumes the coarsest crop does not fit as refused. It then writes the <code>serving</code>
+event, without which buffer-api refuses consumers.</p>
+</li>
+<li>
+<p><b>Consume.</b> In an environment of the trainer's own, with torch and muvit for training, where buffer-api
+and the staged root are reachable: <code>pip install mia-buffers</code> brings the client and the harness with its
+tensorizers (the repository's
+<a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/docs/development.md"><code>docs/development.md</code></a>, The packages on PyPI).</p>
+<pre>from mia_buffers.client import BufferDataset
+
+URL = &quot;http://host:8765&quot;
+train_ds = BufferDataset(URL, &quot;&lt;id&gt;&quot;, &quot;train&quot;, n_samples=4000)
+val_ds = BufferDataset(URL, &quot;&lt;id&gt;&quot;, &quot;val&quot;)
+</pre>
+<p>To read with a harness checkout (a tensorizer in work, a harness ahead of its release), run in the
+mia-snippets <code>harness/</code> pixi env with this repository on <code>PYTHONPATH</code> and name the checkout:
+<code>BufferDataset(..., tensorizers=&quot;&lt;mia-snippets checkout&gt;&quot;)</code>, or export <code>MIA_BUFFERS_TENSORIZERS</code>.</p>
+<p><code>MuViTMAE2d(in_channels=train_ds.n_channels, levels=train_ds.levels, ...)</code> takes it as it is; the <code>DataLoader</code>
+takes <code>collate_fn=BufferDataset.collate</code>, because a buffer mixes datasets whose label layers differ and
+torch's default collate needs identical samples (the batch keeps the keys every sample has, <code>meta</code> as a list).
+Train is a stream of crops (<code>idx</code> only has to be under <code>len</code>, which is <code>n_samples</code>); val and test replay a frozen list that is
+identical every epoch. Each DataLoader worker registers its own consumer. <code>GET /buffers/&lt;id&gt;/status</code> shows
+servable volumes per split, draws per volume and consumers.</p>
+<p>Every sample of a buffer has the buffer's axes (<code>train_ds.ndim</code> of them): in a buffer whose axes are z, y, x
+a 3D crop is <code>img (L, C, 32, P, P)</code> and a plane <code>img (L, C, 1, P, P)</code>, with <code>bbox</code> 0 to 0 and <code>pixel_size</code> 0
+along z. The two do not stack, so a consumer names the dimensionalities it draws and a trainer that wants
+both opens one dataset for each: <code>BufferDataset(URL, &quot;&lt;id&gt;&quot;, &quot;train&quot;, n_samples=4000, dims=[&quot;3D&quot;])</code>. Train
+then draws by weight among the volumes of those records, and a frozen list is read in its order with the
+others left out (<code>?dims=2D,3D</code> on <code>next</code> and <code>split/&lt;name&gt;</code>). <code>collate</code> says so when it is handed two sizes.</p>
+</li>
+</ol>
+<h2 id="chapter-admin-8">8. Release and recovery</h2>
+<p>
+  In a release installation, <code>pixi run mia release TAG</code> installs a tagged checkout with its lockfile,
+  verifies the configured services, switches the <code>current</code> link and restarts the applications. A previous
+  installed tag can be selected the same way. Switching code does not rewind the ledger or Temporal histories.
+  Deploy the harness first when a worker change depends on it. A round pins the harness at its start.
+</p>
+<p>
+  For a controlled pause, <code>pixi run mia pause</code> prevents new jobs at their next submission check. It does
+  not interrupt a job already running. <code>pixi run mia resume</code> lifts that installation switch. Resuming an
+  individual stopped dataset is a separate page action. A repair case must not restart work while a job left by the
+  old round is still alive.
+</p>
+<p>
+  Installing, the relay, a release and what a change owes an installation by hand are in the repository's
+  <a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/docs/deployment.md">deployment and release procedures</a>,
+  which also say where to look when the page is slow. Running under a bot identity is in
+  <a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/docs/github-app.md">the GitHub App guide</a>, and
+  autodev's operations and known gaps in the
+  <a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/docs/autodev-runbook.md">autodev runbook</a>.
+</p>

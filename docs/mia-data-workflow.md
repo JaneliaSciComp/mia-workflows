@@ -2,7 +2,8 @@
 
 How a dataset in the MIA catalog becomes a set of verified, saved image crops, and which component does
 each step. The setup checklist is the mia-data section of [`docs/autodev-runbook.md`](autodev-runbook.md); the
-registry, the action routes and the page are described in [`docs/development.md`](development.md).
+registry, the action routes and the page are described in the page's Developer guide
+([`mia_buffers/ui/architecture.html`](../mia_buffers/ui/architecture.html)).
 
 ```mermaid
 flowchart TD
@@ -245,7 +246,7 @@ what a read of each costs (`raw_access`: about the box asked for, the plane it l
 file) and the coarser scales of each that the source stores and the job checked against the array (`raw_scales`);
 the row also says how many labels the binding pairs with each (`raw_labels`). A buffer's plan fits, weighs and
 estimates a dataset from these, without opening its source
-([`development.md`](development.md#staging-by-dimensionality)).
+(the Developer guide, Follow a buffer: How each dimensionality is staged).
 
 The trusted crop job reads its record on demand, as a buffer's stage job does: by range where the reader can, and a
 file whole into the record's raw cache (`paths.work_root/_cache/<record>`) where it cannot, within
@@ -299,7 +300,7 @@ only where the harness broke one of its own promises (it asked a reader for more
 did not check, let a limit through), and that is a `blocked`.
 
 **The rework of a failed stage.** A prepared dataset whose stage job failed in a training buffer can be sent a
-`go` by the repair agent, with its diagnosis as the note (`docs/development.md`, The repair agent). That round's
+`go` by the repair agent, with its diagnosis as the note (the Developer guide, The repair agent). That round's
 debugger finds the repair agent's entry in the timeline, which says what failed and where. Before it briefs, it
 reproduces the failure with the binding as it is: a probe that reads the file that failed and keeps the
 comparison that failed (for a reader that takes an array's shape from its first file, a draft binding of an

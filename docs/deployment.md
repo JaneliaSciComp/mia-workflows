@@ -172,7 +172,7 @@ ss -ltn 'sport = :<port of service.url>'            # Send-Q is the listener's q
 
 An installation keeps the hosts its jobs may reach in buffer-api's ledger (`<local_root>/service/buffers.sqlite`, table
 `host_approvals`): each approval is for one dataset or for all datasets, and a person makes or withdraws it on the page
-([`development.md`](development.md), Hosts); buffer-api can also make one by itself (below). Three things about it are
+(the page's Developer guide, Hosts); buffer-api can also make one by itself (below). Three things about it are
 the operator's.
 
 **The ledger decides what the policy holds.** `mia up` and buffer-api generate `<csub.policy_dir>/broker.toml` from

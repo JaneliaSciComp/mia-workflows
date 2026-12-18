@@ -9,7 +9,9 @@ a training-buffer spec into staged OME-Zarr pyramids and a service that hands mu
 The three meet in **buffer-api**'s registry and its web page, where a person starts, approves and cancels rounds. Setup:
 [`docs/autodev-local-setup.md`](docs/autodev-local-setup.md). Running it under a bot identity:
 [`docs/github-app.md`](docs/github-app.md). Installations, releases and the relay:
-[`docs/deployment.md`](docs/deployment.md).
+[`docs/deployment.md`](docs/deployment.md). How to use, administer and change mia-data and mia-buffers is in the
+page itself, under **Docs**: a user guide, an administrator guide and a developer guide, which are the files
+`guide.html`, `admin.html` and `architecture.html` of [`mia_buffers/ui/`](mia_buffers/ui/).
 
 ## autodev
 
@@ -86,7 +88,7 @@ workspace, and takes a file whole only where ranges will not do (a server that i
 member). Only a file taken whole lands in the raw cache, where later jobs find it. One job transfers at most
 `limits.job_bytes`; the raw quota is where staging waits while the cache is over it, never a charge for the
 record; and a dataset whose files a person placed by hand is staged from the cache with no network. The path of
-one record, the caps and what a rebuild reads: [Sourcing on demand](docs/development.md#sourcing-on-demand).
+one record, the caps and what a rebuild reads: the Developer guide, Sourcing on demand.
 
 **A crop has a size along every axis of its data.** The catalog's dimensionalities are 2D, 2D+t, 3D and 3D+t, and
 a spec names a patch block for each it selects: `3D: {z: 32, y: 256, x: 256}` gives crops 32 planes deep,
@@ -97,8 +99,8 @@ at every level. A time series is read as one array with a time axis, a frame at 
 one range per split, along the axis with the most room (runs of frames of a long series, runs of planes of a deep
 stack, bands of rows of a single image), so no two splits share a voxel. A buffer may hold several
 dimensionalities; every sample has the buffer's axes, a shallower crop being one voxel along the axis it lacks,
-and a trainer draws one dimensionality at a time. What each dimensionality stages, as a table:
-[Staging by dimensionality](docs/development.md#staging-by-dimensionality).
+and a trainer draws one dimensionality at a time. What each dimensionality stages, as a table: the Developer
+guide, Follow a buffer.
 
 **A stage reads and writes little.** Crops are placed at random, each by itself, and a stage job reads from the
 source the box of each crop at each level and no more; a staged chunk (one plane of patch × patch voxels) holds the
@@ -109,8 +111,8 @@ can ask instead for the levels a source's own pyramid already stores (`sampling.
 reads a fraction of the box and gives the source's downsampling. A reader can send many reads at once. The chunks
 of a level are kept in shards, files of up to 1,024 chunks that the stage job writes by appending, so a crop of
 256 × 256 × 256 voxels is 4 to 20 files per level and channel, where a file per chunk would be up to 1,024, and
-a trainer reads about three times as many deep samples a second. The whole list, with what was measured:
-[What keeps a round fast](docs/development.md#what-keeps-a-round-fast).
+a trainer reads about three times as many deep samples a second. The whole list, with what was measured, is in
+the same chapter.
 
 A dataset that is not prepared is out of the pool. A preparation request (*Prepare these datasets* on the page)
 hands its records to mia-data, each with a `go` sent through buffer-api and charged to the request, and follows
@@ -180,5 +182,5 @@ Agents are untrusted code driven by text from issues, so they never run on the h
 | `mia_data/` | mia-data: workflows, activities, harness job specs, CLI (`pixi run mia exec mia-data ...`) |
 | `mia_buffers/` | mia-buffers: the `MiaBuffer` and `MiaPrep` workflows, the planner, stage job specs, the cache keeper, the repair agent, buffer-api with its ledger, registry and page, and the `BufferDataset` client |
 | `mia_ops/` | `pixi run mia`: starts, stops and inspects every service in `mia.yaml` (Temporal, autodev, snippets, mia-data, mia-buffers, buffer-api), and `mia exec <service> <cmd>` runs an app command with that service's config; `mia pause` / `mia resume` stop and release every workflow at its next job |
-| `docs/` | setup guides, the [mia-data workflow overview](docs/mia-data-workflow.md) and the [development guide](docs/development.md); design notes, the runbook, `specs/` and `plans/` |
+| `docs/` | setup guides, the [mia-data workflow overview](docs/mia-data-workflow.md) and [how to run the checks](docs/development.md); design notes, the runbook, `specs/` and `plans/` |
 | `tests/` | unit tests (`pixi run test`); no GitHub, LSF or Temporal server needed. `pixi run lint` runs ruff, `pixi run typecheck` runs mypy |

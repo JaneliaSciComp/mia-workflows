@@ -15,13 +15,13 @@ import { viewFlow } from "./flow.js";
 import { viewHosts } from "./hosts.js";
 
 // ---- the Docs view
-// Static: show one of the two documents and mark its sub-tab. A document is a file of the page (guide.html,
-// architecture.html), read when it is first shown. It is this package's own HTML, so it is parsed into nodes;
+// Static: show one of the three documents and mark its sub-tab. A document is a file of the page (guide.html,
+// architecture.html, admin.html), read when it is first shown. It is this package's own HTML, so it is parsed into nodes;
 // nothing a job or a record wrote is ever shown this way.
 const docsLoads = new Map();
 async function viewDocs(arg) {
   const [name, chapter] = arg.split("/");
-  const doc = name === "architecture" ? "architecture" : "guide";
+  const doc = ["architecture", "admin"].includes(name) ? name : "guide";
   const routeHash = location.hash;
   document.querySelectorAll("[data-doc]").forEach(a => {
     a.hidden = a.dataset.doc !== doc;
