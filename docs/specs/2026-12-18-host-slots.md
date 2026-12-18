@@ -1,13 +1,14 @@
 # MIA: one limit per host for every job, learned from what the host does — Spec
 
-**Status:** v0.3 · 2026-12-18 · approved 2026-12-18 with the defaults of §10. v0.2 took in a review of v0.1, whose
-seven findings were each checked against the code and hold (§5.1 to §5.5, §9). v0.3 says where a limit is shown
-(§5.8, the user's). The direction is the user's (2026-12-18): preparation and staging share a single limit per
-host, and the limit is learned for each host from what that host can handle. What is marked *call* is the author's,
-and §10 lists the decisions that are the user's to make. Rests on the [host
-throughput](2026-11-21-host-throughput.md) spec (the ledger's per-minute rows are what the limit is learned from),
-the autonomous-gates spec (§8: a job reserves in its request's budget before it runs) and the [stage on
-demand](2026-11-20-stage-on-demand.md) spec (a stage job reads its source while it runs).
+**Status:** v0.4 · 2026-12-18 · approved 2026-12-18 with the defaults of §10; v0.4 takes in what the plan
+(`docs/plans/2026-12-18-host-slots.md`) settled in §5.3 and §5.8. v0.2 took in a review of v0.1, whose seven
+findings were each checked against the code and hold (§5.1 to §5.5, §9). v0.3 says where a limit is shown (§5.8,
+the user's). The direction is the user's (2026-12-18): preparation and staging share a single limit per host, and
+the limit is learned for each host from what that host can handle. What is marked *call* is the author's, and §10
+lists the decisions that are the user's to make. Rests on the [host throughput](2026-11-21-host-throughput.md) spec
+(the ledger's per-minute rows are what the limit is learned from), the autonomous-gates spec (§8: a job reserves in
+its request's budget before it runs) and the [stage on demand](2026-11-20-stage-on-demand.md) spec (a stage job
+reads its source while it runs).
 
 ## 1. Intent
 
@@ -154,8 +155,11 @@ it ends. The reservation now names the job's hosts and the address its job's rec
   back its raw-cache lock, a stage dataset also its stage slot, waits, and starts over from the lock. No lock
   lapses behind a wait: the lock's lease is 15 minutes and only a running job's wait renews it. This holds for
   the concurrency cap's wait too, which is the same answer to the same call.
+  A job that follows another under the same lock (the verify job after a trusted crop job) is given no host,
+  so no host refuses it; its wait for the concurrency cap is as it was.
 - **Every waiter asks at the same steady interval** (*call*: five minutes, no doubling), so a job that just
   arrived has no advantage over one that has waited an hour. A slot goes to whoever asks next (§10, 5).
+  A snippet round's job asks from inside its submit activity, at the pace of that activity's retries.
 - **A round's waiting costs history per host, not per dataset.** Of a buffer round's datasets on one host, at
   most as many ask at a tick as the host's limit: more could not be served. A round with 120 datasets on one
   archive must not write 120 activities at each tick.
@@ -264,10 +268,10 @@ A learned limit is a number nobody typed, so it is shown wherever a host is (the
   for example "7: at 8 its jobs waited 44% of their time, over 62 minutes" or "3: not yet used at 3 for 30
   minutes". Under it, the levels the limit was read from: per level the minutes of evidence, the wait share and
   whether the level is clean or full. The jobs that wait for the host are listed with their datasets.
-- **A dataset's Hosts card** links each host's name to the host's page, so the way from a dataset that waits
-  to the reason is one click.
-- **A waiting dataset** names the host: a buffer's dataset in its row of the Source step, a dataset round in
-  its open pass. The name links to the host's page.
+- **A dataset's Hosts card** links each host's name to the host's page and gives its slots held and its
+  limit, so the way from a dataset that waits to the reason is one click.
+- **A waiting dataset** names the host: a buffer's dataset in its row of the Source step, and a dataset
+  round on its Hosts card, which marks the host its round waits for.
 - **The Source step** says how many jobs a round runs at once and points to the Hosts page for the hosts'
   limits, where it gives `per_source` today.
 
