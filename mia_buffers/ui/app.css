@@ -406,11 +406,6 @@ td:has(img.thumb){padding-top:2px;padding-bottom:2px}
 .docs .doc-body aside.warning{border-color:var(--warn);background:var(--warn-soft)}
 .docs .doc-body aside.example{border-color:var(--s3)}
 .docs .doc-body aside > :last-child{margin-bottom:0}
-.docs .doc-body .copy-link{font-size:12px;margin-left:10px;vertical-align:middle}
-.docs .contents summary{cursor:pointer;color:var(--fg2);font-size:13px}
-.docs .contents ul{list-style:none;margin:0;padding-left:12px}
-.docs .contents ul a{color:var(--fg2)}
-.docs .contents ul a:hover{text-decoration:underline}
 .docs .table-scroll{overflow:auto;margin-bottom:16px}
 .docs .table-scroll table{margin-bottom:0;min-width:min(540px,100%)}
 #docSearch{width:min(660px,94vw);max-height:80vh}

@@ -61,51 +61,16 @@ function markChapter() {
     else link.removeAttribute("aria-current");
   }
 }
-// Keep section addresses independent of heading text and order. Build the index before adding controls.
-function indexDoc(doc, body, contents) {
+// Keep section addresses independent of heading text and order.
+function indexDoc(doc, body) {
   const sections = [];
-  let chapter, list;
   for (const node of body.children) {
     if (node.matches("header,h2,h3")) {
       const title = node.querySelector("h1")?.textContent || node.textContent;
       const part = node.id.replace(/^chapter-/, "").slice(doc.length + 1);
       const href = `#docs/${doc}${part ? "/" + part : ""}`;
       sections.push({ title, href, text: "" });
-      if (node.matches("h2")) {
-        chapter = contents.querySelector(`a[href="${href}"]`).parentElement;
-        list = null;
-      } else if (node.matches("h3")) {
-        if (!list) {
-          list = el("ul");
-          chapter.append(el("details", {}, el("summary", {}, "Sections"), list));
-        }
-        list.append(el("li", {}, el("a", { href }, title)));
-      }
-      if (part) {
-        const copy = el(
-          "button",
-          {
-            type: "button",
-            class: "btn copy-link",
-            title: "Copy link to " + title,
-            onclick: async () => {
-              const url = new URL(href, location.href).href;
-              try {
-                await navigator.clipboard.writeText(url);
-                copy.textContent = "Copied";
-                setTimeout(() => {
-                  copy.textContent = "Copy link";
-                }, 1800);
-              } catch {
-                window.prompt("Copy this section link:", url);
-              }
-            },
-          },
-          "Copy link",
-        );
-        node.append(copy);
-        continue;
-      }
+      if (part) continue;
     }
     const text = node.matches("table")
       ? [...node.querySelectorAll("th,td")].map(cell => cell.textContent).join(" ")
@@ -195,7 +160,7 @@ async function loadDoc(doc, article) {
     );
     const contents = body.querySelector("nav.contents");
     contents.remove();
-    const sections = indexDoc(doc, body, contents);
+    const sections = indexDoc(doc, body);
     article.replaceChildren(contents, body);
     return sections;
   } catch (e) {
