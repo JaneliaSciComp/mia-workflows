@@ -123,6 +123,7 @@ export function hostsCard(record, answer, reload) {
     card(
       "Hosts",
       "Each host this dataset's jobs download from or were refused, and whether they may reach it.",
+      el("a", { href: "#docs/guide/hosts" }, "Which hosts should I approve?"),
       ...kids,
     );
   if (!answer) return null; // the request failed: the banner says how

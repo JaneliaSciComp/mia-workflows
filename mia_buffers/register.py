@@ -241,6 +241,47 @@ def shortfall(report: dict) -> str:
     return text(f" Short of its plan: {'; '.join(short[:SHORT_SHOWN] + more)}.", 2000) if short else ""
 
 
+def _factors(value: object) -> str | None:
+    """A factor per axis of a stage.json level as `2×2×2` (z, y, x, those it names), or None when it is not whole
+    numbers along some of them."""
+    if not (isinstance(value, dict) and value and set(value) <= set("zyx")):
+        return None
+    if not all(type(factor) is int and 0 < factor < MAX_FACTOR for factor in value.values()):
+        return None
+    return "×".join(str(value[axis]) for axis in "zyx" if axis in value)
+
+
+MAX_FACTOR = 1 << 20  # a factor of a scale along one axis, as a stage job reports it
+
+
+def scales_read(report: dict) -> str:
+    """` Read from the source's own scales: level 2 from 2×2×2; level 4 from 4×4×4.`, to
+    follow the line that says a record is servable: each level of the record's stage.json that is a scale the
+    source stores (`read_from`: the scale's factor per axis),
+    once for each scale the record's volumes read it from, and how many scales the harness dropped
+    (`scales_dropped`). "" when every level was read from the arrays the binding names and none was dropped. It
+    is a job's file: only whole numbers become text."""
+    volumes = report.get("volumes")
+    read: list[str] = []
+    for volume in volumes if isinstance(volumes, list) else []:
+        levels = volume.get("levels") if isinstance(volume, dict) else None
+        for level in levels if isinstance(levels, list) else []:
+            source = level.get("read_from") if isinstance(level, dict) else None
+            if not isinstance(source, dict) or type(level.get("factor")) is not int:
+                continue
+            scale = _factors(source.get("factors"))
+            if scale is None:
+                continue
+            line = f"level {level['factor']} from {scale}"
+            if line not in read:
+                read.append(line)
+    dropped = report.get("scales_dropped")
+    said = [f" Read from the source's own scales: {'; '.join(read[:SHORT_SHOWN])}."] if read else []
+    if isinstance(dropped, list) and dropped:
+        said.append(f" The harness dropped {len(dropped)} of the reader's scales (stage.json `scales_dropped`).")
+    return text("".join(said), 2000) if said else ""
+
+
 def check_volume(volume: object) -> str | None:
     """Why a stage.json volume entry cannot be registered, or None. The stage job is reviewed code, but its output
     is still a job's file: the path must stay inside the staged directory and the keys the body needs must exist."""
@@ -272,8 +313,9 @@ def check_volume(volume: object) -> str | None:
 
 def _is_candidate(candidate: object) -> bool:
     """A planned sample as the harness writes it: a plane dict, a size along the axes it is deeper than a voxel
-    along (none for a plane crop), a finite centre in nm along those axes and y and x, int levels and patch, and
-    the per-level starts dict; served to consumers verbatim, so typed here."""
+    along (none for a plane crop), a finite centre in nm along the axes of space it is placed on (y and x, and z
+    for a size along z; along t a crop has a start and no centre), int levels and patch, and the per-level starts
+    dict; served to consumers verbatim, so typed here."""
     if not isinstance(candidate, dict):
         return False
     centre, levels, size = candidate.get("centre_nm"), candidate.get("levels"), candidate.get("size", {})
@@ -282,7 +324,7 @@ def _is_candidate(candidate: object) -> bool:
         and isinstance(size, dict)
         and all(axis in ("t", "z") and type(n) is int and n > 1 for axis, n in size.items())
         and isinstance(centre, list)
-        and len(centre) == 2 + len(size)
+        and len(centre) == 2 + ("z" in size)
         and all(type(value) in (int, float) and math.isfinite(value) for value in centre)
         and isinstance(levels, list)
         and all(type(level) is int for level in levels)
@@ -410,8 +452,9 @@ def volume_bodies(
 
 
 def _planes(volume: dict) -> int:
-    axes, shape = volume["axes"], volume["shape"]
-    return int(shape[axes.index("z")]) if "z" in axes else 1
+    """The planes a volume holds, those of every frame: what a record's weight is shared among its volumes by."""
+    extents = dict(zip(volume["axes"], volume["shape"], strict=True))
+    return int(extents.get("t", 1)) * int(extents.get("z", 1))
 
 
 def _channels(volume: dict) -> int:

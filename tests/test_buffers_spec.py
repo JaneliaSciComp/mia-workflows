@@ -249,6 +249,21 @@ def test_a_buffer_has_one_size_per_axis_and_a_record_its_blocks():
     assert _sized().axes() == "yx"
 
 
+def test_a_block_that_names_t_gives_crops_of_that_many_frames_and_the_buffer_a_t_axis():
+    movie = _sized(**{"2D+t": {"t": 8, "y": 256, "x": 256}})
+    assert (movie.size(), movie.axes(), shape_errors(movie)) == ({"t": 8}, "tyx", [])
+    assert movie.crop_size("2D+t") == {"t": 8} and movie.crop_size("2D") == {}
+    both = _sized(**{"3D": {"z": 32, "y": 256, "x": 256}, "3D+t": {"t": 8, "z": 32, "y": 256, "x": 256}})
+    assert (both.size(), both.axes(), shape_errors(both)) == ({"t": 8, "z": 32}, "tzyx", [])  # t first
+    assert both.crop_size("3D+t") == {"t": 8, "z": 32} and both.crop_size("3D") == {"z": 32}
+    # a block with time that names no t, or one frame, gives single frames and the buffer no t axis
+    frames = _sized(**{"2D+t": {"y": 256, "x": 256}, "3D+t": {"t": 1, "z": 32, "y": 256, "x": 256}})
+    assert (frames.size(), frames.axes()) == ({"z": 32}, "zyx")
+    assert frames.crop_size("2D+t") == {} and frames.crop_size("3D+t") == {"z": 32}
+    uneven = _sized(**{"2D+t": {"t": 8, "y": 256, "x": 256}, "3D+t": {"t": 4, "z": 32, "y": 256, "x": 256}})
+    assert shape_errors(uneven) == ["sampling.patch: one size per axis; t is 2D+t 8, 3D+t 4"]
+
+
 def test_blocks_that_name_one_axis_name_one_number_and_a_stored_definition_still_loads():
     spec = _sized(**{"3D": {"z": 32, "y": 256, "x": 256}, "3D+t": {"z": 16, "y": 128, "x": 128}})  # it loads
     assert shape_errors(spec) == [

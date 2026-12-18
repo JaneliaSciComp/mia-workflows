@@ -6,8 +6,13 @@ checks, untrusted-output helpers, the job record), `autodev/` (GitHub issue → 
 `mia_buffers/` (training buffers: the `MiaBuffer` and `MiaPrep` workflows, the planner, the cache keeper, the repair
 agent, the buffer-api service with its ledger, registry and page, and the `BufferDataset` client). `mia_data` imports
 from `autodev`, `mia_buffers` from both, never the reverse; every package may import `mia_core`, which imports none of
-them. A fifth, `mia_ops/`, is the `mia` command that starts, stops and releases the services. Full guide:
-[`docs/development.md`](docs/development.md); what each part is for: the [README](README.md).
+them. A fifth, `mia_ops/`, is the `mia` command that starts, stops and releases the services. What the system does
+is documented in the page's Docs tab and nowhere else: four documents that are files of the page: guides for users
+(`mia_buffers/ui/guide.html`), developers (`architecture.html`: how it is built) and administrators
+(`admin.html`), and the reference (`reference.html`: the rules, routes, stages and files), each changed in the
+commit that changes what it describes. Running the checks,
+replay fixtures and packaging: [`docs/development.md`](docs/development.md); what each part is for: the
+[README](README.md).
 
 How the pieces meet: mia-data prepares a dataset (approved binding, reviewed crops) and writes its row to buffer-api's
 registry; a buffer plans over prepared rows only and stages one **sparse
@@ -51,7 +56,7 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
 - **Activity result dataclasses in `models.py` are wire format.** They live in recorded Temporal histories. Add
   fields with defaults; never rename or remove one. (`VerifyResult.n` keeps its name for this reason.)
 - **Workflow code is deterministic.** If `test_replay_*` fails, your change alters the commands a workflow issues
-  and will break in-flight runs. Guard with `workflow.patched()` and re-record the fixture (see the guide).
+  and will break in-flight runs. Guard with `workflow.patched()` and re-record the fixture (`docs/development.md`, Replay fixtures).
 - **A worker is stopped, never killed, and every activity can run again.** `mia down` sends the worker SIGTERM
   and waits; the worker hands its running activities back to Temporal (`mia_core.temporal`: `DRAIN`,
   `until_stopped`), which gives them to the next worker at once. So an activity starts what it starts at most
@@ -216,15 +221,33 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   evidence that its writer stopped. A buffer round's dataset tries the lock once, with its stage slot in hand, and
   gives the slot back when another owner holds it: it waits for neither while it holds the other
   (`_source_slot_first` in `mia_buffers/workflows.py`). Hand-run harness commands bypass it.
-- **A buffer reads what its crops touch.** No job of a buffer round downloads a record or a file ahead of its
-  reads: the stage job is online and its readers decide (`io.open` by range, `io.fetch` whole), within
-  `limits.job_bytes`: what writing a kept crop reads is read when the crop is kept, so a stage that reaches the
-  cap writes the crops it kept and never fails for it. The plan estimates what a dataset's crops read (`est. read`,
-  whole chunks around each crop at every level, uncompressed) and warns of one over the cap. `check_quota` looks at what the raw cache holds, never at a record's size upstream, and the
+- **A buffer reads what its crops touch.** No job of a buffer round downloads a record or a file ahead of its reads: the
+  stage job is online and its readers decide (`io.open` by range, `io.fetch` whole), within `limits.job_bytes`: what
+  writing a kept crop reads is read when the crop is kept, so a stage that reaches the cap writes the crops it kept and
+  never fails for it. The plan estimates what a dataset's crops read (`est. read`, each crop's own voxels at every
+  level, uncompressed) and warns of one over the cap. Every coarse level is reduced by the harness from the array the
+  binding names, the same way for every dataset, unless the definition asks for the source's levels
+  (`sampling.use_source_multiscales`): the rule of a dataset whose prepared row holds scales (`raw_scales`) then says
+  `use_source_multiscales`, the harness takes a level from the scale the source stores at exactly the level's factors,
+  as stored, and never reduces a scale further, and the plan estimates that level by `plan.read_share`, which follows
+  the harness's choice and its minimum for checking a scale: change one and the other. Anything new that takes voxels
+  the source made in place of the harness's is asked for by the definition and is in the rule, so its artifacts are
+  apart from the others'. `check_quota` looks at what the raw cache holds, never at a record's size upstream, and the
   raw quota is where staging waits and the keeper evicts, not a ceiling (one record's path and the caps:
-  `docs/development.md`, Sourcing on demand). A raw cache on disk is `ready` whatever it holds (`raw_asset`): the
-  record's lock, not the row, says a job is writing. Anything new that transfers data is sized by what the planned
-  crops touch; the one read beyond them is a filter's test of a draw it rejects, within the same cap.
+  the Reference, Sourcing on demand). A raw cache on disk is `ready` whatever it holds (`raw_asset`): the
+  record's lock, not the row, says a job is writing. Anything new that transfers data is sized by what the planned crops
+  touch; the one read beyond them is a filter's test of a draw it rejects, within the same cap.
+- **A chunk holds what its crops cover, and the rule says which arrays are gathered.** A stage reads from the
+  source the box of each crop at each level and writes a chunk once, with the parts of it that crops cover and
+  the fill value beside them: only a planned sample's region is the source, and the reader takes it from the
+  starts the descriptor names, never from its centre. Crops are placed at random, each by itself, and may
+  overlap: nothing places them on a grid. Where a read costs a plane, the crops of a volume come from as few
+  planes as hold them, and where it costs a frame of a time series, from as few frames. That is decided by the
+  rule (`gather` and `gather_frames`, from the prepared row's `raw_access`, in `plan.gathered` and
+  `plan.gathered_frames`), never by the access an opened array reports in a job: a reader may report another in
+  the next one, and two jobs of one artifact must place their crops alike. A round pinned to a harness that reads
+  whole chunks gets neither (`jobspec.parts_round`). Anything new that reads a staged volume reads planned
+  samples; anything new that decides where crops fall puts what it decides by into the rule.
 - **Only the keeper deletes.** The buffers worker's `MiaCacheKeeper` is the only code that removes anything under
   `raw_root` or `staged_root` (and takes the record's lock first); buffer-api never deletes. The one exception: a
   stage's worker removes its own job's `.building-*` directory when another job saved the same artifact first, a
@@ -233,7 +256,10 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   never evicted between a round's look and its reference. Anything new that references a staged artifact holds
   the record's lock while it does.
 - **A staged artifact is saved by the worker's rename and never written again.** Stage jobs write
-  `.building-<artifact>-<job key>`; a rebuild lands under the same id through the same rename.
+  `.building-<artifact>-<job key>`; a rebuild lands under the same id through the same rename. A rebuild may hold
+  other crops than the build before it (its draws end at the job's byte cap), so an artifact has one list of
+  candidates: the registration of a volume gives it to every buffer that holds the artifact and removes their
+  frozen lists in the same write (`Ledger.put_volume`).
 - **An artifact id is a recipe hash.** Binding, levels key, voxel size, the harness's staging version and plan
   digest. The levels key is a record's, and names its crop's size beyond y and x (`p256-z32-l1-2-4`). The staging
   version is one value in the harness (`STAGE_VERSION` beside `stage.py`), which a round
@@ -259,6 +285,18 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   round pinned to a harness that stages plane crops only is a plane round at every step
   (`jobspec.plane_round`): anything new that depends on what the harness can stage asks that function, never
   the time of a restart. Levels scale z where a crop is deeper than a plane, and never time.
+- **Time is an axis, and along it the plan reads the binding, never the record.** A time series is one array
+  with a `t` axis, read a frame at a time; a block that names `t` gives crops of that many frames, the same
+  frames at every level, and one that names none gives crops of one frame from any frame (the frame is in the
+  sample's `plane`). What frames a dataset serves is what its binding reads: the fit, the weight and the
+  estimates along t come from the prepared row's `raw_shapes`, one frame where a bound array has no t or the row
+  holds no shapes, whatever the record says (`plan.fit`, `plan.positions`). A dataset bound to one time point
+  stays prepared and serves that time point; a Restart binds it as a series (`prompts/match.md`,
+  `prompts/advise.md`), under a new binding hash. A round's pin names the axes its harness reads
+  (`BufferPins.axes`, from the harness's `AXES` file): one whose harness reads no time (`jobspec.time_round`)
+  plans no dataset whose row has a t and no size along t, and `read_binding` refuses such a row again when the
+  round stages. Anything new that depends on a time axis asks `time_round`; anything new that counts frames
+  counts the bound arrays'.
 - **The plan refuses what is already known; only the stage job knows what a filter keeps.** A dataset that its
   record or its registry row says cannot be staged under the definition is out of the plan with the reason
   (`plan.fit`: no array that holds the footprint, no voxel size, under a `labelled` filter no label on such an
@@ -280,7 +318,7 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   it). An action can ask a workflow to do something; it cannot write what a workflow found, which stays behind the
   worker token.
 - **The page has no build step.** `mia_buffers/ui/` is `index.html`, `app.css` and ES modules the browser loads as
-  they are. A module imports only modules above it in the table of `docs/development.md` (The page), never in a
+  they are. A module imports only modules above it in the table of the Reference (The page), never in a
   circle; the tests import the modules under node, so a module must not touch the DOM when it is imported beyond
   what `dom.js` does. What a job or a record wrote is inserted as text, never parsed as HTML.
 - **A host is approved for one dataset or for all.** An approval is a row of the ledger's `host_approvals`: a host or a

@@ -16,12 +16,14 @@ import yaml
 from mia_buffers.api import ROUTES
 from mia_buffers.spec import load_spec_text
 
-# every file the browser is given, by name, and all of them as one text: what the page is, for a rule about it
+# every file the browser is given, by name. The page is its code as one text, for a rule about it; the guides of
+# the Docs view are prose about the system, which names tokens, hosts and functions, and have rules of their own
 UI_DIR = Path(str(resources.files("mia_buffers") / "ui")).resolve()
 FILES = {
     entry.name: entry.read_text() for entry in sorted(UI_DIR.iterdir()) if entry.suffix in (".html", ".js", ".css")
 }
-PAGE = "\n".join(FILES.values())
+GUIDES = ("guide", "architecture", "admin", "reference")
+PAGE = "\n".join(text for name, text in FILES.items() if name.removesuffix(".html") not in GUIDES)
 
 
 def squeezed(text: str) -> str:
@@ -157,12 +159,106 @@ def test_the_docs_are_served_and_link_their_chapters_and_label_their_figures() -
     assert "<code>debugging</code>" in FILES["guide.html"] and "<b>Next crop</b>" in FILES["guide.html"]
     # a version's page links the buffer whose number its id names, never one whose issue has that number
     assert has('find(x => x.kind === "buffer" && x.number === Number(n))', squeezed(FILES["buffers.js"]))
-    for name in ("guide", "architecture"):
+    assert re.findall(r'data-doc-tab="(\w+)"', FILES["index.html"]) == list(GUIDES)
+    assert has('["architecture", "admin", "reference"].includes(name) ? name : "guide"')
+    # a guide's contents stand beside its text and mark the chapter on screen; a guide that is not shown stays hidden
+    assert has("article.replaceChildren(contents, body)")
+    assert has('window.addEventListener("scroll", markChapter, { passive: true })')
+    assert has(".docs article[hidden]{display:none}") and has(".docs .contents{position:sticky")
+    # the sub-tabs stay where they stand under the top bar: they do not move when the text starts to scroll
+    assert has(".docs .subtabs{position:sticky;top:calc(var(--topbar-h,60px) + 18px)")
+    for name in GUIDES:
         guide = FILES[f"{name}.html"]
         chapters = re.findall(rf'<h2 id="chapter-{name}-(\d+)">', guide)
-        assert chapters and chapters == re.findall(rf'href="#docs/{name}/(\d+)"', guide)
+        assert chapters == [str(number) for number in range(1, len(chapters) + 1)]
+        contents = re.search(r'<nav class="contents".*?</nav>', guide, re.S)  # its text may link its own chapters too
+        assert chapters and contents and chapters == re.findall(rf'href="#docs/{name}/(\d+)"', contents[0])
         for figure in re.findall(r"<figure.*?</figure>", guide, re.S):
             assert 'role="img" aria-label=' in figure and "<figcaption>" in figure
+        # a guide is parsed into nodes: it loads nothing, runs nothing, and links only to itself, to the other
+        # guides' chapters, to the page's views and to GitHub
+        assert not re.search(r"<(script|img|iframe|link|style|form|object|embed)\b|\son\w+=|\bsrc=", guide, re.I)
+        links = re.findall(r'href="([^"]*)"', guide)
+        assert guide.count("<h3") == guide.count(f'<h3 id="{name}-')
+        for link in links:
+            assert link.startswith(("#", "https://github.com/", "https://doi.org/")), link
+
+
+def test_doc_links_reach_stable_chapters_or_named_sections() -> None:
+    destinations = {f"#docs/{name}" for name in GUIDES}
+    for name in GUIDES:
+        guide = FILES[f"{name}.html"]
+        ids = re.findall(rf'<h[23] id="(?:chapter-)?{name}-([a-z0-9-]+)">', guide)
+        assert len(ids) == guide.count("<h3") + guide.count("<h2") == len(set(ids))
+        destinations.update(f"#docs/{name}/{part}" for part in ids)
+    for source, text in FILES.items():
+        links = re.findall(r'"(#docs/[^"]+)"', text)
+        assert set(links) <= destinations, (source, set(links) - destinations)
+
+
+def test_doc_search_matches_all_terms_in_one_section_and_prioritizes_headings() -> None:
+    sections = [
+        {"title": "Definitions", "text": "ready.min_fraction in the plan", "href": "#docs/guide/1"},
+        {"title": "Plan", "text": "X" * 200 + "ready.min_fraction", "href": "#docs/reference/3"},
+        {"title": "Plan", "text": "ready finished", "href": "#docs/guide/4"},
+    ]
+    found, blank = run_js(
+        'print([docMatches(input, " ready.min_fraction  PLAN "), docMatches(input, " ")])',
+        {"app.js": "docMatches"},
+        sections,
+    )
+    assert [item["href"] for item in found] == ["#docs/reference/3", "#docs/guide/1"]
+    assert "ready.min_fraction" in found[0]["excerpt"] and blank == []
+
+
+def test_reference_stage_tables_match_the_workflows() -> None:
+    from mia_buffers.config import PREP_STAGE_ACTIONS, STAGE_ACTIONS
+    from mia_data.config import STAGE_ACTIONS as dataset_actions
+
+    for kind, rules in (("dataset", dataset_actions), ("buffer", STAGE_ACTIONS), ("prep", PREP_STAGE_ACTIONS)):
+        table = re.search(rf'<table data-stages="{kind}">(.*?)</table>', FILES["reference.html"], re.S)
+        assert table
+        rows = re.findall(r"<tr><td>(.*?)</td><td>(.*?)</td><td>(.*?)</td></tr>", table[1])
+        assert {stage: (phase, frozenset(actions.split(", "))) for stage, phase, actions in rows} == rules
+
+
+def test_reference_lists_each_route_with_its_capability() -> None:
+    """Match example path components against the actual patterns, including the gallery's compound ID."""
+    tables = re.findall(r'<table class="routes">(.*?)</table>', FILES["reference.html"], re.S)
+    routes = re.findall(r"<tr><td><code>([A-Z]+) (.*?)</code></td><td>(\w+)</td>", "".join(tables))
+    assert len(routes) == len(ROUTES)
+    for method, pattern, _, capability in ROUTES:
+        path = re.sub(r"\([^)]+\)", "{}", pattern.pattern[1:-1]).replace(r"\.", ".")
+        assert any(
+            verb == method and level == capability and re.sub(r"\{[^}]+\}", "{}", template) == path
+            for verb, template, level in routes
+        ), (method, path, capability)
+
+
+def test_reference_yaml_and_field_defaults_match_the_schema() -> None:
+    from mia_buffers.spec import Spec, shape_errors
+
+    guide = FILES["reference.html"]
+    example = re.search(r'<pre data-example="full-buffer">(.*?)</pre>', guide, re.S)
+    assert example and not shape_errors(load_spec_text(example[1]))
+    schema = Spec.model_json_schema()
+    tables = re.findall(r'<table class="fields">(.*?)</table>', guide, re.S)
+    fields = dict(
+        re.findall(r"<tr><td><code>([^<]+)</code></td><td>[^<]+</td><td><code>([^<]+)</code>", "".join(tables))
+    )
+
+    def check(model: dict, prefix: str) -> None:
+        for name, field in model["properties"].items():
+            key = prefix + name
+            if key == "warnings":
+                continue
+            if "$ref" in field and key not in fields:
+                check(schema["$defs"][field["$ref"].split("/")[-1]], key + ".")
+            else:
+                assert fields.pop(key) == (json.dumps(field["default"]) if "default" in field else "required"), key
+
+    check(schema, "")
+    assert not fields
 
 
 def test_user_guide_sampling_example_is_a_valid_definition_fragment() -> None:
@@ -179,6 +275,127 @@ globalThis.localStorage = {
   store: {}, getItem(key) { return this.store[key] ?? null; }, setItem(key, value) { this.store[key] = String(value); },
 };
 """
+
+
+# The Overview under node, with every request recorded and held until `release()`, the clock in hand and the
+# timers kept until the test lets time pass (`elapse`). `since(n)` is what was asked after the first n requests.
+OVERVIEW_SETUP = (
+    LOCAL_STORAGE
+    + """
+const asked = [];
+let release = () => {}, clock = 1000000;
+const hold = () => new Promise(done => { release = done; });
+let held = Promise.resolve();
+globalThis.fetch = async path => {
+    asked.push(decodeURIComponent(String(path)).replaceAll("+", " ").replace(/limit=50&offset=0&sort=updated&dir=desc&/, ""));
+    await held;
+    return { ok: true, text: async () => "{}" };
+};
+Date.now = () => clock;
+let timers = [];
+globalThis.setTimeout = fn => timers.push(fn);
+globalThis.clearTimeout = id => { if (id) timers[id - 1] = null; };
+const waiting = () => timers.filter(Boolean).length;
+const elapse = ms => { clock += ms; const due = timers.filter(Boolean); timers = []; due.forEach(fn => fn()); };
+const settle = () => new Promise(setImmediate);
+const since = from => asked.slice(from).sort();
+const ONCE = ["/cases?days=7", "/repair", "/subjects?status=in repair", "/subjects?status=needs catalog",
+              "/subjects?status=needs human", "/subjects?status=shelved", "/subjects?status=working"];
+const REFRESH = ONCE.filter(path => path !== "/cases?days=7");
+onScreen.view = "overview";
+"""
+)
+OVERVIEW_IMPORTS = {"actions.js": "onScreen", "overview.js": "viewOverview, overviewHealth, overviewMinute"}
+
+
+def test_the_overview_loads_once_and_a_stream_event_meanwhile_is_followed_after_it() -> None:
+    """Spec page-responsiveness §5.6: a background refresh that arrives while the Overview loads starts no
+    second load. It runs once when that load has ended, and its cases are the ones just loaded."""
+    body = (
+        OVERVIEW_SETUP
+        + """
+    held = hold();
+    const first = viewOverview("");                // a person opens the Overview
+    await settle();
+    const opened = since(0);
+    onScreen.streams.overview();                   // the stream tells of a change while it loads
+    onScreen.streams.overview();
+    await settle();
+    const meanwhile = since(opened.length);
+    release();
+    await first;
+    await settle();
+    const ended = [since(opened.length), waiting()];   // owed, and held like any refresh the stream asks for
+    elapse(10001);
+    await settle();
+    print({ opened, meanwhile, ended, after: since(opened.length), once: ONCE, refresh: REFRESH });
+    """
+    )
+    seen = run_js(body, OVERVIEW_IMPORTS)
+    assert seen["opened"] == seen["once"]
+    assert seen["meanwhile"] == [] and seen["ended"] == [[], 1]
+    assert seen["after"] == seen["refresh"]  # one refresh for the two events, and no second load of the cases
+
+
+def test_the_overview_keeps_its_cases_a_minute_for_the_stream_and_never_for_a_person() -> None:
+    """A stream refresh uses the cases last loaded while they are under a minute old; the minute's refresh and
+    a draw a person asked for load them anew, however fresh they are."""
+    body = (
+        OVERVIEW_SETUP
+        + """
+    const cases = () => asked.filter(path => path.startsWith("/cases")).length;
+    await viewOverview("");
+    await settle();
+    const out = { opened: cases() };
+    clock += 59000;
+    onScreen.streams.overview();                   // the first the stream asks for: not held back
+    await settle();
+    out.stream = cases();
+    await viewOverview("", true);                  // a button's redraw, a second after the cases were used
+    await settle();
+    out.person = cases();
+    overviewMinute();                              // within 10 s of the stream's refresh: held back, then run
+    out.held = [waiting(), cases()];
+    elapse(10001);
+    await settle();
+    out.minute = cases();
+    clock += 61000;
+    onScreen.streams.overview();                   // the cases are over a minute old
+    await settle();
+    out.old = cases();
+    print(out);
+    """
+    )
+    seen = run_js(body, OVERVIEW_IMPORTS)
+    assert seen == {"opened": 1, "stream": 1, "person": 2, "held": [1, 2], "minute": 3, "old": 4}
+
+
+def test_a_health_answer_draws_the_system_section_and_asks_for_nothing() -> None:
+    """The Overview says what is away from what it holds: a health check that answers after the view was drawn
+    costs no request, and System never says all is well beside a banner that names a worker."""
+    body = (
+        OVERVIEW_SETUP
+        + """
+    const system = () => textOf(walk(document.getElementById("overviewBody")).find(node => node.attrs["data-fold"] === "system"));
+    await viewOverview("");
+    await settle();
+    const before = [asked.length, system().includes("All services operating")];
+    onScreen.health = { temporal: true, queues: { "mia-data": false } };
+    overviewHealth();
+    await settle();
+    print([before, [asked.length, system().includes("No worker is running for mia-data")]]);
+    """
+    )
+    assert run_js(body, OVERVIEW_IMPORTS) == [[7, True], [7, True]]
+
+
+def test_the_first_health_check_reloads_no_view_and_the_minutes_refreshes_the_overview() -> None:
+    """The check the stream's first open starts finds the view just loaded; each minute's check also refreshes
+    the Overview, which is how an overdue repair report and a new one reach it."""
+    app = squeezed(FILES["app.js"])
+    assert not has("onScreen.streams[onScreen.view]?.()", app)  # a health answer starts no load of the view
+    assert has('if (onScreen.view === "overview") overviewHealth();', app)
+    assert has("setInterval(() => { checkHealth(); overviewMinute(); }, HEALTH_MS)", app)
 
 
 def test_overview_is_the_landing_page_and_names_six_folding_sections() -> None:
@@ -273,7 +490,8 @@ def test_overviews_system_section_says_what_is_away_and_a_repair_agent_gone_quie
     assert quiet[0].startswith("No worker is running for mia-buffers") and "a restart is owed" in quiet[1]
     assert quiet[2].startswith("The repair agent last reported") and "nothing is being repaired" in quiet[2]
     assert len(away) == 1 and (well, never) == ([], []) and (late, on_time) == (True, False)
-    assert has("onScreen.streams[onScreen.view]?.()", squeezed(FILES["app.js"]))  # each health check redraws it
+    # each health check's answer draws it again, from what the Overview holds
+    assert has('if (onScreen.view === "overview") overviewHealth();', squeezed(FILES["app.js"]))
 
 
 def test_the_system_section_names_the_release_or_the_branch_and_commit() -> None:
@@ -292,19 +510,38 @@ def test_the_system_section_names_the_release_or_the_branch_and_commit() -> None
 
 
 def test_what_needs_a_human_says_why() -> None:
+    """Why a subject needs a human is what happened to it: what the repair agent wrote when it gave up, else what
+    the entry that put it at its stage says (`stage_entry`), which is how the pass ended where a round wrote
+    that, else the entry's sentence. The stage's own sentence stands only for a subject with no such entry."""
+    ended = (
+        "**Result:** `data:matching`\n\nThe match was refused a host.\n\n"
+        "**blocked**: match blocked: the host answers `403` to every request.\n\n- five attempts\n\n**Jobs:** match-1"
+    )
+    waits = "**Stage:** `data:review`\n\nthe judge found a bad crop; the set waits for your verdict\n\n**Folders:** w"
     subjects = [
-        {"stage": "blocked", "repair": {"id": 3, "state": "gave-up", "needs": "approve the host"}},
-        {"stage": "review", "repair": None},
+        {
+            "stage": "blocked",
+            "repair": {"id": 3, "state": "gave-up", "needs": "approve the host"},
+            "stage_entry": ended,
+        },
+        {"stage": "blocked", "repair": None, "stage_entry": ended},
+        {"stage": "blocked", "repair": None, "stage_entry": ended.replace("The match was refused a host.\n\n", "")},
+        {"stage": "review", "repair": None, "stage_entry": waits},
         {"stage": "blocked", "repair": {"id": 4, "state": "open", "needs": None}},
     ]
-    gave_up, review, blocked = run_js("print(input.map(whyOf));", {"subjects.js": "whyOf"}, subjects)
+    gave_up, blocked, first, review, bare = run_js("print(input.map(whyOf));", {"subjects.js": "whyOf"}, subjects)
     assert gave_up == "approve the host"
-    assert "verdict" in review and "decides or changes something" in blocked  # the stage's sentence
+    assert blocked == first == "match blocked: the host answers `403` to every request."  # wherever the result says it
+    assert review == "the judge found a bad crop; the set waits for your verdict"
+    assert "only a person" in bare and "timeline" not in bare  # the stage's sentence points nowhere
+    # the Overview's column shows the same words
+    assert has('return el("span", { class: "small" }, ...mdInline(whyOf(subject)));')
 
 
 def test_the_page_names_the_repair_agent_and_one_status_for_a_humans_turn() -> None:
     shown = "\n".join(text for name, text in FILES.items() if name != "app.css")
-    said = re.sub(r"//[^\n]*|<!--.*?-->", "", shown, flags=re.S)  # a comment may name the module
+    # a comment may name the module, and a guide may name a workflow type or a file as the code names it
+    said = re.sub(r"//[^\n]*|<!--.*?-->|<code>[^<]*</code>", "", shown, flags=re.S)
     for old in ("Cleaner", "the cleaner", "Needs you", "needs you", "waits for you", "needs a person"):
         assert old not in said, old
     assert "Repair agent" in said and "repair agent" in said and "needs human" in said
@@ -381,7 +618,7 @@ def test_the_banner_says_the_sweeps_findings_and_a_case_is_a_short_row() -> None
         {"href": "#job/o__s/issue-49/01a1/round-1", "name": "snippets #49 round-1"},
         {"href": "#job/repair/case-1/diagnose-0", "name": "diagnose-0"},
     ]
-    assert job["jobs"] == []
+    assert job["jobs"] is None  # a case of the list comes without them: they are asked for when it is opened
     # a case no rule covered is named after what its diagnosis found, and the diagnosis is said once
     diagnosed = {
         "kind": "dataset",
@@ -400,6 +637,58 @@ def test_the_banner_says_the_sweeps_findings_and_a_case_is_a_short_row() -> None
         [{"do": "diagnose", "what": "diagnose it"}],
         [{"do": "diagnose", "what": "diagnose it", "result": "refused: no budget"}],
     ]
+
+
+def test_a_listed_case_is_one_row_until_it_is_opened_and_asks_for_its_jobs_then() -> None:
+    """Spec page-responsiveness §5.4: the list of cases comes without the records of their jobs, and a closed
+    case has no detail in the page. Opening one builds its detail and asks for its job records, once."""
+    assert resolve("GET", "/cases/7") == "read"
+    listed = {"id": 7, "kind": "dataset", "number": 224, "key": "rec-a", "rule": "no run", "state": "gave-up"}
+    listed |= {"opened": 1.0, "updated": 5.0, "data": {"seen": "no open run"}}
+    seen = run_js(
+        """
+        const asked = [];
+        globalThis.fetch = async path => {
+            asked.push(path);
+            return { ok: true, text: async () => JSON.stringify({ jobs: ["issue-224/i224-e1/match-1"] }) };
+        };
+        const list = caseList(input, "none"), [row] = walk(list).filter(node => node.tag === "details");
+        const bodies = () => walk(list).filter(node => node.attrs.class === "casebody").length;
+        const links = () => walk(list).filter(node => node.tag === "a").map(a => a.attrs.href);
+        const out = { closed: [bodies(), asked.length] };
+        row.open = true;
+        row.fire("toggle");
+        row.open = false;
+        row.fire("toggle");
+        row.open = true;
+        row.fire("toggle");
+        await new Promise(setImmediate);
+        print({ ...out, opened: [bodies(), asked], links: links() });
+        """,
+        {"operations.js": "caseList"},
+        [listed],
+    )
+    assert seen["closed"] == [0, 0]
+    assert seen["opened"] == [1, ["/cases/7"]]
+    assert seen["links"] == ["#datasets/rec-a", "#job/issue-224/i224-e1/match-1"]
+
+
+def test_a_case_that_came_with_its_jobs_asks_for_nothing() -> None:
+    """A subject's timeline gives its cases their job records: the detail links them as they came."""
+    case = {"id": 7, "kind": "dataset", "number": 224, "key": "rec-a", "rule": "no run", "state": "open"}
+    case |= {"opened": 1.0, "updated": 5.0, "data": {}, "jobs": ["issue-224/i224-e1/match-1"]}
+    seen = run_js(
+        """
+        let asked = 0;
+        globalThis.fetch = async () => { asked += 1; return { ok: true, text: async () => "{}" }; };
+        const detail = caseDetail(caseRows(input)[0]);
+        await new Promise(setImmediate);
+        print([asked, walk(detail).filter(node => node.tag === "a").map(a => a.attrs.href)]);
+        """,
+        {"operations.js": "caseDetail, caseRows"},
+        [case],
+    )
+    assert seen == [0, ["#job/issue-224/i224-e1/match-1"]]
 
 
 def test_page_has_a_decisions_tab() -> None:
@@ -428,7 +717,10 @@ class FakeNode {
   get children() { return this.kids.filter(kid => kid instanceof FakeNode); }
   get firstChild() { return this.kids[0]; }
   querySelector(selector) { return walk(this).slice(1).find(node => (node.attrs.class || "").split(" ").includes(selector.slice(1))) || null; }
-  querySelectorAll(tag) { return walk(this).slice(1).filter(node => node.tag === tag); }
+  querySelectorAll(selector) {
+    const is = selector.startsWith(".") ? node => (node.attrs.class || "").split(" ").includes(selector.slice(1)) : node => node.tag === selector;
+    return walk(this).slice(1).filter(is);
+  }
   showModal() {}
   close(value) { this.returnValue = value; this.fire("close"); }
 }
@@ -627,7 +919,11 @@ def test_the_heading_says_the_state_of_the_version_shown_and_the_serve_step_is_a
     # the step is about the version shown: when a training run last drew from it, and the buffer's newer serving
     # version when there is one. Its state is the pill in the heading: the step names no state of its own
     assert has("newer = version && subject.serving && subject.serving !== version.id ? subject.serving : null", serve)
-    assert has('["A training run last drew from it ", when(version.consumers_seen), "."]', serve)
+    # each sentence is spread into the paragraph: `el` appends a child as it is, and an array would print as text
+    assert has(
+        '...(version.consumers_seen ? ["A training run last drew from it ", when(version.consumers_seen), "."]', serve
+    )
+    assert has("...(newer ? [", serve)
     assert has('el("a", { href: versionHash(subject, newer) }', serve) and "idle" not in serve
     assert has('shown.live && subject.actions.includes("go")', serve)  # a new version is planned from the live one
     assert has('can: x => x.status === "servable"', flow) and has("() => ({ included: 1 })", flow)
@@ -657,7 +953,9 @@ def test_the_page_says_which_workers_are_away_until_they_are_back() -> None:
     assert both[0].endswith("pixi run mia restart snippets autodev") and "waits on it is" in one[0]
     assert none == [] and len(no_temporal) == 1 and no_temporal[0].startswith("Temporal does not answer")
     # the lines are replaced by each check, never faded, and the check repeats
-    assert has('$("down").replaceChildren(') and has("setInterval(checkHealth, HEALTH_MS)")
+    assert has('$("down").replaceChildren(') and has(
+        "setInterval(() => { checkHealth(); overviewMinute(); }, HEALTH_MS)"
+    )
 
 
 def test_needs_you_is_narrowed_by_toggle_buttons_not_a_drop_down() -> None:
@@ -1859,7 +2157,8 @@ def test_the_controls_are_filled_from_a_spec_and_say_what_they_cannot_hold() -> 
     ref, controls = "a" * 40, {
         "name": "em pool", "paths": "datasets/2D/** */u937.yaml", "dims": ["2D", "3D"], "lic": ["CC0-1.0", "MIT"],
         "allowUnknown": True, "annRequired": True, "sources": ["manual", "proofread"], "minVox": 1000000,
-        "patch": 128, "level": 8, "patchZ": 16, "dedup": False, "T": 0.25,
+        "patch": 128, "level": 8, "patchZ": 16, "patchT": 1, "useSourceMultiscales": True, "dedup": False,
+        "T": 0.25,
         "cropsTrain": 5000, "cropsVal": 300, "cropsTest": 200, "maxCrops": 64, "holdout": "u937 bcss",
         "exclude": ["bcss", "u937"], "filterContent": True, "filterLabelled": True,
     }  # fmt: skip
@@ -1891,6 +2190,9 @@ def test_the_controls_are_filled_from_a_spec_and_say_what_they_cannot_hold() -> 
     ]
     hand_controls, hand_text = lost
     assert (hand_controls["filterContent"], hand_controls["filterLabelled"]) == (False, False)
+    # a definition asks for the source's levels in one line, and one that does not has no such line
+    assert load_spec_text(written).sampling.use_source_multiscales and "  use_source_multiscales: true\n" in written
+    assert hand_controls["useSourceMultiscales"] is False and "use_source_multiscales" not in hand_text
     assert hand_controls["name"] == "microscopy-foundation-pretrain" and hand_controls["level"] == 4
     assert load_spec_text(written).select.exclude.ids == ["bcss", "u937"]  # an unchecked dataset is an exclusion
     differs = run_js(
@@ -1899,6 +2201,46 @@ def test_the_controls_are_filled_from_a_spec_and_say_what_they_cannot_hold() -> 
         {"hand": parsed(by_hand), "rewritten": parsed(hand_text)},
     )
     assert "sampling.patch.c" in differs and "name" not in differs and "select.where.license.in" not in differs
+
+
+def test_the_designer_writes_t_into_the_blocks_that_have_time_and_none_at_one_frame() -> None:
+    """The `t patch` of the designer: at 1 the definition it writes is the one it wrote before it had the field,
+    above 1 the blocks of a time series name the frames of a crop, and the controls read it back."""
+    from mia_buffers.spec import load_spec_text
+
+    controls = {
+        "name": "series", "paths": "datasets/**", "dims": ["2D", "2D+t", "3D", "3D+t"], "lic": ["CC0-1.0"],
+        "allowUnknown": False, "annRequired": False, "sources": ["manual"], "minVox": 0,
+        "patch": 256, "level": 2, "patchZ": 32, "dedup": True, "T": 0.5,
+        "cropsTrain": 100, "cropsVal": 10, "cropsTest": 10, "maxCrops": 64, "holdout": "",
+    }  # fmt: skip
+    filled = (
+        "const filled = c => ({ ...c, dims: new Set(c.dims), lic: new Set(c.lic), sources: new Set(c.sources) });\n"
+    )
+    before, one, eight = run_js(
+        filled + "print([input.controls, { ...input.controls, patchT: 1 }, { ...input.controls, patchT: 8 }]"
+        ".map(c => toSpecYaml(filled(c), 'a'.repeat(40), 'o/catalog')));",
+        {"spec.js": "toSpecYaml"},
+        {"controls": controls},
+    )
+    assert one == before and "{t: " not in one  # controls without the field, and the field at 1: the same text
+    patch = load_spec_text(eight).sampling.patch.model_dump(by_alias=True, exclude_none=True)
+    assert patch["2D+t"] == {"t": 8, "y": 256, "x": 256} and patch["3D+t"] == {"t": 8, "z": 32, "y": 256, "x": 256}
+    assert patch["2D"] == {"y": 256, "x": 256} and patch["3D"] == {"z": 32, "y": 256, "x": 256}
+    spec = load_spec_text(eight)
+    assert (spec.axes(), spec.size()) == ("tzyx", {"t": 8, "z": 32}) and load_spec_text(one).axes() == "zyx"
+    read = run_js(
+        "print([fromSpec(input.eight).patchT, fromSpec(input.one).patchT]);",
+        {"spec.js": "fromSpec"},
+        {name: load_spec_text(text).model_dump(mode="json", by_alias=True, exclude={"warnings"})
+         for name, text in (("eight", eight), ("one", one))},
+    )  # fmt: skip
+    assert read == [8, 1]
+    index, designer = FILES["index.html"], squeezed(FILES["designer.js"])
+    options = "".join(f"<option>{frames}</option>" for frames in (1, 2, 4, 8, 16, 32))
+    assert f'id="patchTField">t patch <select id="patchT">{options}</select>' in index
+    shown = squeezed('$("patchTField").hidden = !(C.dims.has("2D+t") || C.dims.has("3D+t"));')
+    assert shown in designer  # the field is there when a dimensionality with time is selected
 
 
 def test_a_buffer_is_one_page_and_the_tabs_name_no_spec_and_no_preparation() -> None:
@@ -2043,7 +2385,7 @@ def test_the_source_step_says_what_an_approve_at_a_gate_with_jobs_running_serves
     assert bare == " 2 datasets are still being staged and join the buffer as they land."  # a plan with no weights
     flow = squeezed(FILES["flow.js"])
     assert has('here && subject.stage === "staged" ? gateLine(board) : ""', flow)
-    assert has('"The approve serves what is on disk now." + joinLater(board)', flow)
+    assert has('"Approval serves what is on disk now." + joinLater(board)', flow)
 
 
 def test_the_serve_step_names_the_datasets_still_to_land_and_those_that_landed_after_it_began_to_serve() -> None:
@@ -2785,7 +3127,7 @@ def test_a_new_buffer_skips_blank_crops_and_the_controls_carry_what_only_the_yam
 def test_the_designer_has_the_filter_controls() -> None:
     ui = Path(__file__).parent.parent / "mia_buffers" / "ui"
     index, designer = (ui / "index.html").read_text(), (ui / "designer.js").read_text()
-    for name in ("filterContent", "filterLabelled"):
+    for name in ("filterContent", "filterLabelled", "useSourceMultiscales"):
         assert f'id="{name}"' in index and f'bind("{name}", "{name}"' in designer
     assert "labelledPercent" not in index + designer  # the annotation filter is a checkbox: it takes no number
 
@@ -2855,6 +3197,9 @@ def test_a_peek_shows_every_level_side_by_side_with_its_size() -> None:
         bare,
     )
     assert out == ["×1256 px acrossdataset recvolume v0.zarr · centre 10 nm, 20 nm (y, x) · train split", 1]
+    bare["descriptor"]["plane"] = {"t": 17, "z": 4}  # a crop of one frame of a time series
+    said = run_js("print(textOf(peekView(input)));", {"peek.js": "peekView"}, bare)
+    assert "volume v0.zarr · frame 17 · plane z 4 · centre" in said
 
 
 def test_lengths_read_in_the_unit_that_fits() -> None:

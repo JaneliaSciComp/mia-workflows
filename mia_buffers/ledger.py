@@ -223,7 +223,13 @@ class Ledger:
         """Upsert the volume and add its (kind, key) references in one transaction. A volume re-registered under
         another artifact or with other candidates takes the buffer's frozen eval lists with it (every split: a
         frozen row names a candidate by index into the volume it was drawn from), and the buffer's reference to the
-        old artifact when no other volume still uses it. Returns the frozen rows removed."""
+        old artifact when no other volume still uses it. Returns the frozen rows removed.
+
+        An artifact has one list of candidates, in every buffer: a pyramid that is staged again under its id may
+        hold other crops (its draws end at the job's byte cap, which counts what the job transfers). So every
+        other buffer's volume of the same artifact whose candidates differ gets the registered one's facts of the
+        artifact (candidates and levels), its weight scaled to the new count, and loses its buffer's frozen rows,
+        in this transaction: no buffer draws a crop that is not staged."""
         cleared = 0
         with self._transaction() as db:
             previous = self._volume_of(db, buffer, volume.id)
@@ -234,6 +240,26 @@ class Ledger:
             db.executemany("INSERT OR IGNORE INTO refs VALUES (?, ?, ?)", [(buffer, kind, key) for kind, key in refs])
             if previous is not None and (previous.artifact, previous.samples) != (volume.artifact, volume.samples):
                 cleared = int(db.execute("DELETE FROM frozen WHERE buffer = ?", (buffer,)).rowcount)
+            if volume.artifact is not None:
+                held = db.execute(
+                    "SELECT buffer, data FROM volumes WHERE id = ? AND buffer != ? "
+                    "AND json_extract(data, '$.artifact') = ?",
+                    (volume.id, buffer, volume.artifact),
+                ).fetchall()
+                count = sum(len(candidates) for candidates in volume.samples.values())
+                for other, data in held:
+                    theirs = _volume_from(json.loads(data))
+                    if theirs.samples == volume.samples:
+                        continue
+                    before = sum(len(candidates) for candidates in theirs.samples.values())
+                    weight = theirs.weight * count / before if before else theirs.weight
+                    same = dataclasses.replace(theirs, samples=volume.samples, levels=volume.levels, weight=weight)
+                    db.execute(
+                        "UPDATE volumes SET data = ? WHERE buffer = ? AND id = ?",
+                        (json.dumps(dataclasses.asdict(same)), other, volume.id),
+                    )
+                    db.execute("DELETE FROM frozen WHERE buffer = ?", (other,))
+                    self._volumes.pop(other, None)
             if previous is not None and (staged := _staged_key(previous.artifact, previous.path)) != _staged_key(
                 volume.artifact, volume.path
             ):
@@ -818,6 +844,15 @@ class Ledger:
         with self._lock:
             return self._entries(self._db, "WHERE kind = ? AND number = ?", (kind, number))
 
+    def stage_entry(self, kind: str, number: int, stage: str) -> str | None:
+        """The body of the subject's newest entry that set `stage`, or None when no entry did."""
+        with self._lock:
+            found = self._db.execute(
+                "SELECT body FROM timeline WHERE kind = ? AND number = ? AND stage = ? ORDER BY seq DESC LIMIT 1",
+                (kind, number, stage),
+            ).fetchone()
+        return found[0] if found else None
+
     def mark_mirrored(self, kind: str, number: int, seq: int, comment_url: str | None) -> bool:
         """The mirror's write-back for one entry; False when there is no such entry."""
         with self._transaction() as db:
@@ -1028,6 +1063,11 @@ class Ledger:
             if since is None:
                 return self._cases(self._db, f"WHERE state IN ({marks})", states)
             return self._cases(self._db, f"WHERE state IN ({marks}) OR updated > ?", (*states, since))
+
+    def case(self, case_id: int) -> dict | None:
+        with self._lock:
+            found = self._cases(self._db, "WHERE id = ?", (case_id,))
+        return found[0] if found else None
 
     def cases_of(self, kind: str, number: int) -> list[dict]:
         """Every case about one subject, whatever its state, newest first."""
@@ -1344,7 +1384,8 @@ class Ledger:
 
     def assets(self, kind: str, state: str | None = None, record: str | None = None) -> list[dict]:
         """Every key of `kind` that has a row or a reference: {key, data (None without a row), refs}. With `state`
-        or `record`, only rows whose data has that value; a reference without a row passes no filter."""
+        or `record`, only rows whose data has that value; a reference without a row passes no filter. The kind's
+        references are read once, with the rows."""
         with self._lock:
             if state is None and record is None:
                 rows = self._db.execute(
@@ -1358,8 +1399,11 @@ class Ledger:
                     "AND (? IS NULL OR json_extract(data, '$.record') = ?) ORDER BY key",
                     (kind, state, state, record, record),
                 ).fetchall()
+            refs: dict[str, list[str]] = {}
+            for key, buffer in self._db.execute("SELECT key, buffer FROM refs WHERE kind = ? ORDER BY buffer", (kind,)):
+                refs.setdefault(key, []).append(buffer)
         return [
-            {"key": key, "data": json.loads(data) if data else None, "refs": self.refs(kind, key)} for key, data in rows
+            {"key": key, "data": json.loads(data) if data else None, "refs": refs.get(key, [])} for key, data in rows
         ]
 
     def asset_bytes(self, kind: str) -> int:

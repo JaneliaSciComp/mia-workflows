@@ -9,7 +9,10 @@ a training-buffer spec into staged OME-Zarr pyramids and a service that hands mu
 The three meet in **buffer-api**'s registry and its web page, where a person starts, approves and cancels rounds. Setup:
 [`docs/autodev-local-setup.md`](docs/autodev-local-setup.md). Running it under a bot identity:
 [`docs/github-app.md`](docs/github-app.md). Installations, releases and the relay:
-[`docs/deployment.md`](docs/deployment.md).
+[`docs/deployment.md`](docs/deployment.md). How to use, administer and change mia-data and mia-buffers is in the
+page itself, under **Docs**: a user guide, an administrator guide, a developer guide and a reference, which are
+the files `guide.html`, `admin.html`, `architecture.html` and `reference.html` of
+[`mia_buffers/ui/`](mia_buffers/ui/).
 
 ## autodev
 
@@ -55,13 +58,13 @@ step: [`docs/mia-data-workflow.md`](docs/mia-data-workflow.md). Design: [`docs/s
 ## mia-buffers
 
 mia-buffers is a buffer spec → plan → staged pyramids → served crops loop, with no agent in it. A spec (which
-datasets by catalog fields, patch size and pyramid levels, splits, weighting, how many crops the buffer holds) is
-created and run on the buffers page (*Create buffer*, *Run*). On *Run* the worker plans it
+datasets by catalog fields, the crop's size along each axis and its pyramid levels, splits, weighting, how many
+crops the buffer holds) is created and run on the buffers page (*Create buffer*, *Run*). On *Run* the worker plans it
 against the catalog at a pinned commit and the registry's **prepared** datasets, then sources every dataset of the
 pool in parallel: a harness job reads from the source what the planned samples touch (a file its reader must
 take whole lands in a shared raw cache, one writer per record) and
-stages one **sparse OME-Zarr 0.6 pyramid per volume**, holding only the chunks that cover the planned samples, with
-the derivation (source bytes, code commits, plan, voxel size, verification) recorded in the Zarr itself and
+stages one **sparse OME-Zarr 0.6 pyramid per volume**, holding only the chunks that cover the planned samples, kept
+in Zarr v3 shards, with the derivation (source bytes, code commits, plan, voxel size, verification) recorded in the Zarr itself and
 checked against the 0.6 schemas before it is saved. Each volume is registered with buffer-api as it becomes
 servable; a round started from the page stops at its plan (*Plan*, then *Run*) and is staged before a human approves
 it (*Approve*), after which the buffer is `serving`: the one state in which a version hands out crops. A staged
@@ -86,14 +89,43 @@ workspace, and takes a file whole only where ranges will not do (a server that i
 member). Only a file taken whole lands in the raw cache, where later jobs find it. One job transfers at most
 `limits.job_bytes`; the raw quota is where staging waits while the cache is over it, never a charge for the
 record; and a dataset whose files a person placed by hand is staged from the cache with no network. The path of
-one record, the caps and what a rebuild reads: [Sourcing on demand](docs/development.md#sourcing-on-demand).
+one record, the caps and what a rebuild reads: the Reference, Sourcing on demand.
+
+**A crop has a size along every axis of its data.** The catalog's dimensionalities are 2D, 2D+t, 3D and 3D+t, and
+a spec names a patch block for each it selects: `3D: {z: 32, y: 256, x: 256}` gives crops 32 planes deep,
+`3D+t: {t: 8, z: 32, y: 256, x: 256}` crops of 8 consecutive frames, and a block that names neither gives planes,
+taken from any plane of any frame. One writer stages them all: a plane crop is a crop one voxel deep, and time is
+an axis as z is, except that a level scales z with y and x and never scales time, so a crop holds the same frames
+at every level. A time series is read as one array with a time axis, a frame at a time. A volume is cut once into
+one range per split, along the axis with the most room (runs of frames of a long series, runs of planes of a deep
+stack, bands of rows of a single image), so no two splits share a voxel. A buffer may hold several
+dimensionalities; every sample has the buffer's axes, a shallower crop being one voxel along the axis it lacks,
+and a trainer draws one dimensionality at a time. What each dimensionality stages, as a table: the Developer
+guide, Follow a buffer.
+
+**A stage reads and writes little.** Crops are placed at random, each by itself, and a stage job reads from the
+source the box of each crop at each level and no more; a staged chunk (one plane of patch × patch voxels) holds the
+source where crops cover it. Where the source is a file per plane or per frame, so that any read costs the whole
+file, the crops of a split are taken from as few planes or frames as hold them, at random places inside those.
+Every coarse level is averaged from the full-resolution box by the harness, the same way for every dataset; a spec
+can ask instead for the levels a source's own pyramid already stores (`sampling.use_source_multiscales`), which
+reads a fraction of the box and gives the source's downsampling. A reader can send many reads at once. The chunks
+of a level are kept in shards, files of up to 1,024 chunks that the stage job writes by appending, so a crop of
+256 × 256 × 256 voxels is 4 to 20 files per level and channel, where a file per chunk would be up to 1,024, and
+a trainer reads about three times as many deep samples a second. The whole list, with what was measured, is in
+the same chapter.
 
 A dataset that is not prepared is out of the pool. A preparation request (*Prepare these datasets* on the page)
 hands its records to mia-data, each with a `go` sent through buffer-api and charged to the request, and follows
 them through the registry until each is prepared, so buffering
 never asks an agent anything. Design: the [training buffers](docs/specs/2026-10-21-training-buffers.md),
-[prep and buffering](docs/specs/2026-10-25-prep-and-buffering.md) and
-[sparse OME-Zarr 0.6 staging](docs/specs/2026-11-01-sparse-ome-zarr-0.6-staging.md) specs under `docs/specs/`.
+[prep and buffering](docs/specs/2026-10-25-prep-and-buffering.md),
+[sparse OME-Zarr 0.6 staging](docs/specs/2026-11-01-sparse-ome-zarr-0.6-staging.md),
+[crops of every dimensionality](docs/specs/2026-12-08-crop-dimensions.md),
+[crops along time](docs/specs/2026-12-15-crops-along-time.md),
+[sharded staging](docs/specs/2026-12-15-sharded-staging.md),
+[crop placement](docs/specs/2026-12-15-crop-placement.md) and
+[source pyramid levels](docs/specs/2026-12-15-source-pyramid-levels.md) specs under `docs/specs/`.
 
 **buffer-api** (`mia-buffers serve`) is the one sampler and ledger: it picks each crop by the spec's weights and
 splits from the planned samples (train with replacement, val and test from frozen lists), records every draw so a
@@ -151,5 +183,5 @@ Agents are untrusted code driven by text from issues, so they never run on the h
 | `mia_data/` | mia-data: workflows, activities, harness job specs, CLI (`pixi run mia exec mia-data ...`) |
 | `mia_buffers/` | mia-buffers: the `MiaBuffer` and `MiaPrep` workflows, the planner, stage job specs, the cache keeper, the repair agent, buffer-api with its ledger, registry and page, and the `BufferDataset` client |
 | `mia_ops/` | `pixi run mia`: starts, stops and inspects every service in `mia.yaml` (Temporal, autodev, snippets, mia-data, mia-buffers, buffer-api), and `mia exec <service> <cmd>` runs an app command with that service's config; `mia pause` / `mia resume` stop and release every workflow at its next job |
-| `docs/` | setup guides, the [mia-data workflow overview](docs/mia-data-workflow.md) and the [development guide](docs/development.md); design notes, the runbook, `specs/` and `plans/` |
+| `docs/` | setup guides, the [mia-data workflow overview](docs/mia-data-workflow.md) and [how to run the checks](docs/development.md); design notes, the runbook, `specs/` and `plans/` |
 | `tests/` | unit tests (`pixi run test`); no GitHub, LSF or Temporal server needed. `pixi run lint` runs ruff, `pixi run typecheck` runs mypy |

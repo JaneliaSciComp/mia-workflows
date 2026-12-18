@@ -1,0 +1,453 @@
+<!-- The Docs view's Administrator guide: configuring, running and repairing an installation. -->
+<header>
+  <div class="eyebrow">Administrator guide</div>
+  <h1>MIA Buffers: run an installation</h1>
+  <p>This guide is for the person who runs an installation of MIA Buffers. An installation is one copy of the
+  system: the buffer-api service, the workers, their configuration file <code>mia.yaml</code> and the storage they
+  share. Use this guide to:</p>
+  <ul>
+    <li>install and configure an installation, start and stop it, and verify that it works;</li>
+    <li>find the cause of an incident;</li>
+    <li>manage the caches, and see what the repair agent does by itself;</li>
+    <li>back up state, restore the ledger and install a release.</li>
+  </ul>
+  <aside><b>Choose a procedure</b>
+    <ul>
+      <li>New site: <a href="#docs/admin/1">install and configure</a>, <a href="#docs/admin/2">start</a>,
+      then <a href="#docs/admin/3">verify end to end</a>.</li>
+      <li>On call: <a href="#docs/admin/4">diagnose an incident</a>,
+      <a href="#docs/admin/5">check capacity</a> or <a href="#docs/admin/6">inspect repair</a>.</li>
+      <li>Maintenance: <a href="#docs/admin/backups">protect state</a>,
+      <a href="#docs/admin/restore">restore a ledger</a> or <a href="#docs/admin/release">roll back code</a>.</li>
+    </ul>
+    <b>Page down?</b> Open <code>mia_buffers/ui/admin.html</code> from the installed checkout directly
+    in a browser and find “Incident” or “Restore”. The text and commands work offline;
+    in-app links and search need the service.
+  </aside>
+  <p><b>How to run the commands of this guide</b></p>
+  <ul>
+    <li>Work on the service host, in the directory of the installation's checkout. That directory holds
+    <code>mia.yaml</code>.</li>
+    <li>Type <code>pixi run mia …</code>. Inside the Pixi shell, <code>mia …</code> is enough.</li>
+    <li>Replace SERVICE with the name of a service block of <code>mia.yaml</code>, such as
+    <code>mia-buffers</code>.</li>
+  </ul>
+  <p>For everyday preparation and training see the <a href="#docs">User guide</a>.</p>
+</header>
+<nav class="contents" aria-label="Chapters"><strong>In this guide</strong><ol>
+  <li><a href="#docs/admin/1">Install and configure</a></li>
+  <li><a href="#docs/admin/2">Start, stop and observe</a></li>
+  <li><a href="#docs/admin/3">Verify the deployment</a></li>
+  <li><a href="#docs/admin/4">Incident runbook</a></li>
+  <li><a href="#docs/admin/5">Caches and the keeper</a></li>
+  <li><a href="#docs/admin/6">How repair decisions are bounded</a></li>
+  <li><a href="#docs/admin/7">Advanced: serve a buffer by hand</a></li>
+  <li><a href="#docs/admin/8">Backup, recovery and releases</a></li>
+</ol></nav>
+
+<h2 id="chapter-admin-1">1. Install and configure</h2>
+<p>
+  An installation is one copy of the system: buffer-api, the workers, their configuration file
+  <code>mia.yaml</code> and the storage they share.
+</p>
+<p>The service host runs buffer-api and the workers. Temporal can be managed locally or supplied separately.</p>
+<p>Jobs run on LSF through a csub broker. If this host cannot submit directly, configure the
+<a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/docs/deployment.md#the-relay">SSH relay</a>.</p>
+<p>Give development and production separate credentials, roots, state and policies.</p>
+<h3 id="admin-preflight">Before the first start</h3>
+<ol>
+<li>Install with <code>pixi install --locked</code>. Provide the sandbox and mia-snippets checkouts,
+harness environment and GitHub credentials. Verify that jobs can see the harness.</li>
+<li>Copy <code>mia.yaml.example</code> to <code>mia.yaml</code> for a new installation. Set the host, repositories,
+service blocks, Temporal endpoint and namespace. Verify mounts as the service account.</li>
+<li>Set <code>csub.base_policy</code> for the installation and project. Keep it separate from the generated
+<code>broker.toml</code>. Decide whether to allow <a href="#docs/reference/automatic-approval">automatic host approvals</a>.</li>
+<li>Configure <code>service.token_file</code> and run <code>pixi run mia init-token</code> once.
+Check permissions and restrict access to the service before startup. Page actions have no built-in login.</li>
+</ol>
+<table><thead><tr><th>Location</th><th>Placement and verification</th></tr></thead><tbody>
+<tr><td>paths.local_root</td><td>Host-local disk, not NFS. Workers must see the same locks directory.
+Keep the ledger's service directory outside every writable sandbox mount.</td></tr>
+<tr><td>temporal.state_dir, csub.run_dir</td><td>Local disk for managed Temporal and runtime sockets. Verify space and ownership.</td></tr>
+<tr><td>paths.work_root, storage_root, raw_root, staged_root</td><td>Shared with jobs. Training nodes must read the staged path under the same absolute name.</td></tr>
+<tr><td>paths.state_root</td><td>Prefer backed-up storage separate from the ledger disk. Check the service-specific state directory for backups and archives.</td></tr>
+<tr><td>csub.policy_dir</td><td>Under home, accessible to the broker but outside writable worker mounts.</td></tr>
+</tbody></table>
+<h3 id="admin-the-settings">The settings</h3>
+<p>One file configures an installation: <code>mia.yaml</code>. It holds the settings that all
+services share and a block for each service.</p>
+<p><code>MIA_CONFIG</code> selects another manifest. Each block under <code>services</code> overlays shared settings.
+<code>mia exec SERVICE check</code> sets <code>MIA_SERVICE</code> to select that block.</p>
+<ul>
+<li><p><b><code>service</code></b> names buffer-api (<code>url</code>). mia-data and mia-buffers both need it. Every
+stage, timeline entry and action of a round lives there. A worker without it refuses to start.</p></li>
+<li><p><b><code>service.token_file</code></b> holds the buffer-api worker token. The command
+<code>mia init-token</code> creates the file, with mode 600. The command <code>mia up</code> mounts the file
+read-only into the workers. The service mia-buffers needs the file, and <code>mia up</code> refuses to start
+mia-buffers without it.</p></li>
+<li><p><b>Three blocks bound three scopes.</b></p>
+<ul>
+<li><code>limits</code> is per job: one csub job's bytes, walltime and attempts, one agent run's cost, one round's
+PR revisions.</li>
+<li><code>quota</code> is per disk root: the shared caches' size, kept by the keeper's evictions.</li>
+<li><code>autonomy</code> is per request: what every job of one root adds up to. It also holds the operator's
+switches.</li>
+</ul>
+<p>The operator's switches are:</p>
+<ul>
+<li><code>pause</code>. <code>mia pause</code> and <code>mia resume</code> edit it in place and keep the comments.
+Every worker re-reads the file before each job.</li>
+<li><code>quarantine_days</code>.</li>
+<li>the <code>root</code> caps, which say what a request may spend in all: <code>max_usd</code>,
+<code>max_fetch_bytes</code>, <code>max_jobs</code>, <code>max_concurrent_jobs</code> and <code>max_days</code>.</li>
+</ul>
+<p><code>max_usd</code> is money paid. An agent job is reserved at its per-run cap. It is settled at the cost that
+Claude Code reports for it (<code>JobDone.cost_usd</code>, list price). Both amounts are multiplied by
+<code>autonomy.price_factor</code>. A job whose cost nobody read keeps its reservation as its cost.</p></li>
+<li><p><b>A worker's own limits are in <code>temporal</code>.</b></p>
+<p>The number of activities a worker runs at once on its main queue is <code>max_activities</code>. The number of
+cluster jobs it waits for at once on its await queue is <code>max_awaits</code>. A service's block may set its
+own.</p>
+<p>A worker may wait for fewer jobs than its requests may run together (<code>max_concurrent_jobs</code> for each
+request in work). It then leaves slots reserved and idle. A worker with few places for activities lets a slow
+activity (a job submit) hold up every round's next step.</p></li>
+</ul>
+<h3 id="admin-connect">Connect workers and clients</h3>
+<p>The workers, the page and the training clients all reach buffer-api by an address.</p>
+<p>Set <code>service.url</code> to the host and port where the API listens. Test reachability from the worker
+sandbox: localhost inside it is not the host.</p>
+<p>If clients use a different address through a proxy, set <code>service.public_url</code> for links and training
+examples. Workers still call <code>service.url</code>.</p>
+<p>Match the buffers service's <code>storage_root</code> to mia-data's prepared outputs. The default raw cache
+is mia-data's <code>&lt;work_root&gt;/_cache</code>.</p>
+<p><code>buffers_repo</code> identifies workflows and budget roots. It is not an issue queue.</p>
+<h2 id="chapter-admin-2">2. Start, stop and observe</h2>
+<p>
+  The <code>mia</code> command starts and stops the services of an installation.
+</p>
+<p>Run these on the service host. If a command fails, investigate it. Do not assume that every component
+started.</p>
+<pre>pixi run mia up
+pixi run mia ps</pre>
+<p>Managed Temporal starts first. The service running buffer-api starts before the other applications.</p>
+<p>Check <a href="#overview">Overview</a> for installation findings, not just running processes.</p>
+<h3 id="admin-health-and-restarts">Health and restarts</h3>
+<table><thead><tr><th>Goal</th><th>Command and effect</th></tr></thead><tbody>
+<tr><td>Prevent new submissions</td><td><code>pixi run mia pause</code> sets the installation's pause switch. Jobs
+that are running continue. Every worker reads the switch before each job, so a round stops at its next submission.</td></tr>
+<tr><td>Permit submissions</td><td><code>pixi run mia resume</code> clears the switch. A dataset that stopped while
+the installation was paused is resumed separately, on its page.</td></tr>
+<tr><td>Restart applications</td><td><code>pixi run mia restart</code> stops the workers, which hand their running
+activities back, and stops the API last. It then starts the API first. Temporal keeps running unless it is
+named.</td></tr>
+<tr><td>Shut down</td><td><code>pixi run mia down</code> stops the configured stack. Wait for the workers to finish
+stopping, and never kill one. Then check <code>mia ps</code>. Cluster jobs are not stopped: look at them
+separately.</td></tr>
+</tbody></table>
+<p>A worker that is stopped hands its unfinished activities back to Temporal, which gives them to the next worker
+at once. After a crash, Temporal retries an activity only when the activity's timeout has passed. Neither a stop nor
+a crash cancels cluster jobs.</p>
+<p>After a restart, check that every queue has a worker (<code>GET /health</code>) and watch one timeline
+advance. See <a href="#docs/architecture/failures">what survives a failure</a>.</p>
+<h2 id="chapter-admin-3">3. Verify the deployment</h2>
+<p>After a start, a restart or a restore, check that the installation works from end to end.</p>
+<ol>
+<li>Run <code>pixi run mia exec SERVICE check</code> for each service after startup. Investigate every
+<code>BAD</code> line. These checks contact dependencies and may write directory probes.</li>
+<li><p>Read <code>GET /health</code>. Expect <code>temporal: true</code> and a true entry for every expected queue.
+Temporal can remember a stopped poller for about five minutes.</p>
+<p>Confirm the checkout and schedules in <code>GET /workers</code> and <code>GET /schedules</code>.</p></li>
+<li><p>Check three tabs:</p>
+<ul>
+<li>Datasets, for the expected catalog revision;</li>
+<li>Cache, for the keeper report after its first interval;</li>
+<li>Hosts, for the intended policy.</li>
+</ul>
+<p>For a genuinely new installation, sync below if needed.</p></li>
+<li><p>In a test installation, use one known prepared record with sufficient split capacity. Then:</p>
+<ol>
+<li>Save a small definition and inspect the plan.</li>
+<li>Get approval for the transfer before staging.</li>
+<li>Check the job record, split counts and Serve preview.</li>
+<li><a href="#docs/guide/6">Read a batch</a> from a training node. Preview alone does not test its mounts.</li>
+<li>Retire only your dedicated test buffer.</li>
+</ol></li>
+</ol>
+<h3 id="admin-fill-an-empty-ledger">Fill an empty ledger</h3>
+<p>An empty ledger holds no catalog records and no prepared datasets.</p>
+<aside class="warning"><b>Unexpectedly empty?</b> Check the installation, mounted roots and
+<a href="#docs/admin/restore">ledger backups</a>. Sync does not restore approvals, history or consumers.</aside>
+<p><b>Sync commands</b>, for a service with an empty ledger or one that missed writes:</p>
+<pre>mia exec mia-buffers catalog sync [--ref &lt;catalog sha&gt;]   # load the catalog records of a commit
+mia exec mia-buffers datasets sync                        # rebuild the prepared rows from storage_root
+</pre>
+<h2 id="chapter-admin-4">4. Incident runbook</h2>
+<p>Capture the installation, service, time, subject and version IDs, latest stage and job ID.
+Check for system findings before you retry a subject. Preserve the evidence and note any actions already sent.</p>
+<h3 id="admin-incident">Incident triage</h3>
+<table><thead><tr><th>Symptom</th><th>Check and respond</th><th>Verify</th></tr></thead><tbody>
+<tr><td>Page unavailable</td><td>Run <code>mia ps</code> and read the API log. Check that the address the API
+listens on is the one the proxy forwards to. If the log names a missing mount, the token file or the ledger, fix
+that before restarting.</td><td><code>GET /health</code> answers at the expected address and the page loads.</td></tr>
+<tr><td>Work stalls</td><td>Read <code>GET /health</code> and <code>GET /workers</code>, check whether the installation
+is paused, and open the latest run of a stalled subject. If Temporal answers but a queue has no worker, read that
+service's worker log and restart the service. Restarting a dataset does not fix a missing worker.</td><td>The queue has a
+worker again and a timeline gets a new result. A running process alone does not show that.</td></tr>
+<tr><td>Submission failed</td><td>Compare the broker log and the worker log with csub’s reply in the job record.
+Look at the relay's connection and at the policy. Before retrying, find out whether csub refused the job or the job
+is queued in LSF.</td><td>One job ID appears for the step, and the job reaches an outcome.</td></tr>
+<tr><td>Cache full</td><td>Compare the Cache totals, references and holds with
+<a href="#docs/admin/5">the dry run</a>. If the dry run finds nothing to evict, add capacity or retire a buffer that
+nobody uses, which releases its references. Never remove files by hand: only the keeper deletes under the
+roots.</td><td>The next keeper report shows free space, and the blocked records are tried again.</td></tr>
+<tr><td>Record locked</td><td>Read <code>GET /locks</code> and look up the holder's job in LSF. While that job runs,
+wait for it. An overdue heartbeat does not prove that the job stopped. Never delete a lock: a lease that its holder
+stopped renewing lapses by itself after 900 seconds.</td><td>At most one job writes the record. Its volumes are then
+registered and the lock is released.</td></tr>
+<tr><td>Download refused</td><td>Compare the job record with Hosts. A host that the policy refuses is listed there as
+waiting for an approval. An error from the host itself is an upstream problem that no approval fixes. Before
+approving a host for the dataset, check that it is where the dataset's files are.</td><td>The host is usable for the
+dataset, and the next attempt gets past the download.</td></tr>
+<tr><td>Page slow</td><td>Look for <code>slow</code> lines in the API log. If there are none, check the listener
+queue and the proxy with the
+<a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/docs/deployment.md#when-the-page-is-slow">latency procedure</a>.</td><td>The same view loads quickly under a comparable load.</td></tr>
+<tr><td>No automatic repair</td><td>Read <code>GET /repair</code>: the mode, the schedule, the installation findings
+and the latest case about the subject. The repair agent holds back while a job of the round is alive, while a fix
+waits at the catalog, and after a person acted on the subject.</td><td>The next pass reports a remedy, or says why it
+holds back.</td></tr>
+</tbody></table>
+<aside class="warning"><b>Before forcing a stop:</b> cancel first. A force stop loses the results the workflow
+held and can leave a cluster job running. Name the exact run. Check that its jobs have ended before you start the
+subject again. A force stop of a buffer retires every version of that buffer, including one that is
+serving.</aside>
+<h3 id="admin-evidence">Where to find the evidence</h3>
+<table><thead><tr><th>Question</th><th>Where to look</th></tr></thead><tbody>
+<tr><td>What decision is outstanding?</td><td>Overview shows the computed status. The subject timeline records the current stage pass and the reason the previous pass ended.</td></tr>
+<tr><td>What happened on the cluster?</td><td>Open Jobs on the timeline or the job link in the Source row. It contains the request, csub reply, outcome, usage and log ends. The worker writes these compressed records under <code>work_root/_jobs</code>. Transfer evidence belongs to the job that performed it.</td></tr>
+<tr><td>Is there an installation problem?</td><td><code>pixi run mia logs mia-buffers api</code> shows the service log. <code>pixi run mia logs SERVICE worker</code> and <code>pixi run mia logs SERVICE broker</code> distinguish a missing worker from a submission problem.</td></tr>
+<tr><td>Is storage occupied or actually in use?</td><td>The Cache tab shows assets and references. <code>pixi run mia exec mia-buffers assets sync --dry-run</code> reports what a keeper pass would do without removing data.</td></tr>
+</tbody></table>
+<h2 id="chapter-admin-5">5. Caches and the keeper</h2>
+<p>An installation has two shared caches. The raw cache holds source files, and the staged cache
+  holds the pyramids that buffers serve. The keeper is the scheduled workflow that frees space in them.</p>
+<p>Size the two shared roots separately:</p>
+<ul>
+<li>Review growth and free space on the filesystem as well as the totals in <a href="#cache">Cache</a>.</li>
+<li>Allow for concurrent jobs, temporary builds and unexpired holds.</li>
+<li>Treat the raw quota as a waiting threshold. It is not a hard ceiling or a limit on upstream dataset size. A job
+can bring usage above it.</li>
+</ul>
+<p>The raw cache is <code>raw_root</code>. It holds source files that a reader took whole or a person placed. The
+staged cache is <code>staged_root</code>. It holds the pyramids that buffers serve.</p>
+<p>The keeper is the only code that deletes under the two roots. What the caches hold and how a round uses them is in
+the <a href="#docs/reference/6">Reference, The cache</a>.</p>
+<p><b>The keeper.</b> <code>MiaCacheKeeper</code> runs on the schedule <code>&lt;deployment&gt;-keeper</code> every
+<code>keeper.minutes</code>. <code>mia-buffers schedule apply</code> applies the schedule, and <code>mia up</code> runs
+that command. One pass:</p>
+<ol>
+<li>It runs datasets sync and assets sync, each with a 10-minute timeout.</li>
+<li>It sends the lifecycle signals of serving and staged versions
+(<a href="#docs/reference/7">Reference, While it serves</a>).</li>
+<li>It looks for stale builds. A <code>staging</code> row whose csub job is gone becomes <code>missing</code>.</li>
+<li><p>It removes <code>.building-*</code> directories older than <code>quota.hold_hours</code>, and empty raw
+directories as well. It spares a build whose artifact row says <code>staging</code>, whatever its age.</p>
+<p>An empty raw directory is a job's mount point that never received a file. The scan does not register such a
+directory, and it drops the row of one it had.</p></li>
+<li><p>It evicts per root until usage is under <code>quota.&lt;kind&gt;_bytes - quota.headroom_bytes</code>. It takes
+the oldest <code>last_used</code> first, and free assets only. A free asset meets every one of these conditions:</p>
+<ul>
+<li>it has no refs;</li>
+<li>it is <code>ready</code>;</li>
+<li>it is unused for <code>hold_hours</code>;</li>
+<li>it is not within its quarantine hold;</li>
+<li>for raw, no mia-data round is in progress on the record, and nobody holds the record's lock.</li>
+</ul>
+<p>An evicted row keeps <code>state: evicted</code>, <code>bytes: 0</code>. The keeper renames a directory to
+<code>.building-evicted-*</code> before it removes it, so a half-removed artifact is never reused.</p></li>
+<li>It syncs the catalog of <code>main</code> when the last sync is older than
+<code>keeper.catalog_sync_hours</code>. The mark file is <code>&lt;state_dir&gt;/keeper/catalog-synced-at</code>.</li>
+</ol>
+<p>The activity heartbeats every minute from a background task, whatever step it is in. Its report goes to the
+registry (<code>PUT /keeper</code>) and the Cache tab shows it.</p>
+<p><code>quota.*_bytes: 0</code> means unlimited (the default). When nothing is evictable and a root is still over
+quota, the report says by how much.</p>
+<p>Only the buffers worker's keeper deletes under the roots. buffer-api never does.</p>
+<p>Keep <code>quota.hold_hours</code> above the queue wait plus the stage walltime, for a build whose row write was
+lost.</p>
+<pre>mia exec mia-buffers assets sync --dry-run   # report what a pass would do
+mia exec mia-buffers assets sync             # a pass by hand; refused on a host without &lt;local_root&gt;/locks
+</pre>
+<p><code>--dry-run</code> still runs the two syncs (reads and idempotent writes) and the catalog sync with its mark.
+It deletes nothing, and it writes no eviction, stale-build or over-quota state.</p>
+<p><b>Reading a raw cache by hand.</b> A cache entry is the upstream file's own bytes, under a hash of its URL and
+validators. For a zip member, the entry is the member inflated and CRC-checked.</p>
+<p>The command <code>mia-buffers raw &lt;raw_root&gt;/&lt;record id&gt;</code> prints each entry with the name it
+had upstream. For a zip member that name is <code>&lt;zip name&gt;/&lt;member path&gt;</code>.</p>
+<p>The option <code>--to &lt;folder&gt;</code> makes that folder with a symlink per file. Any viewer opens a file
+there by the file's own name.</p>
+<p>With <code>--copy</code> the folder holds copies instead. Copies outlast an eviction, and they open over a share
+that does not follow links.</p>
+<h2 id="chapter-admin-6">6. How repair decisions are bounded</h2>
+<p>
+  The repair agent is the scheduled workflow that looks for work that is stuck and tries to get
+  it going again.
+</p>
+<p>
+  A stage describes where a round is. A phase says whether the round is working, waiting, stopped, done or not
+  started. The API combines that phase with shelving and the repair case to compute the status on Overview.
+</p>
+<p>A repair case is a record of attempted remedies. It is not a second list of tasks for people.</p>
+<p>
+  The repair agent first looks for installation-wide problems such as an unavailable worker. For a subject it can
+  act on, it reads the revision, chooses from a fixed set of remedies and submits a keyed action.
+</p>
+<p>Its decisions have bounds:</p>
+<ul>
+<li>It cannot write a success stage or declare a dataset prepared.</li>
+<li>It does not start another round over a live job that the old round left.</li>
+<li>It does not override a person who intervened after the case opened.</li>
+<li>A repair that requires new pins must restart the dataset, not resume it.</li>
+</ul>
+<p>
+  A stage job that failed on a prepared dataset also opens a case, about that dataset. A read-only agent always
+  diagnoses it.
+</p>
+<p>Only the cause <code>data</code> leads to an action. The repair agent restarts the dataset with the diagnosis as
+its note. That round's debugger reproduces the failed read before it briefs.</p>
+<p>The repair agent records any other cause on the case. A dataset at <code>done</code> never reads
+<b>needs human</b> because of it.</p>
+<p>
+  For precise triggers and remedies, see the <a href="#docs/reference/9">Reference, The repair agent</a>.
+</p>
+<h2 id="chapter-admin-7">7. Advanced: serve a buffer by hand</h2>
+<p>These steps do by hand what a buffer round does: plan, stage and check, serve, register and
+verify.</p>
+<aside class="warning"><b>Isolated tests only.</b> Use the workflow for shared installations.
+Hand-run harness commands do not acquire the raw lock. Use dedicated raw and staged locations outside live caches,
+an isolated service and a fresh ID. Confirm that no round, job or keeper can touch these paths.
+Registration can authorize serving even if some records were skipped or refused. Do not use this to repair
+a live version or bypass a review.</aside>
+<p>Use the application environment for mia-buffers and the pinned snippets environment for harness commands. Set
+MIA_SERVICE to the buffers service.</p>
+<p>Use the same catalog revision, binding, plan and harness throughout. Replace placeholders before you run a
+command.</p>
+<ol>
+<li>
+<p><b>Plan.</b> <code>mia-buffers plan docs/specs/buffer-2d-gray.example.yaml --catalog-dir &lt;catalog checkout&gt; --json plan.json</code> writes the data pool. Each record gets a weight, a voxel size (documented or assumed)
+and a channel recipe.</p>
+</li>
+<li>
+<p><b>Prepare inputs.</b> Use a reviewed binding, its catalog record and the corresponding plan row.
+The worker normally writes these two JSON files in <code>prepare_stage</code>. For a manual run,
+fill in the row’s actual values. The layouts below are schematic, not literal JSON to copy.</p>
+<pre>plan-rule.json    {&quot;artifact_id&quot;: &quot;&lt;artifact id&gt;&quot;, &quot;levels_key&quot;: &quot;&lt;levels key&gt;&quot;, &quot;harness_commit&quot;: &quot;&lt;sha&gt;&quot;,
+                   &quot;env_digest&quot;: &quot;&lt;digest&gt;&quot;, &quot;rule&quot;: {&lt;the plan row's plan_rule&gt;}}
+voxel_size.json   {&quot;x&quot;: {&quot;nm&quot;: 8.0, &quot;source&quot;: &quot;record&quot;}, &quot;y&quot;: {...}, &quot;z&quot;: {&quot;nm&quot;: 8.0, &quot;source&quot;: &quot;assumed&quot;,
+                   &quot;basis&quot;: &quot;&lt;why&gt;&quot;}}      # source: record | assumed | synthetic | file; basis is optional
+</pre>
+<p><code>file</code> is the harness's own: the harness reads the size from the image file. The worker never writes
+<code>file</code>.</p>
+</li>
+<li>
+<p><b>Stage and verify.</b> Run the mia-snippets harness in a fresh directory for each record (SPEC §7).
+Replace the placeholders with the actual paths. Run the second command only if the first succeeds.</p>
+<pre>harness stage binding.yaml --snippets &lt;snippets dir&gt; --record record.yaml --plan plan-rule.json --voxel-size voxel_size.json --out &lt;staged root&gt;/&lt;record id&gt;/
+harness check-stage &lt;staged root&gt;/&lt;record id&gt;/</pre>
+<p><b>Stop on either failure.</b> Inspect the check result in <code>stage.json</code> before registration.
+Expect one sparse OME-Zarr 0.6 image
+<code>v&lt;i&gt;.zarr</code> per staged raw volume. Compare the selection counts and skips with the plan.</p>
+</li>
+<li>
+<p><b>Serve.</b> <code>mia-buffers serve</code> runs buffer-api from the configuration:</p>
+<ul>
+<li>The host and port come from <code>service.url</code>.</li>
+<li>The ledger is at <code>&lt;local_root&gt;/service/buffers.sqlite</code>.</li>
+<li>Backups go under <code>&lt;state_dir&gt;/backups/</code> every <code>keeper.minutes</code>.</li>
+<li>Every worker write needs the token from <code>service.token_file</code>.</li>
+</ul>
+<p>The registration command needs the path explicitly: <code>--config</code> alone does not supply credentials.</p>
+</li>
+<li>
+<p><b>Register.</b> <code>mia-buffers register plan.json &lt;spec&gt; --staged-root &lt;staged root&gt; --url &lt;service URL&gt; --buffer &lt;id&gt; --token-file &lt;service.token_file&gt; --config mia.yaml [--plan-hash &lt;hash&gt;]</code> creates the buffer and
+registers every pooled, staged volume.</p>
+<ul>
+<li>The command cuts each volume by its plan row's <code>split</code> policy and rule
+(<a href="#docs/reference/3">Reference, A buffer round</a>: The split policy).</li>
+<li>The buffer pins its recipe: the tensorizer, the params, and the harness commit and env digest read from the
+configuration's harness pin.</li>
+<li>The buffer pins the plan's hash. The default is the sha256 of the plan file's text.</li>
+<li>The command lists unstaged records as skipped.</li>
+<li>The command lists volumes that the coarsest crop does not fit as refused.</li>
+</ul>
+<p>The command then writes the <code>serving</code> event. Without that event buffer-api refuses consumers.</p>
+</li>
+<li>
+<p><b>Verify.</b> Inspect registered, skipped and refused records. Then read
+<code>GET /buffers/&lt;id&gt;/status</code> and events. Do not hand out the ID until the intended records,
+split counts and recipe are present. Follow the <a href="#docs/guide/6">training check</a>.</p>
+<p>To use a checkout instead of a release, run in the snippets harness environment with this repository on
+PYTHONPATH. Pass <code>tensorizers="&lt;mia-snippets checkout&gt;"</code> or set
+<code>MIA_BUFFERS_TENSORIZERS</code>.</p>
+</li>
+</ol>
+<p>After the test, retire this isolated version with <code>mia exec mia-buffers retire &lt;id&gt;</code>.
+Confirm that new consumer registration returns 410.</p>
+<h2 id="chapter-admin-8">8. Backup, recovery and releases</h2>
+<p>
+  A code rollback, a ledger restore and recovery of Temporal histories are separate operations.
+  Identify which state was lost before you choose a procedure.
+</p>
+<h3 id="admin-backups">Protect state before an outage</h3>
+<p>An installation keeps state in five places.</p>
+<table><thead><tr><th>State</th><th>Protection and recovery boundary</th></tr></thead><tbody>
+<tr><td>API ledger</td><td>Every <code>keeper.minutes</code> the API snapshots SQLite to <code>&lt;state_dir&gt;/backups/buffers-*.sqlite</code>. It retains the newest 48. Monitor age and <code>ledger backup failed</code> in the API log. Replicate completed snapshots off the live disk.</td></tr>
+<tr><td>Temporal</td><td>Arrange separately for a consistent backup of managed state or the external service’s recovery procedure. The ledger cannot recreate workflow histories, pending timers or in-flight decisions.</td></tr>
+<tr><td>Prepared outputs and evidence</td><td>Protect storage_root, workspaces, job records, round inputs and state archives. Sync can rediscover prepared folders, not verdict histories or archived draws.</td></tr>
+<tr><td>Source and staged data</td><td>Preserve irreplaceable manual files. Online data may be fetched again if still accessible; a rebuild may change samples. Protect exact experimental inputs separately.</td></tr>
+<tr><td>Installation</td><td>Protect the manifest, base policy, secret files and release and harness pins. Record absolute mounts. Host approvals are in the ledger, not just the generated policy.</td></tr>
+</tbody></table>
+<h3 id="admin-restore">Restore a missing ledger</h3>
+<p>The API keeps snapshots of the ledger. Restore the ledger from one of them.</p>
+<aside class="warning"><b>Do not initialize over missing state.</b> If the live ledger is absent but
+backups exist, startup refuses and reports the newest one. A missing mount can look like data loss.
+A stale restore can reinstate withdrawn host approvals.</aside>
+<ol>
+<li><p>Confirm the installation and mounts. Restrict traffic and submissions.</p>
+<p>Stop applications gracefully. Verify that no ledger writer remains.</p>
+<p>Identify surviving cluster jobs and protect their workspaces. Preserve the entire existing service directory,
+including any SQLite sidecars, before recovery.</p></li>
+<li><p>Choose a completed snapshot for this installation. Check a separate copy with
+<code>sqlite3 -readonly &lt;copy&gt; 'PRAGMA integrity_check;'</code>. Expect <code>ok</code>.</p>
+<p>Check recent subjects, versions, revocations and approvals against independent records. If history or files
+have diverged, keep the installation isolated. Reconcile with their owners before you restart.</p></li>
+<li>Restore a copy to <code>&lt;local_root&gt;/service/buffers.sqlite</code> in a clean protected directory
+with the correct owner. Never combine it with a different database’s journal or WAL. Keep the original snapshot.</li>
+<li><p>Verify current host approvals and policy before you allow jobs. Bring the stack up under controlled
+access.</p>
+<p>Repeat <a href="#docs/admin/3">verification</a>. Compare timelines with Temporal, and check version events,
+references and sample reads. Confirm a fresh backup before you reopen the installation.</p></li>
+</ol>
+<p>Rehearse on an isolated copy without live queues, credentials, writable production mounts or brokers.
+Record the latest recovered time and any lost decisions. Integrity alone does not prove that you restored the right snapshot.</p>
+<h3 id="admin-release">Upgrade or roll back code</h3>
+<p>One command installs a release and switches the installation to it. The same command with the
+previous tag goes back.</p>
+<ol>
+<li>Record the current tag, configuration, harness commit and health. Verify backups. Review rollout
+requirements and compatibility with open histories. Deploy any required harness first. Active rounds keep their
+pins.</li>
+<li>From the release installation's current checkout, run <code>pixi run mia release TAG</code>.
+The command installs the locked checkout, checks configured services, switches the current link and restarts
+applications. If checks fail before the switch, fix the problem without changing the live link.</li>
+<li><p>Check the link, worker reports, polling, job progress and one known serving version.</p>
+<p>If the new code fails and the prior tag is compatible with current state, run
+<code>pixi run mia release PREVIOUS_TAG</code> from the current checkout. Then repeat verification.
+A rollback does not revert the harness, ledger, shared files or Temporal history.</p></li>
+</ol>
+<p>Installing, the relay, a release and what a change owes an installation by hand are in the repository's
+<a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/docs/deployment.md">deployment and release procedures</a>.
+They also say where to look when the page is slow.</p>
+<p>Running under a bot identity is in
+<a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/docs/github-app.md">the GitHub App guide</a>. The
+<a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/docs/autodev-runbook.md">autodev runbook</a> covers
+autodev's operations and known gaps.</p>

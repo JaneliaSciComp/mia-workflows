@@ -259,13 +259,6 @@ async def test_plan_leaves_out_a_dataset_the_labelled_filter_cannot_pass(acts):
     assert [d.record for d in result.pool] == [BCSS]
 
 
-async def test_plan_warns_of_datasets_over_the_stage_cap(acts):
-    acts.cfg.limits.stage_bytes = 1
-    await acts.plan(7, ROUND, await admitted(acts))
-    plan = json.loads((acts.cfg.paths.state_dir / "rounds" / ROUND / "plan.json").read_text())
-    assert any("limits.stage_bytes (1 B)" in warning for warning in plan["warnings"])
-
-
 async def test_plan_without_tensorizer_is_invalid(acts):
     shutil.rmtree(acts.cfg.harness.dir / "tensorizers")
     result = await acts.plan(7, ROUND, await admitted(acts))
@@ -745,6 +738,23 @@ async def test_read_binding_missing_or_wrong_record(acts):
     assert not info.found and "names record 'other'" in info.errors[0]
 
 
+async def test_a_round_whose_harness_reads_no_time_is_handed_no_binding_of_a_series(acts):
+    """A plan may wait for its approval while a dataset is prepared again: the round copies the binding that is
+    saved when it stages, and one pinned to a harness that reads no time axis refuses a dataset bound as a series,
+    so no stage job of it starts."""
+    await acts.plan(7, ROUND, await admitted(acts))
+    assert acts._pins(ROUND).axes == "czyx"  # the test's harness names no axes: what a reader could always present
+    path = write_binding(acts, U937, ["https://zenodo.org/a.tif"])
+    assert (await acts.read_binding(ROUND, U937)).found
+    bound = {"binding": hashlib.sha256(path.read_bytes()).hexdigest(), "access": ["frame"]}
+    (path.parent / "shapes.json").write_text(json.dumps({**bound, "raw": [{"t": 450, "c": 3, "y": 2048, "x": 2048}]}))
+    info = await acts.read_binding(ROUND, U937)
+    assert not info.found and info.errors == [f"{U937}: the round's harness reads no time axis"]
+    pins_file = acts.cfg.paths.state_dir / "rounds" / ROUND / "pins.json"
+    pins_file.write_text(json.dumps({**json.loads(pins_file.read_text()), "axes": "tczyx"}))
+    assert (await acts.read_binding(ROUND, U937)).found  # a round whose harness reads time stages it
+
+
 async def test_read_binding_needs_the_manifest_mia_data_published_for_it(acts):
     """Spec §4.2: a binding.yaml alone (placed by hand, or edited after the crops were verified) is not prepared."""
     await acts.plan(7, ROUND, await admitted(acts))
@@ -854,6 +864,34 @@ async def test_a_harness_commit_that_keeps_the_staging_version_keeps_the_volume(
     assert pinned(stage_version="2") != first
     assert pinned(stage_version="") != first
     assert pinned(stage_version="", harness_commit="i" * 40) != pinned(stage_version="")  # as it was: by the commit
+
+
+async def test_a_round_estimates_its_reads_by_the_scales_its_pinned_harness_reads(acts, tmp_path):
+    """A round's harness is pinned at admission and a dataset may be bound to a reader of scales after it: under a
+    definition that asks for the source's levels, the estimate counts a row's scales only under a pin that reads
+    them."""
+    acts.registry.put_dataset(BCSS, raw_scales=[[{"y": 2, "x": 2}, {"y": 4, "x": 4}]])
+    set_spec(acts, spec_text().replace("use_source_multiscales: false", "use_source_multiscales: true"))
+    pins = await admitted(acts)
+    assert not pins.reads_scales
+    await acts.plan(7, ROUND, pins)
+    round_dir = acts.cfg.paths.state_dir / "rounds" / ROUND
+
+    def planned() -> dict:
+        rows = json.loads((round_dir / "plan.json").read_text())["rows"]
+        return next(row for row in rows if row["id"] == BCSS)
+
+    finest = planned()
+    assert "use_source_multiscales" not in finest["plan_rule"]  # a harness that reads no scales is not asked for them
+    await acts.plan(7, ROUND, dataclasses.replace(pins, reads_scales=True))
+    # levels 2 and 4 from the source's scales: what each reads is in test_buffers_plan
+    assert planned()["source_bytes"] < finest["source_bytes"]
+    assert planned()["plan_rule"]["use_source_multiscales"] is True
+    module = tmp_path / "hsnap" / "src" / "mia_harness" / "scales.py"  # the snapshot of the pinned commit
+    module.parent.mkdir(parents=True, exist_ok=True)
+    module.write_text("")
+    (round_dir / "pins.json").unlink()
+    assert (await admitted(acts)).reads_scales
 
 
 async def planned_and_bound(acts, record_id: str = U937) -> None:

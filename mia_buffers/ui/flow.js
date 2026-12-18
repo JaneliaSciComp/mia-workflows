@@ -314,7 +314,7 @@ function includedCard(subject, version, redraw) {
       onclick: e => {
         if (
           !confirm(
-            `Revoke the ${plural(chosen.size, "checked dataset")}? Their volumes leave this version and their staged pyramids are quarantined; nothing is deleted.`,
+            `Revoke the ${plural(chosen.size, "checked dataset")}? Their staged pyramids are quarantined. All versions sharing them lose those samples and may stop serving. Nothing is deleted.`,
           )
         )
           return;
@@ -704,6 +704,7 @@ function prepareStep(pane, subject, redraw, wanted) {
     card(
       "Datasets that fit",
       "Every dataset that fits this definition. Check any of them, or all the unprepared at once. Resume prepares the checked in one request, filed for this buffer, and leaves a prepared one as it is; Restart runs each from scratch. The buffer waits here meanwhile.",
+      el("a", { href: "#docs/guide/stopped" }, "Should I resume or restart?"),
       el("div", { class: "actions" }, checkAll, box),
       table,
     ),
@@ -751,6 +752,7 @@ function planStep(pane, subject, redraw, _wanted, entries) {
         ? card(
             "The plan",
             "As the version's round wrote it: the datasets in this version, their weights and crops.",
+            el("a", { href: "#docs/guide/check-plan" }, "How to check this plan"),
             el("div", { class: "md" }, ...markdown(plan.body, cropsOf(plan.body, {}))),
           )
         : el("div", { class: "empty" }, "This version's plan is not in the timeline."),
@@ -892,6 +894,7 @@ async function sourceStep(pane, subject, redraw, wanted) {
       restLine(board, S.meta.sourcing),
       here && subject.stage === "staged" ? gateLine(board) : "",
     ),
+    el("a", { href: "#docs/guide/coverage" }, "How to assess coverage before approval"),
     el("div", { class: "progress" }, bar, failedBar),
     ...(here ? droppedNotices(subject, board, redraw) : []),
     buttons,
@@ -907,7 +910,7 @@ async function sourceStep(pane, subject, redraw, wanted) {
     here ? cancelBack(subject, redraw) : backLink(subject, "plan"),
     here
       ? subject.stage === "staged"
-        ? "The approve serves what is on disk now." + joinLater(board)
+        ? "Approval serves what is on disk now." + joinLater(board)
         : `Sourcing: ${num(staging + queued)} datasets to go.`
       : null,
     here
@@ -966,16 +969,16 @@ function serveStep(pane, subject, redraw, wanted) {
           el(
             "p",
             { class: "small" },
-            version.consumers_seen
+            ...(version.consumers_seen
               ? ["A training run last drew from it ", when(version.consumers_seen), "."]
-              : "No training run has drawn from it yet.",
-            newer
+              : ["No training run has drawn from it yet."]),
+            ...(newer
               ? [
                   " The buffer has a newer serving version: ",
                   el("a", { href: versionHash(subject, newer) }, el("span", { class: "mono" }, newer)),
                   ".",
                 ]
-              : null,
+              : []),
           ),
           late,
           el(
@@ -990,6 +993,7 @@ function serveStep(pane, subject, redraw, wanted) {
             el("a", { href: "#docs/guide/6" }, "user guide"),
             ".",
           ),
+          el("a", { href: "#docs/guide/missing" }, "Troubleshoot missing samples or training errors"),
           peekPanel(version.id),
         )
       : null,

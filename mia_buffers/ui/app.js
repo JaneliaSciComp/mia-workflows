@@ -10,18 +10,24 @@ import { viewDatasetList } from "./datasets.js";
 import { viewCache, viewDecisions, viewPreparation } from "./operations.js";
 import { viewJob } from "./job.js";
 import { viewFind, viewSubject } from "./subjects.js";
-import { viewOverview } from "./overview.js";
+import { overviewHealth, overviewMinute, viewOverview } from "./overview.js";
 import { viewFlow } from "./flow.js";
 import { viewHosts } from "./hosts.js";
 
 // ---- the Docs view
-// Static: show one of the two documents and mark its sub-tab. A document is a file of the page (guide.html,
-// architecture.html), read when it is first shown. It is this package's own HTML, so it is parsed into nodes;
-// nothing a job or a record wrote is ever shown this way.
+// Static: show one of the four documents and mark its sub-tab. A document is a file of the page (guide.html,
+// architecture.html, admin.html, reference.html), read when first shown or searched. It is this package's own HTML, so it is parsed into nodes;
+// nothing a job or a record wrote is ever shown this way. A guide's contents stand to the left of its text and stay
+// there while the text scrolls, with the chapter on screen marked; the sub-tabs stay under the top bar.
 const docsLoads = new Map();
+function readDoc(article) {
+  const doc = article.dataset.doc;
+  if (!docsLoads.has(doc)) docsLoads.set(doc, loadDoc(doc, article));
+  return docsLoads.get(doc);
+}
 async function viewDocs(arg) {
   const [name, chapter] = arg.split("/");
-  const doc = name === "architecture" ? "architecture" : "guide";
+  const doc = ["architecture", "admin", "reference"].includes(name) ? name : "guide";
   const routeHash = location.hash;
   document.querySelectorAll("[data-doc]").forEach(a => {
     a.hidden = a.dataset.doc !== doc;
@@ -31,20 +37,132 @@ async function viewDocs(arg) {
     else a.removeAttribute("aria-current");
   });
   const article = document.querySelector(`[data-doc="${doc}"]`);
-  if (!docsLoads.has(doc)) docsLoads.set(doc, loadDoc(doc, article));
-  await docsLoads.get(doc);
+  await readDoc(article);
   if (location.hash === routeHash) {
-    const target = chapter && document.getElementById(`chapter-${doc}-${chapter}`);
-    if (target) target.scrollIntoView();
+    const target = chapter && ($(`chapter-${doc}-${chapter}`) || $(`${doc}-${chapter}`));
+    if (target && article.contains(target)) target.scrollIntoView();
     else window.scrollTo(0, 0);
+    markChapter();
   }
+}
+// The chapter on screen is the last one whose heading has passed under the top bar; at the foot of the page it is
+// the last chapter, whose heading may never get that far. Its link in the guide's contents says so.
+function markChapter() {
+  const article = document.querySelector('[data-view="docs"]:not([hidden]) [data-doc]:not([hidden])');
+  if (!article) return;
+  const headings = [...article.querySelectorAll("h2[id]")];
+  const line = document.querySelector(".docs .subtabs").getBoundingClientRect().bottom + 24;
+  const atFoot = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2;
+  const current = atFoot ? headings.at(-1) : headings.findLast(heading => heading.getBoundingClientRect().top <= line);
+  for (const link of article.querySelectorAll(".contents ol > li > a")) {
+    // #docs/<guide>/<n> is the chapter whose heading is chapter-<guide>-<n>
+    const id = link.getAttribute("href").replace("#docs/", "chapter-").replace("/", "-");
+    if (current && id === current.id) link.setAttribute("aria-current", "true");
+    else link.removeAttribute("aria-current");
+  }
+}
+// Keep section addresses independent of heading text and order.
+function indexDoc(doc, body) {
+  const sections = [];
+  for (const node of body.children) {
+    if (node.matches("header,h2,h3")) {
+      const title = node.querySelector("h1")?.textContent || node.textContent;
+      const part = node.id.replace(/^chapter-/, "").slice(doc.length + 1);
+      const href = `#docs/${doc}${part ? "/" + part : ""}`;
+      sections.push({ title, href, text: "" });
+      if (part) continue;
+    }
+    const text = node.matches("table")
+      ? [...node.querySelectorAll("th,td")].map(cell => cell.textContent).join(" ")
+      : node.textContent;
+    if (sections.length) sections.at(-1).text += " " + text.replace(/\s+/g, " ").trim();
+  }
+  for (const table of body.querySelectorAll("table")) {
+    const scroll = el("div", { class: "table-scroll" });
+    table.replaceWith(scroll);
+    scroll.append(table);
+  }
+  return sections;
+}
+
+export function docMatches(sections, query) {
+  const terms = query.trim().toLowerCase().split(/\s+/);
+  if (!terms[0]) return [];
+  const matches = [];
+  for (const { title, href, text } of sections) {
+    const heading = title.toLowerCase(),
+      body = text.toLowerCase();
+    if (!terms.every(term => heading.includes(term) || body.includes(term))) continue;
+    const start = Math.max(0, body.indexOf(terms[0]) - 52);
+    matches.push({
+      title,
+      href,
+      excerpt: (start ? "…" : "") + text.slice(start, start + 175) + (text.length > start + 175 ? "…" : ""),
+      rank: terms.filter(term => heading.includes(term)).length,
+    });
+  }
+  return matches.sort((a, b) => b.rank - a.rank);
+}
+
+function bindDocSearch() {
+  const dialog = $("docSearch"),
+    query = $("docQuery"),
+    results = $("docResults"),
+    count = $("docCount");
+  const articles = [...document.querySelectorAll("[data-doc]")];
+  const labels = new Map(
+    [...document.querySelectorAll("[data-doc-tab]")].map(tab => [tab.dataset.docTab, tab.textContent]),
+  );
+  async function search() {
+    const value = query.value;
+    count.textContent = "Searching…";
+    results.replaceChildren();
+    const docs = await Promise.all(articles.map(readDoc));
+    if (value !== query.value || !dialog.open) return;
+    const matches = docMatches(docs.flat().filter(Boolean), value);
+    const unavailable = docs.flatMap((sections, i) => (sections ? [] : [labels.get(articles[i].dataset.doc)]));
+    count.textContent =
+      (value.trim() ? `${matches.length} matching sections` : "Enter a word, phrase or setting.") +
+      (unavailable.length ? " Unavailable: " + unavailable.join(", ") : "");
+    for (const { title, href, excerpt } of matches) {
+      results.append(
+        el(
+          "a",
+          {
+            href,
+            onclick: () => {
+              dialog.close();
+              if (location.hash === href) route();
+            },
+          },
+          labels.get(href.split("/")[1]) + " · " + title,
+          el("span", {}, excerpt),
+        ),
+      );
+    }
+  }
+  $("searchDocs").addEventListener("click", () => {
+    dialog.showModal();
+    query.select();
+    search();
+  });
+  query.addEventListener("input", search);
 }
 async function loadDoc(doc, article) {
   article.replaceChildren(el("div", { class: "empty" }, "loading…"));
   try {
     const [res, text] = await send(`/ui/${doc}.html`);
     if (!res.ok) throw new HttpError(res.status, res.statusText);
-    article.replaceChildren(...new DOMParser().parseFromString(text, "text/html").body.childNodes);
+    const body = el(
+      "div",
+      { class: "doc-body" },
+      ...new DOMParser().parseFromString(text, "text/html").body.childNodes,
+    );
+    const contents = body.querySelector("nav.contents");
+    contents.remove();
+    const sections = indexDoc(doc, body);
+    article.replaceChildren(contents, body);
+    return sections;
   } catch (e) {
     // the next visit asks again
     docsLoads.delete(doc);
@@ -61,9 +179,9 @@ async function checkHealth() {
   const [health, sweep] = await Promise.all([load("/health"), load("/repair", true)]);
   if (!health) return;
   $("down").replaceChildren(...downLines(health, sweep?.findings).map(line => el("div", {}, el("span", {}, line))));
-  // a view that follows the stream also says what is away: a worker that is down writes nothing to the stream
+  // the Overview also says what is away, from what it holds: an answer here starts no load of the view
   onScreen.health = health;
-  onScreen.streams[onScreen.view]?.();
+  if (onScreen.view === "overview") overviewHealth();
 }
 export function followStream() {
   // told what changed, the page refetches it; a lost stream reconnects by itself, and what it may have missed
@@ -177,6 +295,7 @@ function setupTheme() {
 }
 export async function boot() {
   setupTheme();
+  bindDocSearch();
   bindControls();
   const [meta, catalogs] = await Promise.all([load("/meta"), load("/catalogs")]);
   S.meta = meta || {};
@@ -185,6 +304,7 @@ export async function boot() {
     .sort((a, b) => (toEpoch(b.synced_at) || 0) - (toEpoch(a.synced_at) || 0));
   S.ref = S.catalogs[0]?.ref || null;
   window.addEventListener("hashchange", route);
+  window.addEventListener("scroll", markChapter, { passive: true });
   // a click anywhere outside an open menu closes it
   document.addEventListener("click", e => {
     for (const menu of document.querySelectorAll("details.more[open]")) if (!menu.contains(e.target)) menu.open = false;
@@ -210,5 +330,8 @@ export async function boot() {
   });
   route();
   followStream(); // its first open also reads /health
-  setInterval(checkHealth, HEALTH_MS);
+  setInterval(() => {
+    checkHealth();
+    overviewMinute();
+  }, HEALTH_MS);
 }

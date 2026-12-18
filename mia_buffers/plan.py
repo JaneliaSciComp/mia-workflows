@@ -28,6 +28,7 @@ NOT_PREPARED = "not prepared"  # the rule of a fitting row whose dataset is not 
 # why a dataset is out of a plan whose definition has the `labelled` filter: no draw of it could pass
 NO_LABELS = "filter labelled: its binding reads no label array"
 NO_LABELLED_FIT = "filter labelled: no bound array that holds the footprint has a label"
+NO_TIME = "the round's harness reads no time axis"  # why a dataset bound as a series is out of such a round's plan
 
 
 def _cell(text: object) -> str:
@@ -78,7 +79,7 @@ class Row:
     plan_rule: dict | None = None
     plan_digest: str = ""
     planned: dict[str, int] = field(default_factory=dict)  # expected crops per split, rounded
-    planned_bytes: int = 0  # upper bound on the staged chunk bytes the planned crops touch
+    planned_bytes: int = 0  # upper bound on the bytes the planned crops hold once staged, uncompressed
     source_bytes: int = 0  # upper bound on the uncompressed source bytes staging the planned crops reads
     volumes: int = 0  # items × raw arrays: the volumes the record's crops are shared among; pool rows only
 
@@ -275,6 +276,61 @@ def bound_shapes(rows: list[dict]) -> dict[str, list[dict[str, int]]]:
     return {row["id"]: row["raw_shapes"] for row in rows if row.get("raw_shapes")}
 
 
+def bound_access(rows: list[dict]) -> dict[str, list[str]]:
+    """Record id -> what a read of each array its binding reads costs (`chunk`, `plane`, `frame`, `file`), for the
+    dataset rows that say it (`raw_access`, what the opened arrays reported to mia-data's crop job)."""
+    return {row["id"]: row["raw_access"] for row in rows if row.get("raw_access")}
+
+
+def gathered(shapes: list[dict[str, int]] | None, access: list[str] | None) -> list[int]:
+    """The arrays of a binding whose crops a stage gathers on planes chosen at random, by their place in the
+    binding: those a read of costs the plane it lies in (`plane`) and that hold more than one plane, of one frame
+    or of several. None for a dataset whose row says no access, which was prepared before a crop job reported one:
+    its crops are placed each by itself."""
+    if not shapes or not access or len(shapes) != len(access):
+        return []
+    held = zip(shapes, access, strict=True)
+    return [
+        index
+        for index, (shape, word) in enumerate(held)
+        if word == "plane" and shape.get("t", 1) * shape.get("z", 1) > 1
+    ]
+
+
+def gathered_frames(shapes: list[dict[str, int]] | None, access: list[str] | None) -> list[int]:
+    """The arrays of a binding whose crops a stage gathers on frames chosen at random, by their place in the
+    binding: those a read of costs the frame it lies in (`frame`) and that hold more than one frame."""
+    if not shapes or not access or len(shapes) != len(access):
+        return []
+    held = zip(shapes, access, strict=True)
+    return [index for index, (shape, word) in enumerate(held) if word == "frame" and shape.get("t", 1) > 1]
+
+
+def bound_scales(rows: list[dict]) -> dict[str, list[list[dict[str, int]]]]:
+    """Record id -> the coarser scales of each array its binding reads, each the factor per axis, for the dataset
+    rows that say them (`raw_scales`, what mia-data's crop job checked against the arrays)."""
+    return {row["id"]: row["raw_scales"] for row in rows if row.get("raw_scales")}
+
+
+SCALE_VOXELS = 16  # voxels of a scale along y and x that the harness needs inside a crop to check it (`scales.py`)
+
+
+def read_share(factor: int, deep: bool, edge: int, scales: list[list[dict[str, int]]] | None) -> int:
+    """The part of a level's box at the finest scale that a stage reads, as what it is divided by: the voxels one voxel
+    of the scale the level is taken from covers. Under a rule with `use_source_multiscales` the harness takes a level of
+    `factor` from the scale that has exactly that factor on every axis the level scales (y and x, and z for a `deep`
+    crop) and 1 on every other (its `Scales.source`); with none, it reduces the level from the array, and the share is
+    1. It uses a scale only where a crop's box at the finest level, `edge` voxels along y and x, holds SCALE_VOXELS
+    whole voxels of it wherever the box starts. A record's arrays are counted by the one that saves least."""
+
+    def covered(of: dict[str, int]) -> int:
+        z, y, x = (of.get(axis, 1) for axis in "zyx")
+        fits = y == x == factor and z == (factor if deep else 1)
+        return z * y * x if fits and (edge + 1) // y - 1 >= SCALE_VOXELS else 1
+
+    return min((max((covered(of) for of in array), default=1) for array in scales), default=1) if scales else 1
+
+
 def bound_labels(rows: list[dict]) -> dict[str, list[int]]:
     """Record id -> how many label arrays its binding pairs with each array it reads, for the dataset rows that
     say them (`raw_labels`, read from the binding)."""
@@ -287,24 +343,36 @@ def fit(
     bound: list[dict[str, int]] | None = None,
     labels: list[int] | None = None,
     planes: bool = False,
+    time: bool = True,
+    frames: bool = True,
 ) -> Fit:
     """Whether the definition can stage a crop of this record: the footprint of its crop (its size times the
     coarsest level along y and x, and along z where it is deeper than a plane) fits the record's largest raw
-    array, and its box is in nm. A block that asks for several frames fits no record: every reader presents one
-    time point. With `bound` (the shapes of the arrays the dataset's binding reads), one of them
-    must hold the footprint too: a binding may read smaller arrays than the largest the record lists, and the
-    harness draws no crop from an array under the footprint. With `labels` (the label arrays the binding pairs
-    with each of them) and a `labelled` filter, one of those must have a label: the filter rejects every draw from
-    an array without one. `bound` and `labels` only refuse: a record whose own array is too small stays out.
-    With `planes` (a round whose harness stages plane crops only) every crop is a plane."""
+    array, and its box is in nm. Along t the footprint is the crop's frames, with no factor, and it is asked of
+    the arrays the dataset's binding reads, never of the record: a record may say 450 frames while its binding
+    reads one, so a block that asks for several frames takes a dataset whose bound arrays hold them, and one
+    whose row holds no shapes serves one frame. With `bound` (the shapes of the arrays the dataset's binding
+    reads), one of them must hold the footprint too: a binding may read smaller arrays than the largest the record
+    lists, and the harness draws no crop from an array under the footprint. With `labels` (the label arrays the
+    binding pairs with each of them) and a `labelled` filter, one of those must have a label: the filter rejects
+    every draw from an array without one. `bound` and `labels` only refuse: a record whose own array is too small
+    stays out. With `planes` (a round whose harness stages plane crops only) every crop is a plane. Without `time`
+    (a round whose harness reads no time axis, `jobspec.time_round`) a dataset bound as a series is out, and so is
+    every record under a block of several frames. Without `frames` (a dataset that is not prepared: no binding
+    says which frames it serves) the footprint along t is not asked."""
     patch = spec.patch_for(f.dims or "")
     if patch is None:
         return Fit(False, f"no patch for dims {f.dims}", (0, 0), False)
     scale = max(spec.sampling.levels)
     footprint = (patch["y"] * scale, patch["x"] * scale)
-    deep = 0 if planes else spec.crop_size(f.dims or "").get("z", 0) * scale  # the footprint along z; 0 for a plane
-    if not planes and patch.get("t", 1) > 1:
-        return Fit(False, f"footprint t {patch['t']} exceeds 1", footprint, False)
+    size = {} if planes else spec.crop_size(f.dims or "")
+    deep = size.get("z", 0) * scale  # the footprint along z; 0 for a plane
+    along_t = size.get("t", 1)  # the footprint along t: the crop's frames
+    if not time and any("t" in shape for shape in bound or []):
+        return Fit(False, NO_TIME, footprint, False)
+    held = max((shape.get("t", 1) for shape in bound or []), default=1) if time else 1
+    if along_t > held and (frames or not time):
+        return Fit(False, f"footprint t {along_t} exceeds {held}", footprint, False)
     largest = f.largest_raw
     if largest is None or lacks_shape(f):
         return Fit(False, "no array shape", footprint, False)
@@ -319,7 +387,10 @@ def fit(
     if deep > (largest.extent_z or 1):
         return Fit(False, f"footprint z {deep} exceeds {largest.extent_z or 1}", footprint, False)
     extents = [(shape.get("z", 1), shape.get("y", 0), shape.get("x", 0)) for shape in bound or []]
-    holds = [z >= deep and y >= footprint[0] and x >= footprint[1] for z, y, x in extents]
+    holds = [
+        shape.get("t", 1) >= along_t and z >= deep and y >= footprint[0] and x >= footprint[1]
+        for shape, (z, y, x) in zip(bound or [], extents, strict=True)
+    ]
     if extents and not any(holds):
         z, y, x = max(extents, key=lambda extent: extent[0] * extent[1] * extent[2])
         along_z = (f"{deep}×", f"{z}×") if deep else ("", "")
@@ -344,14 +415,24 @@ def fit(
     return Fit(True, "fits" + (f" ({'; '.join(notes)})" if notes else ""), footprint, largest.shape_varies)
 
 
-def positions(f: Facts, spec: Spec) -> int:
-    """How many coarsest crops the dataset holds side by side along every axis: the weighting measure."""
+def positions(f: Facts, spec: Spec, bound: list[dict[str, int]] | None = None) -> int:
+    """How many coarsest crops the dataset holds side by side along every axis: the weighting measure. A record
+    with time whose prepared row holds the shapes of its bound arrays (`bound`) is counted on those, each once:
+    frames by footprints deep by footprints across. The record's item count is no factor there, since it may be
+    the same frames again: a series of 450 files is one array of 450 frames, and bound to one time point it
+    weighs one frame."""
     patch = spec.patch_for(f.dims or "")
     if patch is None:
         return 0
     scale = max(spec.sampling.levels)
-    deep = spec.crop_size(f.dims or "").get("z", 0) * scale  # the footprint along z; 0 for a plane crop
+    size = spec.crop_size(f.dims or "")
+    deep = size.get("z", 0) * scale  # the footprint along z; 0 for a plane crop
     total = 0
+    if bound and (f.dims or "").endswith("+t"):
+        for shape in bound:
+            tiles = (shape.get("y", 0) // (patch["y"] * scale)) * (shape.get("x", 0) // (patch["x"] * scale))
+            total += (shape.get("t", 1) // size.get("t", 1)) * (shape.get("z", 1) // (deep or 1)) * tiles
+        return total
     for array in f.raw_arrays:
         if not (array.extent_y and array.extent_x):
             continue
@@ -428,16 +509,28 @@ def crops_for(weight: float, total: int, cap: int) -> int:
     return min(1 << (share - 1).bit_length(), cap)
 
 
-def plan_rule(row: Row, spec: Spec, planes: bool = False) -> dict:
+def plan_rule(
+    row: Row,
+    spec: Spec,
+    planes: bool = False,
+    gather: Sequence[int] = (),
+    gather_frames: Sequence[int] = (),
+    time: bool = True,
+    use_source_multiscales: bool = False,
+) -> dict:
     """The rule the harness's `PlanRule` mirrors, same keys and value types: `samples` is the record's crops per
     split, its weight's share of the buffer's (`crops_for`). `filters` is there only when the definition has some,
-    and `size` (the crop's voxels along the axes beyond y and x) only for a crop deeper than a plane, so a rule
-    without them keeps its digest. With `planes` (a round whose harness stages plane crops only) no rule has a
-    size."""
+    `size` (the crop's voxels along the axes beyond y and x) only for a crop deeper than a plane or of several
+    frames, `gather` and `gather_frames` (`gathered`, `gathered_frames`: the arrays whose crops are taken from
+    as few planes, or frames, as hold them) only when they name one, and `use_source_multiscales` (a coarse level
+    is the scale the source stores at exactly its factors) only when it is asked for, so a rule without them keeps
+    its digest. With `planes` (a round whose harness stages plane crops only) no rule has a size, and without
+    `time` (one whose harness reads no time axis) none has a size along t."""
     patch = spec.patch_for("2D") or {}  # the served config.patch: the square edge every block shares
     sampling = spec.sampling
     filters = {"filters": [entry.model_dump() for entry in sampling.filters]} if sampling.filters else {}
     size = {} if planes else spec.crop_size(row.dims or "")
+    size = {axis: voxels for axis, voxels in size.items() if time or axis != "t"}
     return {
         "seed": sampling.seed,
         "patch": int(patch.get("y", 0)),
@@ -449,6 +542,9 @@ def plan_rule(row: Row, spec: Spec, planes: bool = False) -> dict:
         "channel_recipe": row.channel_recipe,
         **filters,
         **({"size": size} if size else {}),
+        **({"gather": [int(index) for index in gather]} if gather else {}),
+        **({"gather_frames": [int(index) for index in gather_frames]} if gather_frames else {}),
+        **({"use_source_multiscales": True} if use_source_multiscales else {}),
     }
 
 
@@ -467,7 +563,13 @@ def _label_bytes(f: Facts, labels: list[int] | None) -> int:
 
 
 def _planned(
-    row: Row, f: Facts, rule: dict, labels: list[int] | None = None
+    row: Row,
+    f: Facts,
+    rule: dict,
+    labels: list[int] | None = None,
+    parts: bool = True,
+    bound: list[dict[str, int]] | None = None,
+    scales: list[list[dict[str, int]]] | None = None,
 ) -> tuple[dict[str, float], int, int, bool]:
     """Expected crops per split, an estimate of their staged bytes, one of the source bytes staging them reads, and
     whether an array had no shape.
@@ -478,17 +580,24 @@ def _planned(
     flag), or when an array holds at least as many footprints as there are splits along one of its axes: the
     volume is then cut into a range for each. Failing both, each volume that holds a footprint goes whole to one
     split, picked by fraction: a chance of `1 - (1 - fraction) ** volumes`. An array under the footprint holds no
-    crop. The planner counts t × z planes while the harness counts z only.
+    crop. Along t an array holds the frames the dataset's binding reads (`bound`, the shapes of its arrays; one
+    frame without them), and a long series is cut there.
 
-    The bytes: up to 4 chunks per plane of a crop per level, each patch² × the bytes of a voxel (the raw's
-    channels × itemsize and its labels, `_label_bytes` of `labels`), and never more than the whole pyramids of the
-    record when every array has a shape. The source bytes: those chunks are read from the source whole, at level
-    `factor` a chunk of (patch × factor)² raw pixels per raw plane and `factor` raw planes per plane of a deep crop,
-    uncompressed; never more than the whole arrays. The stage job's reads count against `limits.job_bytes`."""
+    The bytes: a crop's own voxels per level and frame, patch² per plane × the bytes of a voxel (the raw's
+    channels × itemsize and its labels, `_label_bytes` of `labels`), uncompressed, and never more than the whole
+    pyramids of the record when every array has a shape. The source bytes: the voxels the crop covers at each
+    level, at level `factor` a box of (patch × factor)² raw pixels per raw plane and `factor` raw planes per plane
+    of a deep crop, uncompressed; never more than the whole arrays. With `scales` (the coarser scales of each array
+    the binding reads, under a rule with `use_source_multiscales`) a level's box is read from the scale
+    `read_share` names and costs that share of it. Without `parts` (a round whose harness reads and writes whole
+    chunks, `jobspec.parts_round`) both count the up to four chunks a crop lies in per plane, four times that. The
+    stage job's reads count against `limits.job_bytes`."""
     samples: dict[str, int] = rule["samples"]
     coarsest = max(rule["levels"])
     depth = (rule.get("size") or {}).get("z", 1)  # planes of a crop; a deep crop's levels scale z too
-    footprint = {"z": depth * coarsest if depth > 1 else 1, "y": rule["patch"] * coarsest}
+    frames = (rule.get("size") or {}).get("t", 1)  # frames of a crop; no level scales them
+    held = max((shape.get("t", 1) for shape in bound or []), default=1)  # frames the binding reads
+    footprint = {"t": frames, "z": depth * coarsest if depth > 1 else 1, "y": rule["patch"] * coarsest}
     footprint["x"] = footprint["y"]
     split = row.split or {}
     fractions: dict[str, float] = split.get("fractions", {})
@@ -510,6 +619,7 @@ def _planned(
         whole += pixels * sum(1 / factor ** (3 if depth > 1 else 2) for factor in rule["levels"])
         arrays_whole += pixels
         extents = {"z": (array.extent_z or planes) if depth > 1 else planes, "y": array.extent_y, "x": array.extent_x}
+        extents["t"] = held
         if any(extents[axis] < footprint[axis] for axis in footprint):
             continue
         if max(extents[axis] // footprint[axis] for axis in footprint) >= len(live):
@@ -526,9 +636,16 @@ def _planned(
             chance = 1 - (1 - fractions.get(name, 0.0)) ** loose
         expected[name] = count * chance
     crops = sum(round(value) for value in expected.values())
-    chunk = 4 * rule["patch"] ** 2 * depth * ((row.channels or 1) * (itemsize or 1) + label_bytes)
-    planned_bytes = len(rule["levels"]) * crops * chunk
-    source_bytes = crops * chunk * sum(factor ** (3 if depth > 1 else 2) for factor in rule["levels"])
+    box = rule["patch"] ** 2 * depth * frames * ((row.channels or 1) * (itemsize or 1) + label_bytes)
+    held = box if parts else 4 * box  # of a crop at a level: its own patch² per plane, or its four chunks whole
+    planned_bytes = len(rule["levels"]) * crops * held
+    deep = depth > 1
+    edge = rule["patch"] * min(rule["levels"])  # of a crop's box at the finest level, along y and x
+    source_bytes = (
+        crops
+        * held
+        * sum(factor ** (3 if deep else 2) // read_share(factor, deep, edge, scales) for factor in rule["levels"])
+    )
     if not unknown:
         planned_bytes, source_bytes = min(planned_bytes, int(whole)), min(source_bytes, int(arrays_whole))
     return expected, planned_bytes, source_bytes, unknown
@@ -596,21 +713,32 @@ def build_plan(
     catalog_ref: str | None,
     records: list[tuple[str, dict]],
     prepared: set[str] | None = None,
-    stage_bytes: float | None = None,
     bound: dict[str, list[dict[str, int]]] | None = None,
     labels: dict[str, list[int]] | None = None,
     planes: bool = False,
     job_bytes: float | None = None,
+    access: dict[str, list[str]] | None = None,
+    parts: bool = True,
+    time: bool = True,
+    scales: dict[str, list[list[dict[str, int]]]] | None = None,
 ) -> Plan:
     """Fit, weigh and split the records the spec admits. With `planes` (a round whose pinned harness stages plane
     crops only) every crop is a plane and the buffer's axes are y, x, whatever the definition's sizes.
     With `prepared` (the ids of prepared datasets), a row
     that fits but is not prepared is out of the pool with the rule `not prepared`; None skips that rule. With
-    `stage_bytes` (the deployment's cap on one staged artifact), rows estimated over it are a warning. With
     `bound` (`bound_shapes` of the dataset rows), a record is also fitted against the arrays its binding reads,
     and one that gives no shape is planned from them (`with_measured`);
     with `labels` (`bound_labels` of them), against the labels a `labelled` filter needs, and its bytes count
-    the labels its binding pairs with a raw array."""
+    the labels its binding pairs with a raw array. With `access` (`bound_access` of them) a rule names the arrays
+    whose crops are gathered (`gathered`). Without `parts` (a round whose pinned harness reads whole chunks,
+    `jobspec.parts_round`) no rule gathers, and a stage is estimated to read the chunks around its crops. Without
+    `time` (a round whose pinned harness reads no time axis, `jobspec.time_round`) a dataset bound as a series is
+    out, no rule has a size along t and the buffer has no t among its axes. With `scales` (`bound_scales` of the
+    rows, given where the round's harness reads a coarse level from a scale of the source,
+    `jobspec.reads_scales`) and a definition that asks for the source's levels
+    (`sampling.use_source_multiscales`), the rule of a dataset whose row holds scales says
+    `use_source_multiscales`, and a level is estimated to read the scale it is taken from. Any other rule has no
+    such key, and its dataset is staged from the arrays alone."""
     all_facts: list[Facts] = []
     rows: list[Row] = []
     for path, record in sorted(records, key=lambda item: item[0]):
@@ -644,13 +772,15 @@ def build_plan(
             bytes=f.size_bytes,
         )
         if decision.admitted:
-            row.fit = fit(f, spec, (bound or {}).get(f.id), (labels or {}).get(f.id), planes)
+            # what frames a dataset serves is its binding's to say: one that is not prepared is not asked
+            known = prepared is None or f.id in prepared
+            row.fit = fit(f, spec, (bound or {}).get(f.id), (labels or {}).get(f.id), planes, time, known)
             row.voxel_size_nm, row.assumed = voxel_size(f)
             if largest is not None and spec.sampling.patch.c in (1, 3):
                 recipes = channel_recipes(largest.channels, f.family, f.modality_group)
                 row.channel_recipe = recipes["gray" if spec.sampling.patch.c == 1 else "rgb"]
             if row.fit.ok:
-                row.positions = positions(f, spec)
+                row.positions = positions(f, spec, (bound or {}).get(f.id) if time else None)
                 if prepared is not None and row.id not in prepared:
                     row.admitted, row.rule = False, NOT_PREPARED
         rows.append(row)
@@ -672,11 +802,15 @@ def build_plan(
                 row.splits = {name: (row.n_items if name == "test" else 0) for name in spec.splits.fractions}
             else:
                 row.splits = split_counts(row.n_items, spec.splits.fractions)
-            row.plan_rule = plan_rule(row, spec, planes)
+            shapes, costs = (bound or {}).get(row.id), (access or {}).get(row.id)
+            gather = gathered(shapes, costs) if parts else []
+            by_frame = gathered_frames(shapes, costs) if parts and time else []
+            offered = (scales or {}).get(row.id) if spec.sampling.use_source_multiscales else None
+            row.plan_rule = plan_rule(row, spec, planes, gather, by_frame, time, bool(offered))
             row.plan_digest = plan_digest(row.plan_rule)
             bound_to = (labels or {}).get(row.id)
             expected, row.planned_bytes, row.source_bytes, unknown = _planned(
-                row, facts_by_id[row.id], row.plan_rule, bound_to
+                row, facts_by_id[row.id], row.plan_rule, bound_to, parts, shapes if time else None, offered
             )
             row.planned = {name: round(value) for name, value in expected.items()}
             for name, value in expected.items():
@@ -690,14 +824,6 @@ def build_plan(
     warnings = list(spec.warnings)
     if "content_hash" in spec.select.dedup.by:
         warnings.append(CONTENT_HASH_WARNING)
-    over = sorted(row.id for row in pool if stage_bytes is not None and row.planned_bytes > stage_bytes)
-    if over and stage_bytes is not None:
-        # the estimate is an upper bound and the stage job measures the real chunks: a warning, not an error
-        warnings.append(
-            f"{len(over)} dataset{'s are' if len(over) > 1 else ' is'} estimated over limits.stage_bytes "
-            f"({human_bytes(int(stage_bytes))}) and may fail to stage: {_some(over)}; "
-            "lower sampling.max_crops_per_dataset"
-        )
     reads = sorted(row.id for row in pool if job_bytes is not None and row.source_bytes > job_bytes)
     if reads and job_bytes is not None:
         # uncompressed: a source's compression decides, and a stage job over the cap keeps the crops it drew
@@ -709,5 +835,6 @@ def build_plan(
     crops = dict(spec.sampling.crops)
     plan = Plan(spec.name, spec_hash, catalog_ref, rows, errors, warnings, dict(excluded.most_common()), crops)
     if not planes:
-        plan.axes, plan.size = spec.axes(), spec.size()
+        plan.size = {axis: voxels for axis, voxels in spec.size().items() if time or axis != "t"}
+        plan.axes = "".join(axis for axis in spec.axes() if time or axis != "t")
     return plan

@@ -56,7 +56,8 @@ export const COLUMN_HELP = {
   "summary": "The note given with the verdict, or the judge's summary.",
 };
 // cols: {key (the server's sort name; none: not sortable), label, num, wrap, title (else COLUMN_HELP's), cell}. `select`: {chosen (a Set), id, onchange}
-// adds a check per row, or per row `select.can(row)` allows. `onPage(page)` sees each answer (its `out` is the whole response). The box has reload(reset).
+// adds a check per row, or per row `select.can(row)` allows. `onPage(page)` sees each answer (its `out` is the whole response). The box has reload(reset),
+// which like `loading` (its first load) is settled once the answer is drawn.
 // `empty`: what a table with no row says, or a function that gives it.
 export function pagedTable(
   id,
@@ -200,8 +201,8 @@ export function pagedTable(
   box.append(body, pager);
   box.reload = reset => {
     if (reset) state.offset = 0;
-    draw();
+    return draw();
   };
-  draw();
+  box.loading = draw();
   return box;
 }

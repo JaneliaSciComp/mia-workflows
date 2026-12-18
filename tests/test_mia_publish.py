@@ -7,7 +7,16 @@ import time
 
 import pytest
 
-from mia_data.publish import SHAPES_FILE, Conflict, prepared_row, publish, raw_shapes, reindex
+from mia_data.publish import (
+    SHAPES_FILE,
+    Conflict,
+    prepared_row,
+    publish,
+    raw_access,
+    raw_scales,
+    raw_shapes,
+    reindex,
+)
 
 AGE = 3600
 
@@ -215,6 +224,8 @@ def test_prepared_row_requires_matching_manifest(tmp_path):
         "crops": 2,
         "previews": [],
         "raw_shapes": None,
+        "raw_access": None,
+        "raw_scales": None,
         "raw_labels": None,
     }
     (ds / "binding.yaml").write_bytes(b"snippets_commit: 4c1d\n")  # no record
@@ -249,6 +260,61 @@ def test_raw_shapes_reduces_the_crop_report():
         {"source_shapes": {"0": {"axes": "yx", "shape": [8, 0]}}},
     ):
         assert raw_shapes(odd) is None
+
+
+def test_raw_access_reduces_the_crop_report():
+    assert raw_access({"source_access": {"1": "plane", "0": "chunk"}}) == ["chunk", "plane"]
+    assert raw_access({"source_access": {"0": "frame", "1": "file"}}) == ["frame", "file"]
+    for odd in (
+        None,
+        {},  # a crop job of a harness that reports none
+        {"source_access": {}},
+        {"source_access": {"1": "plane"}},  # no raw 0: not every bound array
+        {"source_access": {"0": "volume"}},
+        {"source_access": {"0": ["plane"]}},
+        {"source_access": ["plane"]},
+    ):
+        assert raw_access(odd) is None
+
+
+def test_raw_scales_reduces_the_crop_report():
+    halved, quartered = {"z": 2, "y": 2, "x": 2}, {"z": 4, "y": 4, "x": 4}
+    assert raw_scales({"source_scales": {"1": [], "0": [halved, quartered]}}) == [[halved, quartered], []]
+    for odd in (
+        None,
+        {},  # a reader that offers no scale, or a harness that reads none
+        {"source_scales": {}},
+        {"source_scales": {"1": [halved]}},  # no raw 0: not every bound array
+        {"source_scales": {"0": halved}},
+        {"source_scales": {"0": [{"y": 2.0, "x": 2.0}]}},
+        {"source_scales": {"0": [{"y": 0, "x": 2}]}},
+        {"source_scales": {"0": [{"t": 2}]}},
+        {"source_scales": {"0": [{}]}},
+        {"source_scales": {"0": [halved] * 33}},
+        {"source_scales": [[halved]]},
+    ):
+        assert raw_scales(odd) is None
+
+
+def test_the_scales_of_each_bound_array_are_saved_with_its_shape(tmp_path):
+    ds = tmp_path / "ds"
+    binding = tmp_path / "binding.yaml"
+    binding.write_text("record: r\nraw: [{snippet: a}, {snippet: a}]\n")
+    shapes = [{"z": 9, "y": 224, "x": 224}, {"z": 5, "y": 817, "x": 686}]
+    scales = [[{"z": 2, "y": 2, "x": 2}], []]
+    src, verified = _src(tmp_path)
+    publish(ds, src, verified, {}, tmp_max_age_s=AGE, binding=binding, shapes=shapes)
+    assert prepared_row(ds)["raw_scales"] is None  # a reader that offers none: the row says none
+    publish(
+        ds, src, verified, {}, tmp_max_age_s=AGE, binding=binding, shapes=shapes, access=["chunk"] * 2, scales=scales
+    )
+    row = prepared_row(ds)
+    assert row["raw_scales"] == scales and row["raw_access"] == ["chunk", "chunk"] and row["raw_shapes"] == shapes
+    publish(ds, src, verified, {}, tmp_max_age_s=AGE, shapes=shapes, scales=scales[:1])  # not one per bound array
+    assert prepared_row(ds)["raw_scales"] is None
+    binding.write_text("record: r\nraw: [{snippet: b}, {snippet: b}]\n")
+    publish(ds, src, verified, {}, tmp_max_age_s=AGE, binding=binding)  # another binding: it says nothing of it
+    assert prepared_row(ds)["raw_scales"] is None
 
 
 def test_the_row_counts_the_labels_the_binding_pairs_with_each_raw(tmp_path):
@@ -286,3 +352,21 @@ def test_the_bound_shapes_are_saved_for_the_binding_they_were_read_with(tmp_path
     assert prepared_row(ds)["raw_shapes"] is None
     (ds / SHAPES_FILE).write_text("not json")
     assert prepared_row(ds)["raw_shapes"] is None
+
+
+def test_the_access_of_each_bound_array_is_saved_with_its_shape(tmp_path):
+    ds = tmp_path / "ds"
+    binding = tmp_path / "binding.yaml"
+    binding.write_text("record: r\nraw: [{snippet: a}, {snippet: a}]\n")
+    shapes = [{"y": 224, "x": 224}, {"z": 5, "y": 817, "x": 686}]
+    src, verified = _src(tmp_path)
+    publish(ds, src, verified, {}, tmp_max_age_s=AGE, binding=binding, shapes=shapes)
+    assert prepared_row(ds)["raw_access"] is None  # a crop job that reported none: the row says none
+    publish(ds, src, verified, {}, tmp_max_age_s=AGE, binding=binding, shapes=shapes, access=["chunk", "plane"])
+    row = prepared_row(ds)
+    assert row["raw_access"] == ["chunk", "plane"] and row["raw_shapes"] == shapes
+    publish(ds, src, verified, {}, tmp_max_age_s=AGE, shapes=shapes, access=["plane"])  # not one per bound array
+    assert prepared_row(ds)["raw_access"] is None and prepared_row(ds)["raw_shapes"] == shapes
+    binding.write_text("record: r\nraw: [{snippet: b}, {snippet: b}]\n")
+    publish(ds, src, verified, {}, tmp_max_age_s=AGE, binding=binding)  # another binding: it says nothing of it
+    assert prepared_row(ds)["raw_access"] is None

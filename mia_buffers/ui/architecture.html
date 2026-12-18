@@ -1,12 +1,25 @@
-<!-- The Docs view's guide to architecture, development and operation. -->
+<!-- The Docs view's Developer guide: how the system is built and how to change it safely. -->
 <header>
   <div class="eyebrow">Developer guide</div>
-  <h1>MIA Buffers: architecture and operations</h1>
+  <h1>MIA Buffers: how it is built</h1>
+  <p>This guide is for developers who change the code of MIA Buffers. It explains:</p>
+  <ul>
+    <li>why the system is two pipelines, and which parts it is built from;</li>
+    <li>how a dataset is prepared and how a buffer is built, step by step;</li>
+    <li>where state and data are stored, and what survives a failure;</li>
+    <li>which rules a change has to keep, and how to check one.</li>
+  </ul>
+  <aside><b>New to the code?</b> Start with the diagram and <a href="#docs/architecture/source-map">source map</a>,
+  follow a dataset into a buffer, then <a href="#docs/architecture/contribute">trace a crop filter</a>
+  in the tests. For a production incident use the <a href="#docs/admin/4">operator runbook</a>.</aside>
   <p>
     Training a foundation vision model for microscopy requires diverse examples from datasets distributed
     across the internet. The challenge is to draw enough examples from enough different sources without storing
     all of them in full. The architecture separates learning how to read a source from reading the samples an
-    experiment needs. The <a href="#docs">user guide</a> explains how to create a buffer and use it in training.
+    experiment needs. The
+    <a href="#docs/reference">reference</a> holds the rules, routes, stages and files, named as the code names
+    them. The <a href="#docs">user guide</a> explains how to create a buffer and use it in training, and the
+    <a href="#docs/admin">administrator guide</a> how to run an installation.
   </p>
 </header>
 <nav class="contents" aria-label="Chapters"><strong>In this guide</strong><ol>
@@ -14,26 +27,33 @@
   <li><a href="#docs/architecture/2">Follow a dataset</a></li>
   <li><a href="#docs/architecture/3">Follow a buffer</a></li>
   <li><a href="#docs/architecture/4">Storage and safety boundaries</a></li>
-  <li><a href="#docs/architecture/5">Operate an installation</a></li>
-  <li><a href="#docs/architecture/6">Develop safely</a></li>
+  <li><a href="#docs/architecture/5">Develop safely</a></li>
+  <li><a href="#docs/architecture/6">Storage layout and performance</a></li>
 </ol></nav>
 
 <h2 id="chapter-architecture-1">1. Why this architecture exists</h2>
+<p>The system has two pipelines. The upstream one prepares datasets: it learns how to read
+  each of them. The downstream one builds buffers from the prepared datasets.</p>
 <p>
   The upstream pipeline handles source diversity. Starting from a catalog record, an AI agent looks for a <b>snippet</b>,
-  a small program that reads the dataset’s files. If none fits, an AI coding agent can write one. Jobs test the reader against
-  the source and produce crops for review. The result is a checked way to read that dataset, not a local mirror
-  of its images.
+  a small program that reads the dataset’s files. If none fits, an AI coding agent can write one.
+</p>
+<p>
+  Jobs test the reader against the source and produce crops for review. The result is a checked way to read that
+  dataset, not a local mirror of its images.
 </p>
 <p>
   To limit storage use, the downstream pipeline builds a <b>buffer</b>: a pool of image samples for training.
-  It plans samples across prepared datasets and stages the image chunks those samples need. A reader fetches a whole file when it cannot
-  read just the relevant ranges. Training then reads from shared storage. On demand here means staging for a
-  requested buffer, not contacting the source for every training batch.
+  It plans samples across prepared datasets and stages the image chunks those samples need. A reader fetches a whole
+  file when it cannot read just the relevant ranges.
+</p>
+<p>
+  Training then reads from shared storage. On demand here means staging for a requested buffer, not contacting the
+  source for every training batch.
 </p>
 <figure class="plate">
   <div class="plate-title">Where decisions and pixels travel</div>
-  <svg viewBox="0 0 720 234" role="img" aria-label="Page actions go through buffer-api to Temporal. Workers submit cluster jobs. Jobs publish pixels to storage that training reads directly.">
+  <svg viewBox="0 0 720 234" role="img" aria-label="Page actions go through buffer-api to Temporal. Workers submit cluster jobs. Jobs write pixels to storage that training reads directly.">
     <defs><marker id="topology-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
     <rect x="8" y="20" width="152" height="46" rx="5" class="b"/><text x="84.0" y="48.0" class="label" text-anchor="middle">Browser</text>
     <rect x="230" y="20" width="172" height="46" rx="5" class="bs"/><text x="316.0" y="48.0" class="label" text-anchor="middle">buffer-api</text>
@@ -57,34 +77,68 @@
   LSF. Workers submit work to it through csub rather than running image conversion inside the API.
 </figcaption>
 </figure>
-<h3>Three kinds of state</h3>
+<h3 id="architecture-three-kinds-of-state">Three kinds of state</h3>
+<p>The system keeps what it knows in three places: Temporal's workflow histories,
+  the registry in buffer-api, and shared storage.</p>
 <p>
   A workflow is a sequence of decisions that can pause and later continue. Temporal records the decisions and
-  completed activity results. The registry is the view that people and other workflows can query: which datasets are
-  prepared, which buffer versions are serving, and why work stopped. Storage holds the evidence and the pixels. These are
-  deliberately separate. A row saying “prepared” is not an image, and a directory of files is not an approval.
+  completed activity results.
 </p>
-<h3>Components at a glance</h3>
+<p>
+  The registry is the view that people and other workflows can query: which datasets are prepared, which buffer
+  versions are serving, and why work stopped.
+</p>
+<p>Storage holds the evidence and the pixels.</p>
+<p>
+  These are deliberately separate. A row saying “prepared” is not an image, and a directory of files is not an approval.
+</p>
+<h3 id="architecture-components-at-a-glance">Components at a glance</h3>
+<p>An installation runs these parts.</p>
 <ul>
   <li><b>buffer-api</b> provides the page, registry, ledger, action routes and sample service. Its ledger is a SQLite database, a file on a disk attached to the service host.</li>
   <li><b>Temporal</b> records workflow histories and coordinates durable waits, timers and retries. Workers execute workflow code and activities.</li>
   <li><b>mia-data</b> prepares datasets, checks bindings and crops, and records the results. It can request reader development from autodev.</li>
   <li><b>autodev</b> works on GitHub issues and pull requests using a sandboxed coding agent. It is the exception to the rule that dataset and buffer issues are not inputs.</li>
   <li><b>mia-buffers</b> plans buffers, coordinates staging and preparation requests, and runs the cache keeper and repair agent.</li>
-  <li><b>mia-snippets</b> is a separate checkout containing readers and the harness, the shared software that plans, stages and checks samples and converts them into tensors for the model.</li>
+  <li><b>mia-snippets</b> is a separate checkout containing readers and the harness. The harness is the shared software that plans, stages and checks samples and converts them into tensors for the model.</li>
   <li><b>csub and LSF</b> run jobs under policy on the cluster. Shared storage holds prepared outputs and caches.</li>
 </ul>
 <p>
-  The page and workflows use buffer-api as their shared record of subject stages and timelines. Dataset and buffer
-  GitHub issues are mirrors of that record, not a source of actions. The snippets repository and autodev retain
+  The page and workflows use buffer-api as their shared record of subject stages and timelines. Nothing opens,
+  writes or reads a GitHub issue of a dataset, a buffer or a request. The snippets repository and autodev retain
   their GitHub-based review loop.
 </p>
 
-<h3>Trace a decision from the browser to the ledger</h3>
+<h3 id="architecture-source-map">Source map</h3>
+<p>Each row names a responsibility, the file to open first and a question that the file
+answers.</p>
+<p>Links point to main. When debugging, use the corresponding files at your deployed tag or working commit.
+The harness and snippets live outside this repository. For those, use the round's pinned checkout.</p>
+<table><thead><tr><th>Responsibility</th><th>Start reading</th><th>Question to follow</th></tr></thead><tbody>
+<tr><td>Workflow commands and retries</td><td><a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/mia_core/temporal.py"><code>mia_core/temporal.py</code></a></td><td>How does a worker hand activities back?</td></tr>
+<tr><td>Submit and wait</td><td><a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/autodev/jobs.py"><code>autodev/jobs.py</code></a></td><td>How is a job found again after a retry?</td></tr>
+<tr><td>Dataset preparation</td><td><a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/mia_data/workflows.py"><code>mia_data/workflows.py</code></a></td><td>What follows a verdict?</td></tr>
+<tr><td>Prepared row</td><td><a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/mia_data/publish.py"><code>mia_data/publish.py</code></a></td><td>Which facts cross the worker boundary?</td></tr>
+<tr><td>Buffer and preparation workflows</td><td><a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/mia_buffers/workflows.py"><code>mia_buffers/workflows.py</code></a></td><td>Which decisions survive a restart?</td></tr>
+<tr><td>Definition</td><td><a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/mia_buffers/spec.py"><code>mia_buffers/spec.py</code></a></td><td>Is this YAML allowed?</td></tr>
+<tr><td>Planning</td><td><a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/mia_buffers/plan.py"><code>mia_buffers/plan.py</code></a></td><td>Which datasets fit and in what proportions?</td></tr>
+<tr><td>Stage job</td><td><a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/mia_buffers/jobspec.py"><code>mia_buffers/jobspec.py</code></a></td><td>What runs on the cluster?</td></tr>
+<tr><td>Registration</td><td><a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/mia_buffers/register.py"><code>mia_buffers/register.py</code></a></td><td>What does a volume contribute?</td></tr>
+<tr><td>HTTP boundary</td><td><a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/mia_buffers/api.py"><code>mia_buffers/api.py</code></a></td><td>What can this caller do?</td></tr>
+<tr><td>Ledger</td><td><a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/mia_buffers/ledger.py"><code>mia_buffers/ledger.py</code></a></td><td>Which changes are atomic?</td></tr>
+<tr><td>Training</td><td><a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/mia_buffers/client.py"><code>mia_buffers/client.py</code></a></td><td>How does a draw become a batch?</td></tr>
+<tr><td>Browser</td><td><a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/mia_buffers/ui/app.js"><code>mia_buffers/ui/app.js</code></a></td><td>Which module owns the view?</td></tr>
+</tbody></table>
+<h3 id="architecture-trace-a-decision-from-the-browser-to-the-ledger">Trace a decision from the browser to the ledger</h3>
+<p>A decision that a person makes on the page
+  reaches a workflow in several steps. Each step guards against a decision that is out of date or delivered twice.</p>
 <p>
   Suppose two reviewers have the same gallery open. An approval must not silently apply to the next crop set that
-  appears. The page sends the crop set ID, the dataset revision displayed and an action key. The API checks the revision and the
-  actions allowed at the current stage. An obsolete decision is refused. Retrying a delivery with the same key does
+  appears.
+</p>
+<p>
+  The page sends the crop set ID, the dataset revision displayed and an action key. The API checks the revision and the
+  actions allowed at the current stage. It refuses an obsolete decision. Retrying a delivery with the same key does
   not ask the workflow to act twice.
 </p><figure class="plate">
   <div class="plate-title">An accepted action is not yet a result</div>
@@ -110,38 +164,61 @@
   on /stream and reads the updated record.
 </figcaption>
 </figure>
-<p>
-  <code>MiaMirror</code> copies timeline entries to the corresponding GitHub issue. That copy is for readers.
-  Editing it does not change the ledger, approve a gallery or start a buffer.
-</p>
 <h2 id="chapter-architecture-2">2. Follow a dataset</h2>
-<h3>From catalog entry to prepared data</h3>
+<p>Preparation turns a catalog record into a prepared dataset: a checked way to read the
+dataset's files, with example crops that a judge or a person approved. The mia-data worker runs it, one round per
+dataset. A buffer plans only over prepared datasets.</p>
+<h3 id="architecture-from-catalog-entry-to-prepared-data">From catalog entry to prepared data</h3>
 <p>
   A <b>dataset round</b> is one run of dataset preparation. It records the exact versions of the catalog, readers
-  and harness it will use. The dataset round establishes a <b>binding</b> that specifies how a reader opens this dataset’s files.
-  It then checks the binding, makes and verifies example crops, and obtains a verdict. When a reader needs development, autodev works on a
-  snippets issue and pull request. The dataset workflow periodically checks that work and has a timeout rather than
-  waiting forever.
+  and harness it will use. The dataset round then takes these steps:
+</p>
+<ol>
+  <li>It establishes a <b>binding</b> that specifies how a reader opens this dataset’s files.</li>
+  <li>It checks the binding.</li>
+  <li>It makes and verifies example crops.</li>
+  <li>It obtains a verdict.</li>
+</ol>
+<p>
+  When a reader needs development, autodev works on a snippets issue and pull request. The dataset workflow
+  periodically checks that work. It has a timeout rather than waiting forever.
 </p>
 <p>
   The crop judge can be off, shadow or active. Shadow assessments do not decide. An active judge may approve or
-  request rework within the configured limit. Uncertain cases and unresolved findings go to a person. A human
-  verdict overrides judge and developer assessments of the same crop set. The saved binding, crops and registry row make
-  the dataset available to buffer plans.
+  request rework within the configured limit.
 </p>
 <p>
+  Uncertain cases and unresolved findings go to a person. A human verdict overrides judge and developer assessments
+  of the same crop set.
+</p>
+<p>The saved binding, crops and registry row make the dataset available to buffer plans.</p>
+<p>
   A round on a dataset that has run before starts with the <b>debugger</b>. This agent reads the dataset's
-  timeline and the files left by the jobs of its last rounds, inspects the data, and writes one briefing for the
-  match agent. It does so whoever started the round, and a note on the action is part of the history it reads. A
-  round that fails, or whose match agent stops on a question, is run again once by itself within
-  <code>limits.debug_cycles</code>, and the new round's debugger reads the stop. A stop that only a person can
+  timeline and the files left by the jobs of its last rounds. It inspects the data and writes one briefing for the
+  match agent.
+</p>
+<p>
+  The debugger does so whoever started the round. A note on the action is part of the history it reads.
+</p>
+<p>
+  If a round fails, or its match agent stops on a question, the round runs again once by itself, within
+  <code>limits.debug_cycles</code>. The new round's debugger reads the stop. A stop that only a person can
   lift, such as a host awaiting approval, rests instead. No workflow asks a person for advice.
 </p>
 <p>
-  Agents can change a binding or have a snippet written. They cannot change the harness, which holds only what
-  every dataset needs: which pixels are read, what is written, the independent checks, the limits and generic
-  transport. The variants of a format and the quirks of one dataset or host belong in the snippet, the binding or
-  the debugger's briefing. A file the harness cannot read is not a harness defect. A defect is the harness
+  Agents can change a binding or have a snippet written. They cannot change the harness. The harness holds only what
+  every dataset needs:
+</p>
+<ul>
+  <li>which pixels are read;</li>
+  <li>what is written;</li>
+  <li>the independent checks;</li>
+  <li>the limits;</li>
+  <li>generic transport.</li>
+</ul>
+<p>
+  The variants of a format and the quirks of one dataset or host belong in the snippet, the binding or
+  the debugger's briefing. If the harness cannot read a file, that is not a harness defect. A defect is the harness
   breaking one of its own promises.
 </p>
 <figure class="plate">
@@ -167,56 +244,82 @@
 </figure>
 <p>
   The initial check opens the bound arrays and reads a patch. If a reader is missing, the dataset workflow opens a
-  snippets issue. Autodev runs its coding job on a branch and proposes a pull request. A new snippet name ends in
-  the issue number so independently written readers do not collide. An installation whose snippets repository is a
-  fork sets <code>github.snippet_org</code>, which adds its organization to the name.
-  Failed verification goes back with a report. A
-  commit-free response does not certify good crops. Only a validated no-change response to the specific request
-  counts as an answer to crop findings.
+  snippets issue. Autodev runs its coding job on a branch and proposes a pull request.
+</p>
+<p>
+  A new snippet name ends in the issue number, so independently written readers do not collide. An installation
+  whose snippets repository is a fork sets <code>github.snippet_org</code>, which adds its organization to the name.
+</p>
+<p>
+  Failed verification goes back with a report. A commit-free response does not certify good crops. Only a validated
+  no-change response to the specific request counts as an answer to crop findings.
 </p>
 <p>
   During an external wait, <code>autodev_look</code> checks the snippets issue every 15 minutes. A pull request
-  update can wake the workflow earlier. A stopped agent or a quiet period beyond
-  <code>limits.autodev_quiet_hours</code> ends the wait with an explanation. The workflow does not leave a dataset
-  waiting indefinitely for a commit.
+  update can wake the workflow earlier. The wait ends with an explanation if the agent has stopped or a quiet period
+  goes beyond <code>limits.autodev_quiet_hours</code>. The workflow does not leave a dataset waiting indefinitely
+  for a commit.
 </p>
-<h3>Dataset rounds and preparation requests</h3>
+<h3 id="architecture-dataset-rounds-and-preparation-requests">Dataset rounds and preparation requests</h3>
 <p>
   A preparation request coordinates multiple dataset rounds through buffer-api. A buffer does not start dataset
-  preparation itself. Resume keeps the dataset round’s pinned inputs and completed results and starts at the first unfinished step.
-  Restart discards dataset round state and pins current inputs. A force stop loses the workflow's stored results. Each
-  repeated step receives a new attempt identity so that jobs and timeline markers remain distinct.
+  preparation itself.
+</p>
+<p>
+  Resume keeps the dataset round’s pinned inputs and completed results, and starts at the first unfinished step.
+  Restart discards dataset round state and pins current inputs. A force stop loses the workflow's stored results.
+</p>
+<p>
+  Each repeated step receives a new attempt identity, so that jobs and timeline markers remain distinct.
 </p>
 <p>
   The API calls each dataset, preparation request or buffer a <b>subject</b>. Its stage determines which actions
-  are valid. A human can shelve a resting subject, and the API keeps the hold
-  separately from its stage. A shelved dataset is excluded from buffer plans and preparation requests. Preparation requests recheck their datasets
-  when relevant changes occur.
+  are valid.
 </p>
-
+<p>
+  A human can shelve a resting subject. The API keeps the hold separately from the subject's stage. Buffer plans and
+  preparation requests exclude a shelved dataset. Preparation requests recheck their datasets when relevant changes
+  occur.
+</p>
 <h2 id="chapter-architecture-3">3. Follow a buffer</h2>
-<h3>The buffer plan comes before staging</h3>
+<p>A buffer is a pool of image samples for training. The mia-buffers worker builds it in
+rounds. A round plans over the prepared datasets and stages the image chunks its planned samples need. Once approved,
+the round serves them as a buffer version.</p>
+<h3 id="architecture-the-buffer-plan-comes-before-staging">The buffer plan comes before staging</h3>
 <p>
   The buffer definition selects catalog records and specifies sampling, splits and presentation. Planning uses prepared
-  records, calculates weights and crop targets, and pins the inputs needed to reproduce the buffer plan. A buffer round started
-  from the page stops for buffer plan review before staging.
+  records. It calculates weights and crop targets, and it pins the inputs needed to reproduce the buffer plan.
 </p>
-<h3>The contract between the two workers</h3>
+<p>
+  A buffer round started from the page stops for buffer plan review before staging.
+</p>
+<h3 id="architecture-the-contract-between-the-two-workers">The contract between the two workers</h3>
+<p>Two workers run dataset preparation and buffer building, and
+  they never call each other. They meet in the registry: one writes a prepared row, and the other reads it.</p>
 <p>
   <code>MiaDataDataset</code> saves the reviewed crop set, its <code>binding.yaml</code> and a <code>manifest.json</code>
-  naming the saved binding. It publishes a prepared row to the registry. A hand-placed binding by itself is not a
-  prepared dataset. The row answers “is there a checked way to read this record?” It does not answer “is it suitable
-  for this model?” That depends on the buffer's licence, geometry, weighting and split rules.
+  naming the saved binding. It writes a prepared row to the registry. A hand-placed binding by itself is not a
+  prepared dataset.
 </p>
 <p>
-  <code>MiaPrep</code> asks for dataset actions through the API and follows the registry. It identifies the originating request so the jobs it starts count
-  against that request’s budget. <code>MiaBuffer</code> does not make those requests. The buffer round reads the prepared dataset rows at planning
-  time. The separation lets one preparation support several buffers without allowing a change to one buffer definition to
-  launch a fleet of reader-development jobs.
+  The row says that there is a checked way to read this record. It does not say that the record is suitable for this
+  model. That depends on the buffer's licence, geometry, weighting and split rules.
+</p>
+<p>
+  <code>MiaPrep</code> asks for dataset actions through the API and follows the registry. It identifies the
+  originating request, so the jobs it starts count against that request’s budget.
+</p>
+<p>
+  <code>MiaBuffer</code> does not make those requests. The buffer round reads the prepared dataset rows at planning
+  time.
+</p>
+<p>
+  The separation lets one preparation support several buffers. It does not allow a change to one buffer definition
+  to launch a fleet of reader-development jobs.
 </p>
 <figure class="plate">
   <div class="plate-title">One prepared record can supply two different buffer plans</div>
-  <svg viewBox="0 0 720 244" role="img" aria-label="Preparation publishes a registry row and a saved binding. Two buffers independently select the row and both stage with the same binding. Their recipes need not match.">
+  <svg viewBox="0 0 720 244" role="img" aria-label="Preparation writes a registry row and a saved binding. Two buffers independently select the row and both stage with the same binding. Their recipes need not match.">
     <defs><marker id="handoff-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
     <text x="112" y="20" class="small" text-anchor="middle">Dataset preparation</text>
     <text x="455" y="20" class="small" text-anchor="middle">Independent buffer rounds</text>
@@ -247,7 +350,8 @@
   and settings that produced it (its <b>recipe</b>) match.
 </figcaption>
 </figure>
-<h3>What each ID means</h3>
+<h3 id="architecture-what-each-id-means">What each ID means</h3>
+<p>Four identifiers appear on the way from a dataset to a training run.</p>
 <table><thead><tr><th>Identity</th><th>What it distinguishes</th><th>Where it matters</th></tr></thead><tbody>
 <tr><td>Record</td><td>One catalogued dataset across preparation attempts.</td><td>Raw-cache ownership and dataset history.</td></tr>
 <tr><td>Crop set</td><td>The particular example crops examined together.</td><td>Human and automatic verdicts.</td></tr>
@@ -255,16 +359,19 @@
 <tr><td>Artifact</td><td>Staged data identified by its recipe, independent of the buffer name.</td><td>Reuse across buffer versions and rebuilding missing data.</td></tr>
 </tbody></table>
 <p>
-  The buffer round saves <code>spec.yaml</code>, <code>pins.json</code> and the resulting buffer plan. Its dataset rows describe the
-  source records, weights, split rules and sampling recipe. The buffer planner does not read image pixels or
-  enumerate every final window. The harness derives the sample locations and the stage job determines which
-  candidates meet content filters.
+  The buffer round saves <code>spec.yaml</code>, <code>pins.json</code> and the resulting buffer plan. Its dataset
+  rows describe the source records, weights, split rules and sampling recipe.
 </p>
-<h3>Where a buffer round can wait</h3>
+<p>
+  The buffer planner does not read image pixels or enumerate every final window. The harness derives the sample
+  locations, and the stage job determines which candidates meet content filters.
+</p>
+<h3 id="architecture-where-a-buffer-round-can-wait">Where a buffer round can wait</h3>
+<p>A buffer's stage says where its round is.</p>
 <table><thead><tr><th>Buffer stage</th><th>Meaning for the next operation</th></tr></thead><tbody>
 <tr><td><code>new</code></td><td>The buffer definition exists. No cluster work follows merely from saving it.</td></tr>
 <tr><td><code>planning</code> → <code>plan-review</code></td><td>The worker resolves the pool before asking whether to spend resources staging it. The page requests this review. A start without <code>plan_first</code> proceeds directly to staging.</td></tr>
-<tr><td><code>sourcing</code> → <code>staged</code></td><td>The worker stages records concurrently. Once jobs settle it reports group coverage, split counts and outstanding waits. Staged and serving are distinct.</td></tr>
+<tr><td><code>sourcing</code> → <code>staged</code></td><td>The worker stages records concurrently. The progress threshold can open review while some jobs are still running. Check group coverage, split counts and outstanding waits separately. Staged and serving are distinct.</td></tr>
 <tr><td><code>serving</code></td><td>The approved buffer version hands out crops, and it is the only state in which a version does. It keeps serving while nobody draws; the keeper retires it after a long time without use.</td></tr>
 <tr><td><code>cancelled</code>, <code>stopped</code> or <code>retired</code></td><td>The timeline records why work ended. A new buffer plan produces a new buffer version ID rather than editing the old training history.</td></tr>
 </tbody></table>
@@ -273,19 +380,32 @@
   <code>sourcing.dataset_timeout_days</code> bounds waits for groups with nothing available. When nothing can serve,
   there is no partial pool to approve.
 </p>
-<h3>Stage only what samples need</h3>
+<h3 id="architecture-stage-only-what-samples-need">Stage only what samples need</h3>
+<p>Staging is the step that copies pixels.</p>
 <p>
   Each stage job reads the source as needed by planned samples and writes one sparse OME-Zarr 0.6 pyramid per
-  volume. OME-Zarr stores an image as arrays of small blocks called chunks. Sparse means the pyramid describes the
-  volume at each resolution but only stores chunks touched by the samples. The harness checks the pyramid before the
-  worker saves it by rename. Source files that must be fetched whole enter the raw cache. Range reads are made on
-  demand. A per-job transfer cap still applies, and the raw quota controls when staging waits for space.
+  volume. OME-Zarr stores an image as arrays of small blocks called chunks.
 </p>
 <p>
-  Content and label filters run in the stage job on each candidate crop: labels over its whole footprint, image
-  content on its full-resolution box. The planned count is an upper
-  bound when filtering is enabled. The staging result records the actual selection, and registration adjusts the
-  weight of a short volume. No planner estimate redistributes its missing share.
+  Sparse means that the pyramid describes the volume at each resolution but stores only the chunks that the samples
+  touch. In each of those chunks, it stores only the part that the chunk's crops cover.
+</p>
+<p>
+  The pyramid keeps the chunks of a level in shards, files of up to 1,024 chunks. The harness checks the pyramid
+  before the worker saves it by rename.
+</p>
+<p>
+  A source file that a reader must fetch whole enters the raw cache. The stage job makes range reads on demand. A
+  per-job transfer cap still applies, and the raw quota controls when staging waits for space.
+</p>
+<p>
+  Content and label filters run in the stage job on each candidate crop. The job tests labels over the crop's whole
+  footprint, and image content on its full-resolution box.
+</p>
+<p>
+  With filtering enabled, the planned count is an upper bound. The staging result records the actual selection, and
+  registration adjusts the weight of a short volume. No planner estimate redistributes the missing share of that
+  volume.
 </p>
 <figure class="plate">
   <div class="plate-title">Inside a sparse pyramid</div>
@@ -344,33 +464,62 @@
   </svg>
   <figcaption>
   Chunk boundaries rarely coincide with crop edges. Staging keeps the chunks needed to reconstruct the windows, not
-  every chunk of the volume. The storage on the right concerns source bytes, not the finished pyramid.
+  every chunk of the volume, and reads from the source only the windows themselves: the rest of a kept chunk holds
+  the fill value. The storage on the right concerns source bytes, not the finished pyramid.
 </figcaption>
 </figure>
 <p>
   Stages share the record lock with preparation. The worker checks for an existing artifact, waits if the cache
-  exceeds its quota and limits parallel jobs per source. A file supplied through <code>incoming/</code> follows a
-  different path: the worker checks the drop and the job reads cached files without network access. An online
-  rebuild can read the source again. A manual rebuild needs the files still in cache.
+  exceeds its quota and limits parallel jobs per source.
+</p>
+<p>
+  A file supplied through <code>incoming/</code> follows a different path. The worker checks the drop, and the job
+  reads cached files without network access. An online rebuild can read the source again. A manual rebuild needs the
+  files still in cache.
 </p>
 <p>
   <code>harness stage</code> writes to a temporary build directory. <code>harness check-stage</code> verifies the
   result before the worker renames it into place. The pyramid records its derivation under
-  <code>attributes.mia</code>. A failed build is not a published artifact. With filters enabled, 2,000 consecutive
-  rejected draws stop the search. Labels are checked before image content to avoid unnecessary raw reads. A labelled
-  filter leaves a dataset out of the plan when its binding reads no label array. Whether a labelled dataset has
-  annotation where its crops fall is known only to the stage job.
-</p>
-<h3>Register and serve</h3>
-<p>
-  The API registers staged volumes and serves descriptors for planned samples. Training draws are weighted and
-  sampled with replacement. Validation and test use frozen lists. A client reads the pyramid from shared storage and
-  tensorizes the crop locally. The ledger records draws and consumers. The Source step shows the fraction of datasets in each group whose samples
-  are available to serve. Dropped datasets are excluded. The floor after approval is the lower of the required fraction and the
-  fraction accepted in that group. A deliberately accepted shortfall is not itself degradation.
+  <code>attributes.mia</code>. A failed build is not a saved artifact.
 </p>
 <p>
-  An artifact ID hashes its recipe: the binding, levels, voxel size, the harness's staging version and the digest of the dataset’s sampling rule. The staging version is a value in the harness that changes only when the stage job would write different arrays, levels or layout for the same inputs, so an ordinary harness commit restages nothing. Matching recipes can reuse staged data. A new artifact for a volume changes its frozen evaluation lists.
+  With filters enabled, 2,000 consecutive rejected draws stop the search. The stage job checks labels before image
+  content, to avoid unnecessary raw reads.
+</p>
+<p>
+  If a dataset's binding reads no label array, a labelled filter leaves the dataset out of the plan. Only the stage
+  job knows whether a labelled dataset has annotation where its crops fall.
+</p>
+<p>For chunk geometry, axis order, shard counts and the trade-offs behind gathering crops by plane or frame,
+see <a href="#docs/architecture/6">Storage layout and performance</a>.</p>
+<h3 id="architecture-register-and-serve">Register and serve</h3>
+<p>
+  The API registers staged volumes and serves descriptors for planned samples. It weights training draws and samples
+  them with replacement. Validation and test use frozen lists.
+</p>
+<p>
+  A client reads the pyramid from shared storage and tensorizes the crop locally. The ledger records draws and
+  consumers.
+</p>
+<p>
+  The Source step shows the fraction of datasets in each group whose samples are available to serve. The fraction
+  excludes dropped datasets. The floor after approval is the lower of the required fraction and the fraction accepted
+  in that group. A deliberately accepted shortfall is not itself degradation.
+</p>
+<p>An artifact ID hashes its recipe:</p>
+<ul>
+  <li>the binding;</li>
+  <li>the levels;</li>
+  <li>the voxel size;</li>
+  <li>the harness's staging version;</li>
+  <li>the digest of the dataset’s sampling rule.</li>
+</ul>
+<p>
+  The staging version is a value in the harness. It changes only when the stage job would write different arrays,
+  levels or layout for the same inputs. So an ordinary harness commit restages nothing.
+</p>
+<p>
+  Matching recipes can reuse staged data. A new artifact for a volume changes its frozen evaluation lists.
   Staged artifacts are immutable after the worker's rename.
 </p>
 
@@ -393,22 +542,33 @@
   pyramid itself. Several DataLoader workers do not require several copies of the pixels.
 </figcaption>
 </figure>
+<p>A process uses these paths under <code>/buffers/{id}</code>:</p>
+<ul>
+  <li>It registers at <code>consumers</code> for its split.</li>
+  <li>Training requests <code>next</code>.</li>
+  <li>Validation and test request a page from <code>split/{name}</code>.</li>
+</ul>
 <p>
-  Under <code>/buffers/{id}</code>, a process registers at <code>consumers</code> for its split. Training requests
-  <code>next</code>. Validation and test request a page from <code>split/{name}</code>. A descriptor names a path,
-  plane, centre, levels, channels and normalization information. The client combines those with the pinned
-  tensorizer recipe. Workers in different processes register separate consumers.
+  A descriptor names a path, plane, centre, levels, channels and normalization information. The client combines
+  those with the pinned tensorizer recipe. Workers in different processes register separate consumers.
 </p>
+<p>The service refuses a request or returns nothing in three cases:</p>
+<ul>
+  <li>It refuses an unapproved buffer version (HTTP 409).</li>
+  <li>It returns no sample for an empty split (204).</li>
+  <li>It refuses consumers after retirement (410).</li>
+</ul>
 <p>
-  The service refuses an unapproved buffer version (HTTP 409), returns no sample for an empty split (204), and refuses
-  consumers after retirement (410). Frozen evaluation lists apply to the registered artifacts. Replacing an artifact
-  can invalidate a list. For comparisons across runs, retain the buffer version ID and inspect its events for a rebuild or
-  withdrawal.
+  Frozen evaluation lists apply to the registered artifacts. Replacing an artifact can invalidate a list. For
+  comparisons across runs, retain the buffer version ID and inspect its events for a rebuild or withdrawal.
 </p>
 <h2 id="chapter-architecture-4">4. Storage and safety boundaries</h2>
-<h3>Storage has distinct purposes</h3>
+<p>An installation keeps its state on host-local disk and its data on shared storage. Each
+kind of storage has one purpose, and each caller of the service can do only what its role needs.</p>
+<h3 id="architecture-storage-has-distinct-purposes">Storage has distinct purposes</h3>
+<p>An installation writes to five kinds of storage.</p>
 <ul>
-  <li><b>Host-local state</b> holds the ledger, locks and managed Temporal state. It must not be placed on a network filesystem.</li>
+  <li><b>Host-local state</b> holds the ledger, locks and managed Temporal state. It must not be on a network filesystem.</li>
   <li><b>Prepared outputs</b> hold bindings and reviewed crops that establish whether a dataset is ready.</li>
   <li><b>Raw cache</b> holds source files fetched whole or placed by hand. A record-specific lease allows only one job to write a record's cache at a time.</li>
   <li><b>Staged cache</b> holds immutable sparse pyramids shared by buffer versions.</li>
@@ -416,8 +576,11 @@
 </ul>
 <p>
   The cache keeper is the only component that deletes from the raw and staged caches. It takes the record lock
-  before removing data. A lost raw-cache lease causes the waiting worker to kill the job and fail the round. A stale
-  lease alone does not prove that its former writer stopped.
+  before removing data.
+</p>
+<p>
+  If a raw-cache lease is lost, the waiting worker kills the job and fails the round. A stale lease alone does not
+  prove that its former writer stopped.
 </p>
 <figure class="plate">
   <div class="plate-title">Why retiring a buffer version does not delete a pyramid</div>
@@ -437,185 +600,173 @@
 </figcaption>
 </figure>
 <p>
-  Revocation is different from eviction. A revoked artifact is quarantined for <code>autonomy.quarantine_days</code>
-  rather than immediately reused or removed. The keeper also reports missing pyramids. The workflow of a serving buffer rechecks the
-  report and can rebuild under the original recipe. An unresolved loss below the accepted group floor can leave the
-  buffer waiting for human action.
+  Revocation is different from eviction. A revoked artifact is quarantined for <code>autonomy.quarantine_days</code>.
+  It is not immediately reused or removed.
 </p>
-<h3>Useful paths, relative to the installation</h3>
+<p>
+  The keeper also reports missing pyramids. The workflow of a serving buffer rechecks the report and can rebuild
+  under the original recipe. An unresolved loss below the accepted group floor can leave the buffer waiting for human
+  action.
+</p>
+<h3 id="architecture-failures">What survives a failure?</h3>
+<p>Workers restart, answers get lost and files disappear. The system recovers from each of
+these interruptions.</p>
+<table><thead><tr><th>Interruption</th><th>Recovery path</th><th>Invariant to test</th></tr></thead><tbody>
+<tr><td>Worker drains mid-activity</td><td>Temporal hands unfinished activities back. A crash instead waits for timeout.</td><td>Replay recorded decisions. Keep side effects in retryable activities.</td></tr>
+<tr><td>Job accepted but submit result lost</td><td>Retry with the same job key. A wait locates the existing job by ID, even if it has finished.</td><td>One submission per key. A deliberate new attempt gets a fresh key.</td></tr>
+<tr><td>Registry unavailable</td><td>An awaited stage write retries. A lost response to an action can be retried with the same key.</td><td>Do not advance past an unrecorded stage or treat an accepted action as its result. Reuse timeline markers.</td></tr>
+<tr><td>Two rounds need the same record</td><td>The loser releases its slot, waits and rechecks for an artifact after acquiring the lock.</td><td>Hold the lease through registration, even for reuse. A lost lease aborts the writer.</td></tr>
+<tr><td>Saved pyramids disappear</td><td>The keeper signals missing volumes. The workflow rechecks and can rebuild under the original recipe.</td><td>A recipe is not a checksum of drawn samples. Refresh shared candidates and invalidate affected evaluation lists.</td></tr>
+<tr><td>Deployment during a wait</td><td>Replay the old history on the new worker. Preserve prior command ordering behind a patch.</td><td>Add result fields with defaults. A successful fresh run is not proof of compatibility.</td></tr>
+</tbody></table>
+<p>For the precise contracts see <a href="#docs/reference/1">workflow invariants</a>,
+<a href="#docs/reference/the-raw-lock">lock ownership</a> and <a href="#docs/reference/actions">action delivery</a>.</p>
+<h3 id="architecture-useful-paths-relative-to-the-installation">Useful paths, relative to the installation</h3>
+<p>Each path starts with a directory that the
+installation's configuration names.</p>
 <table><thead><tr><th>Location</th><th>Contents and ownership</th></tr></thead><tbody>
 <tr><td><code>local_root/service/buffers.sqlite</code></td><td>The API ledger holds subject histories, registry rows, references, consumers and draws. Its backup belongs on a different failure boundary from the live disk.</td></tr>
 <tr><td><code>local_root/locks/raw/</code></td><td>Workers coordinate writes per record. Waiting for the cluster job also renews the lease. A lease is not a substitute for checking job liveness.</td></tr>
 <tr><td><code>raw_root/RECORD/</code></td><td>Shared whole files and their inventory. A manual delivery goes under <code>incoming/</code> and must finish copying before the worker takes it.</td></tr>
-<tr><td><code>staged_root</code></td><td>Jobs write a temporary <code>.building-</code> directory. Only the worker publishes the checked result. Training mounts the published path for reading.</td></tr>
+<tr><td><code>staged_root</code></td><td>Jobs write a temporary <code>.building-</code> directory. Only the worker saves the checked result, by a rename. Training mounts the saved path for reading.</td></tr>
 <tr><td><code>state_dir/archive/</code></td><td>Retirement archives the buffer version’s draw history as compressed JSON lines. Its buffer configuration and volume information remain available for inspection.</td></tr>
 </tbody></table>
-<h3>Access is intentional</h3>
+<h3 id="architecture-access-is-intentional">Access is intentional</h3>
+<p>The page stores no worker token. Each caller has its own kind of access:</p>
+<ul>
+  <li><b>The page.</b> buffer-api checks page actions against the stage rules. An action requests work from a
+  workflow.</li>
+  <li><b>Workers.</b> Worker routes that write results require the service token. Workers call them through the shared
+  registry client.</li>
+  <li><b>Consumers.</b> Consumers receive sample descriptors, not permission to write workflow results.</li>
+</ul>
+<p>Restrict access to the page itself because it has no built-in login.</p>
 <p>
-  The page stores no worker token. Page actions are checked against stage rules and request work from workflows.
-  Worker routes that write results require the service token and use the shared registry client. Consumers receive
-  sample descriptors, not permission to write workflow results. Restrict access to the page itself because it has no
-  built-in login.
+  Sandboxed job output is untrusted. Workers read it through size and symlink checks and reduce it to typed results.
+  They neutralize text before posting it to GitHub. Job sandboxes cannot write the job-record directory.
 </p>
 <p>
-  Sandboxed job output is untrusted. Workers read it through size and symlink checks, reduce it to typed results and
-  neutralize text before posting it to GitHub. Job sandboxes cannot write the job-record directory. Network access
-  follows the csub broker policy. A host is approved for one dataset or for all datasets, by a person on a dataset's
-  Hosts card, on the Hosts tab or when starting a run, and each approval is a row of the ledger that regenerates the
-  broker policy. The broker checks every job against the same policy, so the worker keeps each dataset to its own
-  hosts: a job is given only the hosts buffer-api says are approved for its dataset, and a worker that cannot ask
-  fails and retries. A refused host is recorded for its dataset. With <code>network.auto_approve</code> buffer-api
-  approves the exact host names a dataset needs for that dataset alone, at most five refused hosts its record does
-  not name, and never a pattern, a withdrawn host or raw.githubusercontent.com, which a person approves for each
-  dataset separately.
-</p>
-
-<h2 id="chapter-architecture-5">5. Operate an installation</h2>
-<h3>Configuration and prerequisites</h3>
-<p>
-  <code>mia.yaml</code> is the deployment configuration. <code>mia.yaml.example</code> documents the settings.
-  Service-specific blocks overlay shared settings, and <code>MIA_CONFIG</code> can select a different file. An
-  installation needs the configured Temporal service, worker environments, a snippets checkout, cluster access,
-  shared storage, a broker policy and the appropriate GitHub credentials.
+  Network access follows the csub broker policy. A person approves a host for one dataset or for all datasets: on a
+  dataset's Hosts card, on the Hosts tab or when starting a run. Each approval is a row of the ledger that
+  regenerates the broker policy.
 </p>
 <p>
-  Place <code>paths.local_root</code> and managed <code>temporal.state_dir</code> on host-local disk. Protect the
-  service token file, which authorizes worker writes. Keep the broker policy directory separate from paths mounted
-  read-write into worker sandboxes, and keep the ledger's directory out of them too, since the ledger holds the host
-  approvals the generated policy is built from. The operator's base policy remains distinct from the generated broker
-  policy.
+  The broker checks every job against the same policy. So the worker keeps each dataset to its own hosts. It gives a
+  job only the hosts that buffer-api says are approved for the job's dataset. A worker that cannot ask buffer-api
+  fails and retries.
 </p>
+<p>The worker records a refused host for its dataset.</p>
 <p>
-  <code>limits</code> controls individual jobs. <code>quota</code> controls cache management. <code>autonomy</code>
-  sets request-wide budgets and the pause switch. For example, <code>limits.job_bytes</code> bounds a single job’s
-  transfer, while <code>autonomy.root.max_fetch_bytes</code> bounds the work charged to a request across jobs. The
-  raw quota is a threshold for eviction and waiting, not a maximum upstream dataset size. A concurrency limit makes
-  a job wait. Reaching a spending cap can stop the round.
+  With <code>network.auto_approve</code>, buffer-api approves the exact host names a dataset needs, for that dataset
+  alone. It approves at most five refused hosts that the dataset's record does not name. It never approves a pattern,
+  a withdrawn host or raw.githubusercontent.com. A person approves raw.githubusercontent.com for each dataset
+  separately.
 </p>
-<h3>Start, stop and observe</h3>
-<p>
-  Use <code>pixi run mia up</code> to start the configured stack and <code>pixi run mia down</code> to stop it.
-  Workers stop gracefully and hand activities back to Temporal. Among application services, the API starts before
-  the workers and stops after they drain. Managed Temporal starts before the applications.
-  <code>pixi run mia restart</code> restarts application services without restarting Temporal unless it is named.
-  Consult <code>pixi run mia --help</code> and the repository deployment guide for service selection, deployment and
-  recovery details.
-</p>
-<p>
-  The page reports health and installation findings. A round may report “paused by the operator” when autonomy is
-  paused. The repair agent checks service problems before acting on subjects and uses the same revision-checked
-  action routes as a person. It leaves subjects behind service failures alone. Review the timeline, linked job
-  record and service health before intervening. Cancel a round before considering force stop. Force stop does not
-  kill a job already running.
-</p>
-<p>
-  The API makes scheduled SQLite backups under <code>state_dir/backups</code>. If the live ledger is missing and
-  backups exist, startup refuses to create an empty ledger and identifies the newest backup. The operator verifies
-  the intended installation and restores the chosen backup to the configured ledger path before starting the API.
-  This restores registry data, not Temporal history or image files. The recovery plan must cover those separately.
-</p>
-
-<h3>Commission and verify a deployment</h3>
-<ol>
-<li>The operator installs the locked Pixi environment and provides the sandbox and mia-snippets checkouts. The harness checkout must be visible to cluster jobs. Staged paths must resolve on training nodes as well as on the worker.</li>
-<li>The operator configures service blocks, work and storage roots, repositories, and the csub base policy. If the service host cannot submit to LSF directly, the relay connects to a submit host over SSH. Production and development require separate state, policies and credentials.</li>
-<li><code>pixi run mia init-token</code> creates the worker secret named by <code>service.token_file</code>. The API URL must be reachable from the worker sandbox. A loopback address inside that sandbox does not reach the host service.</li>
-<li>For each configured service, <code>pixi run mia exec SERVICE check</code> checks its configuration. After startup, <code>pixi run mia ps</code> shows processes. Overview reports whether workers actually poll their queues. A process listing alone cannot confirm that a workflow can advance.</li>
-</ol>
-<h3>Locate the evidence before restarting work</h3>
-<table><thead><tr><th>Question</th><th>Where to look</th></tr></thead><tbody>
-<tr><td>What decision is outstanding?</td><td>Overview shows the computed status. The subject timeline records the current stage pass and the reason the previous pass ended.</td></tr>
-<tr><td>What happened on the cluster?</td><td>The timeline's Jobs link opens the job record. It contains the request, csub reply, outcome, usage and log ends. The worker writes these compressed records under <code>work_root/_jobs</code>. Transfer evidence belongs to the job that performed it.</td></tr>
-<tr><td>Is there an installation problem?</td><td><code>pixi run mia logs mia-buffers api</code> shows the service log. <code>pixi run mia logs SERVICE worker</code> and <code>pixi run mia logs SERVICE broker</code> distinguish a missing worker from a submission problem.</td></tr>
-<tr><td>Is storage occupied or actually in use?</td><td>The Cache tab shows assets and references. <code>pixi run mia exec mia-buffers assets sync --dry-run</code> reports what a keeper pass would do without removing data.</td></tr>
-</tbody></table>
-<h3>How repair decisions are bounded</h3>
-<p>
-  A stage describes where a round is. A phase says whether it is working, waiting, stopped, done or not started. The
-  API combines that phase with shelving and the repair case to compute the status on Overview. A repair case is a
-  record of attempted remedies, not a second list of tasks for people.
-</p>
-<p>
-  The repair agent first looks for installation-wide problems such as an unavailable worker. For a subject it can
-  act on, it reads the revision, chooses from a fixed set of remedies and submits a keyed action. It cannot write a
-  success stage or declare a dataset prepared. It will not start another round over a live job left by the old one
-  or override a person who intervened after the case opened. A repair requiring new pins must restart the dataset
-  rather than resume it.
-</p>
-<p>
-  A stage job that failed on a prepared dataset also opens a case, about that dataset. A read-only agent always
-  diagnoses it. Only the cause <code>data</code> leads to an action: the dataset is restarted with the diagnosis
-  as its note, and that round's debugger reproduces the failed read before it briefs. Any other cause is recorded
-  on the case, and a dataset at <code>done</code> never reads <b>needs human</b> because of it.
-</p>
-<h3>Release and recovery</h3>
-<p>
-  In a release installation, <code>pixi run mia release TAG</code> installs a tagged checkout with its lockfile,
-  verifies the configured services, switches the <code>current</code> link and restarts the applications. A previous
-  installed tag can be selected the same way. Switching code does not rewind the ledger or Temporal histories.
-  Deploy the harness first when a worker change depends on it. A round pins the harness at its start.
-</p>
-<p>
-  For a controlled pause, <code>pixi run mia pause</code> prevents new jobs at their next submission check. It does
-  not interrupt a job already running. <code>pixi run mia resume</code> lifts that installation switch. Resuming an
-  individual stopped dataset is a separate page action. A repair case must not restart work while a job left by the
-  old round is still alive.
-</p>
-<h2 id="chapter-architecture-6">6. Develop safely</h2>
-<h3>Find the code</h3>
-<p>
-  <code>mia_core</code> holds shared configuration, locks, registry and job-record helpers. <code>autodev</code>
-  provides the GitHub and job machinery. <code>mia_data</code> owns dataset preparation. <code>mia_buffers</code>
-  owns buffer workflows, the API, client and page. <code>mia_ops</code> manages services. The import direction is
-  deliberate. Buffers can import data and autodev. Data can import autodev. All three can import core. Core must not
-  import any of the applications.
-</p>
+<h2 id="chapter-architecture-5">5. Develop safely</h2>
+<h3 id="architecture-find-the-code">Find the code</h3>
+<p>The repository is five Python packages. They import each other in one direction
+  only.</p>
+<ul>
+  <li><code>mia_core</code> holds shared configuration, locks, registry and job-record helpers.</li>
+  <li><code>autodev</code> provides the GitHub and job machinery.</li>
+  <li><code>mia_data</code> owns dataset preparation.</li>
+  <li><code>mia_buffers</code> owns buffer workflows, the API, client and page.</li>
+  <li><code>mia_ops</code> manages services.</li>
+</ul>
+<p>The import direction is deliberate:</p>
+<ul>
+  <li>Buffers can import data and autodev.</li>
+  <li>Data can import autodev.</li>
+  <li>All three can import core.</li>
+  <li>Core must not import any of the applications.</li>
+</ul>
 <p>
   Workflow modules make deterministic decisions. An activity is the retryable unit that talks to a filesystem, API
   or cluster. A workflow decides which activity comes next from its recorded inputs and results, not from a live
-  network call. Activity result dataclasses are part of recorded Temporal history. Add fields with defaults and do
-  not rename or remove existing fields. Changes to workflow commands require replay compatibility, normally through
+  network call.
+</p>
+<p>
+  Activity result dataclasses are part of recorded Temporal history. Add fields with defaults and do not rename or
+  remove existing fields. Changes to workflow commands require replay compatibility, normally through
   <code>workflow.patched()</code> and a recorded replay fixture.
 </p>
-<h3>Change behavior at its source</h3>
+<h3 id="architecture-change-behavior-at-its-source">Change behavior at its source</h3>
+<p>Most behaviour is decided in one place, and a change belongs there.</p>
+<ul>
+  <li>Stage and action tables define what each subject accepts and whether a round is open. Add a stage or action
+  there first.</li>
+  <li>A workflow awaits each stage transition. Each active stage pass records its start and result.</li>
+  <li>A workflow writes its results to the registry, never to a GitHub issue.</li>
+  <li>The API computes human-facing status from the stage, hold and repair case.</li>
+</ul>
 <p>
-  Stage and action tables define what each subject accepts and whether a round is open. Add a stage or action there
-  first. Stage transitions are awaited and each active stage pass records its start and result. A workflow writes
-  its results to the registry, not to its mirrored GitHub issue. The API computes human-facing status from the
-  stage, hold and repair case.
+  Job submission and waiting must tolerate retries and worker restarts. An activity starts a job at most once per key
+  and finds it again by ID.
 </p>
 <p>
-  Job submission and waiting must tolerate retries and worker restarts. A job is started at most once per key and
-  found again by ID. Activities with a heartbeat timeout must use the heartbeat decorator. Only the job runner
-  writes job records. New data transfers must be bounded by what planned crops touch.
+  Activities with a heartbeat timeout must use the heartbeat decorator. Only the job runner writes job records. New
+  data transfers must be bounded by what planned crops touch.
 </p>
-<h3>Trace two representative changes</h3>
+<h3 id="architecture-trace-two-representative-changes">Trace two representative changes</h3>
+<p><b>A new dataset step.</b></p>
+<ul>
+  <li>Its stage and permitted actions belong in <code>mia_data/config.py</code>.</li>
+  <li>Its result belongs on <code>DatasetState</code>, with a corresponding rule in <code>resume_step</code>.</li>
+  <li>Build the activity key, workspace and timeline marker from the round and attempt.</li>
+  <li>Record the outcome before leaving the stage.</li>
+  <li>Test a first pass and a resume after that step failed. Also test replay of an older history.</li>
+</ul>
 <p>
-  <b>A new dataset step.</b> Its stage and permitted actions belong in <code>mia_data/config.py</code>. Its result
-  belongs on <code>DatasetState</code>, with a corresponding rule in <code>resume_step</code>. Build the activity
-  key, workspace and timeline marker from the round and attempt. Record the outcome before leaving the stage. Test
-  both a first pass and a resume after that step failed, as well as replay of an older history.
+  <b>A new crop filter.</b> Trace an existing filter before adding another. Only the harness can decide which pixels a
+  crop contains. The planner can reject a record on known facts.
 </p>
-<p>
-  <b>A new crop filter.</b> The buffer definition grammar is in <code>mia_buffers/spec.py</code>. The predicate belongs in
-  the snippets harness, where the pixels are available. The planner includes configured filters in the recipe but
-  must not insert an empty filters key. That would change the digest of every dataset’s sampling rule and restage every unaffected buffer.
-  Test a full selection, a short selection and an unchanged recipe with filtering absent.
-</p>
-<h3>Review a change to the service boundary</h3>
-<p>
-  The page may read results or request an action. It may not declare that a job succeeded. Put worker result writes
-  behind the token and call them through <code>mia_core.registry.Registry</code>. Validate an action against the
-  stage table, the revision and, for a crop verdict, the crop set ID. Preserve the one-way mirror. A comment on the copied
-  issue cannot be an alternative control for the same workflow.
-</p>
+<h3 id="architecture-contribute">First contribution: trace the labelled filter</h3>
+<p>Use this exercise to locate a change without submitting jobs. Install with <code>pixi install</code>.
+Suppose a user asks why a dataset with annotations produced no labelled crops.</p>
+<ol>
+<li><b>Reproduce at the right boundary.</b> Compare <code>select.where.annotations.required</code>
+with <code>sampling.filters: [{name: labelled}]</code>. The first looks at catalog metadata. The second
+depends on the actual arrays. Find <code>LabelledFilter</code> and the filter validator in <code>spec.py</code>.</li>
+<li><b>Follow the prepared row.</b> In <code>plan.fit</code>, find <code>NO_LABELS</code> and
+<code>NO_LABELLED_FIT</code>. A paired label on an array too small for the largest field does not qualify.
+Add a test for that distinction before changing any fit rule.</li>
+<li><b>Check identity.</b> <code>plan_rule</code> includes the configured filters. <code>plan_digest</code>
+feeds artifact identity. Without filters the key must be absent, not an empty list. Compare the golden digests.</li>
+<li><b>Follow the job.</b> In the snippets harness, <code>filters.py</code> tests the coarsest footprint.
+A point outside the finest field can still pass. Test a point, an empty mask and an absent label separately.
+For new behavior, deploy the harness before the workflow that requests it.</li>
+<li><b>Check the result.</b> Read the per-split <code>selection</code> in <code>stage.json</code>.
+In <code>register.staged_share</code>, a volume with 2 of 8 requested crops gets a multiplier of 0.25.
+Test full, short and empty results rather than assuming a plan guarantees a count.</li>
+</ol>
+<pre>pixi run pytest tests/test_buffers_spec.py tests/test_buffers_plan.py -k 'filter or labelled or digest'
+pixi run pytest tests/test_buffers_register.py -k short</pre>
+<aside class="example"><p><b>Expected outcome:</b></p>
+<ul>
+<li>Missing labels exclude a known-ineligible record before staging.</li>
+<li>A short selection reduces weight at registration.</li>
+<li>Changing nothing about an unfiltered plan leaves its digest unchanged.</li>
+</ul>
+<p>For a new predicate, update the <a href="#docs/reference/filters">filter contract</a> and the editor if it exposes
+the choice.</p></aside>
+<h3 id="architecture-review-a-change-to-the-service-boundary">Review a change to the service boundary</h3>
+<p>The page may read results or request an action. It may not declare that a job succeeded.</p>
+<ul>
+  <li>Put worker result writes behind the token and call them through <code>mia_core.registry.Registry</code>.</li>
+  <li>Validate an action against the stage table, the revision and, for a crop verdict, the crop set ID.</li>
+  <li>A label or a comment on a GitHub issue is never an alternative control for the same workflow. A new feature
+  gets an action route and a button.</li>
+</ul>
 <p>
   Workflows can wait through a deployment. In a workflow test, replay a recorded history as well as testing a fresh
   start. If an intentional change issues different Temporal commands, the older path must still replay. A successful
-  fresh run alone cannot establish this. In an activity test, simulate the worker stopping after submission but
-  before recording completion. The retry should attach to the existing job rather than submit another one.
+  fresh run alone cannot establish this.
 </p>
-<h3>Check changes</h3>
+<p>
+  In an activity test, simulate the worker stopping after submission but before recording completion. The retry
+  should attach to the existing job rather than submit another one.
+</p>
+<h3 id="architecture-check-changes">Check changes</h3>
 <p>
   Install the environment with <code>pixi install</code>. Before pushing, run the following from the repository
   root. Tests include Temporal replay and do not require a live GitHub service, cluster or Temporal server.
@@ -626,12 +777,291 @@ pixi run typecheck
 pixi run test</pre>
 <p>
   The page is static HTML, CSS and ES modules with no build step. Modules must not form import cycles or touch the
-  DOM at import time beyond the established DOM module. Insert job and record output as text, never as HTML. For
-  work on an installed release, consult the files at that release tag. The main branch also provides the
-  <a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/AGENTS.md">repository rules</a>,
-  <a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/docs/development.md">developer reference with replay commands</a>,
-  <a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/docs/autodev-runbook.md">autodev runbook</a>
-  and
-  <a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/docs/deployment.md">deployment and release procedures</a>.
-  Dated specifications and implementation plans are historical design records, not necessarily current behavior.
+  DOM at import time beyond the established DOM module. Insert job and record output as text, never as HTML.
 </p>
+<p>For work on an installed release, consult the files at that release tag. The main branch also provides:</p>
+<ul>
+  <li>the <a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/AGENTS.md">repository rules</a>;</li>
+  <li><a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/docs/development.md">the commands for the checks, the replay fixtures and the packages</a>;</li>
+  <li>the <a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/docs/autodev-runbook.md">autodev runbook</a>;</li>
+  <li>the <a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/docs/deployment.md">deployment and release procedures</a>.</li>
+</ul>
+<p>Dated specifications and implementation plans are historical design records, not necessarily current behavior.</p>
+
+<h2 id="chapter-architecture-6">6. Storage layout and performance</h2>
+<p>The performance of the system has three separate parts: the bytes a round reads upstream, the files it writes to
+shared storage and the reads a trainer makes. Improving one need not improve the others.</p>
+<h3 id="architecture-how-each-dimensionality-is-staged">How each dimensionality is staged</h3>
+<p>A dataset is an image, a time series, a stack or a stack over
+time. A buffer may mix them.</p>
+<p>One writer stages every record. A plane crop is a crop one voxel deep. Time is an axis as z is, except that no
+level scales it.</p>
+<p>So the four dimensionalities of the catalog (<code>dims</code>) differ in three things only:</p>
+<ul>
+<li>the axes a crop has a size along;</li>
+<li>the files a level's chunks fall into;</li>
+<li>the axis a volume is cut along.</li>
+</ul>
+<p>The rules are in the reference: Crop sizes, Time and The split policy in
+<a href="#docs/reference/3">A buffer round</a>, and Staging in <a href="#docs/reference/6">The cache</a>. The staged
+layout is the harness's (mia-snippets SPEC §7).</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th><code>2D</code></th>
+<th><code>2D+t</code></th>
+<th><code>3D</code></th>
+<th><code>3D+t</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>The bound array's axes, beside c</td>
+<td>y, x</td>
+<td>t, y, x</td>
+<td>z, y, x</td>
+<td>t, z, y, x</td>
+</tr>
+<tr>
+<td>Its patch block, for a patch of 256</td>
+<td><code>{y: 256, x: 256}</code></td>
+<td>the same, or with <code>t: 8</code></td>
+<td>the same, or with <code>z: 32</code></td>
+<td>the same, or with <code>z: 32</code>, <code>t: 8</code> or both</td>
+</tr>
+<tr>
+<td>A crop of a block without <code>t</code> and <code>z</code></td>
+<td>a region of the image</td>
+<td>a region of one frame, from any frame</td>
+<td>a region of one plane, from any plane</td>
+<td>a region of one plane of one frame, from any plane of any frame</td>
+</tr>
+<tr>
+<td>A crop of a block with them</td>
+<td></td>
+<td>8 consecutive frames</td>
+<td>32 planes deep</td>
+<td>32 planes deep, 8 consecutive frames, or both</td>
+</tr>
+<tr>
+<td>A level scales</td>
+<td>y, x</td>
+<td>y, x</td>
+<td>y, x, and z under a block with <code>z</code></td>
+<td>y, x, and z under a block with <code>z</code></td>
+</tr>
+<tr>
+<td>A shard: one file, of one channel</td>
+<td>4 × 4 chunks</td>
+<td>64 frames by 4 × 4 chunks</td>
+<td>64 planes by 4 × 4 chunks</td>
+<td>64 planes of one frame by 4 × 4 chunks</td>
+</tr>
+<tr>
+<td>The files of a crop, per level and channel</td>
+<td>1, 2 or 4</td>
+<td>1, 2 or 4; 1 to 8 with <code>t: 8</code></td>
+<td>1, 2 or 4; 1 to 8 at 32 planes, 4 to 20 at 256</td>
+<td>those of the 3D crop, for each of its frames</td>
+</tr>
+<tr>
+<td>Its crops are gathered</td>
+<td>never: a volume is one plane</td>
+<td>into few frames, where a read costs a frame's file</td>
+<td>into few planes, where a read costs a plane's file</td>
+<td>into few planes of few frames, or into few frames where a read costs a time point's file</td>
+</tr>
+</tbody>
+</table>
+<p>What holds for all four:</p>
+<ul>
+<li><p><b>A chunk is one plane of patch × patch voxels, of one channel and one frame.</b> The staged arrays keep the
+axes the bound array has, of t, c, z, y, x in that order.</p>
+<p>A stage writes only the chunks that a planned crop touches. Each chunk holds the source in the parts that crops
+cover. A shard none of whose chunks was planned has no file.</p></li>
+<li><p><b>Crops are placed at random, each by itself</b>, and may overlap.</p>
+<p>Gathering chooses the planes or frames that crops fall in, never where they lie inside a plane or a frame. It
+applies only to an array whose prepared row says that a read of it costs the plane or the frame
+(<code>raw_access</code>).</p></li>
+<li><p><b>A volume is cut once, along the axis that holds the most whole footprints.</b> Where axes hold equally many,
+the cut is along the first of t, z, y, x. The cut divides:</p>
+<ul>
+<li>a long series into runs of frames;</li>
+<li>a deep stack into runs of planes;</li>
+<li>a single image or a thin volume into bands of rows or columns.</li>
+</ul></li>
+<li><b>Along t the plan asks the binding.</b> A dataset bound to one time point serves crops of that time point. Under
+a block that names <code>t</code>, the dataset is out of the plan until a Restart binds the series whole.</li>
+</ul>
+<p>A sample has the buffer's axes. The axes follow the blocks that the buffer's definition selects, not the records
+that fit. A record whose crop is shallower is one voxel along the axis it lacks.</p>
+<p><code>L</code> stands for levels, <code>C</code> for channels, <code>T</code> for frames, <code>D</code> for planes
+and <code>P</code> for the patch:</p>
+<table>
+<thead>
+<tr>
+<th>The selected blocks name</th>
+<th>The buffer's axes</th>
+<th><code>img</code></th>
+<th><code>label/&lt;name&gt;</code></th>
+<th><code>bbox</code>, <code>pixel_size</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>neither <code>t</code> nor <code>z</code></td>
+<td>y, x</td>
+<td><code>(L, C, P, P)</code></td>
+<td><code>(L, P, P)</code></td>
+<td><code>(L, 2, 2)</code>, <code>(L, 2)</code></td>
+</tr>
+<tr>
+<td><code>z</code></td>
+<td>z, y, x</td>
+<td><code>(L, C, D, P, P)</code></td>
+<td><code>(L, D, P, P)</code></td>
+<td><code>(L, 2, 3)</code>, <code>(L, 3)</code></td>
+</tr>
+<tr>
+<td><code>t</code></td>
+<td>t, y, x</td>
+<td><code>(L, C, T, P, P)</code></td>
+<td><code>(L, T, P, P)</code></td>
+<td><code>(L, 2, 3)</code>, <code>(L, 3)</code></td>
+</tr>
+<tr>
+<td><code>t</code> and <code>z</code></td>
+<td>t, z, y, x</td>
+<td><code>(L, C, T, D, P, P)</code></td>
+<td><code>(L, T, D, P, P)</code></td>
+<td><code>(L, 2, 4)</code>, <code>(L, 4)</code></td>
+</tr>
+</tbody>
+</table>
+<p><code>bbox</code> and <code>pixel_size</code> are in nanometres along the axes of space and in frames along t.</p>
+<p>Samples of two dimensionalities of one buffer differ in size and do not stack. So a trainer opens one
+<code>BufferDataset</code> for each dimensionality (<code>dims=[&quot;3D&quot;]</code>).</p>
+<h3 id="architecture-what-keeps-a-round-fast">What keeps a round fast</h3>
+<p>The measurements below are examples from development checks linked with each result, not production
+throughput guarantees. Compare like-for-like crops, channels, labels, cache contents and concurrency.</p>
+<h3 id="architecture-reads">Reading the source</h3>
+<ul>
+<li><p><b>Nothing is transferred ahead of a read.</b> A reader reads by range, in 1 MiB blocks kept in the job's
+workspace. It takes a file whole only where ranges will not do.</p>
+<p>Only a file taken whole lands in the raw cache. mia-data's crop jobs and the stage jobs share that cache (the chapter
+Sourcing on demand).</p></li>
+<li><p><b>A stage reads its crops' own voxels</b>: the box of each crop at each level and no more. A crop placed at
+random lies across four chunks on every plane.</p>
+<p>A record of 256-plane crops is 516 MB on disk, where whole chunks are 853 MB. Its job transfers 1.59 GB, where whole
+chunks cost 1.81 GB
+(<a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/docs/specs/2026-12-15-crop-placement.md">crop placement</a>, §8).</p>
+<p>A job transfers the voxels that two crops share once. The second read comes from the job's blocks, which the byte
+cap does not count.</p></li>
+<li><p><b>Crops are gathered where a read costs a file.</b> Some arrays are stored as a file per plane or per frame.
+The crops of a split of such an array come from as few planes or frames as hold them.</p>
+<p>The 64, 8 and 8 crops of a stack of 721 plane files lie on 2, 1 and 1 planes, where crops placed one by one lie on
+76 planes. The job fetches 16 MB (the same spec, §8).</p>
+<p>The planes come in one order per volume. So a larger count draws from the planes of a smaller count, and what one
+round left in the raw cache serves the next round.</p>
+<p>A dataset whose prepared row holds no <code>raw_access</code> is not gathered until it is prepared again.</p></li>
+<li><p><b>A coarse level can be the source's own</b>, where the definition asks
+(<code>sampling.use_source_multiscales</code>) and the source stores a scale of exactly the level's factors.</p>
+<p>Otherwise, for a level of factor 4, the harness reads 16 source voxels for each voxel it writes. For a crop deeper
+than a plane it reads 64.</p>
+<p>The harness checks each scale against the array on the first crops it keeps. It drops a scale that is not where it
+says (<a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/docs/specs/2026-12-15-source-pyramid-levels.md">source pyramid levels</a>). Such a level holds the source's
+downsampling, which is why a buffer asks for it or does not.</p></li>
+<li><p><b>Several reads go out at once.</b> Some formats keep a file per chunk, or several chunks in a file. A reader of
+such a format asks for every chunk under a box in one call (<code>io.read_many</code>):</p>
+<ul>
+<li>The reads share the job's four connections, which are kept between requests.</li>
+<li>Reads in one block are one request.</li>
+<li>A block the job holds costs nothing.</li>
+</ul></li>
+<li><b>The plan says what a stage will read</b> (<code>est. read</code> per dataset). It warns of an estimate over
+<code>limits.job_bytes</code> before a job runs. A job that meets the cap all the same writes the crops it kept.</li>
+</ul>
+<h3 id="architecture-writes">Writing the pyramid</h3>
+<ul>
+<li><b>Chunks are kept in shards</b>, up to 1,024 of them to a file. The record of 256-plane crops is 77 files, where
+a file per chunk makes 26,519. Staging a record of 32-plane crops from the same cached files takes 59 s, where a file
+per chunk takes 81 s
+(<a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/docs/specs/2026-12-15-sharded-staging.md">sharded staging</a>, §8).</li>
+<li><p><b>A shard is written by appending.</b> Each chunk goes to the end of its shard's file as it is ready, and the
+harness writes the index once. So the harness reads nothing back, rewrites nothing and holds no chunk in memory.</p>
+<p>A shard's file stays open while chunks go into it (64 files at most for an array). On a network filesystem every
+open and close is a round trip.</p></li>
+</ul>
+<h3 id="architecture-reuse">Not doing it twice</h3>
+<ul>
+<li><b>A pyramid on disk under the same artifact id is registered with no job</b> and nothing read from the source
+(The cache, An artifact id is a recipe hash). A harness commit that leaves the staging version alone restages nothing.</li>
+<li><b>A file taken whole is cached once</b> for both pipelines, until the keeper evicts it.</li>
+</ul>
+<h3 id="architecture-parallelism">A round's jobs</h3>
+<ul>
+<li><b><code>sourcing.parallel</code> stage jobs run at a time</b>, <code>sourcing.per_source</code> of them against one host, the heaviest
+datasets first. A dataset that waits for a lock or for quota holds no slot.</li>
+<li><b>The staged gate opens at <code>ready.finished_weight</code></b> of the sampling weight in play, so approval can precede the slowest datasets. They can join later.</li>
+</ul>
+<h3 id="architecture-throughput">A trainer's reads</h3>
+<ul>
+<li>
+<p><b>Training draws transfer no pixels.</b> buffer-api answers a draw with descriptors, 64 per request by default,
+and the training process reads the shards itself.</p>
+<p>In the development check, a draw of 8 crops took about 6 ms even with page traffic.</p>
+</li>
+<li>
+<p><b>A deep crop is a few files, and the check that its chunks were staged is one read per shard</b> (the index, its
+last 16 KB). It is not a look at the file system per chunk.</p>
+<p>One process over the shared file system reads this many samples per second, beside the same volumes laid out a
+file per chunk
+(<a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/docs/specs/2026-12-15-sharded-staging.md">sharded staging</a>, §8.1):</p>
+<table>
+<thead>
+<tr>
+<th>crops</th>
+<th>a file per chunk</th>
+<th>shards</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>planes, three levels, three channels and a label</td>
+<td>28 to 30</td>
+<td>29 to 32</td>
+</tr>
+<tr>
+<td>32 planes, two levels, a label</td>
+<td>3.0 to 4.0</td>
+<td>11.7</td>
+</tr>
+<tr>
+<td>256 planes, one level, five labels</td>
+<td>0.33 to 0.42</td>
+<td>1.2</td>
+</tr>
+</tbody>
+</table>
+</li>
+</ul>
+<h3 id="architecture-latency">The page</h3>
+<ul>
+<li><p><b>buffer-api is one process over one SQLite file.</b></p>
+<ul>
+<li>Its listener queues 128 connections.</li>
+<li>A status list builds the views of the page it returns.</li>
+<li>An asset list reads its references in one query.</li>
+<li>The page looks up a case's job records when the case is opened.</li>
+<li>buffer-api checks a host against the rows that can approve it.</li>
+<li>The Overview loads once at a time
+(<a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/docs/specs/2026-12-16-page-responsiveness.md">page responsiveness</a>, §5).</li>
+</ul>
+<p>Over a ledger of 1,900 subjects, the Overview has its last answer half a second after a click. Datasets and Hosts
+have theirs after about one second, and every other view sooner (§6 there). The route <code>/hosts</code> alone takes
+about a second, most of it summing a week of transfer rows.</p></li>
+<li><b>A request over half a second leaves a line</b> in buffer-api's log (the repository's
+<a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/docs/deployment.md">deployment guide</a>, When the
+page is slow).</li>
+</ul>

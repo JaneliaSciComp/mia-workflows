@@ -34,6 +34,8 @@
   <ol class="steps" id="bufferSteps" aria-label="The steps of this buffer"></ol>
   <div id="bufferNotes"></div>
   <div data-step="define" hidden>
+  <p class="small"><a href="#docs/guide/choices" target="_blank" rel="noopener">Choosing sampling settings</a> ·
+    <a href="#docs/reference/11" target="_blank" rel="noopener">YAML fields and defaults</a></p>
   <div id="dsEmpty" class="empty" hidden>No catalog synced; run <code>mia-buffers catalog sync</code>.</div>
   <div id="dsBody">
   <div class="pane">
@@ -57,7 +59,10 @@
       <label class="inline">patch <select id="patch"><option>64</option><option>128</option><option>256</option><option>512</option></select></label>
       <label class="inline">coarsest level <select id="level"><option>1</option><option>2</option><option>4</option><option>8</option><option>16</option><option>32</option></select></label>
       <label class="inline">z patch <select id="patchZ"><option>1</option><option>8</option><option>16</option><option>32</option><option>64</option><option>128</option><option>256</option></select></label>
-      <div class="footprint" id="footprint"></div></fieldset>
+      <label class="inline" id="patchTField">t patch <select id="patchT"><option>1</option><option>2</option><option>4</option><option>8</option><option>16</option><option>32</option></select></label>
+      <div class="footprint" id="footprint"></div>
+      <label class="inline"><input type="checkbox" id="useSourceMultiscales"> use source multiscales</label>
+      <div class="small">off: every coarse level is averaged here from the finest, the same way for every dataset · on: a level the source's multiscales store is taken as the source made it, which reads less and differs from that average</div></fieldset>
     <fieldset><legend>Dedup</legend>
       <label class="inline"><input type="checkbox" id="dedup"> one record per DOI</label></fieldset>
     <fieldset><legend>Weighting temperature <span id="tVal" class="footprint"></span></legend>
@@ -126,9 +131,21 @@
   <nav class="tabs subtabs" aria-label="Documents">
     <a href="#docs" data-doc-tab="guide">User guide</a>
     <a href="#docs/architecture" data-doc-tab="architecture">Developer guide</a>
+    <a href="#docs/admin" data-doc-tab="admin">Administrator guide</a>
+    <a href="#docs/reference" data-doc-tab="reference">Reference</a>
+    <button id="searchDocs" class="btn" type="button" title="Search the text of all four documents">Search docs</button>
   </nav>
+  <dialog class="ask" id="docSearch" aria-labelledby="docLabel">
+    <form method="dialog"><button class="btn" title="Close search">Close</button></form>
+    <label id="docLabel" for="docQuery">Search all four documents</label>
+    <input id="docQuery" type="search" placeholder="Try ready.min_fraction or lock" autocomplete="off">
+    <p id="docCount" role="status"></p>
+    <div id="docResults"></div>
+  </dialog>
   <article data-doc="guide"></article>
   <article data-doc="architecture" hidden></article>
+  <article data-doc="admin" hidden></article>
+  <article data-doc="reference" hidden></article>
 </section>
 
 </main>

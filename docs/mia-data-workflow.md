@@ -2,7 +2,8 @@
 
 How a dataset in the MIA catalog becomes a set of verified, saved image crops, and which component does
 each step. The setup checklist is the mia-data section of [`docs/autodev-runbook.md`](autodev-runbook.md); the
-registry, the action routes and the page are described in [`docs/development.md`](development.md).
+registry, the action routes and the page are described in the page's Reference
+([`mia_buffers/ui/reference.html`](../mia_buffers/ui/reference.html)).
 
 ```mermaid
 flowchart TD
@@ -120,6 +121,12 @@ outcome is `matched`, `needs_snippet`, `blocked` or `failed`. The agent chooses 
 person would have to do: `blocked` when something has to be decided or changed before any run can bind the dataset,
 `failed` when running the match again may pass.
 
+A record with time (`2D+t`, `3D+t`) is bound whole: each array to a reader that presents every frame as one array
+with a `t` axis, whatever the files are (one file that holds every frame, a file per frame, an archive member per
+frame), never to one time point or to a stack whose planes are the frames. Where no snippet reads the format that
+way the outcome is `needs_snippet`, and the new reader supersedes one that reads a single time point. A dataset that
+was prepared as one time point stays prepared and serves that time point; *Restart* binds it as a series.
+
 The worker never trusts the agent's claim. It checks the binding (right record and commit, URLs from the
 record, https only, snippets exist), and the crop job of step 4, a plain `harness crop` with no agent, opens
 every array itself and makes `harness smoke`'s checks before it samples: a binding that cannot be read, or a
@@ -182,11 +189,13 @@ The stage is `review`, and the dataset is listed under *Needs human* on Overview
 **The crop judge.** With `judge.crops.mode: shadow` or `active`, a second model looks at the same set before the
 person does: the worker builds an evidence directory under the round's workspace
 (`judge-crops-<tested commit>-<attempt>/evidence/`: the
-question, every verified crop's raw and overlay PNG, `verify.json`, the binding without the agent's reasons, the
+question, every verified crop's raw and overlay PNG and its `crop.json`, `verify.json`, the binding without the agent's reasons, the
 record) and runs a read-only Claude Code job over it, budgeted against the root like the match agent. Its verdict
 is written as an assessment `by: judge` on the same subject the person's verdict will use, and posted as a second
 entry under the crop table (verdict, findings per crop, confidence, model, prompt version, spend, and the line
-what the verdict does). The question lists each crop with how the crop job placed it (on an annotation, at
+what the verdict does). The question lists each crop with the entry of the binding's `raw` list it was cut from and how
+many labels pair with that entry (a crop of a channel nobody labelled has no boundary to show), its plane and box,
+how the crop job placed it (on an annotation, at
 random) and which raw values its stretch to 8 bit spread over black to white: a crop of empty background, a few
 grey levels stretched into blocks and speckle, is told apart from a plane that was read wrong by those numbers,
 and with no label in it the judge takes it as right. A judge job that fails leaves a one-line entry instead. In shadow the dataset still
@@ -228,6 +237,16 @@ by an idempotent activity (a retry never duplicates or overwrites), beside `bind
 rebuilds the dataset's `manifest.json`. The final entry carries the totals and links to the crops folder, its
 gallery and the round's workspace. The stage is `done` and the registry row `prepared`; *Restart* later starts
 another round and adds more crops.
+
+The crops a round saves are 2D pictures in every dimensionality: a crop of a stack names its plane, one of a time
+series its frame too. What a buffer needs to know of the data is measured by the same crop job and saved beside the
+manifest (`shapes.json`, with the sha256 of the binding it was read with), from where it reaches the prepared row
+(`mia_data.publish.prepared_row`): the shape of each array the binding reads (`raw_shapes`, its frames included),
+what a read of each costs (`raw_access`: about the box asked for, the plane it lies in, the frame, or the whole
+file) and the coarser scales of each that the source stores and the job checked against the array (`raw_scales`);
+the row also says how many labels the binding pairs with each (`raw_labels`). A buffer's plan fits, weighs and
+estimates a dataset from these, without opening its source
+(the Developer guide, Follow a buffer: How each dimensionality is staged).
 
 The trusted crop job reads its record on demand, as a buffer's stage job does: by range where the reader can, and a
 file whole into the record's raw cache (`paths.work_root/_cache/<record>`) where it cannot, within
@@ -281,7 +300,7 @@ only where the harness broke one of its own promises (it asked a reader for more
 did not check, let a limit through), and that is a `blocked`.
 
 **The rework of a failed stage.** A prepared dataset whose stage job failed in a training buffer can be sent a
-`go` by the repair agent, with its diagnosis as the note (`docs/development.md`, The repair agent). That round's
+`go` by the repair agent, with its diagnosis as the note (the Reference, The repair agent). That round's
 debugger finds the repair agent's entry in the timeline, which says what failed and where. Before it briefs, it
 reproduces the failure with the binding as it is: a probe that reads the file that failed and keeps the
 comparison that failed (for a reader that takes an array's shape from its first file, a draft binding of an

@@ -10,6 +10,7 @@ from mia_buffers.api import BufferService, make_server
 from mia_buffers.ledger import Ledger
 from mia_buffers.register import (
     _cut,
+    _planes,
     _split_planes,
     _split_ranges,
     buffer_config,
@@ -17,6 +18,7 @@ from mia_buffers.register import (
     normalize_bounds,
     recipe_for,
     register,
+    scales_read,
     shortfall,
     staged_share,
     volume_bodies,
@@ -149,6 +151,23 @@ def test_malformed_samples_are_refused(tmp_path, spec_2d, samples):  # noqa: F81
     refused: dict[str, str] = {}
     assert volume_bodies(ROW, staged, spec_2d, report, refused) == []
     assert refused == {"u937/v0.zarr": "samples is not {split: [descriptor]}"}
+
+
+def test_a_candidate_of_several_frames_has_a_centre_in_space_alone(tmp_path):
+    """Along t a crop has a start and no centre (the harness's `select_samples`): the frames are in `starts`."""
+    staged = write_stage_json(tmp_path / "u937")
+    report = json.loads((staged / "stage.json").read_text())
+    frames = {**GOOD_CANDIDATE, "plane": {}, "size": {"t": 8}, "starts": {"1": [17, 0, 0]}}
+    deep = {**frames, "size": {"t": 8, "z": 32}, "centre_nm": [1.0, 2.0, 3.0], "starts": {"1": [17, 0, 0, 0]}}
+    single = {**GOOD_CANDIDATE, "plane": {"t": 17, "z": 3}}  # one frame of a series: its frame beside its plane
+    for candidate in (frames, deep, single):
+        report["volumes"][0]["samples"] = {"train": [candidate]}
+        assert check_volume(report["volumes"][0]) is None
+    for centre in ([1.0, 2.0, 3.0], [1.0, 2.0, 3.0, 4.0]):  # one per axis of `starts`
+        report["volumes"][0]["samples"] = {"train": [{**frames, "centre_nm": centre}]}
+        assert check_volume(report["volumes"][0]) == "samples is not {split: [descriptor]}"
+    report["volumes"][0]["samples"] = {"train": [{**deep, "centre_nm": [1.0, 2.0, 3.0, 4.0]}]}
+    assert check_volume(report["volumes"][0]) == "samples is not {split: [descriptor]}"
 
 
 def test_split_planes_golden():
@@ -436,6 +455,11 @@ def test_a_short_volume_weighs_less(tmp_path, spec_2d):  # noqa: F811
     assert vb["weight"] == 0.5 * 0.25
     report["volumes"][0]["selection"] = {"train": selection(120, 120), "val": selection(0, 0)}
     assert volume_bodies(ROW, staged, spec_2d, report)[0][1]["weight"] == 0.5
+    # a rule without filters: a volume with fewer places than crops says so, and one gathered on planes says how many
+    report["volumes"][0]["selection"] = {"train": selection(40, 10, repeat=30) | {"units": 3}}
+    assert staged_share(report["volumes"][0]) == 0.25
+    assert volume_bodies(ROW, staged, spec_2d, report)[0][1]["weight"] == 0.5 * 0.25
+    assert shortfall(report) == " Short of its plan: v0.zarr train 10 of 40 (repeat 30)."
 
 
 @pytest.mark.parametrize(
@@ -457,6 +481,33 @@ def test_a_malformed_selection_scales_nothing(tmp_path, spec_2d, bad):  # noqa: 
     report["volumes"][0]["selection"] = bad
     assert volume_bodies(ROW, staged, spec_2d, report)[0][1]["weight"] == 0.5
     assert shortfall({**report, "unstaged": [{"volume": "v1.zarr", "selection": bad}, "v2", {"volume": 3}]}) == ""
+
+
+def test_the_servable_line_names_the_levels_read_from_the_sources_scales():
+    halved, quartered = {"z": 2, "y": 2, "x": 2}, {"z": 4, "y": 4, "x": 4}
+    levels = [
+        {"factor": 1},
+        {"factor": 2, "read_from": {"factors": halved, "params": {"scale": 1}}},
+        {"factor": 4, "read_from": {"factors": quartered, "params": {"scale": 2}}},
+        {"factor": 8},
+    ]
+    report = {"volumes": [{"path": "v0.zarr", "levels": levels}, {"path": "v1.zarr", "levels": levels}]}
+    assert scales_read(report) == " Read from the source's own scales: level 2 from 2×2×2; level 4 from 4×4×4."
+    assert scales_read({"volumes": [{"levels": [{"factor": 1}, {"factor": 2}]}]}) == ""
+    assert scales_read({**report, "scales_dropped": ["raw 0: scale …", "label gt: scale …"]}).endswith(
+        " The harness dropped 2 of the reader's scales (stage.json `scales_dropped`)."
+    )
+    plane = {"factor": 2, "read_from": {"factors": {"y": 2, "x": 2}}}
+    assert scales_read({"volumes": [{"levels": [plane]}]}) == " Read from the source's own scales: level 2 from 2×2."
+    for odd in (  # a job's file: what is not whole numbers along z, y, x says nothing
+        {"factor": 2, "read_from": {"factors": {"y": "<b>", "x": 2}}},
+        {"factor": 2, "read_from": {"factors": {"w": 2}}},
+        {"factor": "2", "read_from": {"factors": halved}},
+        {"factor": 2, "read_from": "the source"},
+        "level",
+    ):
+        assert scales_read({"volumes": [{"levels": [odd]}, "volume"], "scales_dropped": "many"}) == ""
+    assert scales_read({}) == "" and scales_read({"volumes": 3}) == ""
 
 
 def test_shortfall_names_short_and_unstaged_volumes():
@@ -541,6 +592,36 @@ def test_split_ranges_golden():
     assert none == ("y", {"test": (0, 0), "train": (0, 0), "val": (0, 0)})
     held = _split_ranges("r/v0.zarr", *STACK, {**SIXTY, "policy": "holdout"})
     assert held == ("z", {"test": (0, 10), "train": (0, 0), "val": (0, 0)})
+
+
+def test_the_cut_of_a_series_golden():
+    """The harness's `tests/test_time.py` pins the same numbers (`test_the_cut_of_a_series_golden`): a series of
+    450 volumes under a crop of one frame is cut into runs of 360, 45 and 45 frames."""
+    volumes = ({"t": 450, "z": 100, "y": 2048, "x": 2048}, {"t": 1, "z": 64, "y": 512, "x": 512})
+    assert _split_ranges("r/v0.zarr", *volumes, EIGHTY) == (
+        "t",
+        {"test": (360, 405), "train": (0, 360), "val": (405, 450)},
+    )
+    movie = _split_ranges("r/v0.zarr", {"t": 450, "y": 2048, "x": 2048}, {"t": 8, "y": 512, "x": 512}, EIGHTY)
+    assert movie == ("t", {"test": (360, 408), "train": (0, 360), "val": (408, 450)})  # 56 footprints: 45, 6, 5
+    short = ({"t": 4, "z": 100, "y": 2048, "x": 2048}, {"t": 1, "z": 64, "y": 512, "x": 512})
+    assert _split_ranges("r/v0.zarr", *short, EIGHTY) == ("t", {"test": (2, 3), "train": (0, 2), "val": (3, 4)})
+
+
+def test_the_cut_of_a_series_counts_its_crops_frames_and_never_scales_them():
+    volume = {"axes": "tczyx", "shape": [450, 1, 100, 2048, 2048]}
+    deep = {**RULE, "levels": [1, 2], "size": {"z": 32}}  # one frame of 64 planes by 512 by 512
+    assert _cut("r/v0.zarr", volume, deep, EIGHTY) == {
+        "axis": "t",
+        "ranges": {"test": [360, 405], "train": [0, 360], "val": [405, 450]},
+    }
+    movie = {"axes": "tcyx", "shape": [450, 1, 2048, 2048]}
+    eight = {**RULE, "levels": [1, 2], "size": {"t": 8}}  # eight frames at both levels: 56 footprints along t
+    assert _cut("r/v0.zarr", movie, eight, EIGHTY) == {
+        "axis": "t",
+        "ranges": {"test": [360, 408], "train": [0, 360], "val": [408, 450]},
+    }
+    assert _planes(volume) == 45000 and _planes(movie) == 450 and _planes({"axes": "cyx", "shape": [1, 9, 9]}) == 1
 
 
 def test_the_order_a_definition_writes_its_fractions_in_changes_no_cut():

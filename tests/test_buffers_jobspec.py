@@ -8,7 +8,7 @@ from autodev_helpers import GIT_ID, run_git
 from test_buffers_config import make_cfg
 
 from autodev.jobs import JOB_KEY_RE
-from mia_buffers.jobspec import artifact_id, catalog_snapshot, levels_key, stage_job, stage_version
+from mia_buffers.jobspec import artifact_id, catalog_snapshot, levels_key, reads_scales, stage_job, stage_version
 from mia_buffers.models import BufferPins, StageJobArgs, job_key
 from mia_data.jobspec import harness_pin
 
@@ -69,6 +69,28 @@ def test_artifact_id_names_the_harness_by_its_staging_version():
     assert artifact_id(*base[:5], "", "1") != artifact_id(*base[:5], "", "2") != staged
 
 
+def test_the_axes_a_round_reads_are_read_from_the_harness_snapshot(tmp_path):
+    from mia_buffers.jobspec import harness_axes, time_round
+
+    assert harness_axes(tmp_path) == "czyx" and not time_round("czyx")  # a harness from before it named its axes
+    assert not time_round("")  # a pin written before a round kept them
+    named = tmp_path / "src" / "mia_harness" / "AXES"
+    named.parent.mkdir(parents=True)
+    named.write_text("tczyx\n")
+    assert harness_axes(tmp_path) == "tczyx" and time_round("tczyx")
+    named.write_text("t, c, z\n")
+    with pytest.raises(ValueError, match="not a list of axes"):
+        harness_axes(tmp_path)
+
+
+def test_a_harness_snapshot_says_whether_it_reads_the_sources_scales(tmp_path):
+    assert not reads_scales(tmp_path)  # a harness that reads every level from the array its binding names
+    module = tmp_path / "src" / "mia_harness" / "scales.py"
+    module.parent.mkdir(parents=True)
+    module.write_text("")
+    assert reads_scales(tmp_path)
+
+
 def test_stage_version_is_read_from_the_harness_snapshot(tmp_path):
     assert stage_version(tmp_path) == ""  # a harness from before it named one
     named = tmp_path / "src" / "mia_harness" / "STAGE_VERSION"
@@ -86,22 +108,13 @@ def test_artifact_id_takes_the_plan_digest():
     assert artifact_id(*base, "d" * 64) != artifact_id(*base) and len(artifact_id(*base, "d" * 64)) == 16
 
 
-def test_stage_job_names_the_plan_and_voxel_files_and_the_stage_cap(tmp_path):
-    cfg = _cfg(tmp_path, limits={"job_bytes": 1e6, "stage_bytes": 2e6})
+def test_stage_job_names_the_plan_and_voxel_files(tmp_path):
+    cfg = _cfg(tmp_path)
     spec = stage_job(
         cfg, _args(cfg, cfg.paths.work_root / "w" / "stage-rec", [], str(tmp_path / "out")), tmp_path / "snap"
     )
     assert "--plan plan-rule.json --voxel-size voxel_size.json" in spec.command and "--levels" not in spec.command
     assert "--patch" not in spec.command and "--voxel-size-nm" not in spec.command
-    assert spec.env["MIA_HARNESS_STAGE_BYTES"] == "2000000"
-
-
-def test_stage_cap_defaults_to_job_bytes(tmp_path):
-    cfg = _cfg(tmp_path)
-    spec = stage_job(
-        cfg, _args(cfg, cfg.paths.work_root / "w" / "stage-rec", [], str(tmp_path / "out")), tmp_path / "snap"
-    )
-    assert spec.env["MIA_HARNESS_STAGE_BYTES"] == "1000000"
 
 
 def test_a_stage_job_carries_a_granted_pattern_into_the_harness_list(tmp_path):

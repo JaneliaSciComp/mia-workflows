@@ -200,11 +200,14 @@ class Sampling(_Strict):
     # distinct crops in the whole buffer per split; a dataset stages its weight's share (mia_buffers.plan.crops_for)
     # and the val and test numbers are the lengths of the frozen lists
     crops: dict[str, PositiveInt] = {"train": 100000, "val": 2000, "test": 2000}
-    max_crops_per_dataset: PositiveInt = 1024  # in one split; one artifact must stay under limits.stage_bytes
+    max_crops_per_dataset: PositiveInt = 1024  # in one split
     # what a crop must hold to be staged, tested by the stage job on each draw; kept in name order
     filters: list[SampleFilter] = []
     plan: SamplePlan | None = None  # ignored, see Spec.warnings
     levels: list[int] = [1]
+    # a coarse level is taken from the source's own pyramid where it stores a scale of exactly the level's factors,
+    # with the voxels as the source made them; off, the harness reduces every coarse level from the finest itself
+    use_source_multiscales: bool = False
     assume_voxel_size: bool = True  # fill missing voxel sizes from mia_buffers.assume (spec v0.5 §2)
     output_axes: str = "tczyx"
     missing_axes: Literal["singleton", "drop"] = "singleton"
@@ -359,16 +362,14 @@ class Spec(_Strict):
         return {axis: max(found) for axis in DEEP_AXES if (found := [size[axis] for size in sizes if axis in size])}
 
     def axes(self) -> str:
-        """The buffer's axes, of its tensor: y and x, with z and t before them where the buffer's size is above 1.
-        They follow the selection, never the records that fit."""
+        """The buffer's axes, of its tensor: y and x, with t and z before them, t first, where the buffer's size
+        is above 1. They follow the selection, never the records that fit."""
         return "".join(axis for axis in DEEP_AXES if axis in self.size()) + "yx"
 
 
 DIMS = ("2D", "2D+t", "3D", "3D+t")
 # the axes a crop may be more than one voxel along beyond y and x, in tensor order
-# ponytail: z alone while no reader presents a time axis; "t" goes first here when the harness stages frames, and
-# until then a record whose block asks for several frames is out of the plan (`mia_buffers.plan.fit`)
-DEEP_AXES = ("z",)
+DEEP_AXES = ("t", "z")
 
 
 def _admits(filter_: Filter, dims: str) -> bool:

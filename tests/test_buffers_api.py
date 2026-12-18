@@ -1156,15 +1156,32 @@ def test_case_routes(tmp_path):
     assert [row["repair"]["needs"] for row in call(s, "GET", "/subjects")[1]["subjects"]] == ["approve the host"]
 
 
+def jobs_by_key(s):
+    """Each listed case's job records by the case's key, each read from the case's own route."""
+    listed = call(s, "GET", "/cases")[1]["cases"]
+    return {row["key"]: call(s, "GET", f"/cases/{row['id']}")[1]["jobs"] for row in listed}
+
+
+def test_the_case_list_looks_up_no_job_records(tmp_path, monkeypatch):
+    """Spec page-responsiveness §5.4: the records of a case's jobs are found on disk, a directory listing per
+    case, so the list leaves them out and the one case's route gives them."""
+    s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t", work_root=tmp_path / "work")
+    case = worker(s, "POST", "/cases", {"kind": "dataset", "number": 223, "key": "rec-a", "rule": "diagnosis"})[1]
+    assert call(s, "GET", f"/cases/{case['id']}")[:2] == (200, {**case, "jobs": []})
+    assert call(s, "GET", "/cases/999")[0] == 404
+    monkeypatch.setattr(s, "_case_jobs", lambda case: pytest.fail("the list looked for job records"))
+    assert call(s, "GET", "/cases", {"days": "7"})[:2] == (200, {"cases": [case]})
+
+
 def test_a_case_lists_the_records_of_its_rounds_jobs_and_of_its_own(tmp_path):
-    """`GET /cases` gives each case the addresses of the job records it is about: those of the round it saw, then
-    those of the repair agent's own jobs for it. A symlink or a name the page could not address is left out."""
+    """`GET /cases/<id>` gives the case the addresses of the job records it is about: those of the round it saw,
+    then those of the repair agent's own jobs for it. A symlink or a name the page could not address is left out."""
     work = tmp_path / "work"
     s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t", work_root=work)
     seen = {"kind": "dataset", "number": 223, "key": "rec-a", "rule": "diagnosis", "data": {"round": "i223-e1"}}
     case = worker(s, "POST", "/cases", seen)[1]
     worker(s, "POST", "/cases", {"kind": "snippets", "key": "issue-41", "rule": "left-over snippet work"})
-    assert [row["jobs"] for row in call(s, "GET", "/cases")[1]["cases"]] == [[], []]  # no record yet
+    assert jobs_by_key(s) == {"rec-a": [], "issue-41": []}  # no record yet
     for where in ("issue-223/i223-e1/match-1", "issue-223/i223-e1/crops-1", f"repair/case-{case['id']}/diagnose-0"):
         path = record_path(work, where)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -1173,7 +1190,7 @@ def test_a_case_lists_the_records_of_its_rounds_jobs_and_of_its_own(tmp_path):
     record_path(work, "issue-223/i223-e0/match-1").write_bytes(b"record")
     record_path(work, "issue-223/i223-e1/linked").symlink_to(record_path(work, "issue-223/i223-e1/match-1"))
     record_path(work, "issue-223/i223-e1/.hidden").write_bytes(b"record")
-    jobs = {row["key"]: row["jobs"] for row in call(s, "GET", "/cases")[1]["cases"]}
+    jobs = jobs_by_key(s)
     assert jobs == {
         "rec-a": ["issue-223/i223-e1/crops-1", "issue-223/i223-e1/match-1", f"repair/case-{case['id']}/diagnose-0"],
         "issue-41": [],
@@ -1184,7 +1201,7 @@ def test_a_case_lists_the_records_of_its_rounds_jobs_and_of_its_own(tmp_path):
     earlier = record_path(work, f"cleaner/case-{case['id']}/diagnose-1")
     earlier.parent.mkdir(parents=True)
     earlier.write_bytes(b"record")
-    listed = {row["key"]: row["jobs"] for row in call(s, "GET", "/cases")[1]["cases"]}["rec-a"]
+    listed = jobs_by_key(s)["rec-a"]
     assert listed[2:] == [f"repair/case-{case['id']}/diagnose-0", f"cleaner/case-{case['id']}/diagnose-1"]
     assert s.handle("GET", f"/jobs/{listed[3]}", {}, b"")[0] == 200
 
@@ -1211,7 +1228,7 @@ def test_the_snippets_services_job_records_are_served_and_listed_on_the_cases_th
     worker(s, "POST", "/cases", {"kind": "dataset", "number": 223, "key": "rec-a", "rule": "diagnosis", "data": data})
     worker(s, "POST", "/cases", {"kind": "snippets", "key": "issue-41", "rule": "left-over snippet work"})
     worker(s, "POST", "/cases", {"kind": "dataset", "number": 9, "key": "rec-b", "rule": "x", "data": {"party": {}}})
-    jobs = {row["key"]: row["jobs"] for row in call(s, "GET", "/cases")[1]["cases"]}
+    jobs = jobs_by_key(s)
     assert jobs == {
         "rec-a": ["issue-223/i223-e1/match-1", "o__s/issue-49/01a1/judge-r1", "o__s/issue-49/01a1/round-1"],
         "issue-41": ["o__s/issue-41/01a0/round-2"],
@@ -1518,6 +1535,39 @@ def test_stream_over_http_and_a_reader_that_leaves(tmp_path):
         assert httpx.get(url + "/subjects/dataset/rec-b").json()["number"] == 235
     finally:
         server.shutdown()
+
+
+# --- the listener and the slow-request line (spec page-responsiveness §5.1, §5.7) ---
+
+
+def test_the_listener_queues_a_burst_of_connections(tmp_path):
+    server = make_server(BufferService(Ledger(tmp_path / "l.sqlite")), "127.0.0.1", 0)
+    try:
+        assert server.request_queue_size == 128  # the default of 5 drops a page's burst, which is retried a second on
+    finally:
+        server.server_close()
+
+
+def served_once(tmp_path, capsys, seconds, path="/subjects?status=working"):
+    """What the service printed for one GET that took `seconds` by the clock it was given."""
+    ticks = iter([100.0, 100.0 + seconds])
+    server = make_server(BufferService(Ledger(tmp_path / "l.sqlite")), "127.0.0.1", 0, clock=lambda: next(ticks))
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+    try:
+        answer = httpx.get(f"http://127.0.0.1:{server.server_address[1]}{path}")
+    finally:
+        server.shutdown()
+        server.server_close()  # joins the request's thread: its line is printed by now
+    return answer, capsys.readouterr().out
+
+
+def test_a_slow_request_leaves_a_line_with_its_query(tmp_path, capsys):
+    answer, printed = served_once(tmp_path, capsys, 2.31)
+    assert printed == f"slow GET /subjects?status=working 200 2.31s {len(answer.content)}B\n"
+
+
+def test_a_quick_request_leaves_no_line(tmp_path, capsys):
+    assert served_once(tmp_path, capsys, 0.5)[1] == ""  # at the threshold is not over it
 
 
 # --- the timeline: what a round writes instead of an issue comment (spec webapp-actions §4.3, §7) ---
@@ -1882,6 +1932,29 @@ def test_a_subject_whose_fix_waits_at_the_catalog_needs_nobody_here(phase, shelv
     assert status_of(phase, shelved, {"id": 1, "rule": "record gap", "needs": "merge it", **repair}, acting) == status
 
 
+def test_a_status_list_builds_the_views_of_its_page(tmp_path, monkeypatch):
+    """Spec page-responsiveness §5.2: the list is sorted and cut by the stored rows and their status, and only
+    the rows it returns get their full view."""
+    s = svc(tmp_path)
+    for number in range(1, 8):
+        worker(s, "PUT", f"/subjects/dataset/{number}", {"key": f"rec-{number}", "stage": "blocked"})
+    worker(s, "PUT", "/subjects/dataset/8", {"key": "rec-8"})  # not started: in the counts, not in the list
+    worker(s, "PUT", "/subjects/prep/9", {"key": "prep-9", "stage": "stopped"})
+    whole = call(s, "GET", "/subjects", {"status": "needs human"})[1]
+    assert len(whole["subjects"]) == 8 and "total" not in whole
+    built = []
+    view_of = s._subject_view
+    monkeypatch.setattr(s, "_subject_view", lambda row, *rest: built.append(row["key"]) or view_of(row, *rest))
+    asked = {"status": "needs human", "limit": "3", "offset": "2", "sort": "key", "dir": "desc"}
+    page = call(s, "GET", "/subjects", asked)[1]
+    by_key = sorted(whole["subjects"], key=lambda view: view["key"], reverse=True)
+    assert page["subjects"] == by_key[2:5] and page["total"] == 8
+    assert (page["counts"], page["kinds"]) == (whole["counts"], whole["kinds"])
+    assert sorted(built) == sorted(view["key"] for view in page["subjects"])
+    found = call(s, "GET", "/subjects", {**asked, "offset": "0", "q": "prep"})[1]
+    assert [view["key"] for view in found["subjects"]] == ["prep-9"] and found["total"] == 1
+
+
 def test_a_dataset_that_waits_for_the_catalog_is_listed_under_its_own_status(tmp_path):
     s, _ = _acting(tmp_path)
     worker(s, "PUT", "/subjects/dataset/7", {"key": "rec-a", "stage": "blocked"})
@@ -1899,6 +1972,22 @@ def test_a_dataset_that_waits_for_the_catalog_is_listed_under_its_own_status(tmp
     }
     assert call(s, "GET", "/subjects", {"status": "needs human"})[1]["subjects"] == []
     assert call(s, "GET", "/subjects", {"status": "in repair"})[1]["subjects"] == []
+
+
+def test_a_subject_that_needs_a_human_carries_the_entry_that_put_it_at_its_stage(tmp_path):
+    """The page says why a subject needs a human in the words of the entry that set its stage, so the view and
+    Overview's list carry that entry's body (`stage_entry`); a subject nobody has to act on carries none."""
+    s, _ = _acting(tmp_path)
+    worker(s, "PUT", "/subjects/dataset/7", {"key": "rec-a", "stage": "blocked"})
+    view = lambda: call(s, "GET", "/subjects/dataset/rec-a")[1]  # noqa: E731
+    assert view()["stage_entry"] is None  # a stage with no text
+    entry = lambda stage, n: {"body": f"{stage} {n}", "marker": f"<!-- {n} -->", "round": "r1", "stage": stage}  # noqa: E731
+    for stage, n in [("blocked", 1), ("matching", 2), ("blocked", 3), (None, 4)]:
+        worker(s, "POST", "/timeline/dataset/7", entry(stage, n))
+    assert view()["stage_entry"] == "blocked 3"  # the newest that set the stage, not the newest entry
+    assert [row["stage_entry"] for row in call(s, "GET", "/subjects")[1]["subjects"]] == ["blocked 3"]
+    worker(s, "POST", "/timeline/dataset/7", entry("matching", 5))
+    assert (view()["status"], view()["stage_entry"]) == ("working", None)
 
 
 def test_a_subjects_status_merges_its_stage_with_the_repair_agents_case(tmp_path):
@@ -4624,6 +4713,56 @@ def test_the_hosts_list_says_how_each_host_is_approved_and_what_it_carried(tmp_p
     assert "a.fam.example.org" not in hosts
 
 
+def test_a_host_is_checked_against_the_rows_that_can_approve_it(tmp_path, _home, monkeypatch):
+    """Spec page-responsiveness §5.5: a row approves a host for all datasets or for its own, so a check about a
+    dataset is given those rows and no other dataset's, and a check about all datasets the rows for all."""
+    s, _ = _sharing(tmp_path)
+    for record in ("rec-a", "rec-b", "rec-g"):
+        s.ledger.create_subject("dataset", record)
+    for payload in (
+        {"action": "approve", "hosts": ["sys.example.org"], "all": True},
+        {"action": "approve", "hosts": ["data.example.org"], "records": ["rec-a", "rec-b"]},
+    ):
+        assert _hosts_action(s, payload)[0] == 200
+    assert _refuse(s, "rec-g", ["data.example.org"])[0] == 200  # rec-g waits for a host two others hold a row for
+    given = []
+    check = HostCheck.approved_as
+
+    def watched(host, record, rows, base):
+        given.append((record, {row["record"] for row in rows}))
+        return check(host, record, rows, base)
+
+    monkeypatch.setattr(HostCheck, "approved_as", staticmethod(watched))
+    listed = {entry["host"]: entry for entry in call(s, "GET", "/hosts")[1]["hosts"]}
+    assert listed["data.example.org"]["waiting"] == ["rec-g"] and listed["g.example.org"]["waiting"] == ["rec-g"]
+    page = call(s, "GET", "/hosts/data.example.org")[1]
+    assert {row["record"]: row["state"] for row in page["datasets"]} == {
+        "rec-a": "dataset",
+        "rec-b": "dataset",
+        "rec-g": "waiting",
+    }
+    assert {record for record, _ in given} == {"", "rec-a", "rec-b", "rec-g"}
+    assert all(records <= {"", record} for record, records in given), given
+
+
+def test_the_hosts_a_catalog_needs_are_read_once_per_catalog_and_refusals(tmp_path, _home, monkeypatch):
+    """Which hosts each record of a catalog needs changes only with the catalog and with what jobs were refused:
+    the Hosts routes read the catalog's records again only then."""
+    s, _ = _sharing(tmp_path)
+    s.ledger.create_subject("dataset", "rec-g")
+    reads = []
+    records = s.ledger.records
+    monkeypatch.setattr(s.ledger, "records", lambda ref: reads.append(ref) or records(ref))
+
+    def waiting():
+        return {entry["host"] for entry in call(s, "GET", "/hosts")[1]["hosts"] if entry["waiting"]}
+
+    assert waiting() == waiting() == {"g.example.org", RAW_GITHUB} and len(reads) == 1
+    assert call(s, "GET", "/hosts/g.example.org")[0] == 200 and len(reads) == 1
+    assert _refuse(s, "rec-g", ["late.example.org"])[0] == 200  # a job of rec-g is refused one more host
+    assert waiting() == {"g.example.org", "late.example.org", RAW_GITHUB} and len(reads) == 2
+
+
 def test_the_hosts_list_answers_when_the_base_policy_cannot_be_read(tmp_path, _home):
     """Nothing is said to wait when the base policy cannot be read: a host it allows is never `not approved`."""
     s, _ = _sharing(tmp_path)
@@ -4778,6 +4917,69 @@ def test_a_level_outside_the_volume_or_its_splits_range_is_refused(tmp_path):
     del short["starts"]["2"]
     assert (
         put(s, deep_body(samples={"train": [short]}))[1] == "train candidate 0: starts name other levels than [1, 2, 4]"
+    )
+
+
+SERIES_CFG = {**CFG, "size": {"t": 8, "z": 32}, "tensorizer": "muvit-nd", "tensorizer_params": {"axes": "tzyx"}}
+FRAMES = 40  # of a series cut along t
+
+
+def frames_candidate(frame: int, frames: int = 8) -> dict:
+    """A crop of `frames` frames by 32 planes as the harness writes it: the frames it starts at are the same at
+    every level, and its centre is in space alone."""
+    deep = deep_candidate(0)
+    starts = {level: [frame, *start] for level, start in deep["starts"].items()}
+    return {**deep, "size": {"t": frames, "z": 32}, "starts": starts}
+
+
+def series_body(samples: dict, **changed) -> dict:
+    """A volume of 40 frames of 512 planes whose first 32 frames are train's."""
+    flat = body("series", planes=512)
+    levels = [
+        {
+            **level,
+            "shape": [FRAMES, *level["shape"]],
+            "scale_nm": {"t": 1.0, **level["scale_nm"]},
+            "translation_nm": {"t": 0.0, **level["translation_nm"]},
+        }
+        for level in flat["levels"]
+    ]
+    cut = {"axis": "t", "ranges": {"train": [0, 32], "val": [32, 40]}}
+    placed = {"split_planes": {"train": [], "val": []}, "cut": cut, "size": {"t": 8, "z": 32}, "dims": "3D+t"}
+    shaped = {"axes": "tczyx", "shape": [FRAMES, *flat["shape"]], "levels": levels}
+    return {**flat, **shaped, **placed, "samples": samples, **changed}
+
+
+def test_a_candidate_that_reads_a_frame_outside_its_splits_range_is_refused(tmp_path):
+    s = svc(tmp_path)
+    assert call(s, "PUT", "/buffers/b", payload=SERIES_CFG)[0] == 200
+    approve(s)
+    assert put(
+        s, series_body({"train": [frames_candidate(0), frames_candidate(24)], "val": [frames_candidate(32)]})
+    ) == (
+        200,
+        "",
+    )
+    assert put(s, series_body({"train": [frames_candidate(28)]})) == (
+        422,
+        "train candidate 0: t 28..36 is outside the split's range 0..32",  # its last frames are val's
+    )
+    assert put(s, series_body({"val": [frames_candidate(36)]})) == (
+        422,
+        "val candidate 0: t 36..44 is outside the volume (40)",
+    )
+    other = frames_candidate(32)
+    other["starts"]["2"][0] = 16  # a level that holds other frames than the crop's: train's
+    assert put(s, series_body({"val": [other]}))[1] == "val candidate 0: t 16..24 is outside the split's range 32..40"
+    # a crop of one frame from a series: its frame is in `plane`, where a plane crop's plane is
+    single = svc(tmp_path / "single")
+    assert call(single, "PUT", "/buffers/b", payload=DEEP_CFG)[0] == 200
+    approve(single)
+    one = {"size": {"z": 32}}
+    assert put(single, series_body({"train": [{**deep_candidate(0), "plane": {"t": 31}}]}, **one)) == (200, "")
+    assert put(single, series_body({"train": [{**deep_candidate(0), "plane": {"t": 32}}]}, **one)) == (
+        422,
+        "train candidate 0: t 32..33 is outside the split's range 0..32",
     )
 
 
