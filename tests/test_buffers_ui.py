@@ -3744,6 +3744,73 @@ def test_a_hosts_page_shows_its_approval_its_window_and_its_datasets() -> None:
     assert out["posts"] == [{"action": "approve", "hosts": ["mixed.example.org"], "records": ["rec-d", "rec-e"]}]
 
 
+def test_the_hosts_page_says_jobs_held_and_the_limit() -> None:
+    """Spec host-slots §5.8: the Hosts page has a column for each host's slots held now and the limit that holds."""
+    hosts = [
+        _host_entry("zenodo.org", "base", slots={"held": 2, "limit": 3, "learned": 7}),
+        _host_entry("idle.example.org", "datasets", rows=1, by=["page"], slots={"held": 0, "limit": 3, "learned": 3}),
+    ]
+    out = hosts_page("", {"days": 7.0, "base_read": True, "hosts": hosts}, False, [])
+    assert "2 of 3" in next(row for row in out["rows"] if row.startswith("zenodo.org"))
+    assert "0 of 3" in next(row for row in out["rows"] if row.startswith("idle.example.org"))
+    assert sum(row.startswith("host") and "jobs" in row for row in out["rows"]) == 2  # a header in both tables
+
+
+def test_a_hosts_page_gives_the_learned_limit_its_reason_and_its_levels() -> None:
+    """Spec host-slots §5.8: a host's page gives the slots held, the limit that holds, the limit learned with one
+    sentence of why, the levels it was read from, and the jobs that wait, each linked to its dataset or buffer."""
+    slots = {
+        "held": 3,
+        "limit": 3,
+        "learned": 7,
+        "why": "7: at 8 its jobs waited 44% of their time, over 62 minutes",
+        "levels": [
+            {"level": 3, "minutes": 240, "wait_share": 0.2, "full": False},
+            {"level": 8, "minutes": 62, "wait_share": 0.44, "full": True},
+            {"level": 9, "minutes": 12, "wait_share": 0.5, "full": None},
+        ],
+        "waiting": [
+            {"reservation": "mia-41-i41-e2-crop-1", "root": "o/buffers#7", "at": 1_800_000_000.0, "number": 41},
+            {"reservation": "o-snippets/issue-5/run-1/agent-0", "root": "o/snippets#5", "at": 1.8e9, "number": None},
+        ],
+    }
+    entry = {k: v for k, v in HOSTS_ANSWER["hosts"][0].items() if k != "summary"}
+    answer = {"host": "zenodo.org", "days": 7.0, "base_read": True, "levels": [], "approval": entry, "datasets": []}
+    out = hosts_page("zenodo.org", {**answer, "slots": slots}, False, [])
+    for words in (
+        "3 of 3 jobs hold a slot now.",
+        "Learned limit 7: at 8 its jobs waited 44% of their time, over 62 minutes.",
+        "The limit that holds is 3: learned limits are shown and not yet applied.",
+        "324020.0%clean",
+        "86244.0%full",
+        "91250.0%too few minutes",
+        "mia-41-i41-e2-crop-141",
+        "o-snippets/issue-5/run-1/agent-0o/snippets#5",
+    ):
+        assert words in out["text"], words
+    assert "#find/41" in out["links"]
+    held = hosts_page("zenodo.org", {**answer, "slots": {**slots, "limit": 7, "levels": [], "waiting": []}}, False, [])
+    assert "The limit that holds" not in held["text"] and "3 of 7 jobs hold a slot now." in held["text"]
+    assert "No minute of the last seven days says how the host took its jobs." in held["text"]
+
+
+def test_the_hosts_card_says_which_host_the_dataset_waits_for() -> None:
+    """Spec host-slots §5.8: a dataset's Hosts card gives each host's slots held and its limit and marks the host
+    a job of the dataset waits for, so the way from a dataset that waits to the reason is one click."""
+    needs = [
+        {**CARD_ENTRIES[0], "slots": {"held": 3, "limit": 3, "waiting": True}},
+        {**CARD_ENTRIES[1], "slots": {"held": 1, "limit": 3, "waiting": False}},
+    ]
+    rows = run_js(
+        'print(walk(hostsCard("rec-a", { needs: input }, () => {})).filter(n => n.tag === "tr").map(textOf));',
+        {"hosts.js": "hostsCard"},
+        needs,
+    )
+    assert "jobs" in rows[0]
+    assert "3 of 3 · this dataset waits for a slot" in rows[1]
+    assert "1 of 3" in rows[2] and "waits" not in rows[2]
+
+
 def test_the_page_names_each_dimensionalitys_crop_and_the_buffers_axes() -> None:
     """A buffer's datasets may be of several dimensionalities, each with its own crop: the designer and the
     prepare step say them from the plan's answer, and the z patch of the designer takes 1, a plane."""

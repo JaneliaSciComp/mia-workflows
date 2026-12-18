@@ -85,6 +85,10 @@ const madeOn = row =>
 const NO_BASE = "The csub base policy cannot be read.";
 // a host's name, linked to its page (`#hosts/<host>`)
 const hostLink = host => el("a", { class: "mono", href: "#hosts/" + encodeURIComponent(host) }, host);
+// "2 of 3": the jobs that hold a slot on a host now and the most that may, from an entry's `slots`
+const jobsWords = slots => (slots ? `${num(slots.held)} of ${num(slots.limit)}` : "—");
+const JOBS_HELP =
+  "How many jobs read from it now, of how many may at once. The limit is the installation's for every dataset and round; the host's page says how it was learned.";
 
 // a table of plain rows under headers that each say what they hold, a number's header set as its cells are. With
 // `sort` ({column, dir, onsort}) a header that has an order (its fourth entry) is clicked to sort by it, and the
@@ -143,6 +147,7 @@ export function hostsCard(record, answer, reload) {
       el("td", {}, hostLink(entry.host)),
       el("td", {}, whyWords(entry.why)),
       el("td", {}, standingWords(entry), madeOn(entry.approval)),
+      el("td", {}, jobsWords(entry.slots), entry.slots?.waiting ? " · this dataset waits for a slot" : null),
       el("td", {}, ...cardButtons(entry).map(word => hostButton(word, HOST_HELP[word], body[word](entry), reload))),
     );
   const head = [
@@ -152,6 +157,7 @@ export function hostsCard(record, answer, reload) {
       "record URL: the dataset's catalog record names a file there. A job was refused it: csub refused one of its jobs a download from there.",
     ],
     ["status", "Whether the dataset's jobs may download from it, and who approved that and when."],
+    ["jobs", JOBS_HELP + " A job of this dataset that finds no slot free waits for one."],
     ["", "What can be done about it here."],
   ];
   return hosts(table(head, answer.needs.map(row)));
@@ -303,6 +309,7 @@ const DATASETS_HEAD = [
   by(entry => entry.datasets),
 ];
 // how each table of the Hosts page is sorted, by its name, for the session: {column, dir}; none: as the server gave it
+const JOBS_HEAD = ["jobs", JOBS_HELP, true, by(entry => entry.slots?.held)];
 const HOSTS_SORT = new Map();
 const ACT_HEAD = ["", "What can be done about it here."];
 
@@ -337,6 +344,7 @@ function hostsTable(name, items, reload) {
         HOST_HEAD,
         ["approval", "Who approved it for all datasets and when.", false, by(entry => entry.approval?.at)],
         DATASETS_HEAD,
+        JOBS_HEAD,
         ...CARRIED_HEADS,
         ACT_HEAD,
       ],
@@ -350,6 +358,7 @@ function hostsTable(name, items, reload) {
           entry.scope === "base" ? null : madeOn(entry.approval),
         ),
         el("td", { class: "num" }, num(entry.datasets)),
+        el("td", { class: "num" }, jobsWords(entry.slots)),
         ...carriedCells(entry.summary),
       ],
     ],
@@ -358,6 +367,7 @@ function hostsTable(name, items, reload) {
         HOST_HEAD,
         DATASETS_HEAD,
         ["approved by", "Who approved it, and for how many datasets.", false, by(entry => entry.rows)],
+        JOBS_HEAD,
         ...CARRIED_HEADS,
         ACT_HEAD,
       ],
@@ -370,6 +380,7 @@ function hostsTable(name, items, reload) {
           `for ${plural(entry.rows, "dataset")} ` +
             entry.by.map(by => (by === "auto" ? "automatically" : `by ${by}`)).join(", "),
         ),
+        el("td", { class: "num" }, jobsWords(entry.slots)),
         ...carriedCells(entry.summary),
       ],
     ],
@@ -474,7 +485,70 @@ const STATE_WORDS = {
   waiting: "not approved",
 };
 
-// The nodes of a host's page: its approval and buttons, its window in total and by level, and its datasets.
+// The Jobs at once card of a host's page from the `slots` of `GET /hosts/<host>`: the slots held and the limit
+// that holds, the limit learned with why, the levels it was read from, and the jobs that wait for a slot.
+function slotsCard(slots) {
+  if (!slots) return null;
+  const holds = slots.learned === slots.limit;
+  const levelRows = (slots.levels || []).map(level =>
+    el(
+      "tr",
+      {},
+      el("td", { class: "num" }, num(level.level)),
+      el("td", { class: "num" }, num(level.minutes)),
+      el("td", { class: "num" }, pct(level.wait_share)),
+      el("td", {}, level.full == null ? "too few minutes" : level.full ? "full" : "clean"),
+    ),
+  );
+  const waitRows = (slots.waiting || []).map(wait =>
+    el(
+      "tr",
+      {},
+      el("td", { class: "mono" }, wait.reservation),
+      el("td", {}, wait.number == null ? wait.root : el("a", { href: `#find/${wait.number}` }, String(wait.number))),
+      el("td", {}, when(wait.at)),
+    ),
+  );
+  return card(
+    "Jobs at once",
+    "How many jobs may read from this host at the same time, counted over every dataset and round.",
+    el("p", {}, `${jobsWords(slots)} jobs hold a slot now.`),
+    el(
+      "p",
+      {},
+      `Learned limit ${slots.why}.`,
+      holds ? null : ` The limit that holds is ${num(slots.limit)}: learned limits are shown and not yet applied.`,
+    ),
+    levelRows.length
+      ? table(
+          [
+            ["jobs", "How many jobs held a slot at once, on average over the minute.", true],
+            ["minutes", "The minutes at that many jobs in which every job has ended and delivered what it read.", true],
+            [
+              "waited",
+              "The share of their time the jobs spent waiting: asked to by the host, or after a failed try.",
+              true,
+            ],
+            ["", "Full: the jobs waited over 40% of their time. A level counts after 30 minutes."],
+          ],
+          levelRows,
+        )
+      : el("div", { class: "empty" }, "No minute of the last seven days says how the host took its jobs."),
+    waitRows.length
+      ? table(
+          [
+            ["waiting job", "A job that asked for a slot and found none free. It holds nothing while it waits."],
+            ["of", "The dataset or buffer whose round the job is of."],
+            ["last asked", "When the job last asked, or its round last looked for a free slot."],
+          ],
+          waitRows,
+        )
+      : null,
+  );
+}
+
+// The nodes of a host's page: its approval and buttons, its jobs at once, its window in total and by level, and
+// its datasets.
 function hostPage(answer, reload, unread) {
   const entry = answer.approval,
     levels = answer.levels || [],
@@ -510,6 +584,7 @@ function hostPage(answer, reload, unread) {
       el("p", {}, scopeWords(entry), madeOn(entry.scope === "system" ? entry.approval : null)),
       el("p", {}, ...entryButtons(entry, reload), ...(entry.withdrawn || []).map(row => againButton(row, reload))),
     ),
+    slotsCard(answer.slots),
     card(
       `The last ${num(answer.days)} days`,
       "What jobs downloaded from it, in total and by how many connections were open at once.",

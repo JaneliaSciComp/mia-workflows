@@ -240,9 +240,14 @@ def merge_taken(state: DatasetState) -> bool:
     return state.pr is None and pins is not None and any(test.sha != pins.snippets_commit for test in state.tests)
 
 
+def dataset_prefix(issue: int) -> str:
+    """What the key of every job of the dataset's rounds starts with, and no other dataset's."""
+    return f"mia-{issue}-"
+
+
 def round_prefix(issue: int, round_id: str) -> str:
     """What the key of every job of the round starts with, and no other round's."""
-    return f"mia-{issue}-{round_id}-"
+    return f"{dataset_prefix(issue)}{round_id}-"
 
 
 def job_key(issue: int, round_id: str, kind: str, attempt: int) -> str:

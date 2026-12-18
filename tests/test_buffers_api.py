@@ -4191,6 +4191,27 @@ def test_a_start_that_approves_two_hosts_while_generation_fails_leaves_no_row(tm
     assert _pairs(s) == [("g.example.org", "rec-g"), (RAW_GITHUB, "rec-g")] and len(calls) == 2  # one generation
 
 
+def test_a_datasets_hosts_say_slots_and_whether_it_waits(tmp_path, _home):
+    """Spec host-slots §5.8: a dataset's Hosts card gives each host's slots held and its limit, and marks the host
+    a job for this dataset waits for: a job of its own round, or its stage job in a buffer round."""
+    from mia_buffers.models import job_key as stage_key
+    from mia_data.models import job_key
+
+    s, _ = _sharing(tmp_path)
+    s._approve(["data.example.org"], ["rec-a", "rec-b"], by="page", kind="dataset", number=None)
+    number = act(s, "/datasets/rec-a/actions", {"action": "go"})[1]["number"]
+    for name in ("job-1", "job-2", "job-3"):
+        _reserve_on(s, name, ["data.example.org"])
+    slots = lambda record: call(s, "GET", f"/datasets/{record}/hosts")[1]["needs"][0]["slots"]  # noqa: E731
+    assert slots("rec-a") == {"held": 3, "limit": 3, "waiting": False}
+    assert _reserve_on(s, job_key(number, f"i{number}-e1", "crop", 1), ["data.example.org"])[1]["wait"]
+    assert slots("rec-a")["waiting"] and not slots("rec-b")["waiting"]
+    assert _reserve_on(s, stage_key(7, "i7-e2", "rec-b"), ["data.example.org"])[1]["wait"]
+    assert slots("rec-b") == {"held": 3, "limit": 3, "waiting": True}
+    waits = call(s, "GET", "/hosts/data.example.org")[1]["slots"]["waiting"]
+    assert [wait["number"] for wait in waits] == [number, 7]  # the dataset, and the buffer whose round stages rec-b
+
+
 @pytest.mark.parametrize("hosts, records", [([RAW_GITHUB], None), (["github.com"], ["rec-a"]), (["10.1.2.3"], None)])
 def test_approve_refuses_what_is_never_approved_and_writes_nothing(tmp_path, _home, hosts, records):
     s, _ = _sharing(tmp_path)

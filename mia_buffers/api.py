@@ -78,6 +78,7 @@ from .explore import (
 from .hosts import HostCheck, Needed, asked_for, upgrade_rows
 from .jobspec import levels_key
 from .ledger import BOARD_STATUSES, EVENT_KINDS, Ledger, head_of
+from .models import job_of, subject_of
 from .peek import Peeker, PeekFailed
 from .plan import bound_access, bound_labels, bound_scales, bound_shapes, build_plan, crop_text
 from .repair import CATALOG, WORK_DIR
@@ -1160,7 +1161,8 @@ class BufferService:
         """One host's window by load level (a pattern's: the hosts under its domain; a host with no rows has no
         levels), how it stands (`approval`: `_host_entry` without what it carried), its `slots` (held, the limit
         that holds, the limit `learned` with `why` and the `levels` it was read from, and the jobs that wait for a
-        slot: reservation, root, when it last asked), and every dataset that
+        slot: reservation, root, when it last asked, and the `number` of the dataset or buffer whose job it is),
+        and every dataset that
         needs it or holds a row for it, with why, how the host is approved for it (null when the base policy cannot be read)
         and the dataset's status (null for a dataset that was never run)."""
         days, since, until = self._window(query)
@@ -1172,7 +1174,11 @@ class BufferService:
         facts = self._host_facts()
         approval = self._host_entry(host, facts, {})
         del approval["summary"]
-        waits = [{name: wait[name] for name in ("reservation", "root", "at")} for wait in self.ledger.host_waits(host)]
+        waits = [
+            {"reservation": wait["reservation"], "root": wait["root"], "at": wait["at"]}
+            | {"number": subject_of(wait["reservation"])}
+            for wait in self.ledger.host_waits(host)
+        ]
         slots = {**approval.pop("slots"), **self._learned(host), "waiting": waits}
         records = {record for name, ids in facts.needed.items() if _under(name, host) for record in ids}
         records |= {row["record"] for row in facts.rows if row["host"] == host and row["record"]}
@@ -1302,7 +1308,8 @@ class BufferService:
     def _refused_hosts(self, record: str, *, query: dict[str, str], body: bytes) -> Response:
         """What is held for the dataset: the hosts its jobs were refused (`hosts`), the hosts of its own approved
         rows (`approved`), which of the refused hosts and those asked about (`?ask=a.org,b.org`) are approved for
-        it (`usable`), and how each host it needs stands (`needs`, null for a record in no synced catalog).
+        it (`usable`), and how each host it needs stands (`needs`, null for a record in no synced catalog; each
+        with its host's `slots`: held, the limit, and whether a job for this dataset waits for one).
         `usable` and `needs` are null when the base policy cannot be read: that is never an answer of "not
         approved"."""
         names = [name.strip().lower() for name in query.get("ask", "").split(",") if name.strip()]
@@ -1318,7 +1325,20 @@ class BufferService:
             if (catalog := self._catalog_record(record)) is not None:
                 record_hosts = list(self.hosts.for_records({record: catalog}))
                 needs = self.hosts.needs(record, record_hosts, refused, rows, base)
+        if needs:
+            self._with_slots(record, needs)
         return 200, {"hosts": refused, "approved": approved, "usable": usable, "needs": needs}, {}
+
+    def _with_slots(self, record: str, needs: list[dict]) -> None:
+        """Give each entry of a dataset's `needs` its host's `slots`: how many jobs hold one, the limit that
+        holds, and whether a job for this dataset waits for one (`waiting`)."""
+        # ponytail: a snippet round's job for the dataset is not counted as the dataset's; its reservation is
+        # under the snippets issue. Read the dataset's snippets issue once a card that says nothing misleads.
+        held, number = self.ledger.slots_held(), (self.ledger.subject("dataset", record) or {}).get("number")
+        waits = {wait["host"] for wait in self.ledger.host_waits() if job_of(wait["reservation"], record, number)}
+        for entry in needs:
+            host = entry["host"]
+            entry["slots"] = {"held": held.get(host, 0), "limit": self._slot_limit(host), "waiting": host in waits}
 
     def _auto_hosts(self, record: str) -> list[str]:
         """The hosts automatic approval would approve for the dataset now (`HostCheck.auto_hosts`): none with the

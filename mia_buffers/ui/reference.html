@@ -362,7 +362,8 @@ domain;</li>
 <li>its <code>slots</code>: <code>held</code>, <code>limit</code>, the limit <code>learned</code> with
 <code>why</code> and <code>levels</code> (A host's limit, below), and <code>waiting</code>, the jobs that were refused
 a slot on the host and asked or looked within the last hour, each with its <code>reservation</code>, its
-<code>root</code> and when it last did (<code>at</code>);</li>
+<code>root</code>, when it last did (<code>at</code>) and the <code>number</code> of the dataset or buffer whose job
+it is (null for a snippet job);</li>
 <li>each dataset that needs the host or holds a row for it. Each such dataset comes with why, how the host is approved
 for that dataset, and the dataset's status.</li>
 </ul>
@@ -1141,7 +1142,10 @@ reaches.</li>
 <ul>
 <li><code>why</code>: <code>record</code>, <code>refused</code> or both;</li>
 <li><code>state</code>: <code>base</code>, <code>system</code>, <code>dataset</code> or <code>waiting</code>;</li>
-<li><code>approval</code>: the row that makes it so.</li>
+<li><code>approval</code>: the row that makes it so;</li>
+<li><code>slots</code>: how many jobs hold a slot on the host (<code>held</code>), the <code>limit</code> that
+holds, and whether a job for this dataset waits for one (<code>waiting</code>). A job for the dataset is a job of
+its own round or its stage job in a buffer round (<code>job_of</code> in <code>mia_buffers/models.py</code>).</li>
 </ul>
 <p><code>usable</code> and <code>needs</code> are null when buffer-api cannot read the base policy.</p>
 <p>A dataset's subject view carries two lists, which requests and the repair agent read:</p>
@@ -1336,7 +1340,8 @@ the record's hosts as refused, so the dataset's Hosts card lists them. The round
 <code>blocked</code>, naming the hosts to approve (<code>NoReachableFiles</code>).</p>
 <h3 id="reference-hosts-on-the-page">Hosts on the page</h3>
 <p>The page shows all of this in two places. A dataset's page has a Hosts card, filled from <code>needs</code>.</p>
-<p>The card shows each host the dataset needs, why, how it is approved and by which row. A host's name links to the
+<p>The card shows each host the dataset needs, why, how it is approved and by which row, and how many jobs read
+from it of how many may. It marks the host a job of this dataset waits for. A host's name links to the
 host's page. Its buttons approve the host for this dataset or for all, and withdraw the dataset's own approval.</p>
 <p>The Hosts tab and a host's page are described under The page.</p>
 <h2 id="chapter-reference-5">5. Sourcing on demand</h2>
@@ -2762,8 +2767,19 @@ datasets, and four tables, each with its buttons on <code>/hosts/actions</code>:
 <li>approved for single datasets;</li>
 <li>withdrawn.</li>
 </ul>
+<p>The two tables of approved hosts have a column <code>jobs</code>: the slots held now and the limit that holds
+(<code>2 of 3</code>).</p>
 <p>A host's page is at <code>#hosts/&lt;host&gt;</code> and reads <code>/hosts/&lt;host&gt;</code>. It shows the
-host's approval and buttons, the window in total and by load level, and the host's datasets.</p>
+host's approval and buttons, its jobs at once, the window in total and by load level, and the host's datasets.</p>
+<p>The card <b>Jobs at once</b> is filled from <code>slots</code>:</p>
+<ul>
+<li>the slots held now and the limit that holds;</li>
+<li>the learned limit with its sentence of why, and that it is not yet applied where another limit holds;</li>
+<li>the levels the limit was read from: the minutes of evidence, the share of their time the jobs waited, and
+whether the level is clean, full or has too few minutes;</li>
+<li>the jobs that wait for a slot, each linked to the dataset or buffer whose round it is of
+(<code>number</code>; a snippet job names its root).</li>
+</ul>
 <h3 id="reference-decisions">Decisions</h3>
 <p>The Decisions tab shows every gate decision on record: the verdicts that people and judges gave.</p>
 <p>Decisions reads <code>/decisions</code>, newest first, by gate, with the judge/human agreement. The server marks a

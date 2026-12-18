@@ -7,7 +7,10 @@ are wire format: they live in recorded histories, so fields are added with defau
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass, field
+
+from mia_data.models import dataset_prefix
 
 MAX_POLL_MINUTES = 30  # a lock or quota wait polls after poll_minutes, doubling each try up to this
 
@@ -343,8 +346,26 @@ def round_prefix(issue: int, round_id: str) -> str:
     return f"buf-{issue}-{round_id}-"
 
 
+def _key_end(record: str) -> str:
+    """What the key of every stage job of the record ends with, in any round."""
+    return f"-{record[:40]}-{hashlib.sha256(record.encode()).hexdigest()[:8]}"
+
+
 def job_key(issue: int, round_id: str, record: str, rebuild: int = 0) -> str:
     """csub job key of a dataset's stage job: unique per round, record and rebuild, within csub's 120 characters."""
-    digest = hashlib.sha256(record.encode()).hexdigest()[:8]
     stage = f"stage{rebuild}" if rebuild else "stage"
-    return f"{round_prefix(issue, round_id)}{stage}-{record[:40]}-{digest}"
+    return f"{round_prefix(issue, round_id)}{stage}{_key_end(record)}"
+
+
+def job_of(key: str, record: str, number: int | None) -> bool:
+    """Whether the job key is of a job for the dataset: a stage job of the record in a buffer round, or a job of
+    a round of the dataset itself (`number`: its subject's; None for a dataset that was never run)."""
+    staged = key.startswith("buf-") and key.endswith(_key_end(record))
+    return staged or (number is not None and key.startswith(dataset_prefix(number)))
+
+
+def subject_of(key: str) -> int | None:
+    """The number of the subject a job key is of: the dataset of a dataset round's job, the buffer of a stage
+    job. None for any other key."""
+    named = re.match(r"(?:mia|buf)-(\d+)-", key)
+    return int(named[1]) if named else None
