@@ -335,10 +335,13 @@ td:has(img.thumb){padding-top:2px;padding-bottom:2px}
 @media (prefers-reduced-motion:no-preference){ .chip,.btn{transition:background .12s} }
 
 /* the Docs view: the four documents, each a reading column with its contents to the left, scoped under .docs.
-   The sub-tabs stay under the top bar, and --tabs-h is the room they take there. */
-.docs{--panel:var(--surface);--line:var(--grid);--tabs-h:46px}
-.docs .subtabs{position:sticky;top:var(--topbar-h,60px);z-index:5;background:var(--bg);padding:8px 0;margin:-8px 0 10px;
+   The sub-tabs stay where they stand, 18px under the top bar, while the text scrolls: the box-shadow fills that gap
+   in the page colour, and --tabs-h is the room the gap and the tabs take. A banner stands above the shadow. */
+.docs{--panel:var(--surface);--line:var(--grid);--tabs-h:64px}
+.docs .subtabs{position:sticky;top:calc(var(--topbar-h,60px) + 18px);z-index:4;background:var(--bg);box-shadow:0 -18px 0 var(--bg);
+  padding:8px 0;margin:-8px 0 10px;
   flex-wrap:nowrap;overflow-x:auto;white-space:nowrap}  /* one line, so its height holds in a narrow window */
+.banner{position:relative;z-index:5}
 .docs header{margin-bottom:24px}
 .docs .eyebrow{font-family:var(--mono);font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
 .docs h1{font-size:26px;font-weight:600;line-height:1.15;margin:6px 0 12px;text-wrap:balance}
@@ -378,7 +381,7 @@ td:has(img.thumb){padding-top:2px;padding-bottom:2px}
 .docs article[hidden]{display:none}  /* the grid would show a hidden guide */
 .docs article > .empty{grid-column:1 / -1}
 .docs article h2{scroll-margin-top:calc(var(--topbar-h,60px) + var(--tabs-h) + 8px);border-top:1px solid var(--line);padding-top:14px}
-.docs .contents{position:sticky;top:calc(var(--topbar-h,60px) + var(--tabs-h) + 4px);max-height:calc(100vh - var(--topbar-h,60px) - var(--tabs-h) - 18px);overflow-y:auto;
+.docs .contents{position:sticky;top:calc(var(--topbar-h,60px) + var(--tabs-h) + 10px);max-height:calc(100vh - var(--topbar-h,60px) - var(--tabs-h) - 24px);overflow-y:auto;
   border-left:3px solid var(--accent);padding:8px 14px;background:var(--panel);font-size:14px;line-height:1.4}
 .docs .contents ol{padding-left:24px;margin:4px 0 12px}
 .docs .contents ol:last-child{margin-bottom:2px}

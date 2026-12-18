@@ -165,7 +165,8 @@ def test_the_docs_are_served_and_link_their_chapters_and_label_their_figures() -
     assert has("article.replaceChildren(contents, body)")
     assert has('window.addEventListener("scroll", markChapter, { passive: true })')
     assert has(".docs article[hidden]{display:none}") and has(".docs .contents{position:sticky")
-    assert has(".docs .subtabs{position:sticky;top:var(--topbar-h,60px)")  # the sub-tabs stay under the top bar
+    # the sub-tabs stay where they stand under the top bar: they do not move when the text starts to scroll
+    assert has(".docs .subtabs{position:sticky;top:calc(var(--topbar-h,60px) + 18px)")
     for name in GUIDES:
         guide = FILES[f"{name}.html"]
         chapters = re.findall(rf'<h2 id="chapter-{name}-(\d+)">', guide)
