@@ -437,6 +437,12 @@ A verify job and a judge are given no host.</p>
 back, looks until a slot is free, and starts over from the lock (<code>_crop</code>). The lock's lease is 15
 minutes and only a running job's wait renews it, so no lock is held through a wait.</li>
 </ul>
+<p>A snippet round's agent job takes a slot on each host its issue names. The reservation is under the root
+<code>&lt;snippets repo&gt;#&lt;issue&gt;</code> with no caps, and its id is the address of the job's record
+(<code>Activities._slots</code> in <code>autodev/activities.py</code>). If a host has no slot free,
+<code>submit_agent</code> submits nothing and answers why (<code>JobRef.waits</code>), and the round asks again
+after five minutes. <code>await_agent</code> frees the slots when the job has ended. An autodev with no
+<code>service</code> block reserves nothing.</p>
 <p>A buffer round runs many datasets in one workflow, and every activity it starts is kept in the workflow's history.
 So its datasets do not each ask again for a slot. The round looks once for all of them:</p>
 <ul>
@@ -3604,6 +3610,8 @@ is not refused);</li>
 <p>The same rows go to the ledger through <code>CsubJobs.transfers_sink</code>. Each worker's
 <code>Activities</code> sets it to <code>Registry.put_transfers</code>. autodev with no <code>service</code> block has
 no registry and sets none. Both are best effort and fail no wait.</p>
+<p>A job that ends with no rows delivers an empty list. The ledger then knows that the job carried nothing, and
+does not wait for its rows (Host slots).</p>
 <p>When a worker starts, it puts the rows of every record of its work root that ended in the last 7 days. It does so
 inside the start-up report, one record at a time (<code>mia_core.registry.put_transfers_again</code>).</p>
 <p>The ledger replaces row by row. A row put again replaces itself, and rows absent from a later put stay. So this

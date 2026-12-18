@@ -26,6 +26,8 @@ from temporalio.exceptions import ApplicationError, ApplicationErrorCategory
 
 from mia_core import autonomy
 from mia_core.config import manifest_path
+from mia_core.hosts import is_host_or_pattern
+from mia_core.jobrecord import address
 from mia_core.judge.comment import render_judge_comment
 from mia_core.judge.evidence import build as build_evidence
 from mia_core.judge.evidence import evidence_digest, fenced_text, read_claude_json
@@ -281,6 +283,9 @@ class Activities:
     @activity.defn(name="submit_agent")
     @permanent_errors
     async def submit_agent(self, request: SubmitInput) -> JobRef:
+        """Submit the round's agent job. Where the worker has a registry, the job first takes a slot on each host
+        its issue names (`_slots`); a host with none free leaves the job unsubmitted, and the answer says why
+        (`waits`)."""
         from csub import CsubError  # pixi-only dependency, imported where used (as in agent.csub_client)
 
         await refuse_while_paused()
@@ -290,19 +295,47 @@ class Activities:
             issue = await self.gh.get_issue(request.issue)
             if (issue.get("user") or {}).get("login") in self.cfg.github.trusted_bots:
                 named = issue_hosts(issue.get("body"))
+        if waits := await self._slots(request.issue, request.workspace, named):
+            return JobRef("", 0, waits=waits)
         try:
             return await self.jobs.submit(request.issue, request.key, request.round, request.workspace, named)
         except TooManyHostsError as error:
+            await self._free_slots(request.issue, request.workspace)
             raise ApplicationError(str(error), non_retryable=True) from error
         except CsubError as error:
             if error.code in PERMANENT_CSUB:
+                await self._free_slots(request.issue, request.workspace)
                 raise ApplicationError(str(error), non_retryable=True) from error
             raise
+
+    async def _slots(self, issue: int, workspace: Workspace, named: list[str]) -> str:
+        """Take the agent job's slot on each host its issue names, in the ledger's one count per host: a
+        reservation under the root `<repo>#<issue>` with no caps, whose id is the address of the job's record.
+        "" when the job has its slots or needs none (no registry, no host, no record); else the reason of the
+        host that has none free: nothing was taken. A repeated call for a job that has its slots takes nothing."""
+        hosts = [host for host in (name.lower() for name in named) if is_host_or_pattern(host)]
+        where = address(self.cfg.paths.work_root, workspace.dir)
+        if self.registry is None or not hosts or not where:
+            return ""
+        root = f"{self.cfg.github.repo}#{issue}"
+        answer = await asyncio.to_thread(self.registry.reserve, root, where, "snippet", 0.0, {}, hosts, where)
+        return "" if answer.get("ok") else str(answer.get("reason") or "a host has no slot free")
+
+    async def _free_slots(self, issue: int, workspace: Workspace) -> None:
+        """Give back the slots `_slots` took for the job in `workspace`; a job that took none changes nothing,
+        and a write that fails is logged: the repair agent closes what is left."""
+        where = address(self.cfg.paths.work_root, workspace.dir)
+        if self.registry is None or not where:
+            return
+        registry, root = self.registry, f"{self.cfg.github.repo}#{issue}"
+        await asyncio.to_thread(best_effort, lambda: registry.settle(root, where), f"settle {where}", log)
 
     @activity.defn(name="await_agent")
     async def await_agent(self, request: AwaitInput) -> JobOutcome:
         """Wait for the job; a failed one says whether Claude Code ended the agent's session (`cut_off`)."""
         outcome = await self.jobs.wait(request.job_id, request.workspace, activity.heartbeat)
+        if request.issue:  # an agent's job: it has ended, and its host slots are free
+            await self._free_slots(request.issue, request.workspace)
         if outcome.exit_code not in (0, None):
             outcome.cut_off = self._clean(await asyncio.to_thread(cut_off, Path(request.workspace.dir)))
         return outcome

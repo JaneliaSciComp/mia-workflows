@@ -44,6 +44,7 @@ with workflow.unsafe.imports_passed_through():
 ROUND_DONE_LOG = "issue #%d round %d: job %s ended %s"
 MAX_POLLS_PER_EXECUTION = 500
 RETRY_MAX_INTERVAL = timedelta(minutes=5)
+SLOT_WAIT = timedelta(minutes=5)  # how often a round whose job was refused a host slot asks again
 CUT_OFF_WAIT = timedelta(minutes=5)  # before a round whose agent was cut off runs again: a service comes back
 QUEUE_SLACK = timedelta(hours=12)  # ponytail: covers LSF pending time; use schedule-to-start metrics if it bites
 
@@ -155,9 +156,12 @@ class IssueWorkflow:
             seconds=600,
             result_type=Workspace,
         )
-        job = await self._act(
-            "submit_agent", SubmitInput(state.issue, state.key, state.round, workspace), result_type=JobRef
-        )
+        submit = SubmitInput(state.issue, state.key, state.round, workspace)
+        job = await self._act("submit_agent", submit, result_type=JobRef)
+        while job.waits:  # a host the job is given has no slot free: nothing was submitted
+            self.phase = "WAITING"
+            await workflow.sleep(SLOT_WAIT)
+            job = await self._act("submit_agent", submit, result_type=JobRef)
         self.phase, self.job_id = "RUNNING", job.job_id
         await self._comment(
             state.pr or state.issue,
@@ -167,7 +171,7 @@ class IssueWorkflow:
         # Waiting on the job runs on its own task queue so long waits don't starve the short activities.
         outcome = await workflow.execute_activity(
             "await_agent",
-            AwaitInput(job.job_id, workspace),
+            AwaitInput(job.job_id, workspace, state.issue),
             result_type=JobOutcome,
             task_queue=workflow.info().task_queue + "-await",
             start_to_close_timeout=timedelta(minutes=job.walltime_min) + QUEUE_SLACK,
