@@ -161,6 +161,10 @@ def test_the_docs_are_served_and_link_their_chapters_and_label_their_figures() -
     assert has('find(x => x.kind === "buffer" && x.number === Number(n))', squeezed(FILES["buffers.js"]))
     assert re.findall(r'data-doc-tab="(\w+)"', FILES["index.html"]) == list(GUIDES)
     assert has('["architecture", "admin"].includes(name) ? name : "guide"')
+    # a guide's contents stand beside its text and mark the chapter on screen; a guide that is not shown stays hidden
+    assert has("article.replaceChildren(...(contents ? [contents] : []), body)")
+    assert has('window.addEventListener("scroll", markChapter, { passive: true })')
+    assert has(".docs article[hidden]{display:none}") and has(".docs .contents{position:sticky")
     for name in GUIDES:
         guide = FILES[f"{name}.html"]
         chapters = re.findall(rf'<h2 id="chapter-{name}-(\d+)">', guide)

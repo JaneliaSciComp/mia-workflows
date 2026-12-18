@@ -2282,7 +2282,9 @@ later reject overrules is marked by the server.</li>
 <li><b>Docs</b> is static: the user guide (<code>#docs</code>), the Developer guide (<code>#docs/architecture</code>) and the Administrator
 guide (<code>#docs/admin</code>). Chapter links use <code>#docs/guide/N</code>, <code>#docs/architecture/N</code> and <code>#docs/admin/N</code>. Keep the chapter
 IDs stable when editing a guide. Each is a file of the page (<code>ui/guide.html</code>, <code>ui/architecture.html</code>, <code>ui/admin.html</code>),
-read when it is first shown. What the system does is documented in these three files and nowhere else: a change
+read when it is first shown. A guide's contents (its <code>nav.contents</code>) stand to the left of its text and stay in
+place while the text scrolls, and the link of the chapter on screen is marked (<code>markChapter</code> in <code>app.js</code>);
+in a narrow window the contents come first and scroll away. What the system does is documented in these three files and nowhere else: a change
 to a rule, a route or a stage changes the Developer guide's reference chapter with it.</li>
 </ul>
 <p>The page opens <code>GET /stream</code> and refetches what an event names.</p>

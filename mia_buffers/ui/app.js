@@ -17,7 +17,8 @@ import { viewHosts } from "./hosts.js";
 // ---- the Docs view
 // Static: show one of the three documents and mark its sub-tab. A document is a file of the page (guide.html,
 // architecture.html, admin.html), read when it is first shown. It is this package's own HTML, so it is parsed into nodes;
-// nothing a job or a record wrote is ever shown this way.
+// nothing a job or a record wrote is ever shown this way. A guide's contents stand to the left of its text and stay
+// there while the text scrolls, with the chapter on screen marked.
 const docsLoads = new Map();
 async function viewDocs(arg) {
   const [name, chapter] = arg.split("/");
@@ -37,6 +38,23 @@ async function viewDocs(arg) {
     const target = chapter && document.getElementById(`chapter-${doc}-${chapter}`);
     if (target) target.scrollIntoView();
     else window.scrollTo(0, 0);
+    markChapter();
+  }
+}
+// The chapter on screen is the last one whose heading has passed under the top bar; at the foot of the page it is
+// the last chapter, whose heading may never get that far. Its link in the guide's contents says so.
+function markChapter() {
+  const article = document.querySelector('[data-view="docs"]:not([hidden]) [data-doc]:not([hidden])');
+  if (!article) return;
+  const headings = [...article.querySelectorAll("h2[id]")];
+  const line = document.querySelector(".topbar").offsetHeight + 24;
+  const atFoot = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2;
+  const current = atFoot ? headings.at(-1) : headings.findLast(heading => heading.getBoundingClientRect().top <= line);
+  for (const link of article.querySelectorAll(".contents a")) {
+    // #docs/<guide>/<n> is the chapter whose heading is chapter-<guide>-<n>
+    const id = link.getAttribute("href").replace("#docs/", "chapter-").replace("/", "-");
+    if (current && id === current.id) link.setAttribute("aria-current", "true");
+    else link.removeAttribute("aria-current");
   }
 }
 async function loadDoc(doc, article) {
@@ -44,7 +62,13 @@ async function loadDoc(doc, article) {
   try {
     const [res, text] = await send(`/ui/${doc}.html`);
     if (!res.ok) throw new HttpError(res.status, res.statusText);
-    article.replaceChildren(...new DOMParser().parseFromString(text, "text/html").body.childNodes);
+    const body = el(
+      "div",
+      { class: "doc-body" },
+      ...new DOMParser().parseFromString(text, "text/html").body.childNodes,
+    );
+    const contents = body.querySelector("nav.contents");
+    article.replaceChildren(...(contents ? [contents] : []), body);
   } catch (e) {
     // the next visit asks again
     docsLoads.delete(doc);
@@ -185,6 +209,7 @@ export async function boot() {
     .sort((a, b) => (toEpoch(b.synced_at) || 0) - (toEpoch(a.synced_at) || 0));
   S.ref = S.catalogs[0]?.ref || null;
   window.addEventListener("hashchange", route);
+  window.addEventListener("scroll", markChapter, { passive: true });
   // a click anywhere outside an open menu closes it
   document.addEventListener("click", e => {
     for (const menu of document.querySelectorAll("details.more[open]")) if (!menu.contains(e.target)) menu.open = false;

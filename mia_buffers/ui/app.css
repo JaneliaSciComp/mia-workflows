@@ -334,8 +334,8 @@ td:has(img.thumb){padding-top:2px;padding-bottom:2px}
 .tip .k{display:inline-block;width:10px;height:3px;vertical-align:middle;margin-right:5px;border-radius:2px}
 @media (prefers-reduced-motion:no-preference){ .chip,.btn{transition:background .12s} }
 
-/* the Docs view: the three documents, in a reading-column style scoped under .docs */
-.docs{--panel:var(--surface);--line:var(--grid);max-width:980px;margin:0 auto}
+/* the Docs view: the three documents, each a reading column with its contents to the left, scoped under .docs */
+.docs{--panel:var(--surface);--line:var(--grid)}
 .docs .subtabs{margin-bottom:18px}
 .docs header{margin-bottom:24px}
 .docs .eyebrow{font-family:var(--mono);font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
@@ -370,11 +370,22 @@ td:has(img.thumb){padding-top:2px;padding-bottom:2px}
 .docs .buffer-steps tr > :first-child{white-space:nowrap}
 .docs th{position:static;cursor:default;user-select:auto}
 .docs h3{font-size:16px;font-weight:600;margin:20px 0 6px}
-.docs article{max-width:84ch;margin:0 auto;font-size:16px;line-height:1.58}
+.docs article{display:grid;grid-template-columns:250px minmax(0,84ch);gap:0 44px;align-items:start;font-size:16px;line-height:1.58}
+.docs article[hidden]{display:none}  /* the grid would show a hidden guide */
+.docs article > .empty{grid-column:1 / -1}
 .docs article h2{scroll-margin-top:calc(var(--topbar-h,60px) + 18px);border-top:1px solid var(--line);padding-top:14px}
-.docs .contents{border-left:3px solid var(--accent);padding:6px 18px;background:var(--panel)}
-.docs .contents ol{columns:2;column-width:225px;padding-left:20px;margin:4px 0}
-.docs .contents li{break-inside:avoid}
+.docs .contents{position:sticky;top:calc(var(--topbar-h,60px) + 14px);max-height:calc(100vh - var(--topbar-h,60px) - 28px);overflow-y:auto;
+  border-left:3px solid var(--accent);padding:8px 14px;background:var(--panel);font-size:14px;line-height:1.4}
+.docs .contents ol{padding-left:24px;margin:4px 0 12px}
+.docs .contents ol:last-child{margin-bottom:2px}
+.docs .contents li{margin:5px 0}
+.docs .contents a{text-decoration:none}
+.docs .contents a:hover{text-decoration:underline}
+.docs .contents a[aria-current]{color:var(--fg);font-weight:600}
+@media (max-width:900px){
+  .docs article{display:block}
+  .docs .contents{position:static;max-height:none;margin-bottom:20px}
+}
 .docs .plate-title{font-weight:600;margin-bottom:10px}
 .docs .plate .tissue{fill:var(--accent-soft);stroke:var(--axis);stroke-width:.8}
 .docs .plate .landmark{fill:var(--warn);stroke:var(--fg2);stroke-width:.6}
