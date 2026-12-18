@@ -58,22 +58,33 @@
 <h3 id="guide-from-available-data-to-the-samples-a-model-needs">From available data to the samples a model needs</h3>
 <p>
   Building a buffer brings together two choices: which datasets can supply reliable images, and which samples
-  the experiment needs from them. Dataset preparation addresses the first question. It starts with a
-  <b>catalog record</b>, which describes a dataset and points to its source files. A dataset is <b>prepared</b>
-  once its reader has been checked and its example crops approved. Those crops show how the reader interprets
-  the images. They are not the samples selected for training.
+  the experiment needs from them.
 </p>
 <p>
-  The <b>buffer definition</b> answers the second question. It describes which datasets suit the experiment,
-  how much of an image each crop should cover and how often different sources should contribute. Applying those
-  rules to the prepared datasets produces a <b>buffer plan</b>. It lists the matching datasets and how many
-  crops to stage from each.
+  Dataset preparation addresses the first question. It starts with a <b>catalog record</b>, which describes a
+  dataset and points to its source files. A dataset is <b>prepared</b> once its reader has been checked and its
+  example crops approved.
 </p>
 <p>
-  The buffer plan contains no pixels. During <b>staging</b>, the pipeline reads from the sources and writes the
-  image data needed for those crops to shared storage. The buffer built from one buffer plan has its own
-  <b>buffer version ID</b>. Once that buffer version is approved for training, a training job uses the ID to
-  request samples and reads their pixels from shared storage.
+  Those crops show how the reader interprets the images. They are not the samples selected for training.
+</p>
+<p>The <b>buffer definition</b> answers the second question. It describes:</p>
+<ul>
+  <li>which datasets suit the experiment;</li>
+  <li>how much of an image each crop should cover;</li>
+  <li>how often different sources should contribute.</li>
+</ul>
+<p>
+  Applying those rules to the prepared datasets produces a <b>buffer plan</b>. The plan lists the matching
+  datasets and how many crops to stage from each.
+</p>
+<p>
+  The buffer plan contains no pixels. During <b>staging</b>, the pipeline reads from the sources. It writes the
+  image data needed for those crops to shared storage.
+</p>
+<p>
+  The buffer built from one buffer plan has its own <b>buffer version ID</b>. Once that buffer version is approved
+  for training, a training job uses the ID to request samples. The job reads their pixels from shared storage.
 </p>
 <figure class="plate">
   <div class="plate-title">What goes into a buffer plan</div>
@@ -111,31 +122,46 @@
   The pipeline runs by itself between the points where it waits for a person.
   For a buffer there are two: the buffer plan, before anything is staged, and the staged result, before training
   uses it.
-  Review the proposed mix of imaging methods against your scientific question. Check again after staging:
-  even if most of the planned crops are available, a missing imaging method may be reason to wait before training.
+</p>
+<p>
+  Review the proposed mix of imaging methods against your scientific question. Check again after staging. Even if
+  most of the planned crops are available, a missing imaging method may be reason to wait before training.
 </p>
 <p>
   The <b>needs human</b> status distinguishes work that calls for a person from work the pipeline can continue
-  on its own. It does not necessarily mean something went wrong. A buffer plan may be ready for a decision.
-  During dataset preparation, a reviewer may instead need to inspect example crops to decide whether the reader
-  interpreted the images correctly. The <b>Needs human</b> section of <a href="#overview">Overview</a> brings
-  these decisions and any problems that need attention into one place.
+  on its own. It does not necessarily mean something went wrong.
+</p>
+<p>
+  A buffer plan may be ready for a decision. During dataset preparation, a reviewer may instead need to inspect
+  example crops to decide whether the reader interpreted the images correctly.
+</p>
+<p>
+  The <b>Needs human</b> section of <a href="#overview">Overview</a> brings these decisions and any problems
+  that need attention into one place.
 </p>
 <h2 id="chapter-guide-2">2. Find and prepare datasets</h2>
 <h3 id="guide-why-preparation-comes-first">Why preparation comes first</h3>
 <p>
   A catalog entry describes a dataset, but it does not by itself guarantee that its files can be read correctly.
-  Preparation establishes a reader and binding, checks example crops, and saves the result for future buffers. A
-  reader is a small program that interprets image files. A binding connects that reader to the files and arrays of
-  one particular dataset. A preparation request groups datasets that need this work.
+  Preparation establishes a reader and binding, checks example crops, and saves the result for future buffers.
+</p>
+<p>
+  A reader is a small program that interprets image files. A binding connects that reader to the files and arrays
+  of one particular dataset. A preparation request groups datasets that need this work.
 </p>
 <h3 id="guide-start-preparation">Start preparation</h3>
 <p>
   You start preparation from the Datasets tab or from a buffer's Prepare step. Either
   way, the records you choose become a preparation request.
-  Open <a href="#datasets">Datasets</a>, check the records you need and choose <b>Resume</b>.
-  This starts new records, continues unfinished work and skips prepared records. The <b>Prepare</b> step
-  on a buffer offers the same choice for matching datasets. Open the resulting preparation request to follow each record.
+</p>
+<ol>
+  <li>Open <a href="#datasets">Datasets</a>.</li>
+  <li>Check the records you need.</li>
+  <li>Choose <b>Resume</b>. This starts new records, continues unfinished work and skips prepared records.</li>
+</ol>
+<p>
+  The <b>Prepare</b> step on a buffer offers the same choice for matching datasets. Open the resulting
+  preparation request to follow each record.
 </p>
 <aside class="warning"><b>Use Restart for a new round from scratch.</b> It includes prepared records,
 which drop out of new plans until prepared again. Neither button interrupts a running job.
@@ -146,15 +172,25 @@ what they need. <b>Check again</b> refreshes the request without starting work.<
 <p>
   Preparation makes example crops so that image content, channels and labels can be inspected. A label is an
   annotation such as a mask marking individual cells. The dataset page shows
-  its progress, evidence and timeline. When you review, your verdict applies to the displayed crop set.
-  Approval saves the reviewed crops. Rejection sends feedback for rework. A saved crop set can also be rejected later, which
-  withdraws it and starts rework.
+  its progress, evidence and timeline.
 </p>
 <p>
-  The crop judge depends on the installation's settings. When off, it does not run. In shadow mode it records an
-  assessment without deciding. In active mode it can approve a crop set or send concerns back for rework, with a limit on
-  automatic reworks. An uncertain case goes to a person. A person's verdict takes precedence over the judge's
-  assessment of the same crop set.
+  When you review, your verdict applies to the displayed crop set. Approval saves the reviewed crops. Rejection
+  sends feedback for rework.
+</p>
+<p>
+  You can also reject a saved crop set later. That rejection withdraws the crop set and starts rework.
+</p>
+<p>The crop judge depends on the installation's settings:</p>
+<ul>
+  <li><b>Off.</b> The judge does not run.</li>
+  <li><b>Shadow mode.</b> The judge records an assessment without deciding.</li>
+  <li><b>Active mode.</b> The judge can approve a crop set or send concerns back for rework, with a limit on
+  automatic reworks.</li>
+</ul>
+<p>
+  An uncertain case goes to a person. A person's verdict takes precedence over the judge's assessment of the same
+  crop set.
 </p>
 <p>
   Some sources need a new or corrected reader. The system can ask the autodev workflow to propose changes in the
@@ -167,10 +203,15 @@ what they need. <b>Check again</b> refreshes the request without starting work.<
 <p>
   A file that opens without error can still produce misleading data. Compare the gallery with the
   catalog description. Is an apparent channel actually a time point? Does a label outline coincide with its
-  structure in the image? A useful rejection identifies the crop set, the affected example and the mismatch. This gives
-  the reader developer a testable observation rather than a general request for better crops. The
-  <a href="#decisions">Decisions</a> tab brings together assessments, including comparisons where the judge and a
-  person inspected the same crop set.
+  structure in the image?
+</p>
+<p>
+  A useful rejection identifies the crop set, the affected example and the mismatch. This gives
+  the reader developer a testable observation rather than a general request for better crops.
+</p>
+<p>
+  The <a href="#decisions">Decisions</a> tab brings together assessments. They include comparisons where the judge
+  and a person inspected the same crop set.
 </p>
 <aside class="example"><b>Example rejection:</b> “In example 3, the mask outlines the cell one diameter
 to the right of the bright nucleus. The same offset appears in examples 5 and 6.” Identify the mismatch;
@@ -178,18 +219,22 @@ you do not have to diagnose the reader.</aside>
 <h2 id="chapter-guide-3">3. Define a buffer</h2>
 <h3 id="guide-why-a-buffer-definition-is-needed">Why a buffer definition is needed</h3>
 <p>
-  Different experiments need different data. The buffer definition makes the selection and sampling choices explicit, so that
-  you can inspect the buffer plan and link a training run to a specific buffer version. The
-  <a href="#buffers/new">New buffer</a> button opens an unsaved draft.
+  Different experiments need different data. The buffer definition makes the selection and sampling choices
+  explicit. You can then inspect the buffer plan and link a training run to a specific buffer version.
 </p>
 <p>
-  The controls and YAML tabs edit the same buffer definition. Controls cover common choices. YAML is the text format for
-  these settings. Indentation groups related settings together. YAML also supports choices that the controls cannot
-  express. If the YAML contains such a choice, it remains the source of truth and the controls become read-only
-  until it is removed.
+  The <a href="#buffers/new">New buffer</a> button opens an unsaved draft.
+</p>
+<p>
+  The controls and YAML tabs edit the same buffer definition. Controls cover common choices. YAML is the text
+  format for these settings. Indentation groups related settings together.
+</p>
+<p>
+  YAML also supports choices that the controls cannot express. If the YAML contains such a choice, the YAML remains
+  the source of truth. The controls become read-only until you remove that choice.
 </p>
 <ul>
-  <li><b>Selection</b> narrows the catalog by properties such as the number of image dimensions, the imaging method (modality), the licence and whether annotations are available. Individual records can be excluded.</li>
+  <li><b>Selection</b> narrows the catalog by properties such as the number of image dimensions, the imaging method (modality), the licence and whether annotations are available. You can exclude individual records.</li>
   <li><b>Patch and levels</b> set the output size and the fields of view. Set z or t above 1 for
   <a href="#docs/guide/buffers-with-depth-or-time">depth or time</a>. At 1 the crop uses one plane or frame.</li>
   <li><b>Weighting and crop count</b> determine how the pool is distributed across datasets. Weighting can balance modalities rather than favoring the largest datasets.</li>
@@ -198,12 +243,22 @@ you do not have to diagnose the reader.</aside>
 </ul>
 <p>
   The preview estimates shares as if <b>every fitting dataset</b> were prepared.
-  The plan recalculates them using only prepared datasets. The <b>Where datasets leave</b> counts
-  separate three reasons a candidate can disappear: it fails a selection rule, its images cannot supply the
-  requested field of view, or it fits but has not been prepared. The
-  <a href="#datasets?lacks=anything">incomplete records view</a> identifies missing catalog information. Unchecking
-  a matching dataset adds its ID to the buffer definition’s exclusions without changing the catalog. Records missing
-  information needed for planning are counted and can be inspected on the Datasets tab.
+  The plan recalculates them using only prepared datasets.
+</p>
+<p>The <b>Where datasets leave</b> counts separate three reasons a candidate can disappear:</p>
+<ul>
+  <li>it fails a selection rule;</li>
+  <li>its images cannot supply the requested field of view;</li>
+  <li>it fits but has not been prepared.</li>
+</ul>
+<p>
+  The <a href="#datasets?lacks=anything">incomplete records view</a> identifies missing catalog information.
+  Records missing information needed for planning are counted and can be inspected on the Datasets tab.
+</p>
+<p>
+  Unchecking a matching dataset adds its ID to the buffer definition’s exclusions. It does not change the catalog.
+</p>
+<p>
   <b>Save buffer and continue</b> gives the buffer a page. Saving does not start buffer planning.
 </p>
 
@@ -211,9 +266,12 @@ you do not have to diagnose the reader.</aside>
 <p>One example runs through the rest of this guide: a buffer for identifying cells in tissue.</p>
 <p>
   Open <a href="#buffers/new">New buffer</a>. Suppose you want to identify cells in tissue
-  using single-channel, two-dimensional images from two imaging methods. A small patch shows fine structure, but a model
-  may also need the surrounding tissue. Choose a patch of 256 × 256 pixels with levels 1, 2 and 4. Level 1 shows the detail.
-  Levels 2 and 4 cover a wider area around the same centre without increasing the input dimensions.
+  using single-channel, two-dimensional images from two imaging methods.
+</p>
+<p>
+  A small patch shows fine structure, but a model may also need the surrounding tissue. Choose a patch of
+  256 × 256 pixels with levels 1, 2 and 4. Level 1 shows the detail. Levels 2 and 4 cover a wider area around the
+  same centre without increasing the input dimensions.
 </p><figure class="plate">
   <div class="plate-title">Field of view is not tensor size</div>
   <svg viewBox="0 0 720 280" role="img" aria-label="Nested squares mark one centre. Each output has 256 by 256 pixels. The width of the tissue sampled doubles from level 1 to 2 and again to 4.">
@@ -283,12 +341,19 @@ values, so leave the setting off when every dataset should be reduced the same w
 </tbody></table>
 <h3 id="guide-how-the-choices-translate-to-yaml">How the choices translate to YAML</h3>
 <p>The worked experiment becomes the YAML in this example.</p>
+<ol>
+  <li>Name the buffer <code>cells-in-context</code>.</li>
+  <li>In <b>YAML</b>, keep the generated header through the catalog commit and replace the rest with the
+  example.</li>
+  <li>Check the preview before saving.</li>
+</ol>
 <p>
-  Name the buffer <code>cells-in-context</code>. In <b>YAML</b>, keep the generated header through
-  the catalog commit and replace the rest with the example. Check the preview before saving.
-  The <a href="#docs/reference/11">YAML reference</a> lists defaults and constraints. The example below shows the selection, sampling, split and approval
-  sections of the buffer definition, not a standalone file. It admits annotated 2D records under the listed licences. It
-  does not require every crop to contain a label.
+  The <a href="#docs/reference/11">YAML reference</a> lists defaults and constraints.
+</p>
+<p>
+  The example below shows the selection, sampling, split and approval sections of the buffer definition, not a
+  standalone file. It admits annotated 2D records under the listed licences. It does not require every crop to
+  contain a label.
 </p>
 <pre data-example="buffer-rules">select:
   where:
@@ -308,18 +373,33 @@ ready: {min_fraction: 0.8, finished_weight: 0.9}
 plan: {auto_approve: false}</pre>
 <p>
   <b>Weights answer a different question from splits.</b> A split reserves material for a purpose. A weight
-  describes how often a source should contribute. With the grouping above, temperature zero gives modalities equal
-  shares and divides each share equally among its datasets. At one, shares follow estimated capacity. The
-  intermediate setting tempers the influence of large sources. The ordinary fractional split cuts each volume
-  once, along the axis with the most room, into one range per split: a run of frames of a long time series, a
-  run of planes of a deep stack, a band of rows of a single image or a thin volume. No two splits share a voxel, but the ranges of one volume lie side by
-  side. To reserve an
-  entire dataset for an independent test, its record ID belongs in <code>splits.holdout_ids</code>.
+  describes how often a source should contribute.
+</p>
+<p>
+  With the grouping above, temperature zero gives modalities equal shares and divides each share equally among its
+  datasets. At one, shares follow estimated capacity. The intermediate setting tempers the influence of large
+  sources.
+</p>
+<p>
+  The ordinary fractional split cuts each volume once, along the axis with the most room, into one range per
+  split:
+</p>
+<ul>
+  <li>a run of frames of a long time series;</li>
+  <li>a run of planes of a deep stack;</li>
+  <li>a band of rows of a single image or a thin volume.</li>
+</ul>
+<p>
+  No two splits share a voxel, but the ranges of one volume lie side by side. To reserve an entire dataset for an
+  independent test, put its record ID in <code>splits.holdout_ids</code>.
 </p>
 <p>
   <b>Count is a target, not an inventory.</b> A record with a 3% share of 4,000 training crops has a target of 120.
-  The planner rounds that to 128 before applying the per-dataset cap. Rounding lets small changes in a pool reuse
-  the same staged data. The Source table reports what was actually staged.
+  The planner rounds that to 128 before applying the per-dataset cap.
+</p>
+<p>
+  Rounding lets small changes in a pool reuse the same staged data. The Source table reports what was actually
+  staged.
 </p>
 <h3 id="guide-when-the-experiment-needs-labelled-pixels">When the experiment needs labelled pixels</h3>
 <p>
@@ -331,19 +411,32 @@ plan: {auto_approve: false}</pre>
   - {name: content}
   - {name: labelled}</pre>
 <p>
-  The content check rejects blank or constant images. The controls of a new buffer enable it, and the example above leaves it out. The labelled check requires annotation in the crop itself: one
-  annotated pixel is enough, so a point or a thin outline counts. It looks at the whole area the crop covers at its
-  coarsest level, so the finest level of a crop may hold none. A dataset with only image-level annotations (a class, a count) has no label array.
-  The plan excludes it under this filter and explains why. A filter may leave a dataset with fewer samples. It does not make another dataset contribute the missing samples.
+  The content check rejects blank or constant images. The controls of a new buffer enable it, and the example above
+  leaves it out.
+</p>
+<p>
+  The labelled check requires annotation in the crop itself. One annotated pixel is enough, so a point or a thin
+  outline counts. The check looks at the whole area the crop covers at its coarsest level, so the finest level of a
+  crop may hold none.
+</p>
+<p>
+  A dataset with only image-level annotations (a class, a count) has no label array. The plan excludes it under
+  this filter and explains why.
+</p>
+<p>
+  A filter may leave a dataset with fewer samples. It does not make another dataset contribute the missing samples.
 </p>
 <h2 id="chapter-guide-4">4. Prepare datasets and review the buffer plan</h2>
 <p>The Prepare step shows which of the matching datasets are prepared. The Plan step shows what
   the buffer would stage, before any source data is read.</p>
 <p>
-  Select <b>Save buffer and continue</b>. The Prepare step lists matching datasets and their preparation stages. A buffer only plans over datasets that are
-  prepared when the buffer round starts. Select matching records and choose <b>Resume</b> or <b>Restart</b> to
-  file a preparation request. <b>Continue with N prepared datasets</b> starts the buffer round with the prepared
-  records already available. Datasets prepared later can be included in a future buffer plan.
+  Select <b>Save buffer and continue</b>. The Prepare step lists matching datasets and their preparation stages.
+  A buffer only plans over datasets that are prepared when the buffer round starts.
+</p>
+<p>
+  To file a preparation request, select matching records and choose <b>Resume</b> or <b>Restart</b>.
+  <b>Continue with N prepared datasets</b> starts the buffer round with the prepared records already available.
+  A future buffer plan can include datasets prepared later.
 </p>
 <p>
   <b>Cell experiment:</b> suppose 20 datasets fit, ten from each method. Only 12 are prepared.
@@ -354,13 +447,18 @@ plan: {auto_approve: false}</pre>
 <h3 id="guide-check-plan">Check the plan before spending resources</h3>
 <p>
   The resulting buffer plan shows which datasets were selected, their weights and their planned crops. For
-  example, a 10% test fraction does not guarantee that a small volume supplies a test plane. Reserving a whole dataset for testing
-  keeps its images out of training. No source data is staged during planning.
+  example, a 10% test fraction does not guarantee that a small volume supplies a test plane. Reserving a whole
+  dataset for testing keeps its images out of training.
+</p>
+<p>Planning stages no source data.</p>
+<p>
   Check which datasets have the largest sampling weights and how many crops are planned
-  for each split. In the cell experiment expect both methods, 20 records and nonempty validation and test targets.
+  for each split. In the cell experiment, expect both methods, 20 records and nonempty validation and test targets.
   Compare one record’s weight to its rounded target (3% of 4,000 gives 128 before any shortfall).
-  Resolve unexpected exclusions before choosing
-  <b>Run: stage</b>. The page also presents any hosts that require approval for the staging jobs, to approve for the
+</p>
+<p>Resolve unexpected exclusions before choosing <b>Run: stage</b>.</p>
+<p>
+  The page also presents any hosts that require approval for the staging jobs. You can approve them for the
   datasets that need them or for all datasets. Approval is a security decision about the hosts those jobs may
   contact (<a href="#docs/guide/hosts">host approvals</a>).
 </p>
@@ -374,23 +472,33 @@ plan: {auto_approve: false}</pre>
 <p>
   Staging makes the planned samples available on shared storage. Each job reads the source regions needed by the
   planned samples and writes a <b>pyramid</b> for each volume. A pyramid stores the same image at several
-  resolutions. Staging keeps only the image chunks needed for the planned crops rather than downloading the
-  entire dataset in advance. A cache is a copy kept on disk so later jobs can reuse it. When a reader must take a file
-  whole, that file is kept in the shared raw cache. Transfer limits, source access and available cache space still
-  matter.
+  resolutions.
+</p>
+<p>
+  Staging keeps only the image chunks needed for the planned crops. It does not download the entire dataset in
+  advance.
+</p>
+<p>
+  A cache is a copy kept on disk so later jobs can reuse it. When a reader must take a file whole, the job keeps
+  that file in the shared raw cache. Transfer limits, source access and available cache space still matter.
 </p>
 <p>
   The Source step shows progress and failures by dataset. A dataset is <b>servable</b> when its staged
-  samples are available to the buffer. At <code>staged</code>, the table lists the datasets
-  available for training and the volume counts for each split. <b>Approve and serve</b> accepts that buffer version,
-  including any shortfall shown at approval. The buffer definition can request automatic approval as described
-  below.
+  samples are available to the buffer.
 </p>
 <p>
-  Some sources require files to be placed by hand. When the page asks for them, follow the timeline's instructions
-  and select <b>Files are in place</b> after copying finishes. A job can also wait for cache space or another job's
-  lock. A wait for space means the shared cache is over its quota. A lock wait means a different job has exclusive
-  write access to this record. Neither is a reason to start a second preparation round.
+  At <code>staged</code>, the table lists the datasets available for training and the volume counts for each
+  split. <b>Approve and serve</b> accepts that buffer version, including any shortfall shown at approval. The buffer
+  definition can request automatic approval as described below.
+</p>
+<p>
+  Some sources require files to be placed by hand. When the page asks for them, follow the timeline's instructions.
+  Select <b>Files are in place</b> after copying finishes.
+</p>
+<p>
+  A job can also wait for cache space or another job's lock. A wait for space means the shared cache is over its
+  quota. A lock wait means a different job has exclusive write access to this record. Neither is a reason to start
+  a second preparation round.
 </p>
 <figure class="plate">
   <div class="plate-title">Reading a staging decision</div>
@@ -419,55 +527,79 @@ and record the shortfall. Meeting a percentage alone does not establish scientif
   servable. The other sets when you can decide.</p>
 <p>
   <code>ready.min_fraction</code> is the fraction of datasets that must be servable in each group. Dropped records
-  are left out of the denominator. This fraction is not a sampling weight or a count of patches. With
-  <code>plan.auto_approve</code> enabled, the staged buffer version can serve automatically when every group reaches the
-  threshold. This setting is distinct from accepting the buffer plan on the Plan step. Without automatic approval, the
-  staged buffer version waits for a decision even when coverage is complete. A dataset still waiting on files can join
-  after approval. A failed dataset does not join merely because the buffer version was approved. The repair agent
-  looks at the failure and, where the dataset is the cause, has it prepared again for the next version.
+  are left out of the denominator. This fraction is not a sampling weight or a count of patches.
+</p>
+<p>
+  With <code>plan.auto_approve</code> enabled, the staged buffer version can serve automatically when every group
+  reaches the threshold. This setting is distinct from accepting the buffer plan on the Plan step. Without
+  automatic approval, the staged buffer version waits for a decision even when coverage is complete.
+</p>
+<p>
+  A dataset still waiting on files can join after approval. A failed dataset does not join merely because the
+  buffer version was approved. The repair agent looks at the failure. Where the dataset is the cause, the repair
+  agent has it prepared again for the next version.
 </p>
 <p>
   <code>ready.finished_weight</code> (default 0.9) controls <b>when</b> you can decide.
-  At least one dataset must be servable. Finished work includes successes, failures and dropped records,
-  weighted by their planned shares. Records waiting for files, cache space or a lock do not count on either side.
-  Set it to 1 to wait until no staging jobs or registrations are in flight, <b>not</b> to require every record.
-  Check the Source rows for any outstanding waits.
+  At least one dataset must be servable.
 </p>
-<p>Late arrivals can join after approval. Until then, training draws are distributed among available sources;
-a validation or test list already drawn does not expand just because a dataset arrives. Serve identifies late arrivals.</p>
+<p>
+  Finished work includes successes, failures and dropped records, weighted by their planned shares. Records
+  waiting for files, cache space or a lock do not count on either side.
+</p>
+<p>
+  Set <code>ready.finished_weight</code> to 1 to wait until no staging jobs or registrations are in flight,
+  <b>not</b> to require every record. Check the Source rows for any outstanding waits.
+</p>
+<p>
+  Late arrivals can join after approval. Until then, the service distributes training draws among available
+  sources. A validation or test list already drawn does not expand when a dataset arrives. Serve identifies late
+  arrivals.
+</p>
 <h3 id="guide-use-a-buffer-version">Use a buffer version</h3>
 <p>
   The Serve step lists the included datasets and the buffer version ID to use in training. That ID identifies
   the buffer plan the training job requests. It is not a record of the individual samples the job received.
 </p>
 <p>
-  <b>Next crop</b> on the Serve step shows one sample of the chosen split as a training job would receive it, with
-  every level side by side. <b>Previous crop</b> goes back to those already shown. Looking does not register a
-  consumer and does not count as a draw. For the cell experiment, check that the same cell stays
-  centered as the field widens. Inspect more than one source, and try each split before scheduling a long run.
+  <b>Next crop</b> on the Serve step shows one sample of the chosen split as a training job would receive it. It
+  shows every level side by side. <b>Previous crop</b> goes back to those already shown. Looking does not register
+  a consumer and does not count as a draw.
+</p>
+<p>
+  For the cell experiment, check that the same cell stays centered as the field widens. Inspect more than one
+  source, and try each split before scheduling a long run.
 </p>
 <h3 id="guide-when-another-dataset-becomes-available">When another dataset becomes available</h3>
 <p>
   A buffer version keeps the buffer plan it was built from.
+</p>
+<p>
   Suppose a training job uses a buffer version built from five prepared datasets. If a sixth matching dataset
   becomes prepared later, it does not join the existing buffer plan. Select <b>Plan a new version</b>
-  to include it. Once the new buffer version is approved, training code can request its ID. The running job
+  to include it.
+</p>
+<p>
+  Once the new buffer version is approved, training code can request its ID. The running job
   continues to request the original buffer version ID.
 </p>
 <p>
   Keeping the same buffer version ID does not guarantee that every planned dataset is always available.
   A dataset already in the buffer plan can start serving once its samples are staged or stop serving if it is
-  revoked. If the original buffer version is retired, requests for its ID fail instead of switching to the new one.
+  revoked. If the original buffer version is retired, requests for its ID fail instead of switching to the new
+  version.
 </p>
-
 <h2 id="chapter-guide-6">6. Use a buffer in training</h2>
 <p>A training job reads from a serving buffer version through the Python client
   <code>mia-buffers</code>. The service tells the job which samples to read, and the job reads their pixels from shared
   storage.</p>
+<ol>
+  <li>In <a href="#buffers">Buffers</a>, open the version marked <b>serving</b>.</li>
+  <li>On <b>Serve</b>, copy the URL and ID from the Python example, not the buffer name.</li>
+  <li>Check <b>Next crop</b> on train before running code.</li>
+</ol>
 <p>
-  In <a href="#buffers">Buffers</a>, open the version marked <b>serving</b>. On <b>Serve</b>, copy the URL and ID
-  from the Python example, not the buffer name. Check <b>Next crop</b> on train before running code.
-  Install the client in the training environment. It needs Python 3.12 or newer, and brings the
+  Install the client in the training environment. It needs Python 3.12 or newer. It brings the
   harness, which reads the staged data and holds the tensorizers:
 </p>
 <pre>pip install mia-buffers</pre>
@@ -496,26 +628,42 @@ print(batch["bbox"].shape)</pre>
 print(len(validation))  # actual list size, not the requested count</pre>
 <p>
   Training draws are weighted samples with replacement. <code>n_samples</code> sets the length of a virtual training
-  epoch. Validation and test use frozen sample lists. The service supplies descriptions of samples rather than image
-  pixels. The training process reads the staged data locally and converts each sample into tensors, the numerical
-  arrays handed to the model.
+  epoch. Validation and test use frozen sample lists.
+</p>
+<p>
+  The service supplies descriptions of samples rather than image pixels. The training process reads the staged data
+  locally and converts each sample into tensors, the numerical arrays handed to the model.
 </p>
 <h3 id="guide-read-the-first-batch">Read the first batch</h3>
 <p>
   The collate function combines individual samples into a batch. This one keeps the keys common to the samples in a
-  batch. A label layer present in only some samples is not a shared batch target. For the worked example, a single
-  image tensor has shape (3, 1, 256, 256): levels, channels, height and width. For a full batch the printed image
-  shape is (32, 3, 1, 256, 256). If the first batch has only one level, check the version ID and its levels before training. The bounding boxes have shape (32, 3, 2, 2): two corners with two coordinates at
-  each level. They locate each field in physical space. Per-sample metadata stays in a list rather than being forced
-  into a common tensor.
+  batch. A label layer present in only some samples is not a shared batch target.
+</p>
+<p>The worked example gives these shapes:</p>
+<ul>
+  <li>A single image tensor has shape (3, 1, 256, 256): levels, channels, height and width.</li>
+  <li>For a full batch the printed image shape is (32, 3, 1, 256, 256).</li>
+  <li>The bounding boxes have shape (32, 3, 2, 2): two corners with two coordinates at each level. They locate
+  each field in physical space.</li>
+</ul>
+<p>
+  If the first batch has only one level, check the version ID and its levels before training.
+</p>
+<p>
+  The collate function keeps per-sample metadata in a list. It does not force the metadata into a common tensor.
 </p>
 <h3 id="guide-buffers-with-depth-or-time">Buffers with depth or time</h3>
 <p>
   A crop can be deeper than one plane and longer than one frame.
   A selected patch adds a z or t axis only if its size exceeds 1.
-  With a t size of 1 a crop can come from any frame the reader exposes. If the reader exposes only one time point,
-  restart preparation to bind the series before making a new plan. A buffer of planes gives the shapes above. A
-  definition with z above 1 adds planes. A t size above 1 adds frames before them:
+</p>
+<p>
+  With a t size of 1, a crop can come from any frame the reader exposes. If the reader exposes only one time point,
+  restart preparation to bind the series before making a new plan.
+</p>
+<p>
+  A buffer of planes gives the shapes above. A definition with z above 1 adds planes. A t size above 1 adds frames
+  before them:
 </p>
 <table><thead><tr><th>Selected patch sizes above 1</th><th>One image tensor</th><th>Bounding boxes</th></tr></thead><tbody>
 <tr><td>neither z nor t</td><td>(levels, channels, height, width)</td><td>(levels, 2, 2)</td></tr>
@@ -524,12 +672,16 @@ print(len(validation))  # actual list size, not the requested count</pre>
 <tr><td>both</td><td>(levels, channels, frames, planes, height, width)</td><td>(levels, 2, 4)</td></tr>
 </tbody></table>
 <p>
-  For deep crops a level widens the field along depth, height and width, never along time: a crop holds the
+  For deep crops, a level widens the field along depth, height and width, never along time. A crop holds the
   same frames at every level. Bounding boxes and pixel sizes are in nanometres along space and in frames along time.
+</p>
+<p>
   A buffer may hold datasets of several dimensionalities. A dataset whose crops are shallower than the buffer's
-  gives samples one voxel long along the axis it lacks, so a plane in a buffer of 32-plane crops has shape
-  (levels, channels, 1, height, width). Samples of different sizes cannot share a batch, so a trainer opens one
-  dataset for each dimensionality it draws:
+  gives samples one voxel long along the axis it lacks. So a plane in a buffer of 32-plane crops has shape
+  (levels, channels, 1, height, width).
+</p>
+<p>
+  Samples of different sizes cannot share a batch. So open one dataset for each dimensionality you draw:
 </p>
 <pre>volumes = BufferDataset(
     "&lt;service URL&gt;", "&lt;buffer version ID&gt;", "train",
@@ -542,21 +694,38 @@ print(len(validation))  # actual list size, not the requested count</pre>
 <h2 id="chapter-guide-7">7. Follow work and manage its lifetime</h2>
 <p>
   Each dataset, request and buffer has a stage and a timeline. The stage describes where the work is. The timeline
-  explains what happened and links to job records when available. It shows one fold per round, the newest open,
-  and one row per stage of a round: who started it, where it went and how long it took. Expand a long result for details. Each repair case has its own row. Overview separates work in progress, work in
-  repair, work that waits for the catalog and work with the status <b>needs human</b>.
+  explains what happened and links to job records when available.
+</p>
+<p>The timeline shows:</p>
+<ul>
+  <li>one fold per round, the newest open;</li>
+  <li>one row per stage of a round: who started it, where it went and how long it took;</li>
+  <li>one row per repair case.</li>
+</ul>
+<p>Expand a long result for details.</p>
+<p>
+  Overview separates work in progress, work in repair, work that waits for the catalog and work with the status
+  <b>needs human</b>.
 </p>
 <p>
-  <b>Shelve</b> sets aside a subject with a reason when no round is open. A shelved dataset is not selected for
-  buffer plans or started by preparation requests. <b>Unshelve</b> makes it available again. If you shelve a dataset awaiting review or a buffer awaiting approval, the system cancels the round first.
+  <b>Shelve</b> sets aside a subject with a reason when no round is open. Buffer plans do not select a shelved
+  dataset, and preparation requests do not start it. <b>Unshelve</b> makes it available again.
+</p>
+<p>
+  If you shelve a dataset awaiting review or a buffer awaiting approval, the system cancels the round first.
 </p>
 <p>
   When a dataset or a request <b>needs human</b>, the first line explains what to do and links to the
-  timeline entry that explains it. <b>Cancel the round</b> asks a
-  running workflow to stop. Force stop is a last resort for a workflow that does not answer cancellation. It
-  terminates the workflow but does not itself kill a running cluster job. A version that no training job draws from keeps
-  serving. By default it is retired after 72 hours and then 365 more days without use. The buffer definition sets
-  both intervals. The buffer page lists buffer versions and their usage.
+  timeline entry that explains it.
+</p>
+<p>
+  <b>Cancel the round</b> asks a running workflow to stop. Force stop is a last resort for a workflow that does
+  not answer cancellation. It terminates the workflow but does not itself kill a running cluster job.
+</p>
+<p>
+  A version that no training job draws from keeps serving. By default the system retires it after 72 hours and
+  then 365 more days without use. The buffer definition sets both intervals. The buffer page lists buffer versions
+  and their usage.
 </p>
 
 <h3 id="guide-choose-the-action-at-the-right-scope">Choose the action at the right scope</h3>
@@ -570,6 +739,7 @@ Check coverage: a group below its floor can stop serving. To omit a source only 
 <tr><td>Use additional prepared datasets with the same buffer definition.</td><td><b>Plan a new version</b> creates a new buffer plan. Training does not switch IDs automatically. To change the selection rules instead, clone the buffer definition.</td></tr>
 <tr><td>Finish an experiment.</td><td><b>Retire</b> closes every version of the buffer to training jobs and releases their storage references. It works from any state: a round in progress is cancelled first, and a buffer with nothing to release is marked retired. It does not delete files still shared with other buffers.</td></tr>
 </tbody></table>
+
 
 <h2 id="chapter-guide-8">8. Troubleshooting and reproducibility</h2>
 <h3 id="guide-missing">Why are my datasets, weights or crops different?</h3>
@@ -597,15 +767,16 @@ not lead to a newer one.</td></tr>
 <aside class="warning"><b>The ID identifies a plan, not the samples you drew.</b> Training draws with
 replacement. Evaluation lists are frozen, but rebuilding an artifact can reset them and revocation can remove entries.</aside>
 <p>Record the service, version ID, definition, split, dimensionalities, harness pin, installed package versions
-and training settings. Check version events, coverage and consumer usage. For exact comparisons retain the sample
-identities and inputs you used; a version ID and random seed alone are insufficient.</p>
+and training settings. Check version events, coverage and consumer usage.</p>
+<p>For exact comparisons, retain the sample identities and inputs you used. A version ID and random seed alone are
+insufficient.</p>
 <p>The installed harness checks that the requested tensorizer exists, <b>not</b> that its commit matches.
 For a commit check, use a matching checkout with <code>tensorizers=</code> and a known revision.
 See <a href="#docs/reference/the-recipe-pin">the recipe pin</a>.</p>
 <h3 id="guide-stopped">Resume, Restart or wait?</h3>
 <p>A stopped dataset or request can run again in three ways. Sometimes the right move is to
-wait.
-Read the first line and timeline on the dataset page. At <code>debugging</code> wait for the automatic
+wait.</p>
+<p>Read the first line and timeline on the dataset page. At <code>debugging</code>, wait for the automatic
 retry unless you need <b>Restart now</b>. The debugger inspects previous jobs and the source before briefing
 the reader agent. Retries cannot replace a required approval.</p>
 <ul>
@@ -618,12 +789,21 @@ current versions. On a request this also repeats work for prepared records.</li>
 <h3 id="guide-hosts">Approve the hosts a dataset's jobs reach</h3>
 <p>
   A job that reads a dataset may contact only the hosts approved for that dataset. A host is a server named in a URL,
-  such as the archive that holds the files or a storage server the archive redirects to. The dataset page's
-  <b>Hosts</b> card lists every host the dataset needs, why (its catalog record names the host, or one of its jobs was
-  refused it) and how the host is approved: by the installation's base policy, for all datasets, for this dataset
-  alone, or not yet. <b>For this dataset</b> approves a host for this dataset's jobs only. <b>For all datasets</b>
-  approves it for the jobs of every dataset, now and later. <b>Withdraw</b> takes this dataset's approval back.
-  Approving starts nothing: a round that stopped because of the host is resumed by the repair agent on its next pass,
+  such as the archive that holds the files or a storage server the archive redirects to.
+</p>
+<p>
+  The dataset page's <b>Hosts</b> card lists every host the dataset needs. The card says why the dataset needs each
+  host: its catalog record names the host, or one of its jobs was refused it. The card also says how the host is
+  approved: by the installation's base policy, for all datasets, for this dataset alone, or not yet.
+</p>
+<p>The card offers these actions:</p>
+<ul>
+  <li><b>For this dataset</b> approves a host for this dataset's jobs only.</li>
+  <li><b>For all datasets</b> approves it for the jobs of every dataset, now and later.</li>
+  <li><b>Withdraw</b> takes this dataset's approval back.</li>
+</ul>
+<p>
+  Approving starts nothing. The repair agent resumes a round that stopped because of the host on its next pass,
   about ten minutes later. Where the repair agent is set not to act, press <b>Resume</b>.
 </p>
 <p>
@@ -633,7 +813,7 @@ current versions. On a request this also repeats work for prepared records.</li>
   <a href="#docs/reference/automatic-approval">approval rules and exceptions</a> before acting.
 </p>
 <p>
-  Approval is a security decision. A host approved for all datasets can be reached by every dataset's jobs, so
+  Approval is a security decision. Every dataset's jobs can reach a host approved for all datasets, so
   prefer <b>For this dataset</b>. Check that the destination belongs to the archive or a documented storage
   provider. If you cannot account for a redirect, ask the operator before approving it.
 </p>
