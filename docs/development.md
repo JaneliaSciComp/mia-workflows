@@ -974,6 +974,136 @@ such a row when the round stages, since the dataset may have been bound again af
 **One ticker.** Lock and quota waits share one timer per round: it ticks every `poll_minutes`, doubling while no
 dataset changes status, to at most 30 minutes, and runs only while someone waits. mia-data keeps its own backoff.
 
+## Staging by dimensionality
+
+One writer stages every record. A plane crop is a crop one voxel deep, and time is an axis as z is, except that no
+level scales it. So the four dimensionalities of the catalog (`dims`) differ in three things only: the axes a crop has
+a size along, the files a level's chunks fall into, and the axis a volume is cut along. The rules are under Crop
+sizes, Time and The split policy above and under Staging in "The cache"; the staged layout is the harness's
+(mia-snippets SPEC §7).
+
+| | `2D` | `2D+t` | `3D` | `3D+t` |
+|---|---|---|---|---|
+| The bound array's axes, beside c | y, x | t, y, x | z, y, x | t, z, y, x |
+| Its patch block, for a patch of 256 | `{y: 256, x: 256}` | the same, or with `t: 8` | the same, or with `z: 32` | the same, or with `z: 32`, `t: 8` or both |
+| A crop of a block without `t` and `z` | a region of the image | a region of one frame, from any frame | a region of one plane, from any plane | a region of one plane of one frame, from any plane of any frame |
+| A crop of a block with them | | 8 consecutive frames | 32 planes deep | 32 planes deep, 8 consecutive frames, or both |
+| A level scales | y, x | y, x | y, x, and z under a block with `z` | y, x, and z under a block with `z` |
+| A shard: one file, of one channel | 4 × 4 chunks | 64 frames by 4 × 4 chunks | 64 planes by 4 × 4 chunks | 64 planes of one frame by 4 × 4 chunks |
+| The files of a crop, per level and channel | 1, 2 or 4 | 1, 2 or 4; 1 to 8 with `t: 8` | 1, 2 or 4; 1 to 8 at 32 planes, 4 to 20 at 256 | those of the 3D crop, for each of its frames |
+| Its crops are gathered | never: a volume is one plane | into few frames, where a read costs a frame's file | into few planes, where a read costs a plane's file | into few planes of few frames, or into few frames where a read costs a time point's file |
+
+What holds for all four:
+
+- **A chunk is one plane of patch × patch voxels, of one channel and one frame.** The staged arrays keep the axes
+  the bound array has, of t, c, z, y, x in that order. Only the chunks a planned crop touches are written, each
+  holding the source in the parts crops cover, and a shard none of whose chunks was planned has no file.
+- **Crops are placed at random, each by itself**, and may overlap. Gathering chooses the planes or frames they fall
+  in, never where they lie inside one, and only for an array whose prepared row says a read of it costs the plane
+  or the frame (`raw_access`).
+- **A volume is cut once, along the axis that holds the most whole footprints** (of equal ones the first of t, z, y,
+  x): a long series into runs of frames, a deep stack into runs of planes, a single image or a thin volume into bands
+  of rows or columns.
+- **Along t the plan asks the binding.** A dataset bound to one time point serves crops of that time point, and is
+  out of the plan under a block that names `t`, until a Restart binds the series whole.
+
+A sample has the buffer's axes, which follow the blocks its definition selects and not the records that fit; a
+record whose crop is shallower is one voxel along the axis it lacks. `L` levels, `C` channels, `T` frames, `D`
+planes, `P` the patch:
+
+| The selected blocks name | The buffer's axes | `img` | `label/<name>` | `bbox`, `pixel_size` |
+|---|---|---|---|---|
+| neither `t` nor `z` | y, x | `(L, C, P, P)` | `(L, P, P)` | `(L, 2, 2)`, `(L, 2)` |
+| `z` | z, y, x | `(L, C, D, P, P)` | `(L, D, P, P)` | `(L, 2, 3)`, `(L, 3)` |
+| `t` | t, y, x | `(L, C, T, P, P)` | `(L, T, P, P)` | `(L, 2, 3)`, `(L, 3)` |
+| `t` and `z` | t, z, y, x | `(L, C, T, D, P, P)` | `(L, T, D, P, P)` | `(L, 2, 4)`, `(L, 4)` |
+
+`bbox` and `pixel_size` are in nanometres along the axes of space and in frames along t. Samples of two
+dimensionalities of one buffer differ in size and do not stack, so a trainer opens one `BufferDataset` for each
+(`dims=["3D"]`).
+
+## What keeps a round fast
+
+Each of these is described where it lives; this is the list of them. The numbers are from the live checks on the
+development installation that the specs record.
+
+**Reading the source**
+
+- **Nothing is transferred ahead of a read.** A reader reads by range, in 1 MiB blocks kept in the job's workspace,
+  and takes a file whole only where ranges will not do; only such a file lands in the raw cache, which mia-data's
+  crop jobs and the stage jobs share ("Sourcing on demand").
+- **A stage reads its crops' own voxels**: the box of each crop at each level and no more, where a crop placed at
+  random lies across four chunks on every plane. A record of 256-plane crops is 516 MB on disk where whole chunks
+  are 853 MB, and its job transfers 1.59 GB where they cost 1.81 GB
+  ([crop placement](specs/2026-12-15-crop-placement.md), §8). Voxels that two crops share are transferred once: the
+  second read is served from the job's blocks, which the byte cap does not count.
+- **Crops are gathered where a read costs a file.** Of an array stored a file per plane or per frame, the crops of a
+  split come from as few planes or frames as hold them: the 64, 8 and 8 crops of a stack of 721 plane files lie on
+  2, 1 and 1 planes where crops placed one by one lie on 76, and the job fetches 16 MB (the same spec, §8). The
+  planes come in one order per volume, so a larger count draws from the planes of a smaller one, and what one round
+  left in the raw cache serves the next. A dataset whose prepared row holds no `raw_access` is not gathered until it
+  is prepared again.
+- **A coarse level can be the source's own**, where the definition asks (`sampling.use_source_multiscales`) and the
+  source stores a scale of exactly the level's factors. The harness otherwise reads, for a level of factor 4, 16
+  source voxels for each voxel it writes, and 64 for a crop deeper than a plane. The harness checks each scale
+  against the array on the first crops it keeps and drops one that is not where it says
+  ([source pyramid levels](specs/2026-12-15-source-pyramid-levels.md)). Such a level holds the source's
+  downsampling, which is why a buffer asks for it or does not.
+- **Several reads go out at once.** A reader of a format that keeps a file per chunk, or several chunks in a file,
+  asks for every chunk under a box in one call (`io.read_many`): the reads share the job's four connections, which
+  are kept between requests, reads in one block are one request, and a block the job holds costs nothing.
+- **The plan says what a stage will read** (`est. read` per dataset) and warns of one over `limits.job_bytes`
+  before a job runs. A job that meets the cap all the same writes the crops it kept.
+
+**Writing the pyramid**
+
+- **Chunks are kept in shards**, up to 1,024 of them to a file. The record of 256-plane crops is 77 files where a
+  file per chunk makes 26,519, and a record of 32-plane crops is staged from the same cached files in 59 s where
+  a file per chunk takes 81 s ([sharded staging](specs/2026-12-15-sharded-staging.md), §8).
+- **A shard is written by appending.** Each chunk goes to the end of its shard's file as it is ready and the index
+  is written once, so nothing is read back or rewritten and no chunk is held in memory. A shard's file stays open
+  while chunks go into it (64 files at most for an array): on a network filesystem every open and close is a
+  round trip.
+
+**Not doing it twice**
+
+- **A pyramid on disk under the same artifact id is registered with no job** and nothing read from the source
+  ("An artifact id is a recipe hash"). A harness commit that leaves the staging version alone restages nothing.
+- **A file taken whole is cached once** for both pipelines, until the keeper evicts it.
+
+**A round's jobs**
+
+- **`sourcing.parallel` stage jobs run at a time**, `sourcing.per_source` of them against one host, the heaviest
+  datasets first. A dataset that waits for a lock or for quota holds no slot.
+- **The staged gate opens at `ready.finished_weight`** of the sampling weight in play, so a buffer is served without
+  its slowest datasets, which join when they land.
+
+**A trainer's reads**
+
+- **No pixel crosses the service.** buffer-api answers a draw with descriptors, 64 to a request, and the training
+  process reads the shards itself. A draw of 8 crops takes buffer-api about 6 ms, and page traffic does not delay it.
+- **A deep crop is a few files, and the check that its chunks were staged is one read per shard** (the index, its
+  last 16 KB), not a look at the file system per chunk. One process over the shared file system, samples per
+  second, beside the same volumes laid out a file per chunk
+  ([sharded staging](specs/2026-12-15-sharded-staging.md), §8.1):
+
+  | crops | a file per chunk | shards |
+  |---|---|---|
+  | planes, three levels, three channels and a label | 28 to 30 | 29 to 32 |
+  | 32 planes, two levels, a label | 3.0 to 4.0 | 11.7 |
+  | 256 planes, one level, five labels | 0.33 to 0.42 | 1.2 |
+
+**The page**
+
+- **buffer-api is one process over one SQLite file.** Its listener queues 128 connections, a status list builds the
+  views of the page it returns, an asset list reads its references in one query, a case's job records are looked up
+  when the case is opened, a host is checked against the rows that can approve it, and the Overview loads once at a
+  time ([page responsiveness](specs/2026-12-16-page-responsiveness.md), §5). Over a ledger of 1,900 subjects the
+  Overview has its last answer half a second after a click, Datasets and Hosts after about one, and every other
+  view sooner (§6 there); `/hosts` alone takes about a second, most of it summing a week of transfer rows.
+- **A request over half a second leaves a line** in buffer-api's log ([`deployment.md`](deployment.md), When the page
+  is slow).
+
 ## Sourcing on demand
 
 A buffer holds a few hundred crops of each dataset, so a round transfers what those crops touch and nothing more.
@@ -1026,8 +1156,9 @@ already holds whole is read from there and costs nothing.
 **What bounds it.**
 
 - **One job's transfer: `limits.job_bytes`** (`MIA_HARNESS_JOB_BYTES`), ranges and whole files together. A stage
-  that would pass it fails its dataset with the harness's message, which names the url and the cap. So a file its
-  reader must take whole and that is larger than the cap cannot be staged; raising the limit is the remedy.
+  that meets it ends its draws there and writes the crops it kept; one that kept none fails its dataset with the
+  harness's message, which names the cap and what was fetched. So a file its reader must take whole and that is
+  larger than the cap cannot be staged; raising the limit is the remedy.
 - **The raw cache: `quota.raw_bytes`**, which is where staging waits and the keeper evicts, not a ceiling. A stage
   job writes the raw cache only when a reader takes a file whole, so jobs that passed the check together, and
   mia-data's crop jobs, which ask nothing, can each take the cache past the quota by up to `limits.job_bytes`; the
