@@ -95,14 +95,21 @@ pixi run mia ps</pre>
 Check <a href="#overview">Overview</a> for installation findings, not just running processes.</p>
 <h3 id="admin-health-and-restarts">Health and restarts</h3>
 <table><thead><tr><th>Goal</th><th>Command and effect</th></tr></thead><tbody>
-<tr><td>Prevent new submissions</td><td><code>pixi run mia pause</code> changes the installation switch. Running jobs continue. Check for rounds that stopped at their next submission.</td></tr>
-<tr><td>Permit submissions</td><td><code>pixi run mia resume</code> clears the switch. Resume a stopped dataset separately on its page.</td></tr>
-<tr><td>Restart applications</td><td><code>pixi run mia restart</code> drains workers and stops the API last. It restarts the API first and leaves Temporal running unless named.</td></tr>
-<tr><td>Shut down</td><td><code>pixi run mia down</code> stops the configured stack. Wait for the drain; do not kill workers. Check <code>mia ps</code> and account separately for cluster jobs.</td></tr>
+<tr><td>Prevent new submissions</td><td><code>pixi run mia pause</code> sets the installation's pause switch. Jobs
+that are running continue. Every worker reads the switch before each job, so a round stops at its next submission.</td></tr>
+<tr><td>Permit submissions</td><td><code>pixi run mia resume</code> clears the switch. A dataset that stopped while
+the installation was paused is resumed separately, on its page.</td></tr>
+<tr><td>Restart applications</td><td><code>pixi run mia restart</code> stops the workers, which hand their running
+activities back, and stops the API last. It then starts the API first. Temporal keeps running unless it is
+named.</td></tr>
+<tr><td>Shut down</td><td><code>pixi run mia down</code> stops the configured stack. Wait for the workers to finish
+stopping, and never kill one. Then check <code>mia ps</code>. Cluster jobs are not stopped: look at them
+separately.</td></tr>
 </tbody></table>
-<p>Workers hand unfinished activities back to Temporal on graceful shutdown. A crash can delay retries until
-timeout. Neither operation cancels cluster jobs. After restart verify the queue and watch a timeline advance.
-See <a href="#docs/architecture/failures">what survives a failure</a>.</p>
+<p>A worker that is stopped hands its unfinished activities back to Temporal, which gives them to the next worker
+at once. After a crash, an activity is retried only when its timeout has passed. Neither a stop nor a crash cancels
+cluster jobs. After a restart, check that every queue has a worker (<code>GET /health</code>) and watch one timeline
+advance. See <a href="#docs/architecture/failures">what survives a failure</a>.</p>
 <h2 id="chapter-admin-3">3. Verify the deployment</h2>
 <ol>
 <li>Run <code>pixi run mia exec SERVICE check</code> for each service after startup. Investigate every
@@ -129,18 +136,40 @@ mia exec mia-buffers datasets sync                        # rebuild the prepared
 Check for system findings before retrying a subject. Preserve the evidence and note any actions already sent.</p>
 <h3 id="admin-incident">Incident triage</h3>
 <table><thead><tr><th>Symptom</th><th>Check and respond</th><th>Verify</th></tr></thead><tbody>
-<tr><td>Page unavailable</td><td>Check <code>mia ps</code> and the API log. Compare the API URL with the proxy URL. Resolve missing mounts, token or ledger errors before restarting.</td><td>Health answers at the expected address; the page loads.</td></tr>
-<tr><td>Work stalls</td><td>Inspect health, workers, pause and the latest run. If Temporal answers but a queue has no poller, inspect logs and restart the affected service. Do not restart datasets to fix a worker.</td><td>A new poll and a timeline result, not just a process.</td></tr>
-<tr><td>Submission failed</td><td>Compare broker and worker logs with csub’s reply. Check relay connectivity or policy; distinguish rejection from a queued LSF job before retrying.</td><td>One job ID appears and reaches a terminal outcome.</td></tr>
-<tr><td>Cache full</td><td>Compare Cache totals, references and holds with <a href="#docs/admin/5">the dry run</a>. If nothing is eligible, add capacity or agree on retirement with the owner. Never remove files manually.</td><td>The next keeper report shows space; blocked records retry.</td></tr>
-<tr><td>Record locked</td><td>Read <code>GET /locks</code> and check the owner's job in LSF. Wait for a live writer. A stale heartbeat does not prove the job stopped. Escalate unknown ownership; do not break the lease.</td><td>One active writer at most, then registration and lock release.</td></tr>
-<tr><td>Download refused</td><td>Compare the job record with Hosts. Distinguish a policy refusal from an upstream error. Verify the destination before dataset-scoped approval. Do not widen policy to fix an outage.</td><td>The required host is usable and the retry progresses.</td></tr>
-<tr><td>Page slow</td><td>Look for <code>slow</code> requests in the API log. If absent, check the listener queue and proxy using the <a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/docs/deployment.md#when-the-page-is-slow">latency procedure</a>.</td><td>Repeat the same view under comparable load.</td></tr>
-<tr><td>No automatic repair</td><td>Inspect <code>GET /repair</code>, mode, schedule, installation findings and the latest case. Check for a live job, pending catalog change or human intervention.</td><td>Next pass reports a remedy or explains why work is held.</td></tr>
+<tr><td>Page unavailable</td><td>Run <code>mia ps</code> and read the API log. Check that the address the API
+listens on is the one the proxy forwards to. If the log names a missing mount, the token file or the ledger, fix
+that before restarting.</td><td><code>GET /health</code> answers at the expected address and the page loads.</td></tr>
+<tr><td>Work stalls</td><td>Read <code>GET /health</code> and <code>GET /workers</code>, check whether the installation
+is paused, and open the latest run of a stalled subject. If Temporal answers but a queue has no worker, read that
+service's worker log and restart the service. Restarting a dataset does not fix a missing worker.</td><td>The queue has a
+worker again and a timeline gets a new result. A running process alone does not show that.</td></tr>
+<tr><td>Submission failed</td><td>Compare the broker log and the worker log with csub’s reply in the job record.
+Look at the relay's connection and at the policy. Before retrying, find out whether csub refused the job or the job
+is queued in LSF.</td><td>One job ID appears for the step, and the job reaches an outcome.</td></tr>
+<tr><td>Cache full</td><td>Compare the Cache totals, references and holds with
+<a href="#docs/admin/5">the dry run</a>. If the dry run finds nothing to evict, add capacity or retire a buffer that
+nobody uses, which releases its references. Never remove files by hand: only the keeper deletes under the
+roots.</td><td>The next keeper report shows free space, and the blocked records are tried again.</td></tr>
+<tr><td>Record locked</td><td>Read <code>GET /locks</code> and look up the holder's job in LSF. While that job runs,
+wait for it. An overdue heartbeat does not prove that the job stopped. Never delete a lock: a lease that its holder
+stopped renewing lapses by itself after 900 seconds.</td><td>At most one job writes the record. Its volumes are then
+registered and the lock is released.</td></tr>
+<tr><td>Download refused</td><td>Compare the job record with Hosts. A host that the policy refuses is listed there as
+waiting for an approval. An error from the host itself is an upstream problem that no approval fixes. Before
+approving a host for the dataset, check that it is where the dataset's files are.</td><td>The host is usable for the
+dataset, and the next attempt gets past the download.</td></tr>
+<tr><td>Page slow</td><td>Look for <code>slow</code> lines in the API log. If there are none, check the listener
+queue and the proxy with the
+<a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/docs/deployment.md#when-the-page-is-slow">latency procedure</a>.</td><td>The same view loads quickly under a comparable load.</td></tr>
+<tr><td>No automatic repair</td><td>Read <code>GET /repair</code>: the mode, the schedule, the installation findings
+and the latest case about the subject. The repair agent holds back while a job of the round is alive, while a fix
+waits at the catalog, and after a person acted on the subject.</td><td>The next pass reports a remedy, or says why it
+holds back.</td></tr>
 </tbody></table>
-<aside class="warning"><b>Before forcing a stop:</b> cancel first. Force stop loses workflow results
-and can leave a live job. Confirm the exact run and check job liveness before any retry. Stopping a buffer
-workflow can affect serving versions. Escalate if you cannot identify the owner.</aside>
+<aside class="warning"><b>Before forcing a stop:</b> cancel first. A force stop loses the results the workflow
+held and can leave a cluster job running. Name the exact run, and check that its jobs have ended before the subject
+is started again. A force stop of a buffer retires every version of that buffer, including one that is
+serving.</aside>
 <h3 id="admin-evidence">Where to find the evidence</h3>
 <table><thead><tr><th>Question</th><th>Where to look</th></tr></thead><tbody>
 <tr><td>What decision is outstanding?</td><td>Overview shows the computed status. The subject timeline records the current stage pass and the reason the previous pass ended.</td></tr>

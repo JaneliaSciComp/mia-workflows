@@ -2332,9 +2332,9 @@ The example above deliberately leaves filters off. Check the generated text befo
 <tr><td><code>health.max_empty_fraction</code></td><td>number</td><td><code>0.05</code></td><td>0 to 1. Threshold for flagging empty responses in usage.</td></tr>
 </tbody></table>
 <h3 id="reference-unused">Accepted settings without effect</h3>
-<p>Do not rely on these fields for training. The service can parse them but does not implement their requested
-behavior. A non-default setting can produce a warning. <code>warnings</code> is validator output.</p>
-<h3 id="reference-reserved">Reserved sampling and cache fields</h3>
+<p>The service parses the fields of this table and does not carry out what they ask for, so do not rely on them
+for training. A value other than the default can produce a warning. <code>warnings</code> is not a setting: the
+validator writes it.</p>
 <table class="fields"><thead><tr><th>Field</th><th>Type</th><th>Default</th><th>Rule or effect</th></tr></thead><tbody>
 <tr><td><code>sampling.output_axes</code></td><td>string</td><td><code>"tczyx"</code></td><td>Axes follow selected patch sizes.</td></tr>
 <tr><td><code>sampling.missing_axes</code></td><td>string</td><td><code>"singleton"</code></td><td>singleton or drop; does not change tensor layout.</td></tr>
@@ -2347,13 +2347,20 @@ behavior. A non-default setting can produce a warning. <code>warnings</code> is 
 </tbody></table>
 <p>Within the labelled filter, <code>min_fraction</code> (optional number, default null) has no effect. One annotated pixel suffices.</p>
 <h2 id="chapter-reference-12">12. Stages and actions</h2>
-<p>These are the base rules. Read the subject’s <code>actions</code> for what is possible <em>now</em>.
-Catalog gaps can remove go and resume. Revocation prevents resume. Reject at done needs a saved set.
-Shelving is separate: it can cancel a waiting round and replaces the allowed actions with unshelve
-(and retire for a buffer not yet retired). <a href="#docs/reference/how-the-status-is-computed">Status</a>
-accounts for the repair case and who needs to act; it is not the phase.</p>
-<p>Use the subject's displayed revision. Dataset verdicts also name the set; reject and shelve need a note.
-Stop names the run, not just the subject. See <a href="#docs/reference/actions">action delivery and retries</a>.</p>
+<p>The tables give the base rules: the actions each stage accepts. What a subject accepts at the moment is its
+<code>actions</code>, which can be fewer:</p>
+<ul>
+<li>A dataset whose catalog record lacks what a start needs takes no <code>go</code> and no <code>resume</code>.</li>
+<li>A revoked dataset takes no <code>resume</code>.</li>
+<li>A <code>reject</code> at <code>done</code> needs a saved set.</li>
+<li>A shelved subject takes <code>unshelve</code> alone, and a shelved buffer also <code>retire</code>. Shelving a
+subject whose round waits for a verdict cancels that round first.</li>
+</ul>
+<p>The phase is not the status. The <a href="#docs/reference/how-the-status-is-computed">status</a> also takes in
+the repair case, and says who has to act.</p>
+<p>An action names the revision the subject is shown at. A dataset's verdict also names the set, a
+<code>reject</code> and a <code>shelve</code> carry a note, and a <code>stop</code> names the run as well as the
+subject. See <a href="#docs/reference/actions">action delivery and retries</a>.</p>
 <h3 id="reference-dataset-stages">Dataset stages</h3>
 <p>Start or Restart sends go. At review, judge the displayed examples; at done, rejecting the saved set revokes it and starts rework.</p>
 <table data-stages="dataset"><thead><tr><th>Stage</th><th>Phase</th><th>Base actions</th></tr></thead><tbody>

@@ -106,7 +106,7 @@
 </p>
 <p>
   The <b>needs human</b> status distinguishes work that calls for a person from work the pipeline can continue
-  on its own. It does not necessarily mean something went wrong. A buffer plan may simply be ready for a decision.
+  on its own. It does not necessarily mean something went wrong. A buffer plan may be ready for a decision.
   During dataset preparation, a reviewer may instead need to inspect example crops to decide whether the reader
   interpreted the images correctly. The <b>Needs human</b> section of <a href="#overview">Overview</a> brings
   these decisions and any problems that need attention into one place.
@@ -180,7 +180,7 @@ you do not have to diagnose the reader.</aside>
   <li><b>Selection</b> narrows the catalog by properties such as the number of image dimensions, the imaging method (modality), the licence and whether annotations are available. Individual records can be excluded.</li>
   <li><b>Patch and levels</b> set the output size and the fields of view. Set z or t above 1 for
   <a href="#docs/guide/buffers-with-depth-or-time">depth or time</a>. At 1 the crop uses one plane or frame.</li>
-  <li><b>Weighting and crop count</b> determine how the pool is distributed across datasets. Weighting can balance modalities rather than simply favoring the largest datasets.</li>
+  <li><b>Weighting and crop count</b> determine how the pool is distributed across datasets. Weighting can balance modalities rather than favoring the largest datasets.</li>
   <li><b>Splits</b> are the portions of the data reserved for training, validation and testing. Normalization and channels describe how samples are presented.</li>
   <li><b>Filters</b>, when configured, test candidate crops for requested content or labels. A source can yield fewer crops than planned when suitable crops cannot be found.</li>
 </ul>
@@ -245,21 +245,27 @@ you do not have to diagnose the reader.</aside>
 </figure>
 <h3 id="guide-choices">Choose settings for your experiment</h3>
 <table><thead><tr><th>Question</th><th>Decision</th></tr></thead><tbody>
-<tr><td>How large is the structure?</td><td>Multiply patch width by native pixel spacing and level factor.
-Check the smallest and largest fields across sources. A fixed pixel count does not fix the physical scale.</td></tr>
-<tr><td>Should rare modalities count equally?</td><td>Start near temperature 0 for balance, nearer 1 to favor
-sources with more usable positions. Inspect the largest weights; oversampling a small source repeats examples.</td></tr>
-<tr><td>What must be independent?</td><td>For generalization to new datasets, hold out entire records.
-For new specimens or labs, check their identities across records too. Adjacent regions need not be independent.</td></tr>
-<tr><td>Is background informative?</td><td>A content filter removes blank examples. A labelled filter
-favors annotated regions. Keep negatives if your model must learn absence as well as presence.</td></tr>
-<tr><td>Does relative brightness matter?</td><td>For percentile normalization, use patch for local contrast,
-volume to compare regions within a scan, or dataset for volumes with comparable acquisition settings.
-Shared bounds come from sampled intensities, not instrument calibration.
-See <a href="#docs/reference/normalisation-statistics">normalization statistics</a>.</td></tr>
-<tr><td>Are the source's coarse levels acceptable?</td><td>By default staging averages from the finest array.
-<code>sampling.use_source_multiscales</code> can reduce reads by reusing matching source levels, but the
-source's downsampling can change the values. Leave it off for consistent reductions.</td></tr>
+<tr><td>How large is the structure?</td><td>The width a crop covers is the patch width times the native pixel
+spacing times the level's factor. Work out the smallest and the largest field across the sources you expect. The
+same pixel count covers a different physical width in each source.</td></tr>
+<tr><td>Should rare modalities count equally?</td><td>A temperature near 0 gives every group an equal share. A
+temperature near 1 favors the sources with more usable positions. Look at the largest weights in the preview: a
+small source with a large share repeats its examples.</td></tr>
+<tr><td>What must be independent?</td><td>To test generalization to new datasets, hold out entire records. To test
+generalization to new specimens or labs, also check that no specimen or lab appears in records on both sides.
+Adjacent regions of one volume may not be independent of each other.</td></tr>
+<tr><td>Is background informative?</td><td>A content filter removes blank examples, and a labelled filter keeps
+crops that hold annotation. Keep examples without the structure if the model must learn its absence as well as its
+presence.</td></tr>
+<tr><td>Does relative brightness matter?</td><td>This is the scope of percentile normalization. The scope patch
+scales each crop by its own values, which gives local contrast. The scope volume uses shared bounds for a scan, so
+that regions within it can be compared. The scope dataset uses shared bounds for every volume of a dataset, which
+suits volumes acquired with comparable settings. Shared bounds come from sampled intensities, not from instrument
+calibration. See <a href="#docs/reference/normalisation-statistics">normalization statistics</a>.</td></tr>
+<tr><td>Are the source's coarse levels acceptable?</td><td>By default staging computes each coarse level by
+averaging from the finest array. <code>sampling.use_source_multiscales</code> lets it reuse a level that the source
+stores at exactly the same factors, which reduces what is read. The source's own downsampling can give different
+values, so leave the setting off when every dataset should be reduced the same way.</td></tr>
 </tbody></table>
 <h3 id="guide-how-the-choices-translate-to-yaml">How the choices translate to YAML</h3>
 <p>
@@ -310,7 +316,7 @@ plan: {auto_approve: false}</pre>
   - {name: content}
   - {name: labelled}</pre>
 <p>
-  The content check rejects blank or constant images. New buffer controls enable it; our YAML omits it. The labelled check requires annotation in the crop itself: one
+  The content check rejects blank or constant images. The controls of a new buffer enable it, and the example above leaves it out. The labelled check requires annotation in the crop itself: one
   annotated pixel is enough, so a point or a thin outline counts. It looks at the whole area the crop covers at its
   coarsest level, so the finest level of a crop may hold none. A dataset with only image-level annotations (a class, a count) has no label array.
   The plan excludes it under this filter and explains why. A filter may leave a dataset with fewer samples. It does not make another dataset contribute the missing samples.
@@ -334,7 +340,7 @@ plan: {auto_approve: false}</pre>
   example, a 10% test fraction does not guarantee that a small volume supplies a test plane. Reserving a whole dataset for testing
   keeps its images out of training. No source data is staged during planning.
   Check which datasets have the largest sampling weights and how many crops are planned
-  for each split. In our example expect both methods, 20 records and nonempty validation and test targets.
+  for each split. In the cell experiment expect both methods, 20 records and nonempty validation and test targets.
   Compare one record’s weight to its rounded target (3% of 4,000 gives 128 before any shortfall).
   Resolve unexpected exclusions before choosing
   <b>Run: stage</b>. The page also presents any hosts that require approval for the staging jobs, to approve for the
@@ -382,7 +388,7 @@ plan: {auto_approve: false}</pre>
     <text x="665" y="106" class="label" text-anchor="middle">60%</text>
   </svg>
   <figcaption>
-  For the 20 datasets in our example, we set <code>ready.min_fraction: 0.8</code>. Nine are servable in A and six in B. At an 80%
+  The 20 datasets of the cell experiment are staged with <code>ready.min_fraction: 0.8</code>. Nine are servable in A and six in B. At an 80%
   requirement, A cannot compensate for B. A person approving this buffer version accepts a 60% floor for B. The floor for A
   stays at 80%.
 </figcaption>
@@ -461,7 +467,7 @@ print(batch["img"].shape)
 print(batch["bbox"].shape)</pre>
 <p>
   Start with one process to isolate setup errors. Once the batch looks right, increase
-  <code>num_workers</code> as needed. Check validation separately so an empty split doesn't block your training check:
+  <code>num_workers</code> as needed. Check validation separately, so that an empty split does not block the training check:
 </p>
 <pre>validation = BufferDataset("&lt;service URL&gt;", "&lt;buffer version ID&gt;", "val")
 print(len(validation))  # actual list size, not the requested count</pre>
@@ -536,25 +542,30 @@ print(len(validation))  # actual list size, not the requested count</pre>
 <tr><td>Withdraw suspect staged data.</td><td><b>Revoke</b> under Included datasets quarantines the selected records’ staged artifacts. <b>Other versions using the same artifacts also lose those samples.</b>
 Check coverage: a group below its floor can stop serving. To omit a source only from a new experiment, clone the definition and exclude it instead.</td></tr>
 <tr><td>Use additional prepared datasets with the same buffer definition.</td><td><b>Plan a new version</b> creates a new buffer plan. Training does not switch IDs automatically. To change the selection rules instead, clone the buffer definition.</td></tr>
-<tr><td>Finish an experiment.</td><td><b>Retire</b> closes every version of the buffer to training jobs and releases their storage references. It works from any state: a round in progress is cancelled first, and a buffer with nothing to release is simply marked retired. It does not delete files still shared with other buffers.</td></tr>
+<tr><td>Finish an experiment.</td><td><b>Retire</b> closes every version of the buffer to training jobs and releases their storage references. It works from any state: a round in progress is cancelled first, and a buffer with nothing to release is marked retired. It does not delete files still shared with other buffers.</td></tr>
 </tbody></table>
 
 <h2 id="chapter-guide-8">8. Troubleshooting and reproducibility</h2>
 <h3 id="guide-missing">Why are my datasets, weights or crops different?</h3>
 <table><thead><tr><th>Symptom</th><th>What to check</th></tr></thead><tbody>
-<tr><td>100 matches but only 12 planned</td><td>Read <b>Where datasets leave</b> under Define.
-Check the largest footprint, missing metadata and preparation status. Prepare fitting records before planning again.</td></tr>
-<tr><td>Weights changed</td><td>Compare Define (all fitting records), Plan (prepared at planning time) and
-Serve (available now). A short volume contributes less; training draws also vary by chance.</td></tr>
-<tr><td>Fewer crops than requested</td><td>Compare the Source row and its job with the plan. Check count caps,
-filter rejections, the transfer cap and room for the coarsest level. A shortfall is not filled from another dataset.</td></tr>
-<tr><td>No validation samples</td><td>Check split counts in Source. A small volume can fit train but not
-validation. Try a smaller footprint or a larger pool. Increasing the validation target alone cannot create space.</td></tr>
-<tr><td>Training cannot open a file</td><td>Try Next crop. If it works, check the URL and staged path from the
-training node, including read access at the same absolute path. If preview also fails, give the operator
-the version ID, split and error. A retired ID will not redirect.</td></tr>
-<tr><td>Images will not stack</td><td>Compare individual shapes. Use <a href="#docs/guide/buffers-with-depth-or-time">separate loaders</a>
-for differently sized samples.</td></tr>
+<tr><td>100 matches but only 12 planned</td><td>Read <b>Where datasets leave</b> under Define. It separates the
+records whose images cannot supply the largest field, the records with missing metadata and the records that are not
+prepared. Prepare the fitting records, then plan again.</td></tr>
+<tr><td>Weights changed</td><td>The three steps count different sets. Define uses every fitting record, Plan uses
+the records that were prepared when the plan was made, and Serve uses what is available now. A volume that staged
+fewer crops than planned contributes less. Training draws also vary by chance.</td></tr>
+<tr><td>Fewer crops than requested</td><td>Compare the dataset's Source row and its job with the plan. Four things
+reduce the count: the per-dataset cap, crops a filter rejected, the job's transfer cap, and a volume with too little
+room for the coarsest level. Another dataset does not make up a shortfall.</td></tr>
+<tr><td>No validation samples</td><td>Check the split counts in Source. A small volume can have room for a training
+range but none for a validation range. A smaller footprint or a larger pool helps. A higher validation target alone
+does not, because it creates no room.</td></tr>
+<tr><td>Training cannot open a file</td><td>Try Next crop on the Serve step. If it shows a sample, the staged data is
+in place: check the service URL, and that the training node can read the staged path under the same absolute name.
+If Next crop fails too, give the operator the version ID, the split and the error. The ID of a retired version does
+not lead to a newer one.</td></tr>
+<tr><td>Images will not stack</td><td>Print the shapes of individual samples. Samples of different sizes need
+<a href="#docs/guide/buffers-with-depth-or-time">separate loaders</a>.</td></tr>
 </tbody></table>
 <h3 id="guide-reproduce">Can I reproduce a run with its buffer ID?</h3>
 <aside class="warning"><b>The ID identifies a plan, not the samples you drew.</b> Training draws with

@@ -39,7 +39,7 @@
 </p>
 <figure class="plate">
   <div class="plate-title">Where decisions and pixels travel</div>
-  <svg viewBox="0 0 720 234" role="img" aria-label="Page actions go through buffer-api to Temporal. Workers submit cluster jobs. Jobs publish pixels to storage that training reads directly.">
+  <svg viewBox="0 0 720 234" role="img" aria-label="Page actions go through buffer-api to Temporal. Workers submit cluster jobs. Jobs write pixels to storage that training reads directly.">
     <defs><marker id="topology-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
     <rect x="8" y="20" width="152" height="46" rx="5" class="b"/><text x="84.0" y="48.0" class="label" text-anchor="middle">Browser</text>
     <rect x="230" y="20" width="172" height="46" rx="5" class="bs"/><text x="316.0" y="48.0" class="label" text-anchor="middle">buffer-api</text>
@@ -223,7 +223,7 @@ The harness and snippets live outside this repository; use the round's pinned ch
 <h3 id="architecture-the-contract-between-the-two-workers">The contract between the two workers</h3>
 <p>
   <code>MiaDataDataset</code> saves the reviewed crop set, its <code>binding.yaml</code> and a <code>manifest.json</code>
-  naming the saved binding. It publishes a prepared row to the registry. A hand-placed binding by itself is not a
+  naming the saved binding. It writes a prepared row to the registry. A hand-placed binding by itself is not a
   prepared dataset. The row answers “is there a checked way to read this record?” It does not answer “is it suitable
   for this model?” That depends on the buffer's licence, geometry, weighting and split rules.
 </p>
@@ -235,7 +235,7 @@ The harness and snippets live outside this repository; use the round's pinned ch
 </p>
 <figure class="plate">
   <div class="plate-title">One prepared record can supply two different buffer plans</div>
-  <svg viewBox="0 0 720 244" role="img" aria-label="Preparation publishes a registry row and a saved binding. Two buffers independently select the row and both stage with the same binding. Their recipes need not match.">
+  <svg viewBox="0 0 720 244" role="img" aria-label="Preparation writes a registry row and a saved binding. Two buffers independently select the row and both stage with the same binding. Their recipes need not match.">
     <defs><marker id="handoff-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
     <text x="112" y="20" class="small" text-anchor="middle">Dataset preparation</text>
     <text x="455" y="20" class="small" text-anchor="middle">Independent buffer rounds</text>
@@ -377,7 +377,7 @@ The harness and snippets live outside this repository; use the round's pinned ch
 <p>
   <code>harness stage</code> writes to a temporary build directory. <code>harness check-stage</code> verifies the
   result before the worker renames it into place. The pyramid records its derivation under
-  <code>attributes.mia</code>. A failed build is not a published artifact. With filters enabled, 2,000 consecutive
+  <code>attributes.mia</code>. A failed build is not a saved artifact. With filters enabled, 2,000 consecutive
   rejected draws stop the search. Labels are checked before image content to avoid unnecessary raw reads. A labelled
   filter leaves a dataset out of the plan when its binding reads no label array. Whether a labelled dataset has
   annotation where its crops fall is known only to the stage job.
@@ -471,7 +471,7 @@ see <a href="#docs/architecture/6">Storage layout and performance</a>.</p>
 <tr><td>Job accepted but submit result lost</td><td>Retry with the same job key. A wait locates the existing job by ID, even if it has finished.</td><td>One submission per key. A deliberate new attempt gets a fresh key.</td></tr>
 <tr><td>Registry unavailable</td><td>An awaited stage write retries. A lost response to an action can be retried with the same key.</td><td>Do not advance past an unrecorded stage or treat an accepted action as its result. Reuse timeline markers.</td></tr>
 <tr><td>Two rounds need the same record</td><td>The loser releases its slot, waits and rechecks for an artifact after acquiring the lock.</td><td>Hold the lease through registration, even for reuse. A lost lease aborts the writer.</td></tr>
-<tr><td>Published files disappear</td><td>The keeper signals missing volumes. The workflow rechecks and can rebuild under the original recipe.</td><td>A recipe is not a checksum of drawn samples. Refresh shared candidates and invalidate affected evaluation lists.</td></tr>
+<tr><td>Saved pyramids disappear</td><td>The keeper signals missing volumes. The workflow rechecks and can rebuild under the original recipe.</td><td>A recipe is not a checksum of drawn samples. Refresh shared candidates and invalidate affected evaluation lists.</td></tr>
 <tr><td>Deployment during a wait</td><td>Replay the old history on the new worker. Preserve prior command ordering behind a patch.</td><td>Add result fields with defaults. A successful fresh run is not proof of compatibility.</td></tr>
 </tbody></table>
 <p>For the precise contracts see <a href="#docs/reference/1">workflow invariants</a>,
@@ -481,7 +481,7 @@ see <a href="#docs/architecture/6">Storage layout and performance</a>.</p>
 <tr><td><code>local_root/service/buffers.sqlite</code></td><td>The API ledger holds subject histories, registry rows, references, consumers and draws. Its backup belongs on a different failure boundary from the live disk.</td></tr>
 <tr><td><code>local_root/locks/raw/</code></td><td>Workers coordinate writes per record. Waiting for the cluster job also renews the lease. A lease is not a substitute for checking job liveness.</td></tr>
 <tr><td><code>raw_root/RECORD/</code></td><td>Shared whole files and their inventory. A manual delivery goes under <code>incoming/</code> and must finish copying before the worker takes it.</td></tr>
-<tr><td><code>staged_root</code></td><td>Jobs write a temporary <code>.building-</code> directory. Only the worker publishes the checked result. Training mounts the published path for reading.</td></tr>
+<tr><td><code>staged_root</code></td><td>Jobs write a temporary <code>.building-</code> directory. Only the worker saves the checked result, by a rename. Training mounts the saved path for reading.</td></tr>
 <tr><td><code>state_dir/archive/</code></td><td>Retirement archives the buffer version’s draw history as compressed JSON lines. Its buffer configuration and volume information remain available for inspection.</td></tr>
 </tbody></table>
 <h3 id="architecture-access-is-intentional">Access is intentional</h3>
