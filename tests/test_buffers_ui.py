@@ -210,6 +210,56 @@ def test_doc_search_matches_all_terms_in_one_section_and_prioritizes_headings() 
     assert "ready.min_fraction" in found[0]["excerpt"] and blank == []
 
 
+def test_reference_stage_tables_match_the_workflows() -> None:
+    from mia_buffers.config import PREP_STAGE_ACTIONS, STAGE_ACTIONS
+    from mia_data.config import STAGE_ACTIONS as dataset_actions
+
+    for kind, rules in (("dataset", dataset_actions), ("buffer", STAGE_ACTIONS), ("prep", PREP_STAGE_ACTIONS)):
+        table = re.search(rf'<table data-stages="{kind}">(.*?)</table>', FILES["reference.html"], re.S)
+        assert table
+        rows = re.findall(r"<tr><td>(.*?)</td><td>(.*?)</td><td>(.*?)</td></tr>", table[1])
+        assert {stage: (phase, frozenset(actions.split(", "))) for stage, phase, actions in rows} == rules
+
+
+def test_reference_lists_each_route_with_its_capability() -> None:
+    """Match example path components against the actual patterns, including the gallery's compound ID."""
+    tables = re.findall(r'<table class="routes">(.*?)</table>', FILES["reference.html"], re.S)
+    routes = re.findall(r"<tr><td><code>([A-Z]+) (.*?)</code></td><td>(\w+)</td>", "".join(tables))
+    assert len(routes) == len(ROUTES)
+    for method, pattern, _, capability in ROUTES:
+        path = re.sub(r"\([^)]+\)", "{}", pattern.pattern[1:-1]).replace(r"\.", ".")
+        assert any(
+            verb == method and level == capability and re.sub(r"\{[^}]+\}", "{}", template) == path
+            for verb, template, level in routes
+        ), (method, path, capability)
+
+
+def test_reference_yaml_and_field_defaults_match_the_schema() -> None:
+    from mia_buffers.spec import Spec, shape_errors
+
+    guide = FILES["reference.html"]
+    example = re.search(r'<pre data-example="full-buffer">(.*?)</pre>', guide, re.S)
+    assert example and not shape_errors(load_spec_text(example[1]))
+    schema = Spec.model_json_schema()
+    tables = re.findall(r'<table class="fields">(.*?)</table>', guide, re.S)
+    fields = dict(
+        re.findall(r"<tr><td><code>([^<]+)</code></td><td>[^<]+</td><td><code>([^<]+)</code>", "".join(tables))
+    )
+
+    def check(model: dict, prefix: str) -> None:
+        for name, field in model["properties"].items():
+            key = prefix + name
+            if key == "warnings":
+                continue
+            if "$ref" in field and key not in fields:
+                check(schema["$defs"][field["$ref"].split("/")[-1]], key + ".")
+            else:
+                assert fields.pop(key) == (json.dumps(field["default"]) if "default" in field else "required"), key
+
+    check(schema, "")
+    assert not fields
+
+
 def test_user_guide_sampling_example_is_a_valid_definition_fragment() -> None:
     """The worked example must load with the header that the buffer editor supplies."""
     fragment = re.search(r'<pre data-example="buffer-rules">(.*?)</pre>', FILES["guide.html"], re.S)

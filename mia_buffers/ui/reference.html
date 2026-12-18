@@ -2,6 +2,18 @@
 <header>
   <div class="eyebrow">Reference</div>
   <h1>MIA Buffers: reference</h1>
+  <aside><b>Look up a contract</b>
+    <ul>
+      <li>Design a buffer: <a href="#docs/reference/11">YAML fields and defaults</a> ·
+      <a href="#docs/reference/the-split-policy">split policy</a> · <a href="#docs/reference/filters">filters</a></li>
+      <li>Interpret a status: <a href="#docs/reference/12">stage and action tables</a> ·
+      <a href="#docs/reference/how-the-status-is-computed">status rules</a> · <a href="#docs/reference/9">repair</a></li>
+      <li>Integrate with the service: <a href="#docs/reference/13">HTTP routes</a> ·
+      <a href="#docs/reference/actions">action delivery</a> · <a href="#docs/reference/7">serving</a></li>
+      <li>Investigate a run: <a href="#docs/reference/14">dataset review</a> ·
+      <a href="#docs/reference/15">job records and budgets</a> · <a href="#docs/reference/5">source reads</a></li>
+    </ul>
+  </aside>
   <p>
     The rules, routes, stages and files of the system, named as the code names them. This is where to look
     something up. The <a href="#docs/architecture">developer guide</a> explains how the system is built and is the
@@ -10,7 +22,7 @@
   </p>
 </header>
 <nav class="contents" aria-label="Chapters"><strong>In this reference</strong><ol>
-  <li><a href="#docs/reference/1">Rules that are not obvious from the code</a></li>
+  <li><a href="#docs/reference/1">Identifiers and workflow invariants</a></li>
   <li><a href="#docs/reference/2">The registry</a></li>
   <li><a href="#docs/reference/3">A buffer round</a></li>
   <li><a href="#docs/reference/4">Hosts</a></li>
@@ -20,9 +32,23 @@
   <li><a href="#docs/reference/8">Preparation requests</a></li>
   <li><a href="#docs/reference/9">The repair agent</a></li>
   <li><a href="#docs/reference/10">The page</a></li>
+  <li><a href="#docs/reference/11">Buffer YAML: fields and defaults</a></li>
+  <li><a href="#docs/reference/12">Stages and actions</a></li>
+  <li><a href="#docs/reference/13">HTTP API</a></li>
+  <li><a href="#docs/reference/14">Dataset readers, review and revocation</a></li>
+  <li><a href="#docs/reference/15">Job records, transfers and budgets</a></li>
 </ol></nav>
 
-<h2 id="chapter-reference-1">1. Rules that are not obvious from the code</h2>
+<h2 id="chapter-reference-1">1. Identifiers and workflow invariants</h2>
+<h3 id="reference-identifiers">Which identifier goes where?</h3>
+<table><thead><tr><th>Term</th><th>Meaning and use</th></tr></thead><tbody>
+<tr><td>Record ID</td><td>One catalog dataset. Use it in dataset actions and exclusions. A binding connects a reader to this record's arrays.</td></tr>
+<tr><td>Subject</td><td>Dataset, buffer definition or preparation request. A key identifies it within its kind; the number identifies its workflow and timeline. A revision identifies the state you saw.</td></tr>
+<tr><td>Round / attempt</td><td>Restart creates a new round and pins inputs again. Resume normally retains the round but gives repeated steps new job keys and workspaces.</td></tr>
+<tr><td>Crop set</td><td>The examples covered by one verdict. Not the pool staged for training.</td></tr>
+<tr><td>Buffer version</td><td>One plan's ID, e.g. <code>i42-e73</code>. Use it for consumers, not the display name or subject key. Multiple versions can serve.</td></tr>
+<tr><td>Artifact / volume</td><td>A recipe hash identifies reusable staged data; a volume identifies an individual pyramid registered under a version. A rebuild can change the candidate list.</td></tr>
+</tbody></table>
 <h3 id="reference-activity-results-are-wire-format">Activity results are wire format</h3>
 <p>The dataclasses in <code>models.py</code> that activities return are serialized into Temporal workflow histories.
 <code>PrSnapshot</code>, <code>VerifyResult</code> and <code>MatchResult</code> are among them. Renaming or removing a
@@ -49,68 +75,8 @@ result before it enters workflow history. Run it through <code>neutralize</code>
 <code>mia_buffers/config.py</code>. It says which actions a stage accepts and whether a round is in progress there.
 buffer-api refuses any other action, and the page offers only these. A new stage or action goes into the table
 first.</p>
-<p>A round in progress accepts only <code>cancel</code> and, for a run that cannot answer one, the force stop
-<code>stop</code>. Some rounds in progress accept one thing more:</p>
-<ul>
-<li>A dataset at <code>debugging</code> also accepts the <code>go</code> of its next round.</li>
-<li>A buffer's round also accepts <code>retire</code>, which ends the round as a cancel does.</li>
-<li>A buffer's round at <code>sourcing</code> and <code>staged</code> also accepts what feeds it,
-<code>dropped</code>.</li>
-</ul>
-<p>A buffer at <code>serving</code> takes <code>dropped</code> too. A dataset that waited for its files at the approve
-keeps its place and joins when they land.</p>
-<h3 id="reference-resume-and-restart">Resume and Restart</h3>
-<p>A dataset and a preparation request are run again in one of two ways. The spec is
-<code>2026-11-18-resume-restart.md</code>.</p>
-<p><b>Restart</b> is the action <code>go</code>. The round's state is wiped, the round is pinned anew (catalog,
-readers, harness) and every step runs.</p>
-<p><b>Resume</b> is the action <code>resume</code>. The round keeps its id, its pins and every result on its state,
-and goes on from the first step with none. <code>resume_step</code> in <code>mia_data/models.py</code> names that
-step: the match, the crops, the judge, the save, or the reader's pull request as it is now.</p>
-<p>A step that failed, was refused, cancelled or skipped has no result and runs. A step that finished is kept,
-whatever changed since. So a step that failed because of a fault in the pinned harness or reader fails again on
-Resume, and the fix is picked up by Restart.</p>
-<p><code>resume</code> is taken at <code>failed</code>, <code>blocked</code>, <code>cancelled</code> and
-<code>review</code>. A dataset whose saved crops were revoked never takes it.</p>
-<p>The resumed round is charged to whoever asked for it. It runs its steps as a new attempt
-(<code>DatasetState.attempt</code>), which has its own job keys, workspaces, test ids and markers. Its first entry
-says what it kept.</p>
-<p>A round's results are in its workflow's state. A force stop ends the workflow, and a Resume after one starts from
-the beginning.</p>
-<h3 id="reference-shelving-is-beside-the-stage-tables">Shelving is beside the stage tables</h3>
-<p>A person sets a subject of any kind aside with a reason. The spec is
-<code>docs/specs/2026-11-14-shelved-subjects.md</code>. The action is <code>shelve</code>, with the reason in
-<code>note</code>. It is accepted whenever the subject's phase is <code>not started</code>, <code>stopped</code> or
-<code>done</code> and no action is waiting for its workflow's answer. <code>unshelve</code> takes it back.</p>
-<p>A subject whose round waits for a verdict takes <code>shelve</code> too. Such a subject's phase is
-<code>waiting</code> and its stage takes <code>cancel</code>: a dataset at <code>review</code>, a buffer at
-<code>plan-review</code> or <code>staged</code>. That shelve sends the round a <code>cancel</code> first, as an action
-of its own. A cancel that is not delivered shelves nothing.</p>
-<p>One function gives a subject its phase and its actions (<code>BufferService._rules</code>). They are the stage's,
-and <code>unshelve</code> alone for a shelved subject. A shelved buffer also takes <code>retire</code>.</p>
-<p>buffer-api carries both actions out itself, in <code>_hold</code>. The row of the ledger's <code>shelved</code>
-table, the action and its timeline entry are one transaction, and nothing but that cancel is sent to Temporal.
-<code>_hold</code> does not write the stage, because a cancelled round writes its own <code>cancelled</code>. It does
-not write the dataset's stored row either.</p>
-<p>These read the hold:</p>
-<ul>
-<li><code>GET /subjects</code> gives a shelved subject the status <code>shelved</code>, so it is in no other status's
-list. <code>?status=shelved</code> lists the shelved subjects.</li>
-<li><code>Ledger.dataset</code> and <code>Ledger.datasets</code> give a shelved dataset <code>state: shelved</code> and
-the hold's reason. A row is made up for a dataset that never ran. So <code>POST /plan</code>, the <code>plan</code>
-activity and the Datasets list need no rule of their own. <code>shelved</code> is not a state a worker can
-write.</li>
-<li>
-<p>A preparation request sends a shelved dataset no <code>go</code> and follows it as <code>shelved</code>
-(<code>prep_nudge</code>, <code>_followed_state</code>). The request is <code>done</code> when each of its datasets is
-prepared or shelved.</p>
-<p>A request resting at <code>stopped</code> gets a <code>recheck</code> from buffer-api when a dataset it names is
-shelved or written <code>prepared</code> (<code>_recheck_requests</code>). The request reads its datasets again and
-moves itself to <code>done</code> if that now holds. When buffer-api starts it tells every resting request the same
-(<code>recheck_resting</code>), for one that was not told.</p>
-<p>The Designer's <i>to prepare</i> list leaves a shelved dataset out.</p>
-</li>
-</ul>
+<p>See the <a href="#docs/reference/12">stage tables</a> for each subject, including approval,
+cancellation and the rules for shelving. Do not infer permitted actions from a status string.</p>
 <h3 id="reference-every-stage-write-is-awaited">Every stage write is awaited</h3>
 <p><code>set_stage</code> writes the subject's stage, its timeline entry and the dataset's registry row, and the
 workflow waits for it. The registry's stage is what buffer-api checks an action against and what the page shows as
@@ -123,7 +89,7 @@ GitHub (The registry: The mirror is off).</p>
 and a button, never a label. autodev and the snippets repo stay on GitHub.</p>
 <h3 id="reference-the-page-holds-no-token">The page holds no token</h3>
 <p>The page's buttons call <code>action</code> routes. An action route takes no token, takes JSON only and from this
-origin only, and is checked against the stage table. Every other route the page needs is a read route, and
+origin only, and is checked against the stage table. The page can also call read and consumer routes, and
 <code>tests/test_buffers_ui.py</code> enforces it.</p>
 <p>An action can ask a workflow to do something. It cannot write what a workflow found, which stays behind the worker
 token.</p>
@@ -132,7 +98,7 @@ token.</p>
 <code>serving</code> (One list of states, below). The other answers are:</p>
 <ul>
 <li><code>retired</code> is 410;</li>
-<li>a round before its approve is <code>409 buffer not approved</code>;</li>
+<li>a round awaiting approval is <code>409 buffer not approved</code>;</li>
 <li><code>stopped</code> is <code>409 buffer stopped</code>;</li>
 <li>no event at all is <code>409 buffer has no approved event</code>.</li>
 </ul>
@@ -153,10 +119,8 @@ same word (<code>set_stage</code>). The page shows a state as it is stored, and 
 <p>Several versions of a buffer may serve at once. A go from <code>serving</code> plans a new version and leaves the
 one that serves as it is. A buffer's row names the newest of them as
 <code>serving</code>: the id of the version that consumers draw from, which is what a training run names.</p>
-<p>A run that began while a state had another word still writes that word and carries it in its state. Every stage
-and event write takes that word and stores the word of now (<code>OLD_WORDS</code>, <code>stage_word</code>). When
-buffer-api starts it renames the rows it stored. A pass of the mirror takes the old stage labels off an issue
-(<a href="#docs/reference/2">The registry</a>: The mirror is off).</p>
+<p>The service normalizes state names on incoming writes and at startup
+(<code>OLD_WORDS</code>, <code>stage_word</code>). This keeps in-flight histories compatible.</p>
 <h3 id="reference-a-lost-lock-kills-the-job">A lost lock kills the job</h3>
 <p><code>heartbeat_through</code> raises <code>LockLost</code> when the raw lock lapsed or changed hands.
 <code>CsubJobs.wait</code> kills the job (<code>csub kill</code>) before the error propagates. Both
@@ -168,164 +132,6 @@ from.</p>
 <p>autodev's auth, Temporal connection, logging and ops helpers are annotated with the <code>Deployment</code>
 protocol in <code>autodev/config.py</code>, which every package's config satisfies. If a helper needs a new config
 field, add it to the protocol and to the configs.</p>
-<h3 id="reference-budgets-attach-to-the-root-request">Budgets attach to the root request</h3>
-<p>Every round is charged to one root, <code>&lt;repo&gt;#&lt;number&gt;</code>, which is the subject that caused it.
-The root is pinned at admission. A dataset round that a buffer or a preparation request started is charged to that
-requester, whose root travels in the <code>go</code> it sent.</p>
-<p>Before every job the workflow asks <code>paused</code>, then <code>reserve</code> against the caps in
-<code>autonomy.root</code>. The job key is the reservation id, so a retry charges once. After the job,
-<code>settle</code> records what it cost and fetched. A job whose cost is unknown is charged its reservation.</p>
-<p>A refusal names the root, the cap and the usage. In mia-data it ends the round, and in mia-buffers it fails that
-dataset alone. The concurrency cap alone makes the job wait and ask again. The wait is <code>poll_minutes</code>,
-doubling to 30. The budget row notes the job in <code>waiting</code> with the time of the refusal until it is
-reserved.</p>
-<p>The caps bound an episode of work. A root with nothing running whose budget is older than <code>max_days</code>
-starts a fresh epoch at its next job. A root that is busy for <code>max_days</code> straight is stopped.</p>
-<p><code>mia pause</code> stops every round at its next job with &quot;paused by the operator&quot;. A buffer round
-met mid-sourcing leaves its datasets <code>pending</code>, not failed.</p>
-<p>An autodev round is stopped by its submit activity, which refuses to start a job while the pause is set. The issue
-gets the failure comment and <code>needs-human</code>, and a review judge is skipped with a comment.</p>
-<h3 id="reference-approvals-are-assessments-authorization-is-a-function">Approvals are assessments, authorization is a function</h3>
-<p>Every human verdict is written to buffer-api's <code>assessments</code> table before anything acts on it. The
-assessment is <code>by: human:&lt;who&gt;</code>. Its gate is <code>crops</code> for a crop set or PR head, and
-<code>staged</code> for an artifact. A dataset verdict carries <code>action</code>, the id of the action it came
-from, and <code>/decisions</code> reads the note the person wrote from that action.</p>
-<p>The action is allowed only when <code>mia_core.judge.policy.authorized()</code> says so over everything written
-about that subject. The actions are:</p>
-<ul>
-<li><code>publish_crops</code> and the <code>/approve &lt;head&gt;</code> comment in mia-data;</li>
-<li>the approve at the staged gate in mia-buffers.</li>
-</ul>
-<p>The staged gate has one assessment per staged artifact. A refused artifact's volumes are unregistered and its
-dataset fails, and the buffer serves at its floor or goes <code>stopped</code>.</p>
-<p>A staged pyramid is never reused (<code>_reuse</code>) while its newest assessment is a reject.
-<code>plan.auto_approve</code> writes no assessment.</p>
-<h3 id="reference-a-judge-sees-evidence-never-the-authors-reasoning">A judge sees evidence, never the author's reasoning</h3>
-<p>A judge job (<code>mia_core/judge</code>) is <code>claude -p</code> with <code>Read,Glob,Grep</code> only and no
-hosts of its own. It runs over an evidence directory that the worker builds (<code>evidence.build</code>). The
-directory holds these, listed with sha256 in <code>evidence.json</code>:</p>
-<ul>
-<li>the gate's question, <code>prompts/&lt;gate&gt;.md</code>, versioned by its hash;</li>
-<li>the artifacts under judgement;</li>
-<li>the deterministic facts about them.</li>
-</ul>
-<p>Nothing from the author's workspace enters unless the caller names that exact file. Any other file of it raises
-<code>IndependenceError</code>. The binding goes in without its <code>reasons</code>, and agent-written text is
-fenced and labelled as data.</p>
-<p>The judge's final message is one JSON verdict (<code>schema.parse_verdict</code>). Policy then changes some
-verdicts (<code>schema.effective_verdict</code>):</p>
-<ul>
-<li>A <code>reject</code> without a <code>bad</code> finding becomes an approve with notes.</li>
-<li>A confidence under <code>judge.min_confidence</code> becomes an escalate.</li>
-<li>At the crops gate one <code>suspect</code> finding rejects too (<code>suspect_rejects</code>), since a doubted
-set is sent back for rework.</li>
-</ul>
-<p>The result is an assessment <code>by: judge</code> with the evidence digest, model and prompt version. A
-<code>judge.model</code> other than <code>agent.model</code> is a precaution, not a rule.</p>
-<h3 id="reference-an-active-crop-judge-decides-and-a-person-can-overturn-it">An active crop judge decides, and a person can overturn it</h3>
-<p>The spec is <code>2026-11-17-judge-decides.md</code>. With <code>judge.crops.mode: active</code>,
-<code>read_judge</code> asks <code>authorized()</code>, with the gate enabled, about the judge's approve. It returns
-<code>JudgeResult.authorized</code> and <code>worst</code>, the worst finding.</p>
-<p>When every crop is <code>ok</code>, the round goes on as after a person's approve (<code>_judge_grants</code> in
-<code>mia_data/workflows.py</code>). It saves a matched binding's set, or comments <code>/approve &lt;head&gt;</code>
-on the snippet PR.</p>
-<p>When a crop is <code>suspect</code> or <code>bad</code>, the set is sent back (<code>_sends_back</code>,
-<code>_send_back</code>). Its findings go to the developer as a person's reject would
-(<code>crop_test.rework_request</code>): as a snippets issue superseding the binding's reader, or as
-<code>/revise</code> on the pull request.</p>
-<p>The judge's evidence is copied to <code>&lt;work_root&gt;/_evidence/issue-&lt;snippets issue&gt;/</code>
-(<code>share_evidence</code>). autodev mounts that directory read-only into that issue's agent job
-(<code>agent.evidence_dir</code>).</p>
-<p>The judge sends a dataset's sets back <code>judge.crops.max_reworks</code> times since a person last acted. The
-default is 1. After that a doubted set waits at <code>review</code>.</p>
-<p>An escalate, a judge that did not run, and any verdict, go or revoke queued while it looked leave the set to a
-person.</p>
-<p><code>judge.review.mode: active</code> is refused by the config. Nothing grants on the review judge's verdict.</p>
-<h3 id="reference-the-crops-are-right-as-they-are-is-an-outcome-the-developer-states-and-autodev-validates">&quot;The crops are right as they are&quot; is an outcome the developer states and autodev validates</h3>
-<p>A request for rework names itself (<code>Request: &lt;set id&gt;#&lt;n&gt;</code>) and lists its findings. The
-agent that finds nothing to change makes no commits and writes <code>no_change.json</code> in its checkout, answering
-every finding.</p>
-<p>autodev accepts the file only for that request, from a run that ended by itself
-(<code>agent.read_no_change</code>). It posts the answers under the marker <code>no-change &lt;request&gt;</code>. It
-ends a first round <code>answered</code>, which is a stage label, where it would otherwise stop.</p>
-<p>The round reads the marker (<code>AutodevLook.no_change</code>, <code>_answered</code>). What it does depends on
-the set:</p>
-<ul>
-<li>A set the judge doubted (<code>suspect</code> only) is approved by <code>policy:developer</code> and saved.</li>
-<li>A set with a <code>bad</code> finding, and any set a person rejected, goes back to <code>review</code> with the
-answer.</li>
-</ul>
-<p>A round of autodev's with no commits and no such marker says nothing about the crops. On a pull request it still
-brings a person's own revision request back to them.</p>
-<h3 id="reference-sets-outlive-their-round-and-a-verdict-names-its-set">Sets outlive their round, and a verdict names its set</h3>
-<p><code>DatasetState.held</code> is the set that was sent back, by the judge or a person, and not yet superseded by
-an approved one. <code>DatasetState.saved</code> is the saved set. Each is a <code>CropSet</code>: the round, the
-test, the pins, the binding.</p>
-<p>The stage write puts the set under review and the saved one into the subject's <code>data.sets</code>
-(<code>models.sets_view</code>), which the page reads.</p>
-<p>A verdict is about the set under review. The held set takes none. It is what the developer's answer is about, and
-when that answer brings it back to <code>review</code> its round becomes the state's again
-(<code>_switch_to</code>).</p>
-<p>A reject that names the saved set revokes it and starts a round of its own that asks the developer for a fix
-(<code>rework_events</code>, <code>_rework_saved</code>).</p>
-<p>For one set a person's newest verdict decides. Once a person has spoken, <code>authorized()</code> leaves out what
-<code>MACHINE_AUTHORS</code> wrote. These authors are the judge and <code>policy:developer</code>.</p>
-<h3 id="reference-a-persons-verdict-never-waits-for-the-crop-judge">A person's verdict never waits for the crop judge</h3>
-<p>The judge runs as a task beside the round's (<code>_judged</code>, patch <code>verdict-first</code>). The round
-waits for the judge's verdict or for a person's action, whichever comes first.</p>
-<p>A person's action is acted on at once. The judge's job runs on, and its verdict is read as shadow whatever the mode, so it
-grants nothing after a person decided. Its assessment and entry are written.</p>
-<p>The round closes when they are (<code>_guard</code>), so a <code>go</code> sent before that starts its round then.
-A cancel kills the judge's job with the round's (<code>_cancel_round</code>). No run rolls over while a judge looks
-(<code>_roll_due</code>).</p>
-<h3 id="reference-shadow-never-blocks">Shadow never blocks</h3>
-<p>With <code>judge.&lt;gate&gt;.mode: shadow</code> the judge runs on every live round: the crop judge after a
-passing set, the review judge after a pushed head. Its assessment and comment are written, and the round goes on to
-the human gate.</p>
-<p><code>authorized()</code> ignores a judge's approve for a gate that is not <code>active</code>. A judge job that
-fails or writes garbage is an <code>escalate</code> on record plus a comment, never the round's end. Only the
-operator's switches, the pause and the root budget, outrank it.</p>
-<p>The Decisions tab pairs each judge verdict with the newest human verdict on the same subject
-(<code>Ledger.agreement</code>). <code>mia judge eval &lt;gate&gt; &lt;dir&gt;</code> scores a judge over an
-evaluation set. <code>mia exec mia-data collect-judge-set &lt;dir&gt;</code> builds the crops set from human-reviewed
-rounds on disk.</p>
-<h3 id="reference-revocation-deletes-nothing-and-stops-everything">Revocation deletes nothing and stops everything</h3>
-<p><code>revoke</code> on a dataset is the page's <i>Revoke</i>. It is accepted once the dataset has saved crops. The
-activity looks for <code>manifest.json</code> in the dataset folder, and a dataset with none has the action
-refused.</p>
-<p>The <code>revoke_dataset</code> activity does this:</p>
-<ul>
-<li>It writes a <code>reject</code> assessment superseding the dataset's approve, and one per staged artifact of the
-record.</li>
-<li>It marks those artifact rows <code>quarantined</code> (<code>quarantined_at</code>,
-<code>quarantined_by</code>).</li>
-<li>It flips the dataset row to <code>revoked</code>. <code>sync_datasets</code> never merges over it.</li>
-<li>It writes <code>revoked.json</code> beside the manifest last, so the folder is not prepared whatever else is on
-disk.</li>
-</ul>
-<p>The dataset ends in <code>blocked</code>, naming the artifacts and the buffers that drew from the record.</p>
-<p>From that moment buffer-api draws nothing from a quarantined volume and counts it out of <code>servable</code>
-(<code>Ledger.live_volumes</code>), whatever the buffer's workflow or the keeper have done yet.</p>
-<p>The keeper holds a quarantined asset for <code>autonomy.quarantine_days</code> after its references are gone. For a
-serving version whose status lists quarantined volumes, it sends the <code>revoked</code> signal. The buffer
-unregisters those volumes, fails the dataset with the reason and serves on at its floor, or ends in
-<code>stopped</code> below it. <i>Retire</i> stops it altogether.</p>
-<h3 id="reference-only-a-repair-supersedes-a-revocation">Only a repair supersedes a revocation</h3>
-<p>A board approve never writes over an artifact whose newest assessment is a reject. Only a repair supersedes a
-revocation.</p>
-<p>A new <code>go</code> on the dataset that saves its crops removes <code>revoked.json</code>, and the next stage
-write makes the row prepared again. The save repairs by recipe:</p>
-<ul>
-<li>A quarantined artifact that was staged from the binding the save wrote (the asset's <code>binding_hash</code>)
-gets a <code>policy:repair</code> approve and its quarantine mark cleared.</li>
-<li>An artifact of any other binding was read by the recipe that was rejected. It stays quarantined, and the record
-is staged anew.</li>
-</ul>
-<h3 id="reference-revoking-from-the-buffer-side">Revoking from the buffer side</h3>
-<p>From the buffer side, <code>revoke</code> on a serving buffer carries the <code>records</code> to withdraw. On the
-page it is <i>Revoke</i> on the datasets checked under <i>Included datasets</i>. Records not in the buffer are
-ignored. The action rejects and quarantines those records' artifacts and takes the keeper's <code>revoked</code>
-path at once.</p>
 <h3 id="reference-a-stage-pass-writes-its-start-and-its-result">A stage pass writes its start and its result</h3>
 <p>A round is a series of stage passes. There is a pass for every stage whose word in its stage table is
 <code>working</code> or <code>waiting</code> (<code>mia_data.config.round_open</code>,
@@ -354,109 +160,6 @@ jobs. A request's one pass is <code>requested</code>.</p>
 outcomes table, per-dataset notices and a judge's verdict.</p>
 <p>All of it is behind <code>workflow.patched(&quot;stage-results&quot;)</code>. A run that takes the patch mid-round
 has no pass open and writes plain stage entries until its next pass starts.</p>
-<h3 id="reference-every-job-leaves-a-record">Every job leaves a record</h3>
-<p><code>CsubJobs</code>, given the service's <code>work_root</code>, writes
-<code>&lt;work_root&gt;/_jobs/&lt;workspace relative to work_root&gt;.json.gz</code>
-(<code>mia_core/jobrecord.py</code>). At submit it writes the request, with <code>env</code> as names only, and
-csub's answer. When the wait sees the job end, it writes:</p>
-<ul>
-<li>the outcome, with LSF's own reason when LSF ended the job (<code>exit_reason</code>);</li>
-<li>what LSF says it used;</li>
-<li>the last 64 kB of stdout and stderr;</li>
-<li>for an agent job (<code>JobSpec.transcript_file</code>), its prompt and its conversation: text, thinking and tool
-calls, no tool output, credentials scrubbed.</li>
-</ul>
-<p>LSF's reason and what LSF says it used both come from csub's last status of the job. They are left out when csub
-has none.</p>
-<p>The agent commands print <code>--output-format stream-json --verbose</code> to <code>claude.jsonl</code>.
-<code>keep_result</code> copies the stream's last line, the result object, to the file the result is read from.</p>
-<p>Writing a record is best effort. A job whose workspace is not under <code>work_root</code> leaves none.
-<code>CsubJobs</code> refuses a job that would get <code>_jobs</code> writable. Nothing deletes a record.</p>
-<p>buffer-api serves the file as it is, with the gzip passed through (<code>GET /jobs/&lt;address&gt;</code>). The
-page renders it at <code>#job/&lt;address&gt;</code>.</p>
-<p>buffer-api looks under its own <code>work_root</code> and then under that of the service that runs autodev on the
-snippets repo. That root is <code>snippets_work_root</code>, which the <code>mia.yaml</code> loader fills when that
-service has a root of its own. Its addresses begin with <code>&lt;owner&gt;__&lt;repo&gt;/</code>.</p>
-<h3 id="reference-what-a-job-asked-of-a-host">What a job asked of a host</h3>
-<p><code>CsubJobs.submit</code> sets <code>MIA_HARNESS_TRANSFERS_DIR</code> to <code>&lt;workspace&gt;/transfers</code>
-for every job. The harness writes one line per host and clock minute to a <code>.jsonl</code> file there. A line
-holds:</p>
-<ul>
-<li>requests;</li>
-<li>connection seconds;</li>
-<li>peak connections;</li>
-<li>bytes;</li>
-<li>the answers by status code or kind;</li>
-<li>the answers that recovered and the ones that ended a call;</li>
-<li>the seconds spent waiting.</li>
-</ul>
-<p>When the wait sees the job end, <code>mia_core.transfers.collect</code> does this:</p>
-<ol>
-<li>It reads the files with <code>read_untrusted</code>: at most 256 files, 8 MiB and 20,000 rows.</li>
-<li>It reduces each line to a typed row with bounded numbers.</li>
-<li>It keeps only rows of hosts in the request's <code>allow_hosts</code> and of minutes not after the read and not
-more than 7 days before it.</li>
-<li>It adds up the rows of one host and minute.</li>
-</ol>
-<p>The record holds the rows as <code>transfers</code> and the lines it dropped as <code>transfers_dropped</code>. In
-place of rows it holds <code>transfers_refused</code>, with the reason, for:</p>
-<ul>
-<li>a job over a limit;</li>
-<li>a record with no first half, which has no <code>request</code> and so no <code>allow_hosts</code> (an empty list
-is not refused);</li>
-<li>files that could not be read.</li>
-</ul>
-<p>A later end of the same job leaves what a record holds of these as it is.</p>
-<p>The same rows go to the ledger through <code>CsubJobs.transfers_sink</code>, which each worker's
-<code>Activities</code> sets to <code>Registry.put_transfers</code>. autodev with no <code>service</code> block has
-no registry and sets none. Both are best effort and fail no wait.</p>
-<p>A worker that starts puts the rows of every record of its work root that ended in the last 7 days. It does so
-inside the start-up report, one record at a time (<code>mia_core.registry.put_transfers_again</code>). The ledger
-replaces row by row: a row put again replaces itself, and rows absent from a later put stay. So this repeats
-nothing.</p>
-<p>One number is read back from a record. A crop job that ended before it wrote <code>crops/report.json</code> (LSF
-killed it) is settled with the bytes of its record's transfers (<code>jobrecord.transferred_bytes</code>), and its
-result entry says the same. A buffer's stage job that left no report counts as 0.</p>
-<h3 id="reference-the-harness-keeps-promises-to-every-dataset-a-snippet-knows-one-source">The harness keeps promises to every dataset; a snippet knows one source</h3>
-<p>The harness is the one part no agent can write or repair. So it holds only what every dataset needs: which pixels
-are needed, what is written, the independent checks, the limits and generic transport. A format's variants, one
-dataset's files and one host's quirks go to the snippet, the binding, a rerun or the debugger's briefing. The
-sources are mia-snippets SPEC §0 and the spec <code>docs/specs/2026-12-05-harness-boundary.md</code>.</p>
-<p>A harness change is proposed only when every dataset needs it, nothing outside the harness can do it, and it is
-small and testable without a real host.</p>
-<p>A harness defect is the harness breaking one of its own promises (asking a reader for more than it needs,
-reporting what it did not check, letting a limit through). A file the harness cannot read is not a harness
-defect.</p>
-<p>The debugger's prompts say so (<code>advise.md</code> and <code>debug.md</code> under
-<code>mia_data/prompts/</code>). The match agent's prompt sends it to the snippet first (<code>match.md</code>). A
-snippet that is given a param its file does not fit says what the file offers in the error of
-<code>harness smoke</code>. <code>harness describe</code> is where the agent looks when the snippet does not.</p>
-<h3 id="reference-a-new-snippet-is-named-after-its-issue">A new snippet is named after its issue</h3>
-<p>The name is <code>&lt;what-it-reads&gt;-i&lt;K&gt;</code>, K being the mia-snippets issue its pull request is for
-(<code>snippet_suffix</code> in <code>mia_data/activities.py</code>). One issue has one pull request, which adds one
-snippet, so no two pull requests add the same name.</p>
-<p>An installation whose <code>github.snippets_repo</code> is a fork sets <code>github.snippet_org</code>, in
-lowercase letters and digits. Its snippets are named <code>&lt;what-it-reads&gt;-&lt;org&gt;-&lt;K&gt;</code>. The
-fork counts its own issues, and a snippet taken from it into the repository it was forked from meets no name
-there.</p>
-<p>The snippets issue asks for the name. <code>adopt_pr_binding</code> fails an open pull request's head whose
-snippet is named otherwise. A merged snippet keeps the name it has. Nothing reads a name for more than identity.</p>
-<h3 id="reference-the-debugger-starts-every-round-on-a-dataset-run-before">The debugger starts every round on a dataset run before</h3>
-<p>The debugger reads the dataset's timeline and its last rounds' job files, looks at the data and writes the match
-agent's one briefing. It does so whoever started the round, and a note on a go is history it reads. The spec is
-<code>docs/specs/2026-12-04-advice-step.md</code>, and the code is <code>_advise</code> in
-<code>mia_data/workflows.py</code> with <code>prompts/advise.md</code>.</p>
-<p>A round that failed, or whose match stopped <code>blocked</code> on a question, is run again once by itself
-(<code>limits.debug_cycles</code>). The new round's debugger reads the stop. No agent runs where a round stopped,
-and nothing asks a person for advice.</p>
-<p>The match agent says with its <code>blocked</code> whether one more look could lift it. It says so as
-<code>answerable</code> in its outcome (<code>MatchResult.answerable</code>). A stop it calls unanswerable rests at
-once and is not run again. Such a stop is a record that names no URL to read, or files that are not there.</p>
-<p>Anything new that should tell the next round something writes it to the timeline. A new stop an agent could lift
-passes <code>question</code> to <code>_finish</code>.</p>
-<p>The walk-through is <a
-href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/docs/mia-data-workflow.md"
-><code>mia-data-workflow.md</code></a>, The debugger.</p>
 <h2 id="chapter-reference-2">2. The registry</h2>
 <p>buffer-api's ledger is the registry both pipelines share. Its file is
 <code>&lt;local_root&gt;/service/buffers.sqlite</code>. It holds:</p>
@@ -502,9 +205,10 @@ a <code>revoked</code> row, and it reports such a row as <code>revoked_kept</cod
 <p>Each route has a capability level, and the service enforces it per route (<code>ROUTES</code> in
 <code>mia_buffers/api.py</code>). The levels are:</p>
 <ul>
-<li><b>Consumer routes</b> are: register a consumer, <code>next</code>, <code>split</code> and <code>status</code>.
-They are open. They answer <code>409</code> unless the version's state is <code>serving</code>.</li>
-<li><b>Read routes</b> are every other <code>GET</code>, and <code>POST /plan</code>. They are open.</li>
+<li><b>Consumer routes</b> need no token. Registration and draws require a serving version
+(409 otherwise, 410 after retirement). <code>status</code> is available for a configured version even if it cannot serve.</li>
+<li><b>Read routes</b> include the other GETs and <code>POST /plan</code>, <code>POST /specs/parse</code>
+and <code>POST /hosts/missing</code>. They are open. See the <a href="#docs/reference/13">route index</a>.</li>
 <li><b>Action routes</b> are the page's buttons. They take no token and <code>application/json</code> only, and a
 request whose <code>Origin</code> is another site's is refused.</li>
 <li><b>Worker routes</b> are every other <code>PUT</code>, <code>POST</code> and <code>DELETE</code>. They need
@@ -657,35 +361,8 @@ was asked is still unanswered.</p>
 <code>{subject, entries, actions, cases}</code>. The actions are the subject's. The cases are every repair case
 about the subject, whatever its state, with its job records.</p>
 <h3 id="reference-the-mirror-is-off">The mirror is off</h3>
-<p>buffer-api kicks no mirror, and each worker runs <code>mirror_off</code> on its mirror queue in place of
-<code>Mirror.mirror</code>. A pass posts nothing and reaches no GitHub repository. A <code>MiaMirror</code> run that
-is still open ends. No issue is opened, commented on or labelled.</p>
-<p>The rest of this section is what the code does once a worker registers <code>Mirror.mirror</code> and
-buffer-api's <code>_changed</code> kicks the mirror.</p>
-<p>Every write kicks the subject's <b>mirror</b>. buffer-api starts the <code>MiaMirror</code> workflow, whose id is
-<code>mirror/&lt;kind&gt;/&lt;number&gt;</code>, or signals it when it runs. The mirror then does this:</p>
-<ol>
-<li>It opens the subject's GitHub issue when it has none.</li>
-<li>It posts each entry not yet posted as a comment, in order, once. The entry's marker is in the comment, so a pass
-that died before its write-back finds its comment again. The write-back is
-<code>PUT /timeline/&lt;kind&gt;/&lt;number&gt;/&lt;seq&gt;</code>.</li>
-<li>It leaves the subject's stage as the issue's only stage label.</li>
-</ol>
-<p>The mirror retries without limit, so GitHub being slow or away only delays the issue. Nothing reads the issue
-back. mia-data's worker runs the mirror for datasets, and mia-buffers' worker runs it for buffers and requests.</p>
-<p>The pass is the <code>mirror</code> activity. It runs on a task queue of its own,
-<code>&lt;task queue&gt;-mirror</code>, whose worker takes one pass at a time (<code>mirror_worker</code>). It goes
-through a GitHub client of its own that sends one write every <code>WRITE_GAP_S</code>. That is 9 s, so 400 writes
-an hour, under GitHub's 500 content-creating requests an hour.</p>
-<p>A rate-limit answer holds every request of that client for as long as GitHub says, else a minute that doubles
-with each such answer in a row, up to 15 minutes. So a burst of entries reaches GitHub over hours, and the rounds'
-activities never wait behind a pass.</p>
-<p>buffer-api therefore needs to reach Temporal. It uses <code>temporal.address</code> of its own service block. For
-buffers and requests it uses its own namespace and task queue. For datasets it uses the namespace and name of the
-service whose <code>app</code> is <code>mia-data</code>.</p>
-<p>buffer-api connects on first use, so it starts and serves with Temporal away. A kick that fails is logged, and a
-start kicks every subject that has an entry not yet posted.</p>
-<p><code>init-labels</code> of each app creates the stage labels the mirror sets.</p>
+<p>Workers run <code>mirror_off</code> to finish outstanding mirror runs without posting.
+The registry timeline is authoritative. Only the snippets development loop uses GitHub issues for reader work.</p>
 <h3 id="reference-actions">Actions</h3>
 <p>A button on the page is a <code>POST</code> to an action route. For a dataset it is
 <code>POST /datasets/&lt;record&gt;/actions</code> with <code>{action, key, revision, note}</code>. An action also
@@ -717,33 +394,8 @@ token and name its <code>actor</code> and the <code>root</code> the round is cha
 <p>A round reads the registry. <code>admit</code> takes the record from the subject and the root from the action.
 <code>read_feedback</code> returns the reject's note. <code>refuse_label</code> marks the action
 <code>refused</code> with the reason (<code>PUT /actions/&lt;id&gt;</code>).</p>
-<p>Each kind of subject has its routes and actions:</p>
-<table>
-<thead>
-<tr>
-<th>subject</th>
-<th>routes</th>
-<th>actions</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>dataset (<code>#datasets/&lt;record&gt;</code>)</td>
-<td><code>POST /datasets/&lt;record&gt;/actions</code></td>
-<td><code>go</code> (<i>Start</i>, <i>Restart</i>, at <code>debugging</code> <i>Restart now</i>), <code>resume</code> (<i>Resume</i>), <code>approve</code>, <code>reject</code> with <code>note</code> (<i>Reject…</i> opens a dialog for it), <code>revoke</code>, <code>cancel</code></td>
-</tr>
-<tr>
-<td>buffer (<code>#buffer/&lt;key&gt;</code>)</td>
-<td><code>POST /specs</code>, <code>POST /specs/&lt;key&gt;/actions</code></td>
-<td><code>edit</code> with <code>spec</code>, <code>go</code> (<i>Continue</i> on the Prepare step, <i>Plan a new version</i>), <code>approve</code> (<i>Run</i> at the plan, <i>Approve and serve</i> at <code>staged</code>), <code>retire</code>, <code>revoke</code> with <code>records</code>, <code>dropped</code> with <code>record</code> (<i>Files are in place</i>), <code>cancel</code> (also the way back from the Plan and Source steps), <code>stop</code></td>
-</tr>
-<tr>
-<td>preparation request (<code>#requests/&lt;key&gt;</code>)</td>
-<td><code>POST /prep</code>, <code>POST /prep/&lt;number&gt;/actions</code></td>
-<td><code>go</code> (<i>Restart</i>), <code>resume</code> (<i>Resume</i>), <code>cancel</code>, <code>stop</code></td>
-</tr>
-</tbody>
-</table>
+<p>See <a href="#docs/reference/12">stages and actions</a> for the permitted operations and
+<a href="#docs/reference/13">HTTP API</a> for routes and inputs.</p>
 <h3 id="reference-saving-and-running-a-buffer">Saving and running a buffer</h3>
 <p><code>POST /specs</code> with <code>{spec}</code> saves a buffer as a new subject, every time, at
 <code>new</code>. The <code>name</code> in its definition is a label and need not be unique. The definition is the
@@ -762,7 +414,7 @@ and its name, raises the subject's revision and writes the timeline entry itself
 <p>The page reads a definition into its controls through <code>POST /specs/parse</code>. That route answers the spec
 as the service parses it, with defaults filled in.</p>
 <p>The page always sends <code>plan_first</code>, so a round a person starts stops at its plan, and the approve there
-is the button <i>Run</i>. The go's payload is the spec text. The round runs exactly that, because <code>admit</code>
+is the button <i>Run: stage</i>. The go's payload is the spec text. The round runs exactly that, because <code>admit</code>
 reads the action, and its timeline entry shows it.</p>
 <h3 id="reference-filing-a-preparation-request">Filing a preparation request</h3>
 <p><code>POST /prep</code> with <code>{spec}</code> files a preparation request as a new subject
@@ -835,7 +487,7 @@ never rolled over (<code>_roll_due</code>).</p>
 <p>What a round of a buffer does, step by step, and the rules its plan follows. Where a round's configuration comes
 from is in the <a href="#docs/admin/1">Administrator guide</a>. The hosts its jobs may reach are the next
 chapter's.</p>
-<h3 id="reference-step-1-the-go">Step 1: the go</h3>
+<h3 id="reference-step-1-the-go">Step 1: start the round</h3>
 <p>A <code>go</code> action carries the spec text. On the page it is <i>Plan</i>. With <code>plan_first</code> the
 round waits at its plan. Without it the round stages first and asks once, at <code>staged</code>.</p>
 <h3 id="reference-step-2-planning">Step 2: planning</h3>
@@ -888,7 +540,7 @@ top, the buffer's axes, its size along those beyond y and x, and its tensorizer.
 (Crop sizes, below).</p>
 <h3 id="reference-step-3-the-plan-gate">Step 3: the plan gate</h3>
 <p>Only a <code>plan_first</code> round has this step. The stage is <code>plan-review</code>. An <code>approve</code>,
-the page's <i>Run</i>, starts sourcing. A new <code>go</code> with an edited spec plans again.</p>
+the page's <i>Run: stage</i>, starts sourcing. A new <code>go</code> with an edited spec plans again.</p>
 <h3 id="reference-step-4-sourcing">Step 4: sourcing</h3>
 <p>The buffer is created in buffer-api. Its id is the round id, <code>i&lt;number&gt;-e&lt;action id&gt;</code>. The
 datasets are then sourced in parallel, heaviest first: <code>sourcing.parallel</code> stage jobs at a time,
@@ -939,21 +591,20 @@ opens when no dataset has a job left.</p>
 <li>while jobs still run, the datasets they are for and the shares of the weight in play that are servable, failed and
 unfinished.</li>
 </ul>
-<p>A dataset that lands at the gate gets a fresh board, and joins the serving version when it lands after the approve.
+<p>A dataset that finishes updates the board. After approval, it joins the serving version.
 A <code>go</code> is refused (busy) while a stage job runs. A <code>cancel</code> kills what runs.</p>
-<h3 id="reference-the-approve">The approve</h3>
-<p><code>approve</code> serves the buffer as it is. Each group's servable fraction becomes its floor. The floor is
-<code>accepted</code> in the state, and it is what a later degraded rebuild is judged against. The stage is
-<code>serving</code> and its entry holds the <code>BufferDataset</code> cell, with a short group named there.</p>
-<p>No job runs between the approve and <code>serving</code> but the stage jobs already running. buffer-api answers
-consumers <code>409 buffer not approved</code> until that stage write, which writes the version's <code>serving</code>
-event.</p>
-<p>A waiting dataset keeps its place and joins when it lands, and a new board entry follows. The day limit drops
-waiters only until the approve. It is <code>sourcing.dataset_timeout_days</code>, 14 by default.</p>
-<p><code>plan.auto_approve</code> approves the board without a person when every group meets the fraction.</p>
-<p>A <code>go</code> at the gate starts a new round and retires the staged buffer. The keeper retires a staged buffer
-nobody approves for <code>retire_after_days</code>. Nothing servable once the day limit has dropped the waiters is
-<code>stopped</code>.</p>
+<h3 id="reference-the-approve">Approval and the coverage floor</h3>
+<p>At <code>staged</code>, approval serves the available data. For each weighting group, exclude dropped records,
+then divide servable records by the remaining count. The workflow saves this fraction in <code>accepted</code>.
+The floor used for subsequent checks is <b>min(ready.min_fraction, accepted fraction)</b>.
+At a required 80%, approving 90% leaves the floor at 80%; approving 60% lowers it to 60% for that group only.</p>
+<p>With <code>plan.auto_approve</code>, every group must meet the required fraction for automatic approval.
+The version's <code>serving</code> event opens consumer registration and draws. The timeline includes the
+Python example and identifies short groups. No new staging job is needed for approval; active jobs continue.</p>
+<p>Outstanding datasets can join later. The timeout for waiting records
+(<code>sourcing.dataset_timeout_days</code>) applies only before approval. If none can serve after
+the timeout drops the remaining waiters, the buffer stops. Starting a new round at this gate retires
+the staged version. The keeper also retires unapproved staged versions after <code>retire_after_days</code>.</p>
 <h3 id="reference-the-status-board-and-events">The status board and events</h3>
 <p>The workflow writes one row per dataset on every status change. The routes are
 <code>PUT /buffers/&lt;id&gt;/datasets/&lt;record&gt;</code> and <code>GET /buffers/&lt;id&gt;/datasets</code>, and a
@@ -1835,7 +1486,7 @@ request.</li>
 <p>The stages of a request are:</p>
 <ul>
 <li><code>requested</code>: the records are admitted and handed to mia-data.</li>
-<li><code>done</code>: every record is <code>prepared</code>.</li>
+<li><code>done</code>: every record is <code>prepared</code> or <code>shelved</code>.</li>
 <li><code>stopped</code>: the request stopped, and its entry names the records that did not settle, each with its
 last registry state.</li>
 <li><code>cancelled</code>: a person cancelled it.</li>
@@ -2350,7 +2001,7 @@ being served;</li>
 <li>the one being served;</li>
 <li>the newest.</li>
 </ol>
-<p>Only the version the stage is about carries the round's buttons: <i>Run</i>, <i>Approve and serve</i>, the
+<p>Only the version the stage is about carries the round's buttons: <i>Run: stage</i>, <i>Approve and serve</i>, the
 cancel, <i>Files are in place</i>, <i>Revoke</i> and <i>Plan a new version</i>. Any other version opens as far as
 its own state reached (<code>versionReach</code>). That is Serve when it serves, Source when it was registered,
 else Plan.</p>
@@ -2590,3 +2241,630 @@ catalog another way finds none.</p>
 <p><code>requests</code> counts <code>next</code> calls that served draws, one <code>ts</code> each. A successful
 <code>split</code> call is not counted. The empty count of the last hour is in memory, so a buffer-api restart
 resets it.</p>
+
+<h2 id="chapter-reference-11">11. Buffer YAML: fields and defaults</h2>
+<p>Unknown keys are rejected. Use <b>Define → YAML</b> for fields outside the controls. Replace the example
+catalog with the repository and commit from your editor. Use <code>POST /specs/parse</code> for syntax and
+defaults, then <code>POST /plan</code> for fit, pool and split checks. Neither starts jobs.</p>
+<h3 id="reference-yaml-example">Complete example: cells in context</h3>
+<pre data-example="full-buffer">schema_version: 1
+name: cells-in-context
+catalog:
+  repo: example/catalog
+  ref: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  # replace with a synced SHA
+select:
+  where:
+    dims: {in: [2D]}
+    license: {in: [CC0-1.0, CC-BY-4.0], allow_unknown: false}
+    annotations: {required: true}  # record, not per-crop
+sampling:
+  patch: {2D: {y: 256, x: 256}, c: 1}
+  levels: [1, 2, 4]              # widest field: 1,024 native pixels
+  crops: {train: 4000, val: 200, test: 200}
+  max_crops_per_dataset: 1024
+  weighting: {scheme: temperature, over: [modality, dataset], temperature: 0.5}
+  normalize: {method: percentile, range: [1, 99], scope: patch}
+splits:
+  fractions: {train: 0.8, val: 0.1, test: 0.1}
+  seed: 7
+ready: {min_fraction: 0.8, finished_weight: 0.9}  # coverage vs progress
+plan: {auto_approve: false}                       # inspect before serving</pre>
+<aside><b>Editor vs schema.</b> The tables use defaults for omitted YAML fields, not a new editor form.
+The form starts with 2D, a 256-square patch, levels [1, 2, 4], a licence list, a million-voxel minimum,
+the content filter, temperature 0.5 over modality then dataset, and 80/10/10 splits.
+The example above deliberately leaves filters off. Check the generated text before replacing it.</aside>
+<h3 id="reference-selection">Catalog and selection</h3>
+<table class="fields"><thead><tr><th>Field</th><th>Type</th><th>Default</th><th>Rule or effect</th></tr></thead><tbody>
+<tr><td><code>schema_version</code></td><td>integer</td><td><code>required</code></td><td>Only 1.</td></tr>
+<tr><td><code>name</code></td><td>string</td><td><code>required</code></td><td>Display name, not a version ID.</td></tr>
+<tr><td><code>catalog.repo</code></td><td>string</td><td><code>required</code></td><td>Repository owner/name.</td></tr>
+<tr><td><code>catalog.ref</code></td><td>string</td><td><code>required</code></td><td>40 lowercase hex characters; not a branch.</td></tr>
+<tr><td><code>select.paths</code></td><td>list</td><td><code>["datasets/**"]</code></td><td>Include catalog path globs.</td></tr>
+<tr><td><code>select.where.dims</code></td><td>filter</td><td><code>"any"</code></td><td>2D, 2D+t, 3D or 3D+t. Supply matching patch blocks.</td></tr>
+<tr><td><code>select.where.modality</code></td><td>filter</td><td><code>"any"</code></td><td>Match imaging methods.</td></tr>
+<tr><td><code>select.where.organism</code></td><td>filter</td><td><code>"any"</code></td><td>Match catalog organisms.</td></tr>
+<tr><td><code>select.where.sample_type</code></td><td>filter</td><td><code>"any"</code></td><td>Only any is supported.</td></tr>
+<tr><td><code>select.where.license.in</code></td><td>strings</td><td><code>required</code></td><td>Allowed SPDX identifiers.</td></tr>
+<tr><td><code>select.where.license.allow_unknown</code></td><td>boolean</td><td><code>false</code></td><td>Admit absent or unknown licences.</td></tr>
+<tr><td><code>select.where.annotations.required</code></td><td>boolean</td><td><code>false</code></td><td>Require annotations on the record.</td></tr>
+<tr><td><code>select.where.annotations.types</code></td><td>filter</td><td><code>"any"</code></td><td>Match types if annotated.</td></tr>
+<tr><td><code>select.where.annotations.source</code></td><td>filter</td><td><code>"any"</code></td><td>Match annotation origin if annotated.</td></tr>
+<tr><td><code>select.where.annotations.encoding</code></td><td>filter</td><td><code>"any"</code></td><td>Only any is supported.</td></tr>
+<tr><td><code>select.where.min_size_voxels</code></td><td>number</td><td><code>0</code></td><td>Lower bound on largest known raw array.</td></tr>
+<tr><td><code>select.exclude.ids</code></td><td>strings</td><td><code>[]</code></td><td>Exclude listed record IDs.</td></tr>
+<tr><td><code>select.exclude.paths</code></td><td>list</td><td><code>[]</code></td><td>Exclude matching path globs.</td></tr>
+<tr><td><code>select.exclude.reasons</code></td><td>map</td><td><code>{}</code></td><td>Optional reason by excluded ID.</td></tr>
+<tr><td><code>select.dedup.by</code></td><td>list</td><td><code>["doi"]</code></td><td>Use doi or [] to disable. content_hash is unavailable.</td></tr>
+<tr><td><code>select.dedup.keep</code></td><td>string</td><td><code>"first"</code></td><td>Only first, in catalog path order.</td></tr>
+</tbody></table>
+<p>Use <code>any</code>, <code>{in: [2D, 3D]}</code> for any exact match, or
+<code>{contains: mouse}</code> for a case-sensitive substring. The grammar also accepts
+<code>{range: [low, high]}</code> for numeric values only (inclusive); do not use ranges on text.</p>
+<h3 id="reference-sampling">Sampling, levels and normalization</h3>
+<table class="fields"><thead><tr><th>Field</th><th>Type</th><th>Default</th><th>Rule or effect</th></tr></thead><tbody>
+<tr><td><code>sampling.patch.2D</code></td><td>map</td><td><code>required</code></td><td>Required even if not selected. Positive equal integer y and x.</td></tr>
+<tr><td><code>sampling.patch.2D+t</code></td><td>map</td><td><code>null</code></td><td>Same, optional positive t frames.</td></tr>
+<tr><td><code>sampling.patch.3D</code></td><td>map</td><td><code>null</code></td><td>Same, optional positive z planes.</td></tr>
+<tr><td><code>sampling.patch.3D+t</code></td><td>map</td><td><code>null</code></td><td>Same, optional t and z. Selected blocks must agree on named sizes.</td></tr>
+<tr><td><code>sampling.patch.c</code></td><td>integer or all</td><td><code>1</code></td><td>Positive channel count. 1 and 3 have conversion recipes; all needs a common stored count.</td></tr>
+<tr><td><code>sampling.levels</code></td><td>integers</td><td><code>[1]</code></td><td>Start with 1 and strictly increase. Time never scales.</td></tr>
+<tr><td><code>sampling.use_source_multiscales</code></td><td>boolean</td><td><code>false</code></td><td>Allow exact source scales instead of averaging from the finest.</td></tr>
+<tr><td><code>sampling.assume_voxel_size</code></td><td>boolean</td><td><code>true</code></td><td>Allow inferred spacing when missing.</td></tr>
+<tr><td><code>sampling.crops</code></td><td>map</td><td><code>{"train": 100000, "val": 2000, "test": 2000}</code></td><td>Positive targets per split; keys must exactly match splits.fractions.</td></tr>
+<tr><td><code>sampling.max_crops_per_dataset</code></td><td>integer</td><td><code>1024</code></td><td>Positive cap per record per split after rounding.</td></tr>
+<tr><td><code>sampling.filters</code></td><td>list</td><td><code>[]</code></td><td>Each name once: {name: content} or {name: labelled}. Both must pass if both listed.</td></tr>
+<tr><td><code>sampling.weighting.scheme</code></td><td>string</td><td><code>"temperature"</code></td><td>uniform_over (temperature 0), proportional (1) or temperature.</td></tr>
+<tr><td><code>sampling.weighting.over</code></td><td>list</td><td><code>["dataset"]</code></td><td>Ordered grouping: modality, organism, dims, dataset or patch.</td></tr>
+<tr><td><code>sampling.weighting.temperature</code></td><td>number</td><td><code>1.0</code></td><td>0 to 1 inclusive. Higher favors capacity.</td></tr>
+<tr><td><code>sampling.normalize.method</code></td><td>string</td><td><code>"percentile"</code></td><td>percentile, zscore, minmax or none.</td></tr>
+<tr><td><code>sampling.normalize.range</code></td><td>pair</td><td><code>[1, 99]</code></td><td>Percentile bounds for scaling.</td></tr>
+<tr><td><code>sampling.normalize.scope</code></td><td>string</td><td><code>"patch"</code></td><td>patch, volume or dataset. Shared bounds require staged intensity samples.</td></tr>
+<tr><td><code>sampling.normalize.clip</code></td><td>boolean</td><td><code>true</code></td><td>Clip normalized values.</td></tr>
+<tr><td><code>sampling.seed</code></td><td>integer</td><td><code>0</code></td><td>Sampling seed, not an exact record of draws.</td></tr>
+</tbody></table>
+<h3 id="reference-gates">Splits, approval and lifetime</h3>
+<table class="fields"><thead><tr><th>Field</th><th>Type</th><th>Default</th><th>Rule or effect</th></tr></thead><tbody>
+<tr><td><code>splits.fractions</code></td><td>map</td><td><code>required</code></td><td>Fractions must sum to 1. A pool must be able to supply each split.</td></tr>
+<tr><td><code>splits.holdout_ids</code></td><td>strings</td><td><code>[]</code></td><td>Reserve entire records for test.</td></tr>
+<tr><td><code>splits.seed</code></td><td>integer</td><td><code>0</code></td><td>Seed for volume cuts.</td></tr>
+<tr><td><code>splits.stratify_by</code></td><td>strings</td><td><code>[]</code></td><td>Nonempty lists fail planning.</td></tr>
+<tr><td><code>ready.min_fraction</code></td><td>number</td><td><code>1.0</code></td><td>Above 0 through 1. Servable share per group for automatic approval.</td></tr>
+<tr><td><code>ready.finished_weight</code></td><td>number</td><td><code>0.9</code></td><td>Above 0 through 1. Progress by weight, excluding external waits; 1 means no active jobs or registrations.</td></tr>
+<tr><td><code>plan.auto_approve</code></td><td>boolean</td><td><code>false</code></td><td>Serve automatically at sufficient coverage. The page still requests plan review.</td></tr>
+<tr><td><code>sourcing.dataset_timeout_days</code></td><td>number</td><td><code>14</code></td><td>Positive. Timeout for waiters before approval.</td></tr>
+<tr><td><code>sourcing.unprepared</code></td><td>string</td><td><code>"skip"</code></td><td>Only skip. Use a preparation request to start work.</td></tr>
+<tr><td><code>idle.hours</code></td><td>number</td><td><code>72</code></td><td>Positive unused interval before retirement countdown.</td></tr>
+<tr><td><code>retire_after_days</code></td><td>number</td><td><code>365</code></td><td>Positive additional days for idle versions; also the unapproved staged timeout.</td></tr>
+<tr><td><code>health.max_empty_fraction</code></td><td>number</td><td><code>0.05</code></td><td>0 to 1. Threshold for flagging empty responses in usage.</td></tr>
+</tbody></table>
+<h3 id="reference-unused">Accepted settings without effect</h3>
+<p>Do not rely on these fields for training. The service can parse them but does not implement their requested
+behavior. A non-default setting can produce a warning. <code>warnings</code> is validator output.</p>
+<h3 id="reference-reserved">Reserved sampling and cache fields</h3>
+<table class="fields"><thead><tr><th>Field</th><th>Type</th><th>Default</th><th>Rule or effect</th></tr></thead><tbody>
+<tr><td><code>sampling.output_axes</code></td><td>string</td><td><code>"tczyx"</code></td><td>Axes follow selected patch sizes.</td></tr>
+<tr><td><code>sampling.missing_axes</code></td><td>string</td><td><code>"singleton"</code></td><td>singleton or drop; does not change tensor layout.</td></tr>
+<tr><td><code>sampling.resample</code></td><td>map</td><td><code>{"target_voxel_size": null, "unit": "nm", "image_interp": "linear", "label_interp": "nearest"}</code></td><td>No target resampling. Target is an axis-to-number map or null; unit nm or um, image linear/nearest/cubic, label nearest.</td></tr>
+<tr><td><code>sampling.emit</code></td><td>map</td><td><code>{"bbox": {"enabled": true, "unit": "nm"}, "voxel_size": true, "metadata": []}</code></td><td>No output customization. bbox.enabled boolean, bbox.unit nm/um/mm, voxel_size boolean, metadata string list.</td></tr>
+<tr><td><code>sampling.dtype</code></td><td>string</td><td><code>"float32"</code></td><td>uint8, uint16, bfloat16, float16 or float32; does not cast samples.</td></tr>
+<tr><td><code>sampling.label_axis</code></td><td>string</td><td><code>null</code></td><td>Labels are separate.</td></tr>
+<tr><td><code>sampling.plan</code></td><td>map</td><td><code>null</code></td><td>samples maps splits to positive integers. Use sampling.crops instead.</td></tr>
+<tr><td><code>cache</code></td><td>map</td><td><code>null</code></td><td>If supplied: dir required, format zarr, disk_gb 100, prefetch_patches 128, num_workers 16. Deployment quotas control storage.</td></tr>
+</tbody></table>
+<p>Within the labelled filter, <code>min_fraction</code> (optional number, default null) has no effect. One annotated pixel suffices.</p>
+<h2 id="chapter-reference-12">12. Stages and actions</h2>
+<p>These are the base rules. Read the subject’s <code>actions</code> for what is possible <em>now</em>.
+Catalog gaps can remove go and resume. Revocation prevents resume. Reject at done needs a saved set.
+Shelving is separate: it can cancel a waiting round and replaces the allowed actions with unshelve
+(and retire for a buffer not yet retired). <a href="#docs/reference/how-the-status-is-computed">Status</a>
+accounts for the repair case and who needs to act; it is not the phase.</p>
+<p>Use the subject's displayed revision. Dataset verdicts also name the set; reject and shelve need a note.
+Stop names the run, not just the subject. See <a href="#docs/reference/actions">action delivery and retries</a>.</p>
+<h3 id="reference-dataset-stages">Dataset stages</h3>
+<p>Start or Restart sends go. At review, judge the displayed examples; at done, rejecting the saved set revokes it and starts rework.</p>
+<table data-stages="dataset"><thead><tr><th>Stage</th><th>Phase</th><th>Base actions</th></tr></thead><tbody>
+<tr><td>new</td><td>not started</td><td>go</td></tr>
+<tr><td>matching</td><td>working</td><td>cancel, stop</td></tr>
+<tr><td>developing</td><td>working</td><td>cancel, stop</td></tr>
+<tr><td>testing</td><td>working</td><td>cancel, stop</td></tr>
+<tr><td>review</td><td>waiting</td><td>approve, cancel, go, reject, resume</td></tr>
+<tr><td>merging</td><td>working</td><td>cancel, stop</td></tr>
+<tr><td>debugging</td><td>working</td><td>cancel, go, stop</td></tr>
+<tr><td>done</td><td>done</td><td>go, reject, revoke</td></tr>
+<tr><td>failed</td><td>stopped</td><td>go, resume, revoke</td></tr>
+<tr><td>blocked</td><td>stopped</td><td>go, resume, revoke</td></tr>
+<tr><td>cancelled</td><td>done</td><td>go, resume, revoke</td></tr>
+</tbody></table>
+<h3 id="reference-buffer-stages">Buffer stages</h3>
+<p>Continue and Plan a new version send go. Run: stage and Approve and serve both send approve, at different stages. Files are in place sends dropped. Retire ends all versions.</p>
+<table data-stages="buffer"><thead><tr><th>Stage</th><th>Phase</th><th>Base actions</th></tr></thead><tbody>
+<tr><td>new</td><td>not started</td><td>edit, go, retire</td></tr>
+<tr><td>planning</td><td>working</td><td>cancel, retire, stop</td></tr>
+<tr><td>plan-review</td><td>waiting</td><td>approve, cancel, go, retire, stop</td></tr>
+<tr><td>sourcing</td><td>working</td><td>cancel, dropped, retire, stop</td></tr>
+<tr><td>staged</td><td>waiting</td><td>approve, cancel, dropped, go, retire, stop</td></tr>
+<tr><td>serving</td><td>done</td><td>dropped, go, retire, revoke, stop</td></tr>
+<tr><td>retired</td><td>done</td><td>edit, go</td></tr>
+<tr><td>stopped</td><td>stopped</td><td>edit, go, retire</td></tr>
+<tr><td>cancelled</td><td>done</td><td>edit, go, retire</td></tr>
+</tbody></table>
+<h3 id="reference-prep-stages">Preparation request stages</h3>
+<p>Resume keeps completed work. Restart (go) includes prepared records. Check again (recheck) only reads the records.</p>
+<table data-stages="prep"><thead><tr><th>Stage</th><th>Phase</th><th>Base actions</th></tr></thead><tbody>
+<tr><td>new</td><td>not started</td><td>go</td></tr>
+<tr><td>requested</td><td>working</td><td>cancel, stop</td></tr>
+<tr><td>done</td><td>done</td><td>go, resume</td></tr>
+<tr><td>stopped</td><td>stopped</td><td>go, recheck, resume</td></tr>
+<tr><td>cancelled</td><td>done</td><td>go, resume</td></tr>
+</tbody></table>
+<h3 id="reference-resume-and-restart">Resume and Restart</h3>
+<p>A dataset and a preparation request are run again in one of two ways. The spec is
+<code>2026-11-18-resume-restart.md</code>.</p>
+<p><b>Restart</b> is the action <code>go</code>. The round's state is wiped, the round is pinned anew (catalog,
+readers, harness) and every step runs.</p>
+<p><b>Resume</b> is the action <code>resume</code>. The round keeps its id, its pins and every result on its state,
+and goes on from the first step with none. <code>resume_step</code> in <code>mia_data/models.py</code> names that
+step: the match, the crops, the judge, the save, or the reader's pull request as it is now.</p>
+<p>A step that failed, was refused, cancelled or skipped has no result and runs. A step that finished is kept,
+whatever changed since. So a step that failed because of a fault in the pinned harness or reader fails again on
+Resume, and the fix is picked up by Restart.</p>
+<p><code>resume</code> is taken at <code>failed</code>, <code>blocked</code>, <code>cancelled</code> and
+<code>review</code>. A dataset whose saved crops were revoked never takes it.</p>
+<p>The resumed round is charged to whoever asked for it. It runs its steps as a new attempt
+(<code>DatasetState.attempt</code>), which has its own job keys, workspaces, test ids and markers. Its first entry
+says what it kept.</p>
+<p>A round's results are in its workflow's state. A force stop ends the workflow, and a Resume after one starts from
+the beginning.</p>
+<h3 id="reference-shelving-is-beside-the-stage-tables">Shelving is beside the stage tables</h3>
+<p>A person sets a subject of any kind aside with a reason. The spec is
+<code>docs/specs/2026-11-14-shelved-subjects.md</code>. The action is <code>shelve</code>, with the reason in
+<code>note</code>. It is accepted whenever the subject's phase is <code>not started</code>, <code>stopped</code> or
+<code>done</code> and no action is waiting for its workflow's answer. <code>unshelve</code> takes it back.</p>
+<p>You can also shelve a subject awaiting a verdict. Such a subject's phase is
+<code>waiting</code> and its stage takes <code>cancel</code>: a dataset at <code>review</code>, a buffer at
+<code>plan-review</code> or <code>staged</code>. That shelve sends the round a <code>cancel</code> first, as an action
+of its own. A cancel that is not delivered shelves nothing.</p>
+<p>One function gives a subject its phase and its actions (<code>BufferService._rules</code>). They are the stage's,
+and <code>unshelve</code> alone for a shelved subject. A shelved buffer also takes <code>retire</code>.</p>
+<p>buffer-api carries both actions out itself, in <code>_hold</code>. The row of the ledger's <code>shelved</code>
+table, the action and its timeline entry are one transaction, and nothing but that cancel is sent to Temporal.
+<code>_hold</code> does not write the stage, because a cancelled round writes its own <code>cancelled</code>. It does
+not write the dataset's stored row either.</p>
+<p>These read the hold:</p>
+<ul>
+<li><code>GET /subjects</code> gives a shelved subject the status <code>shelved</code>, so it is in no other status's
+list. <code>?status=shelved</code> lists the shelved subjects.</li>
+<li><code>Ledger.dataset</code> and <code>Ledger.datasets</code> give a shelved dataset <code>state: shelved</code> and
+the hold's reason. A row is made up for a dataset that never ran. So <code>POST /plan</code>, the <code>plan</code>
+activity and the Datasets list need no rule of their own. <code>shelved</code> is not a state a worker can
+write.</li>
+<li>
+<p>A preparation request sends a shelved dataset no <code>go</code> and follows it as <code>shelved</code>
+(<code>prep_nudge</code>, <code>_followed_state</code>). The request is <code>done</code> when each of its datasets is
+prepared or shelved.</p>
+<p>A request resting at <code>stopped</code> gets a <code>recheck</code> from buffer-api when a dataset it names is
+shelved or written <code>prepared</code> (<code>_recheck_requests</code>). The request reads its datasets again and
+moves itself to <code>done</code> if that now holds. When buffer-api starts it tells every resting request the same
+(<code>recheck_resting</code>), for one that was not told.</p>
+<p>The Designer's <i>to prepare</i> list leaves a shelved dataset out.</p>
+</li>
+</ul>
+<h2 id="chapter-reference-13">13. HTTP API</h2>
+<p>Use the installation’s service URL. Replace braces with URL-encoded values. <code>{buffer}</code> denotes a
+version ID, <code>{key}</code> a subject key on subject routes, and <code>{number}</code> its numeric identity.
+Kinds are dataset, buffer and prep for subjects; raw and staged for assets. Query parameters follow
+<code>?</code>; other inputs are JSON fields or models from <code>mia_buffers/api.py</code>.
+A dash means no body or special query. Paged lists accept <code>limit</code> and <code>offset</code>;
+see <a href="#docs/reference/every-table-is-paged-by-the-server">table queries</a>.</p>
+<aside class="warning"><b>Access:</b> read and consumer are open. Action requires JSON and rejects a foreign
+Origin; that is not a login. Worker requires the bearer token, including when naming an action actor or root.
+Use <code>mia_core.registry.Registry</code> for worker calls. Never expose this token in the page.
+See <a href="#docs/reference/capability-levels">capabilities</a>.</aside>
+<h3 id="reference-http-examples">Requests and responses</h3>
+<p>Examples show selected response fields, not complete objects. Check the service and a version before
+registering. The last two calls create a consumer and record a draw; use peek for inspection without a draw.</p>
+<pre>GET /health
+200 {"temporal":true,"queues":{"mia-data":true}}
+
+GET /buffers/i42-e73/status
+200 {"buffer":"i42-e73","servable":{"train":12,"val":2}}
+
+POST /buffers/i42-e73/consumers
+{"name":"trainer","host":"node","pid":123,"split":"train"}
+201 {"consumer_id":"c1"}
+
+GET /buffers/i42-e73/next?consumer=c1&amp;n=1
+200 {"descriptors":[{"volume":"rec/v0.zarr","seq":1}]}</pre>
+<p>For an action, read <code>GET /subjects/dataset/rec</code> first. Suppose it shows revision 7 and
+offers resume. Send <code>Content-Type: application/json</code>. A 202 means accepted, not completed;
+read the timeline to see the result. Reuse the key only for the same decision.</p>
+<pre>POST /datasets/rec/actions
+{"action":"resume","revision":7,"key":"example-rec-7"}
+202 {"action":"resume","state":"sent"}</pre>
+<h3 id="reference-http-errors">Response codes and next steps</h3>
+<table><thead><tr><th>HTTP</th><th>Meaning</th><th>Next step</th></tr></thead><tbody>
+<tr><td>204</td><td>Nothing drawable.</td><td>Check available splits, dims and missing or quarantined volumes. Do not parse JSON.</td></tr>
+<tr><td>401 / 403 / 415</td><td>Worker credentials, origin or media type refused.</td><td>Check the caller, host and JSON content type, not the subject.</td></tr>
+<tr><td>404</td><td>Unknown resource or consumer.</td><td>Check key versus number versus version, then consumer registration.</td></tr>
+<tr><td>409</td><td>Wrong stage, stale decision or version not serving.</td><td>Read error, current actions, revision and events before deciding again.</td></tr>
+<tr><td>410</td><td>Retired version.</td><td>Choose another serving ID explicitly.</td></tr>
+<tr><td>416</td><td>Outside evaluation list.</td><td>Check from against the returned size.</td></tr>
+<tr><td>422</td><td>Invalid input.</td><td>Read error; check model, required fields and constraints.</td></tr>
+<tr><td>503</td><td>Service dependency or delivery unavailable.</td><td>Check health and action state before retrying with the original key.</td></tr>
+</tbody></table>
+<p>For example, a draw after retirement returns <code>410 {"error":"buffer retired"}</code>.
+For <code>next</code> and <code>split</code>, n is 1–1,024 (default 1), from is a zero-based offset,
+dims is a comma-separated filter. Encode a literal + as %2B.</p>
+<h3 id="reference-api-training">Training and buffer versions</h3>
+<table class="routes"><thead><tr><th>Route</th><th>Access</th><th>Input</th><th>Returns</th></tr></thead><tbody>
+<tr><td><code>GET /buffers</code></td><td>read</td><td>?spec</td><td>buffers</td></tr>
+<tr><td><code>GET /buffers/{buffer}/status</code></td><td>consumer</td><td>-</td><td>config, servable, missing, quarantined, draws</td></tr>
+<tr><td><code>POST /buffers/{buffer}/consumers</code></td><td>consumer</td><td>name, host, pid, split; optional rank, mode</td><td>consumer_id</td></tr>
+<tr><td><code>GET /buffers/{buffer}/next</code></td><td>consumer</td><td>?consumer, n, dims</td><td>train descriptors</td></tr>
+<tr><td><code>GET /buffers/{buffer}/split/{split}</code></td><td>consumer</td><td>?consumer, from, n, dims</td><td>descriptors, size, exhausted</td></tr>
+<tr><td><code>GET /buffers/{buffer}/peek</code></td><td>read</td><td>?split</td><td>sample and level images</td></tr>
+<tr><td><code>GET /buffers/{buffer}/consumers</code></td><td>read</td><td>-</td><td>consumer rows</td></tr>
+<tr><td><code>GET /usage/{buffer}</code></td><td>read</td><td>-</td><td>last hour and daily usage</td></tr>
+<tr><td><code>GET /buffers/{buffer}/volumes</code></td><td>read</td><td>-</td><td>volume rows</td></tr>
+<tr><td><code>GET /buffers/{buffer}/datasets</code></td><td>read</td><td>?included=1 for serving or revoked</td><td>dataset board</td></tr>
+<tr><td><code>GET /buffers/{buffer}/events</code></td><td>read</td><td>-</td><td>version events</td></tr>
+<tr><td><code>PUT /buffers/{buffer}</code></td><td>worker</td><td>BufferConfig</td><td>buffer ID</td></tr>
+<tr><td><code>PUT /buffers/{buffer}/volumes/{volume_id}</code></td><td>worker</td><td>VolumeBody</td><td>volume registration and frozen list changes</td></tr>
+<tr><td><code>DELETE /buffers/{buffer}/volumes/{volume_id}</code></td><td>worker</td><td>-</td><td>deleted volume</td></tr>
+<tr><td><code>PUT /buffers/{buffer}/datasets/{record}</code></td><td>worker</td><td>status; reason, job, at</td><td>dataset status</td></tr>
+<tr><td><code>POST /buffers/{buffer}/events</code></td><td>worker</td><td>kind; issue, event_id, detail</td><td>event</td></tr>
+<tr><td><code>DELETE /buffers/{buffer}/refs</code></td><td>worker</td><td>-</td><td>released references and archive result; separate event required</td></tr>
+</tbody></table>
+<h3 id="reference-api-definitions">Definitions, requests and actions</h3>
+<table class="routes"><thead><tr><th>Route</th><th>Access</th><th>Input</th><th>Returns</th></tr></thead><tbody>
+<tr><td><code>POST /plan</code></td><td>read</td><td>spec; optional page</td><td>plan or preview</td></tr>
+<tr><td><code>POST /specs/parse</code></td><td>read</td><td>spec</td><td>parsed spec with defaults</td></tr>
+<tr><td><code>POST /specs</code></td><td>action</td><td>spec; optional action go, plan_first, key</td><td>saved subject or action</td></tr>
+<tr><td><code>POST /specs/{name}/actions</code></td><td>action</td><td>ActionBody</td><td>buffer action</td></tr>
+<tr><td><code>POST /datasets/{record}/actions</code></td><td>action</td><td>ActionBody</td><td>dataset action</td></tr>
+<tr><td><code>POST /prep</code></td><td>action</td><td>spec; optional buffer number, key, host choices</td><td>request action</td></tr>
+<tr><td><code>POST /prep/{number}/actions</code></td><td>action</td><td>ActionBody</td><td>request action</td></tr>
+<tr><td><code>GET /actions/{action_id}</code></td><td>read</td><td>-</td><td>delivery state and payload</td></tr>
+<tr><td><code>PUT /actions/{action_id}</code></td><td>worker</td><td>state refused, detail</td><td>updated action</td></tr>
+</tbody></table>
+<h3 id="reference-api-catalog">Catalog, datasets and images</h3>
+<table class="routes"><thead><tr><th>Route</th><th>Access</th><th>Input</th><th>Returns</th></tr></thead><tbody>
+<tr><td><code>GET /catalogs</code></td><td>read</td><td>-</td><td>synced refs</td></tr>
+<tr><td><code>GET /records</code></td><td>read</td><td>?ref</td><td>ref and records</td></tr>
+<tr><td><code>PUT /records/{ref}</code></td><td>worker</td><td>records: path/record entries</td><td>ref and count</td></tr>
+<tr><td><code>GET /catalog/datasets</code></td><td>read</td><td>catalog filters and paging</td><td>rows, total and facets</td></tr>
+<tr><td><code>GET /catalog/datasets/{record}</code></td><td>read</td><td>-</td><td>record detail</td></tr>
+<tr><td><code>GET /datasets</code></td><td>read</td><td>?state</td><td>registry rows</td></tr>
+<tr><td><code>GET /datasets/{record}</code></td><td>read</td><td>-</td><td>row with status</td></tr>
+<tr><td><code>PUT /datasets/{record}</code></td><td>worker</td><td>dataset fields</td><td>merged row</td></tr>
+<tr><td><code>POST /sync/datasets</code></td><td>worker</td><td>-</td><td>prepared, demoted, revoked_kept</td></tr>
+<tr><td><code>GET /crops/{folder}/{crop_id}/{raw|overlay}.png</code></td><td>read</td><td>-</td><td>saved crop PNG</td></tr>
+<tr><td><code>GET /gallery/i{issue}-e{event}/{sha}/{crop_id}/{raw|overlay}.png</code></td><td>read</td><td>-</td><td>round crop PNG</td></tr>
+</tbody></table>
+<h3 id="reference-api-subjects">Subjects and evidence</h3>
+<table class="routes"><thead><tr><th>Route</th><th>Access</th><th>Input</th><th>Returns</th></tr></thead><tbody>
+<tr><td><code>GET /subjects</code></td><td>read</td><td>?status, kind</td><td>subjects</td></tr>
+<tr><td><code>GET /subjects/{kind}</code></td><td>read</td><td>?buffer for prep</td><td>subjects of one kind</td></tr>
+<tr><td><code>GET /subjects/{kind}/{key}</code></td><td>read</td><td>-</td><td>subject with actions</td></tr>
+<tr><td><code>GET /lookup</code></td><td>read</td><td>?q</td><td>matching subjects</td></tr>
+<tr><td><code>GET /timeline/{kind}/{number}</code></td><td>read</td><td>-</td><td>subject, entries, actions, cases</td></tr>
+<tr><td><code>GET /jobs/{where}</code></td><td>read</td><td>-</td><td>gzip JSON</td></tr>
+<tr><td><code>PUT /subjects/{kind}/{number}</code></td><td>worker</td><td>key; stage, data</td><td>subject</td></tr>
+<tr><td><code>POST /timeline/{kind}/{number}</code></td><td>worker</td><td>body, marker, round, stage, data as applicable</td><td>subject and entry</td></tr>
+<tr><td><code>PUT /timeline/{kind}/{number}/{seq}</code></td><td>worker</td><td>comment_url</td><td>ok</td></tr>
+<tr><td><code>PUT /subjects/{kind}/{number}/issue</code></td><td>worker</td><td>issue</td><td>subject</td></tr>
+<tr><td><code>GET /assessments</code></td><td>read</td><td>?subject_kind, subject_ref, gate, by, before, limit</td><td>assessments</td></tr>
+<tr><td><code>GET /assessments/{assessment_id}</code></td><td>read</td><td>-</td><td>assessment</td></tr>
+<tr><td><code>PUT /assessments/{assessment_id}</code></td><td>worker</td><td>AssessmentBody</td><td>assessment</td></tr>
+<tr><td><code>GET /decisions</code></td><td>read</td><td>?gate</td><td>assessments and agreement</td></tr>
+</tbody></table>
+<h3 id="reference-api-host">Host access and transfers</h3>
+<table class="routes"><thead><tr><th>Route</th><th>Access</th><th>Input</th><th>Returns</th></tr></thead><tbody>
+<tr><td><code>POST /hosts/missing</code></td><td>read</td><td>records, prep number or spec key</td><td>hosts awaiting approval</td></tr>
+<tr><td><code>POST /hosts/actions</code></td><td>action</td><td>action, hosts and records or all</td><td>approved or withdrawn</td></tr>
+<tr><td><code>GET /datasets/{record}/hosts</code></td><td>read</td><td>?ask (comma separated)</td><td>hosts, approved, usable, needs</td></tr>
+<tr><td><code>PUT /datasets/{record}/hosts</code></td><td>worker</td><td>hosts; optional round</td><td>refusals and usable hosts</td></tr>
+<tr><td><code>GET /hosts</code></td><td>read</td><td>?days</td><td>host summaries and policy availability</td></tr>
+<tr><td><code>GET /hosts/{host}</code></td><td>read</td><td>?days</td><td>host load levels</td></tr>
+<tr><td><code>GET /hosts/{host}/minutes</code></td><td>read</td><td>?from, to in Unix seconds, up to seven days</td><td>minutes</td></tr>
+<tr><td><code>PUT /transfers/{job}</code></td><td>worker</td><td>service, rows</td><td>job and row count</td></tr>
+</tbody></table>
+<h3 id="reference-api-storage">Storage and budgets</h3>
+<table class="routes"><thead><tr><th>Route</th><th>Access</th><th>Input</th><th>Returns</th></tr></thead><tbody>
+<tr><td><code>GET /locks</code></td><td>read</td><td>-</td><td>lock holders</td></tr>
+<tr><td><code>GET /assets/{kind}</code></td><td>read</td><td>?state, record</td><td>assets and bytes</td></tr>
+<tr><td><code>GET /assets/{kind}/{key}</code></td><td>read</td><td>-</td><td>asset and refs</td></tr>
+<tr><td><code>PUT /assets/{kind}/{key}</code></td><td>worker</td><td>asset fields</td><td>merged asset</td></tr>
+<tr><td><code>POST /sync/assets</code></td><td>worker</td><td>-</td><td>scan counts, paths and skips</td></tr>
+<tr><td><code>GET /keeper</code></td><td>read</td><td>-</td><td>last report or null</td></tr>
+<tr><td><code>PUT /keeper</code></td><td>worker</td><td>report</td><td>saved report</td></tr>
+<tr><td><code>GET /budgets</code></td><td>read</td><td>-</td><td>budgets</td></tr>
+<tr><td><code>GET /budgets/{root}</code></td><td>read</td><td>-</td><td>one budget</td></tr>
+<tr><td><code>POST /budgets/{root}/reserve</code></td><td>worker</td><td>reservation_id, kind; usd, caps</td><td>reservation decision</td></tr>
+<tr><td><code>POST /budgets/{root}/settle</code></td><td>worker</td><td>reservation_id; usd, fetched_bytes, staged_bytes</td><td>updated budget</td></tr>
+</tbody></table>
+<h3 id="reference-api-health">Health, repair and page</h3>
+<table class="routes"><thead><tr><th>Route</th><th>Access</th><th>Input</th><th>Returns</th></tr></thead><tbody>
+<tr><td><code>GET /health</code></td><td>read</td><td>-</td><td>Temporal and queue health</td></tr>
+<tr><td><code>GET /workers</code></td><td>read</td><td>-</td><td>worker reports</td></tr>
+<tr><td><code>PUT /workers/{service}</code></td><td>worker</td><td>commit; optional code</td><td>worker report</td></tr>
+<tr><td><code>GET /schedules</code></td><td>read</td><td>-</td><td>schedule list</td></tr>
+<tr><td><code>GET /runs</code></td><td>read</td><td>-</td><td>open runs</td></tr>
+<tr><td><code>GET /run/{kind}/{number}</code></td><td>read</td><td>?detail=1</td><td>latest run status or detail</td></tr>
+<tr><td><code>POST /runs/terminate</code></td><td>worker</td><td>namespace, id, run_id, reason</td><td>terminated</td></tr>
+<tr><td><code>GET /repair</code></td><td>read</td><td>-</td><td>report with findings or null</td></tr>
+<tr><td><code>PUT /repair</code></td><td>worker</td><td>report</td><td>saved report</td></tr>
+<tr><td><code>GET /cases</code></td><td>read</td><td>?state, days</td><td>cases</td></tr>
+<tr><td><code>GET /cases/{case_id}</code></td><td>read</td><td>-</td><td>case with jobs</td></tr>
+<tr><td><code>POST /cases</code></td><td>worker</td><td>kind, key, rule; number, state, data</td><td>case</td></tr>
+<tr><td><code>PUT /cases/{case_id}</code></td><td>worker</td><td>state, rule, data as applicable</td><td>updated case</td></tr>
+<tr><td><code>GET /</code></td><td>read</td><td>-</td><td>HTML shell</td></tr>
+<tr><td><code>GET /ui/{name}</code></td><td>read</td><td>-</td><td>packaged file</td></tr>
+<tr><td><code>GET /meta</code></td><td>read</td><td>-</td><td>installation metadata</td></tr>
+<tr><td><code>GET /stream</code></td><td>read</td><td>-</td><td>server-sent changes</td></tr>
+</tbody></table>
+<h2 id="chapter-reference-14">14. Dataset readers, review and revocation</h2>
+<h3 id="reference-the-harness-keeps-promises-to-every-dataset-a-snippet-knows-one-source">The harness keeps promises to every dataset; a snippet knows one source</h3>
+<p>The harness is the one part no agent can write or repair. So it holds only what every dataset needs: which pixels
+are needed, what is written, the independent checks, the limits and generic transport. A format's variants, one
+dataset's files and one host's quirks go to the snippet, the binding, a rerun or the debugger's briefing. The
+sources are mia-snippets SPEC §0 and the spec <code>docs/specs/2026-12-05-harness-boundary.md</code>.</p>
+<p>A harness change is proposed only when every dataset needs it, nothing outside the harness can do it, and it is
+small and testable without a real host.</p>
+<p>A harness defect is the harness breaking one of its own promises (asking a reader for more than it needs,
+reporting what it did not check, letting a limit through). A file the harness cannot read is not a harness
+defect.</p>
+<p>The debugger's prompts say so (<code>advise.md</code> and <code>debug.md</code> under
+<code>mia_data/prompts/</code>). The match agent's prompt sends it to the snippet first (<code>match.md</code>). A
+snippet that is given a param its file does not fit says what the file offers in the error of
+<code>harness smoke</code>. <code>harness describe</code> is where the agent looks when the snippet does not.</p>
+<h3 id="reference-a-new-snippet-is-named-after-its-issue">A new snippet is named after its issue</h3>
+<p>The name is <code>&lt;what-it-reads&gt;-i&lt;K&gt;</code>, K being the mia-snippets issue its pull request is for
+(<code>snippet_suffix</code> in <code>mia_data/activities.py</code>). One issue has one pull request, which adds one
+snippet, so no two pull requests add the same name.</p>
+<p>An installation whose <code>github.snippets_repo</code> is a fork sets <code>github.snippet_org</code>, in
+lowercase letters and digits. Its snippets are named <code>&lt;what-it-reads&gt;-&lt;org&gt;-&lt;K&gt;</code>. The
+fork counts its own issues, and a snippet taken from it into the repository it was forked from meets no name
+there.</p>
+<p>The snippets issue asks for the name. <code>adopt_pr_binding</code> fails an open pull request's head whose
+snippet is named otherwise. A merged snippet keeps the name it has. Nothing reads a name for more than identity.</p>
+<h3 id="reference-the-debugger-starts-every-round-on-a-dataset-run-before">The debugger starts every round on a dataset run before</h3>
+<p>The debugger reads the dataset's timeline and its last rounds' job files, looks at the data and writes the match
+agent's one briefing. It does so whoever started the round, and a note on a go is history it reads. The spec is
+<code>docs/specs/2026-12-04-advice-step.md</code>, and the code is <code>_advise</code> in
+<code>mia_data/workflows.py</code> with <code>prompts/advise.md</code>.</p>
+<p>A round that failed, or whose match stopped <code>blocked</code> on a question, is run again once by itself
+(<code>limits.debug_cycles</code>). The new round's debugger reads the stop. No agent runs where a round stopped,
+and nothing asks a person for advice.</p>
+<p>The match agent says with its <code>blocked</code> whether one more look could lift it. It says so as
+<code>answerable</code> in its outcome (<code>MatchResult.answerable</code>). A stop it calls unanswerable rests at
+once and is not run again. Such a stop is a record that names no URL to read, or files that are not there.</p>
+<p>Anything new that should tell the next round something writes it to the timeline. A new stop an agent could lift
+passes <code>question</code> to <code>_finish</code>.</p>
+<p>The walk-through is <a
+href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/docs/mia-data-workflow.md"
+><code>mia-data-workflow.md</code></a>, The debugger.</p>
+<h3 id="reference-approvals-are-assessments-authorization-is-a-function">Approvals are assessments, authorization is a function</h3>
+<p>Every human verdict is written to buffer-api's <code>assessments</code> table before anything acts on it. The
+assessment is <code>by: human:&lt;who&gt;</code>. Its gate is <code>crops</code> for a crop set or PR head, and
+<code>staged</code> for an artifact. A dataset verdict carries <code>action</code>, the id of the action it came
+from, and <code>/decisions</code> reads the note the person wrote from that action.</p>
+<p>The action is allowed only when <code>mia_core.judge.policy.authorized()</code> says so over everything written
+about that subject. The actions are:</p>
+<ul>
+<li><code>publish_crops</code> and the <code>/approve &lt;head&gt;</code> comment in mia-data;</li>
+<li>the approve at the staged gate in mia-buffers.</li>
+</ul>
+<p>The staged gate has one assessment per staged artifact. A refused artifact's volumes are unregistered and its
+dataset fails, and the buffer serves at its floor or goes <code>stopped</code>.</p>
+<p>A staged pyramid is never reused (<code>_reuse</code>) while its newest assessment is a reject.
+<code>plan.auto_approve</code> writes no assessment.</p>
+<h3 id="reference-a-judge-sees-evidence-never-the-authors-reasoning">A judge sees evidence, never the author's reasoning</h3>
+<p>A judge job (<code>mia_core/judge</code>) is <code>claude -p</code> with <code>Read,Glob,Grep</code> only and no
+hosts of its own. It runs over an evidence directory that the worker builds (<code>evidence.build</code>). The
+directory holds these, listed with sha256 in <code>evidence.json</code>:</p>
+<ul>
+<li>the gate's question, <code>prompts/&lt;gate&gt;.md</code>, versioned by its hash;</li>
+<li>the artifacts under judgement;</li>
+<li>the deterministic facts about them.</li>
+</ul>
+<p>Nothing from the author's workspace enters unless the caller names that exact file. Any other file of it raises
+<code>IndependenceError</code>. The binding goes in without its <code>reasons</code>, and agent-written text is
+fenced and labelled as data.</p>
+<p>The judge's final message is one JSON verdict (<code>schema.parse_verdict</code>). Policy then changes some
+verdicts (<code>schema.effective_verdict</code>):</p>
+<ul>
+<li>A <code>reject</code> without a <code>bad</code> finding becomes an approve with notes.</li>
+<li>A confidence under <code>judge.min_confidence</code> becomes an escalate.</li>
+<li>At the crops gate one <code>suspect</code> finding rejects too (<code>suspect_rejects</code>), since a doubted
+set is sent back for rework.</li>
+</ul>
+<p>The result is an assessment <code>by: judge</code> with the evidence digest, model and prompt version. A
+<code>judge.model</code> other than <code>agent.model</code> is a precaution, not a rule.</p>
+<h3 id="reference-an-active-crop-judge-decides-and-a-person-can-overturn-it">An active crop judge decides, and a person can overturn it</h3>
+<p>The spec is <code>2026-11-17-judge-decides.md</code>. With <code>judge.crops.mode: active</code>,
+<code>read_judge</code> asks <code>authorized()</code>, with the gate enabled, about the judge's approve. It returns
+<code>JudgeResult.authorized</code> and <code>worst</code>, the worst finding.</p>
+<p>When every crop is <code>ok</code>, the round goes on as after a person's approve (<code>_judge_grants</code> in
+<code>mia_data/workflows.py</code>). It saves a matched binding's set, or comments <code>/approve &lt;head&gt;</code>
+on the snippet PR.</p>
+<p>When a crop is <code>suspect</code> or <code>bad</code>, the set is sent back (<code>_sends_back</code>,
+<code>_send_back</code>). Its findings go to the developer as a person's reject would
+(<code>crop_test.rework_request</code>): as a snippets issue superseding the binding's reader, or as
+<code>/revise</code> on the pull request.</p>
+<p>The judge's evidence is copied to <code>&lt;work_root&gt;/_evidence/issue-&lt;snippets issue&gt;/</code>
+(<code>share_evidence</code>). autodev mounts that directory read-only into that issue's agent job
+(<code>agent.evidence_dir</code>).</p>
+<p>The judge sends a dataset's sets back <code>judge.crops.max_reworks</code> times since a person last acted. The
+default is 1. After that a doubted set waits at <code>review</code>.</p>
+<p>An escalate, a judge that did not run, and any verdict, go or revoke queued while it looked leave the set to a
+person.</p>
+<p><code>judge.review.mode: active</code> is refused by the config. Nothing grants on the review judge's verdict.</p>
+<h3 id="reference-the-crops-are-right-as-they-are-is-an-outcome-the-developer-states-and-autodev-validates">&quot;The crops are right as they are&quot; is an outcome the developer states and autodev validates</h3>
+<p>A request for rework names itself (<code>Request: &lt;set id&gt;#&lt;n&gt;</code>) and lists its findings. The
+agent that finds nothing to change makes no commits and writes <code>no_change.json</code> in its checkout, answering
+every finding.</p>
+<p>autodev accepts the file only for that request, from a run that ended by itself
+(<code>agent.read_no_change</code>). It posts the answers under the marker <code>no-change &lt;request&gt;</code>. It
+ends a first round <code>answered</code>, which is a stage label, where it would otherwise stop.</p>
+<p>The round reads the marker (<code>AutodevLook.no_change</code>, <code>_answered</code>). What it does depends on
+the set:</p>
+<ul>
+<li>A set the judge doubted (<code>suspect</code> only) is approved by <code>policy:developer</code> and saved.</li>
+<li>A set with a <code>bad</code> finding, and any set a person rejected, goes back to <code>review</code> with the
+answer.</li>
+</ul>
+<p>A round of autodev's with no commits and no such marker says nothing about the crops. On a pull request it still
+brings a person's own revision request back to them.</p>
+<h3 id="reference-sets-outlive-their-round-and-a-verdict-names-its-set">Sets outlive their round, and a verdict names its set</h3>
+<p><code>DatasetState.held</code> is the set that was sent back, by the judge or a person, and not yet superseded by
+an approved one. <code>DatasetState.saved</code> is the saved set. Each is a <code>CropSet</code>: the round, the
+test, the pins, the binding.</p>
+<p>The stage write puts the set under review and the saved one into the subject's <code>data.sets</code>
+(<code>models.sets_view</code>), which the page reads.</p>
+<p>A verdict is about the set under review. The held set takes none. It is what the developer's answer is about, and
+when that answer brings it back to <code>review</code> its round becomes the state's again
+(<code>_switch_to</code>).</p>
+<p>A reject that names the saved set revokes it and starts a round of its own that asks the developer for a fix
+(<code>rework_events</code>, <code>_rework_saved</code>).</p>
+<p>For one set a person's newest verdict decides. Once a person has spoken, <code>authorized()</code> leaves out what
+<code>MACHINE_AUTHORS</code> wrote. These authors are the judge and <code>policy:developer</code>.</p>
+<h3 id="reference-a-persons-verdict-never-waits-for-the-crop-judge">A person's verdict never waits for the crop judge</h3>
+<p>The judge runs as a task beside the round's (<code>_judged</code>, patch <code>verdict-first</code>). The round
+waits for the judge's verdict or for a person's action, whichever comes first.</p>
+<p>A person's action is acted on at once. The judge's job runs on, and its verdict is read as shadow whatever the mode, so it
+grants nothing after a person decided. Its assessment and entry are written.</p>
+<p>The round closes when they are (<code>_guard</code>), so a <code>go</code> sent before that starts its round then.
+A cancel kills the judge's job with the round's (<code>_cancel_round</code>). No run rolls over while a judge looks
+(<code>_roll_due</code>).</p>
+<h3 id="reference-shadow-never-blocks">Shadow never blocks</h3>
+<p>With <code>judge.&lt;gate&gt;.mode: shadow</code> the judge runs on every live round: the crop judge after a
+passing set, the review judge after a pushed head. Its assessment and comment are written, and the round goes on to
+the human gate.</p>
+<p><code>authorized()</code> ignores a judge's approve for a gate that is not <code>active</code>. A judge job that
+fails or writes garbage is an <code>escalate</code> on record plus a comment, never the round's end. Only the
+operator's switches, the pause and the root budget, outrank it.</p>
+<p>The Decisions tab pairs each judge verdict with the newest human verdict on the same subject
+(<code>Ledger.agreement</code>). <code>mia judge eval &lt;gate&gt; &lt;dir&gt;</code> scores a judge over an
+evaluation set. <code>mia exec mia-data collect-judge-set &lt;dir&gt;</code> builds the crops set from human-reviewed
+rounds on disk.</p>
+<h3 id="reference-revocation-deletes-nothing-and-stops-everything">Dataset revocation and quarantine</h3>
+<p><code>revoke</code> on a dataset is the page's <i>Revoke</i>. It is accepted once the dataset has saved crops. The
+activity looks for <code>manifest.json</code> in the dataset folder, and a dataset with none has the action
+refused.</p>
+<p>The <code>revoke_dataset</code> activity does this:</p>
+<ul>
+<li>It writes a <code>reject</code> assessment superseding the dataset's approve, and one per staged artifact of the
+record.</li>
+<li>It marks those artifact rows <code>quarantined</code> (<code>quarantined_at</code>,
+<code>quarantined_by</code>).</li>
+<li>It flips the dataset row to <code>revoked</code>. <code>sync_datasets</code> never merges over it.</li>
+<li>It writes <code>revoked.json</code> beside the manifest last, so the folder is not prepared whatever else is on
+disk.</li>
+</ul>
+<p>The dataset ends in <code>blocked</code>, naming the artifacts and the buffers that drew from the record.</p>
+<p>From that moment buffer-api draws nothing from a quarantined volume and counts it out of <code>servable</code>
+(<code>Ledger.live_volumes</code>), whatever the buffer's workflow or the keeper have done yet.</p>
+<p>The keeper holds a quarantined asset for <code>autonomy.quarantine_days</code> after its references are gone. For a
+serving version whose status lists quarantined volumes, it sends the <code>revoked</code> signal. The buffer
+unregisters those volumes, fails the dataset with the reason and serves on at its floor, or ends in
+<code>stopped</code> below it. <i>Retire</i> stops it altogether.</p>
+<h3 id="reference-only-a-repair-supersedes-a-revocation">Only a repair supersedes a revocation</h3>
+<p>A board approve never writes over an artifact whose newest assessment is a reject. Only a repair supersedes a
+revocation.</p>
+<p>A new <code>go</code> on the dataset that saves its crops removes <code>revoked.json</code>, and the next stage
+write makes the row prepared again. The save repairs by recipe:</p>
+<ul>
+<li>A quarantined artifact that was staged from the binding the save wrote (the asset's <code>binding_hash</code>)
+gets a <code>policy:repair</code> approve and its quarantine mark cleared.</li>
+<li>An artifact of any other binding was read by the recipe that was rejected. It stays quarantined, and the record
+is staged anew.</li>
+</ul>
+<h3 id="reference-revoking-from-the-buffer-side">Revoking from the buffer side</h3>
+<p>From the buffer side, <code>revoke</code> on a serving buffer carries the <code>records</code> to withdraw. On the
+page it is <i>Revoke</i> on the datasets checked under <i>Included datasets</i>. Records not in the buffer are
+ignored. The action rejects and quarantines those records' artifacts and takes the keeper's <code>revoked</code>
+path at once.</p>
+<aside class="warning"><b>Shared artifact:</b> all versions referencing a quarantined artifact lose access to it,
+even when the action targets just one buffer. Other recipes for the same record are not targeted by a buffer revoke.</aside>
+<h2 id="chapter-reference-15">15. Job records, transfers and budgets</h2>
+<h3 id="reference-every-job-leaves-a-record">Every job leaves a record</h3>
+<p><code>CsubJobs</code>, given the service's <code>work_root</code>, writes
+<code>&lt;work_root&gt;/_jobs/&lt;workspace relative to work_root&gt;.json.gz</code>
+(<code>mia_core/jobrecord.py</code>). At submit it writes the request, with <code>env</code> as names only, and
+csub's answer. When the wait sees the job end, it writes:</p>
+<ul>
+<li>the outcome, with LSF's own reason when LSF ended the job (<code>exit_reason</code>);</li>
+<li>what LSF says it used;</li>
+<li>the last 64 kB of stdout and stderr;</li>
+<li>for an agent job (<code>JobSpec.transcript_file</code>), its prompt and its conversation: text, thinking and tool
+calls, no tool output, credentials scrubbed.</li>
+</ul>
+<p>LSF's reason and what LSF says it used both come from csub's last status of the job. They are left out when csub
+has none.</p>
+<p>The agent commands print <code>--output-format stream-json --verbose</code> to <code>claude.jsonl</code>.
+<code>keep_result</code> copies the stream's last line, the result object, to the file the result is read from.</p>
+<p>Writing a record is best effort. A job whose workspace is not under <code>work_root</code> leaves none.
+<code>CsubJobs</code> refuses a job that would get <code>_jobs</code> writable. Nothing deletes a record.</p>
+<p>buffer-api serves the file as it is, with the gzip passed through (<code>GET /jobs/&lt;address&gt;</code>). The
+page renders it at <code>#job/&lt;address&gt;</code>.</p>
+<p>buffer-api looks under its own <code>work_root</code> and then under that of the service that runs autodev on the
+snippets repo. That root is <code>snippets_work_root</code>, which the <code>mia.yaml</code> loader fills when that
+service has a root of its own. Its addresses begin with <code>&lt;owner&gt;__&lt;repo&gt;/</code>.</p>
+<h3 id="reference-what-a-job-asked-of-a-host">What a job asked of a host</h3>
+<p><code>CsubJobs.submit</code> sets <code>MIA_HARNESS_TRANSFERS_DIR</code> to <code>&lt;workspace&gt;/transfers</code>
+for every job. The harness writes one line per host and clock minute to a <code>.jsonl</code> file there. A line
+holds:</p>
+<ul>
+<li>requests;</li>
+<li>connection seconds;</li>
+<li>peak connections;</li>
+<li>bytes;</li>
+<li>the answers by status code or kind;</li>
+<li>the answers that recovered and the ones that ended a call;</li>
+<li>the seconds spent waiting.</li>
+</ul>
+<p>When the wait sees the job end, <code>mia_core.transfers.collect</code> does this:</p>
+<ol>
+<li>It reads the files with <code>read_untrusted</code>: at most 256 files, 8 MiB and 20,000 rows.</li>
+<li>It reduces each line to a typed row with bounded numbers.</li>
+<li>It keeps only rows of hosts in the request's <code>allow_hosts</code> and of minutes not after the read and not
+more than 7 days before it.</li>
+<li>It adds up the rows of one host and minute.</li>
+</ol>
+<p>The record holds the rows as <code>transfers</code> and the lines it dropped as <code>transfers_dropped</code>. In
+place of rows it holds <code>transfers_refused</code>, with the reason, for:</p>
+<ul>
+<li>a job over a limit;</li>
+<li>a record with no first half, which has no <code>request</code> and so no <code>allow_hosts</code> (an empty list
+is not refused);</li>
+<li>files that could not be read.</li>
+</ul>
+<p>A later end of the same job leaves what a record holds of these as it is.</p>
+<p>The same rows go to the ledger through <code>CsubJobs.transfers_sink</code>, which each worker's
+<code>Activities</code> sets to <code>Registry.put_transfers</code>. autodev with no <code>service</code> block has
+no registry and sets none. Both are best effort and fail no wait.</p>
+<p>A worker that starts puts the rows of every record of its work root that ended in the last 7 days. It does so
+inside the start-up report, one record at a time (<code>mia_core.registry.put_transfers_again</code>). The ledger
+replaces row by row: a row put again replaces itself, and rows absent from a later put stay. So this repeats
+nothing.</p>
+<p>One number is read back from a record. A crop job that ended before it wrote <code>crops/report.json</code> (LSF
+killed it) is settled with the bytes of its record's transfers (<code>jobrecord.transferred_bytes</code>), and its
+result entry says the same. A buffer's stage job that left no report counts as 0.</p>
+<h3 id="reference-budgets-attach-to-the-root-request">Budgets attach to the root request</h3>
+<p>Every round is charged to one root, <code>&lt;repo&gt;#&lt;number&gt;</code>, which is the subject that caused it.
+The root is pinned at admission. A preparation request passes its root to the datasets it starts.
+A buffer does not start dataset preparation.</p>
+<p>Before every job the workflow asks <code>paused</code>, then <code>reserve</code> against the caps in
+<code>autonomy.root</code>. The job key is the reservation id, so a retry charges once. After the job,
+<code>settle</code> records what it cost and fetched. A job whose cost is unknown is charged its reservation.</p>
+<p>A refusal names the root, the cap and the usage. In mia-data it ends the round, and in mia-buffers it fails that
+dataset alone. The concurrency cap alone makes the job wait and ask again. The wait is <code>poll_minutes</code>,
+doubling to 30. The budget row notes the job in <code>waiting</code> with the time of the refusal until it is
+reserved.</p>
+<p>The caps bound an episode of work. A root with nothing running whose budget is older than <code>max_days</code>
+starts a fresh epoch at its next job. A root that is busy for <code>max_days</code> straight is stopped.</p>
+<p><code>mia pause</code> stops every round at its next job with &quot;paused by the operator&quot;. A buffer round
+met mid-sourcing leaves its datasets <code>pending</code>, not failed.</p>
+<p>An autodev round is stopped by its submit activity, which refuses to start a job while the pause is set. The issue
+gets the failure comment and <code>needs-human</code>, and a review judge is skipped with a comment.</p>
