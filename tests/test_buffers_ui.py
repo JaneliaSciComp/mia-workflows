@@ -2384,7 +2384,7 @@ def test_the_source_step_says_what_an_approve_at_a_gate_with_jobs_running_serves
     assert bare == " 2 datasets are still being staged and join the buffer as they land."  # a plan with no weights
     flow = squeezed(FILES["flow.js"])
     assert has('here && subject.stage === "staged" ? gateLine(board) : ""', flow)
-    assert has('"The approve serves what is on disk now." + joinLater(board)', flow)
+    assert has('"Approval serves what is on disk now." + joinLater(board)', flow)
 
 
 def test_the_serve_step_names_the_datasets_still_to_land_and_those_that_landed_after_it_began_to_serve() -> None:

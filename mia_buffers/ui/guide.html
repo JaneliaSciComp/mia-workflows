@@ -125,7 +125,7 @@
   This starts new records, continues unfinished work and skips prepared records. The <b>Prepare</b> step
   on a buffer offers the same choice for matching datasets. Open the resulting preparation request to follow each record.
 </p>
-<aside class="warning"><b>Use Restart for a new attempt from scratch.</b> It includes prepared records,
+<aside class="warning"><b>Use Restart for a new round from scratch.</b> It includes prepared records,
 which drop out of new plans until prepared again. Neither button interrupts a running job.
 <a href="#docs/guide/stopped">Which action should I take after a stop?</a></aside>
 <p>A request finishes when every record is prepared or shelved. If it stops, open the remaining records to see
@@ -134,7 +134,7 @@ what they need. <b>Check again</b> refreshes the request without starting work.<
 <p>
   Preparation makes example crops so that image content, channels and labels can be inspected. A label is an
   annotation such as a mask marking individual cells. The dataset page shows
-  its progress, evidence and timeline. If a person is asked to review, the verdict applies to the displayed crop set.
+  its progress, evidence and timeline. When you review, your verdict applies to the displayed crop set.
   Approval saves the reviewed crops. Rejection sends feedback for rework. A saved crop set can also be rejected later, which
   withdraws it and starts rework.
 </p>
@@ -153,18 +153,21 @@ what they need. <b>Check again</b> refreshes the request without starting work.<
 <p>If a job cannot reach its source, <a href="#docs/guide/hosts">check host approvals</a>.</p>
 <h3 id="guide-what-evidence-merits-approval">How should I assess a crop?</h3>
 <p>
-  A file that opens without error can still produce misleading data. The reviewer compares the gallery with the
+  A file that opens without error can still produce misleading data. Compare the gallery with the
   catalog description. Is an apparent channel actually a time point? Does a label outline coincide with its
   structure in the image? A useful rejection identifies the crop set, the affected example and the mismatch. This gives
   the reader developer a testable observation rather than a general request for better crops. The
   <a href="#decisions">Decisions</a> tab brings together assessments, including comparisons where the judge and a
   person inspected the same crop set.
 </p>
+<aside class="example"><b>Example rejection:</b> “In example 3, the mask outlines the cell one diameter
+to the right of the bright nucleus. The same offset appears in examples 5 and 6.” Identify the mismatch;
+you do not have to diagnose the reader.</aside>
 <h2 id="chapter-guide-3">3. Define a buffer</h2>
 <h3 id="guide-why-a-buffer-definition-is-needed">Why a buffer definition is needed</h3>
 <p>
   Different experiments need different data. The buffer definition makes the selection and sampling choices explicit, so that
-  the user can inspect the buffer plan and link a training run to a specific buffer version. The
+  you can inspect the buffer plan and link a training run to a specific buffer version. The
   <a href="#buffers/new">New buffer</a> button opens an unsaved draft.
 </p>
 <p>
@@ -262,7 +265,7 @@ source's downsampling can change the values. Leave it off for consistent reducti
 <p>
   Name the buffer <code>cells-in-context</code>. In <b>YAML</b>, keep the generated header through
   the catalog commit and replace the rest with the example. Check the preview before saving.
-  The <a href="#docs/reference/11">YAML reference</a> lists defaults and constraints. The example below shows the selection, sampling and split
+  The <a href="#docs/reference/11">YAML reference</a> lists defaults and constraints. The example below shows the selection, sampling, split and approval
   sections of the buffer definition, not a standalone file. It admits annotated 2D records under the listed licences. It
   does not require every crop to contain a label.
 </p>
@@ -279,7 +282,9 @@ sampling:
   weighting: {scheme: temperature, over: [modality, dataset], temperature: 0.5}
 splits:
   fractions: {train: 0.8, val: 0.1, test: 0.1}
-  seed: 7</pre>
+  seed: 7
+ready: {min_fraction: 0.8, finished_weight: 0.9}
+plan: {auto_approve: false}</pre>
 <p>
   <b>Weights answer a different question from splits.</b> A split reserves material for a purpose. A weight
   describes how often a source should contribute. With the grouping above, temperature zero gives modalities equal
@@ -305,11 +310,10 @@ splits:
   - {name: content}
   - {name: labelled}</pre>
 <p>
-  The content check rejects blank or constant images, and a new buffer starts with it on. The labelled check requires annotation in the crop itself: one
+  The content check rejects blank or constant images. New buffer controls enable it; our YAML omits it. The labelled check requires annotation in the crop itself: one
   annotated pixel is enough, so a point or a thin outline counts. It looks at the whole area the crop covers at its
-  coarsest level, so the finest level of a crop may hold none. A source with no label array has none, so a
-  dataset whose annotations are only per image (a class, a count) is left out of the plan under this filter, with
-  that reason. A filter may leave a dataset with fewer samples. It does not make another dataset contribute the missing samples.
+  coarsest level, so the finest level of a crop may hold none. A dataset with only image-level annotations (a class, a count) has no label array.
+  The plan excludes it under this filter and explains why. A filter may leave a dataset with fewer samples. It does not make another dataset contribute the missing samples.
 </p>
 <h2 id="chapter-guide-4">4. Prepare datasets and review the buffer plan</h2>
 <p>
@@ -378,7 +382,7 @@ splits:
     <text x="665" y="106" class="label" text-anchor="middle">60%</text>
   </svg>
   <figcaption>
-  For the 20 datasets in our example, suppose you set <code>ready.min_fraction: 0.8</code> in YAML before planning. Nine are servable in A and six in B. At an 80%
+  For the 20 datasets in our example, we set <code>ready.min_fraction: 0.8</code>. Nine are servable in A and six in B. At an 80%
   requirement, A cannot compensate for B. A person approving this buffer version accepts a 60% floor for B. The floor for A
   stays at 80%.
 </figcaption>
@@ -514,8 +518,7 @@ print(len(validation))  # actual list size, not the requested count</pre>
 </p>
 <p>
   <b>Shelve</b> sets aside a subject with a reason when no round is open. A shelved dataset is not selected for
-  buffer plans or started by preparation requests. <b>Unshelve</b> makes it available again. A dataset waiting for review is cancelled
-  before it is shelved.
+  buffer plans or started by preparation requests. <b>Unshelve</b> makes it available again. If you shelve a dataset awaiting review or a buffer awaiting approval, the system cancels the round first.
 </p>
 <p>
   When a dataset or a request <b>needs human</b>, the first line explains what to do and links to the
@@ -565,7 +568,7 @@ See <a href="#docs/reference/the-recipe-pin">the recipe pin</a>.</p>
 <h3 id="guide-stopped">Resume, Restart or wait?</h3>
 <p>Read the first line and timeline on the dataset page. At <code>debugging</code> wait for the automatic
 retry unless you need <b>Restart now</b>. The debugger inspects previous jobs and the source before briefing
-the reader agent. A stop that needs your approval will not be fixed by repeated retries.</p>
+the reader agent. Retries cannot replace a required approval.</p>
 <ul>
 <li><b>Resume</b> after a temporary problem. It keeps completed steps and the exact catalog, reader and
 harness versions. A force stop loses these results.</li>
@@ -585,18 +588,13 @@ current versions. On a request this also repeats work for prepared records.</li>
   about ten minutes later. Where the repair agent is set not to act, press <b>Resume</b>.
 </p>
 <p>
-  The <a href="#hosts">Hosts</a> tab lists the hosts that wait for approval, those approved for all datasets, those
-  approved for single datasets and those withdrawn, with how much each served in the last week, how fast and how
-  often its requests failed. A host or a pattern such as <code>*.example.org</code> can be typed in and approved for
-  all datasets before any dataset needs it, and a host approved for single datasets can be approved for all of them
-  with one click. Clicking a host shows the datasets that need it. The first line says whether the installation
-  approves hosts automatically. When it does, a host a dataset needs is approved for that dataset alone as soon as it
-  is needed; a pattern, <code>raw.githubusercontent.com</code>, a withdrawn host and the domains above it, and the
-  refused hosts beyond five that the dataset's catalog record does not name still wait for a person. A withdrawn host
-  keeps its place among the five. No GitHub host other than <code>raw.githubusercontent.com</code> is ever approved,
-  and that one only for one dataset at a time.
+  On <a href="#hosts">Hosts</a>, check the approval scope, recent transfers and failures. Select a host to see
+  which datasets need it. If automatic approval is enabled, some names still require a decision, including
+  patterns and <code>raw.githubusercontent.com</code>. Check the
+  <a href="#docs/reference/automatic-approval">approval rules and exceptions</a> before acting.
 </p>
 <p>
   Approval is a security decision. A host approved for all datasets can be reached by every dataset's jobs, so
-  approving for one dataset is the narrower choice.
+  prefer <b>For this dataset</b>. Check that the destination belongs to the archive or a documented storage
+  provider. If you cannot account for a redirect, ask the operator before approving it.
 </p>
