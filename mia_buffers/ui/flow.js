@@ -795,7 +795,8 @@ function planStep(pane, subject, redraw, _wanted, entries) {
 // What a dataset that is not on disk does, by its status on the board and in the order a round passes them.
 const DOING = {
   staging: "being staged",
-  pending: "waiting for a slot",
+  pending: "waiting for a stage slot",
+  "waiting-slot": "waiting for a slot on their host",
   "waiting-lock": "waiting for a lock on the raw cache",
   blocked: "waiting for room in the raw cache",
   "waiting-drop": "waiting for their files",
@@ -809,9 +810,7 @@ export function restLine(board, limits) {
   const rest = board.filter(dataset => dataset.status !== "servable"),
     counts = {};
   for (const dataset of rest) counts[dataset.status] = (counts[dataset.status] || 0) + 1;
-  const slots = limits?.parallel
-      ? ` (${num(limits.parallel)} jobs at once in a round, and each host has its limit)`
-      : "",
+  const slots = limits?.parallel ? ` (${num(limits.parallel)} jobs at once in a round)` : "",
     parts = [...new Set([...Object.keys(DOING), ...Object.keys(counts)])]
       .filter(status => counts[status])
       .map(status => `${num(counts[status])} ${DOING[status] || status}${status === "pending" ? slots : ""}`);
@@ -820,7 +819,7 @@ export function restLine(board, limits) {
 // At the staged gate a round may still run stage jobs: enough of the sampling weight in play has finished, and
 // the rest joins the version as it lands. In play is a dataset that waits for nothing outside the round.
 const RUNNING = new Set(["staging", "pending"]),
-  OUTSIDE = new Set(["blocked", "waiting-lock", "waiting-drop", "waiting-dataset"]);
+  OUTSIDE = new Set(["blocked", "waiting-lock", "waiting-slot", "waiting-drop", "waiting-dataset"]);
 const stillRunning = board => board.filter(dataset => RUNNING.has(dataset.status));
 const weightOf = rows => rows.reduce((sum, dataset) => sum + (dataset.weight || 0), 0);
 // `rows`' share of the board's weight in play as a percentage, or "" for a board whose plan gives no weights

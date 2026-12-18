@@ -392,12 +392,14 @@ class Activities:
         return Reservation(False, str(out.get("reason", "")), wait=bool(out.get("wait")), host=str(out.get("host", "")))
 
     @activity.defn(name="slot_room")
-    async def slot_room(self, root: str, names: list[str], waiting: list[str] | None = None) -> dict[str, int]:
+    async def slot_room(
+        self, root: str, names: list[str], waiting: dict[str, list[str]] | None = None
+    ) -> dict[str, int]:
         """How many more jobs may start now under each of `names`: "" is the root's concurrency cap, any other
         name a host's slots. A round that was told to wait reads this before it asks again; `waiting` are the
-        reservations it looks for, which the ledger notes as still waiting."""
+        reservations it looks for, each with the hosts it waits for a slot on: the ledger notes them as waiting."""
         caps = self.cfg.autonomy.caps()
-        return await asyncio.to_thread(self.registry.free, root, caps, names, waiting or [])
+        return await asyncio.to_thread(self.registry.free, root, caps, names, waiting or {})
 
     @activity.defn(name="settle")
     async def settle(self, root: str, reservation_id: str, usd: float | None = None, fetched_bytes: int = 0) -> None:

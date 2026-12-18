@@ -164,7 +164,9 @@ it ends. The reservation now names the job's hosts and the address its job's rec
   a round asks again only when it found one. A snippet round's submit answers that its job waits, and the
   round submits again after five minutes.
 - **A look says that its job still waits.** A waiting job no longer asks, so the look names the reservations
-  it is for and the ledger gives their wait notes the time of the look. The host's page lists a job that has
+  it is for, each with the hosts it waits for, and the ledger notes them as waiting at the time of the look.
+  A buffer round names every dataset that waits, also one that never asked because the round knew its host to
+  be full. The host's page lists a job that has
   waited for hours, and the repair agent, which reads a round with no job and no activity as hung, reads a
   fresh note as a wait, for a dataset round and a buffer round alike.
 - **A buffer round's waiting costs one activity every five minutes, whatever waits.** A buffer round runs its
@@ -407,11 +409,22 @@ Left to the builder:
 - **A snippet round's reservation** is under the root `<snippets repo>#<issue>`, with no caps, and its id is
   the address of the job's record.
 - **Slot rows freed over 30 days ago** are removed when buffer-api starts.
-- **A job under a pattern takes one slot, on the pattern's name.** The pattern's limit is learned from the
-  transfer rows of the hosts under its domain.
+- **A job under a pattern takes one slot, on the pattern's name** (buffer-api drops the names it covers). The
+  pattern's limit is learned from the transfer rows of the hosts under its domain.
 - **A dataset's Hosts card marks a wait** of a job of the dataset's own round and of its stage job in a
   buffer round. A snippet round's job for the dataset is not marked.
 - **The Source step's line names no link.** It says that each host has its limit; the waiting dataset's row
   gives the host and the count.
+
+- **A buffer round's dataset that waits for a slot is `waiting-slot`**, a status of its own beside `pending`
+  (which waits for one of the round's own stage slots). Other rounds' jobs may hold the slot, so the dataset
+  has no job: the staged gate opens over it, a go at the gate abandons it, and the day limit drops it, as for
+  a dataset that waits for quota.
+- **A buffer round's dataset waits for the host that refused it**, also one its first binding read did not
+  name.
+- **A host a job names beside a pattern that covers it** takes the pattern's slot alone.
+
+A review of the whole branch (2026-12-18) found the last three and that a look renewed only the notes of jobs
+that had been refused; each has a test named after what it holds.
 
 Owed: the check of §8 on the installation, after the merge.

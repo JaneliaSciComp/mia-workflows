@@ -1421,11 +1421,27 @@ def test_a_look_for_room_renews_the_wait_note_of_the_job_it_is_for(tmp_path, mon
     assert full["wait"] and full["host"] == "files.example.org"
     asked = s.ledger.budget("o/buffers#7")["waiting"]["job-4"]
     monkeypatch.setattr(api_module.time, "time", lambda: asked + 300)
-    look = {"hosts": ["files.example.org"], "waiting": ["job-4", "job-1", "never-asked"]}
+    on = ["Files.Example.org"]
+    look = {"hosts": ["files.example.org"], "waiting": {"job-4": on, "job-1": on, "never-asked": on, "capped": []}}
     assert worker(s, "POST", "/budgets/o%2Fbuffers%237/room", look)[1]["hosts"] == {"files.example.org": 0}
-    assert s.ledger.budget("o/buffers#7")["waiting"] == {"job-4": asked + 300}  # a job that holds a slot is no waiter
-    assert [wait["at"] for wait in s.ledger.host_waits("files.example.org", asked + 300)] == [asked + 300]
+    # a job that holds a slot is no waiter; one whose round never let it ask is, and so is one the cap holds back
+    assert s.ledger.budget("o/buffers#7")["waiting"] == dict.fromkeys(("job-4", "never-asked", "capped"), asked + 300)
+    waits = s.ledger.host_waits("files.example.org", asked + 300)
+    assert [(wait["reservation"], wait["at"]) for wait in waits] == [
+        ("job-4", asked + 300),
+        ("never-asked", asked + 300),
+    ]
+    assert worker(s, "POST", "/budgets/nobody/room", look)[0] == 200 and s.ledger.budget("nobody") is None
     assert s.ledger.slots_held() == {"files.example.org": 3}  # and still nothing taken
+
+
+def test_a_host_under_a_pattern_the_job_also_names_takes_the_patterns_slot_alone(tmp_path):
+    """A job reads `abc.dl.files.example` under the approved `*.dl.files.example` and is given both names: it is
+    one job on one archive, so it takes one slot, where the pattern's limit is learned."""
+    s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t")
+    given = ["abc.dl.files.example", "*.dl.files.example", "dl.files.example", "other.example.org"]
+    assert _reserve_on(s, "job-1", given)[1]["ok"]
+    assert s.ledger.slots_held() == {"*.dl.files.example": 1, "dl.files.example": 1, "other.example.org": 1}
 
 
 def test_a_reservation_with_a_name_that_is_no_host_is_refused(tmp_path):

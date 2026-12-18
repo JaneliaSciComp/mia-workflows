@@ -34,6 +34,7 @@ BOARD_STATUSES = (
     "pending",
     "waiting-dataset",
     "waiting-lock",
+    "waiting-slot",
     "waiting-drop",
     "blocked",
     "staging",
@@ -1332,29 +1333,36 @@ class Ledger:
         root: str,
         caps: Mapping[str, float],
         limits: Mapping[str, int],
-        waiting: Sequence[str] = (),
+        waiting: Mapping[str, Sequence[str]] | None = None,
         now: float | None = None,
     ) -> dict:
         """What is free now, for a round that was told to wait and looks before it asks again: {jobs, hosts}.
         `jobs` is how many more jobs `root` may run at once under `caps` (None with no such cap), `hosts` how
         many slots each host of `limits` has left of its limit. A count under zero says a limit fell below what
         is held. Nothing is taken: a reservation asked for after a look can still be refused. `waiting` names
-        the reservations the look is for: the note of each that was told to wait (the row's `waiting`, its
-        `host_waits` rows) gets the time of the look, so a job that waits long still reads as waiting."""
+        the reservations the look is for, each with the hosts it waits for a slot on: each is noted as waiting
+        at the time of the look (the row's `waiting`, a `host_waits` row per host), so a job that waits long
+        still reads as waiting, and so does one that never asked because its round knew the host to be full. A
+        reservation the root holds or has closed is no waiter, and a root with no budget row notes nothing."""
         now = time.time() if now is None else now
         with self._transaction() as db:
             stored = db.execute("SELECT data FROM budgets WHERE root = ?", (root,)).fetchone()
             row = json.loads(stored[0]) if stored else {}
-            noted = [name for name in waiting if name in (row.get("waiting") or {})]
+            noted = {name: hosts for name, hosts in (waiting or {}).items() if stored and not self._known(row, name)}
             if noted:
-                row["waiting"].update(dict.fromkeys(noted, now))
+                row.setdefault("waiting", {}).update(dict.fromkeys(noted, now))
                 db.execute("INSERT OR REPLACE INTO budgets VALUES (?, ?, ?)", (root, json.dumps(row), now))
-                asked = [(now, root, name) for name in noted]
-                db.executemany("UPDATE host_waits SET at = ? WHERE root = ? AND reservation = ?", asked)
+                asked = [(host, name, root, now) for name, hosts in noted.items() for host in hosts]
+                db.executemany("INSERT OR REPLACE INTO host_waits VALUES (?, ?, ?, ?)", asked)
             slots = db.execute("SELECT host, COUNT(*) FROM host_slots WHERE freed IS NULL GROUP BY host").fetchall()
         cap, held = caps.get("max_concurrent_jobs"), dict(slots)
         jobs = None if cap is None else int(cap) - int(row.get("running", 0))
         return {"jobs": jobs, "hosts": {host: limit - held.get(host, 0) for host, limit in limits.items()}}
+
+    @staticmethod
+    def _known(row: dict, reservation_id: str) -> bool:
+        """Whether the budget row holds the reservation or has closed it."""
+        return reservation_id in row["open"] or reservation_id in row["closed"]
 
     def slots_held(self) -> dict[str, int]:
         """How many slots are held on each host now; a host with none is left out."""

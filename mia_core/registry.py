@@ -6,7 +6,7 @@ import asyncio
 import functools
 import logging
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from types import TracebackType
 from typing import Any
@@ -359,15 +359,25 @@ class Registry:
         body |= {"hosts": list(hosts), "record": record}
         return self.request("POST", f"/budgets/{quote(root, safe='')}/reserve", json=body)
 
-    def room(self, root: str, caps: dict[str, float], hosts: Sequence[str], waiting: Sequence[str] = ()) -> dict:
+    def room(
+        self,
+        root: str,
+        caps: dict[str, float],
+        hosts: Sequence[str],
+        waiting: Mapping[str, Sequence[str]] | None = None,
+    ) -> dict:
         """What is free now: {jobs, hosts}. `jobs` is how many more jobs the root may run at once under `caps`
         (None with no such cap), `hosts` the free slots of each of `hosts`. It reserves nothing; the reservations
-        of `waiting` that were told to wait are noted as still waiting."""
-        body = {"caps": caps, "hosts": list(hosts), "waiting": list(waiting)}
+        of `waiting` (each with the hosts it waits for a slot on) are noted as waiting."""
+        body = {"caps": caps, "hosts": list(hosts), "waiting": {name: list(on) for name, on in (waiting or {}).items()}}
         return self.request("POST", f"/budgets/{quote(root, safe='')}/room", json=body)
 
     def free(
-        self, root: str, caps: dict[str, float], names: Sequence[str], waiting: Sequence[str] = ()
+        self,
+        root: str,
+        caps: dict[str, float],
+        names: Sequence[str],
+        waiting: Mapping[str, Sequence[str]] | None = None,
     ) -> dict[str, int]:
         """How many more jobs may start now under each of `names`: "" is the root's jobs at once (1 with no
         such cap: nothing to wait for), any other name a host's slots. A round that was told to wait reads this

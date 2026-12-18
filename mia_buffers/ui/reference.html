@@ -302,8 +302,9 @@ charging again. The same call takes the job's host slots (Host slots, below).</l
 <code>{reservation_id, usd, fetched_bytes, staged_bytes}</code>. A closed or unknown reservation is a no-op.</li>
 <li><code>POST /budgets/&lt;root&gt;/room</code> is a worker route. It takes <code>{caps, hosts, waiting}</code> and
 answers <code>{jobs, hosts}</code>: how many more jobs the root may run at once, and the free slots of each host. It
-reserves nothing. <code>waiting</code> names the reservations the look is for: the wait note of each that was told to
-wait gets the time of the look.</li>
+reserves nothing. <code>waiting</code> maps each reservation the look is for to the hosts it waits for a slot on:
+each is noted as waiting at the time of the look, in the budget row and with a <code>host_waits</code> row per host.
+A reservation the root holds or has closed is no waiter.</li>
 <li><code>GET /budgets/&lt;root&gt;</code> and <code>GET /budgets</code> are read routes.</li>
 </ul>
 <p>A budget row is
@@ -426,7 +427,8 @@ host's limit is <code>start</code>, and the learned limit is only shown.</li>
 </ul>
 <p>The reserve route names the job's hosts and the address of its record. buffer-api gives the ledger each
 host's limit (<code>_slot_limit</code> in <code>mia_buffers/api.py</code>) and refuses with 422 a name that is
-neither a host nor a pattern. A pattern is counted under its own name. <code>/meta</code> gives the three
+neither a host nor a pattern. A pattern is counted under its own name, and a host the job names beside a pattern
+that covers it takes the pattern's slot alone. <code>/meta</code> gives the three
 settings as <code>host_slots</code>.</p>
 <h3 id="reference-a-hosts-limit">A host's limit</h3>
 <p>A host's limit is learned from what its jobs did in the last seven days: the slots they held and the transfer
@@ -462,7 +464,9 @@ evidence, the wait share and whether it is full, which is null under 30 minutes)
 <p>A job that is told to wait holds nothing while it waits, and its round looks before it asks again. A look is
 <code>POST /budgets/&lt;root&gt;/room</code> (the activity <code>slot_room</code>), every five minutes
 (<code>SLOT_WAIT</code>). It reserves nothing, so the reservation that follows can still be refused.</p>
-<p>A look names the reservations it is for, and the ledger gives their wait notes the time of the look. A job that
+<p>A look names the reservations it is for, each with the hosts it waits for a slot on, and the ledger notes each
+as waiting at the time of the look. A buffer round names every dataset that is <code>waiting-slot</code>, also one
+that never asked because the round knew its host to be full. A job that
 waits for hours therefore stays in its host's list of waiting jobs. The repair agent reads the same note
 (<code>_slot</code> in <code>mia_buffers/sweep.py</code>, for a dataset round and a buffer round): a round whose note
 is younger than <code>MAX_POLL_MINUTES</code> waits for a slot and is not quiet, though it has no job and no
@@ -862,6 +866,7 @@ its status is one of these:</p>
 <li><code>waiting-drop</code>;</li>
 <li><code>blocked</code> (quota);</li>
 <li><code>waiting-lock</code>;</li>
+<li><code>waiting-slot</code>;</li>
 <li><code>waiting-dataset</code>.</li>
 </ul>
 <p>So a plan larger than the disk opens on what can run now. At 1 the gate opens when no dataset has a job left.</p>
@@ -1382,7 +1387,8 @@ pyramid.</li>
 the record nothing.</p></li>
 <li><p><b>Room.</b> A dataset whose job would be told to wait for a slot does not ask. It waits until the round's
 look finds a slot free on each of its hosts and under the root's <code>max_concurrent_jobs</code> (A round's wait
-for a slot). It holds no stage slot and no lock meanwhile.</p></li>
+for a slot). It holds no stage slot and no lock meanwhile, and is <code>waiting-slot</code> with the reason: its
+job's refusal, or what the round's last look found.</p></li>
 <li><p><b>Stage slot.</b> The dataset takes one of <code>sourcing.parallel</code> (<code>StageSlots</code> in
 <code>mia_buffers/workflows.py</code>).</p></li>
 <li><p><b>Lock.</b> With the slot in hand, the worker tries <code>locks/raw/&lt;record&gt;</code> once. If another
@@ -1397,7 +1403,8 @@ until it takes the lock and looks at the disk again.</p></li>
 <li><p><b>Reservation.</b> The job's reservation is the last thing the round asks for, and it asks once. The
 reservation names the hosts the job is given (<code>BindingInfo.hosts</code>) and takes a slot on each. A job that
 stages dropped files names no host. If the answer is <code>wait</code>, the dataset gives back the lock and the
-stage slot. It is <code>pending</code> with the refusal's reason, and starts over from Room.</p></li>
+stage slot. It is then <code>waiting-slot</code> with the refusal's reason, and starts over from Room, where it
+waits for the host the refusal named too.</p></li>
 <li><p><b>Stage job.</b> The job runs <code>harness stage</code>, then <code>harness check-stage</code>. It gets the
 binding's hosts and the record's raw cache, read-write. The job opens the binding's arrays and reads the planned
 regions. Each read goes where its reader sends it (the table below).</p></li>
@@ -1723,10 +1730,15 @@ finds the final directory, it reuses the directory.</p>
 <p>While a buffer round sources, it gives each of its datasets a status. These are the round's own words, apart from
 the status of a dataset as a subject.</p>
 <p>During sourcing a dataset's status is one of <code>pending</code>, <code>waiting-dataset</code>,
-<code>waiting-lock</code>, <code>staging</code>, <code>blocked</code> (quota), <code>waiting-drop</code>,
-<code>servable</code>, <code>failed</code> and <code>dropped</code>.</p>
-<p>The round drops a <code>blocked</code> or <code>waiting-drop</code> dataset at
-<code>sourcing.dataset_timeout_days</code>. It does not drop a <code>waiting-lock</code> dataset.</p>
+<code>waiting-lock</code>, <code>waiting-slot</code>, <code>staging</code>, <code>blocked</code> (quota),
+<code>waiting-drop</code>, <code>servable</code>, <code>failed</code> and <code>dropped</code>.</p>
+<p><code>pending</code> is a dataset that waits for one of the round's own stage slots.
+<code>waiting-slot</code> is one that waits for a slot on a host its stage job reads, or under its root's
+<code>max_concurrent_jobs</code>: jobs of other rounds may hold those, so the dataset has no job, holds nothing,
+and the staged gate opens over it as over a dataset that waits for a lock.</p>
+<p>The round drops a <code>blocked</code>, <code>waiting-drop</code> or <code>waiting-slot</code> dataset at
+<code>sourcing.dataset_timeout_days</code>, and a new go abandons one. It does not drop a
+<code>waiting-lock</code> dataset.</p>
 <p>A blocked dataset reads &quot;raw cache over its quota by N bytes&quot;. It waits on what the cache holds, never on
 the record's size upstream. It stays blocked while too little of the cache is free to evict.</p>
 <h3 id="reference-asset-rows">Asset rows</h3>

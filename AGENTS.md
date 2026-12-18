@@ -227,10 +227,11 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   reservation id answers `ok` and takes nothing, so the reservation is the last thing a job takes and is only
   settled after that. A job that is told to wait holds no lock and no stage slot: a dataset round gives the record's
   lock back (`_crop` in `mia_data/workflows.py`), a buffer round's dataset its lock and its stage slot
-  (`_stage_held`), and a snippet round submits nothing (`JobRef.waits`). A round looks for room before it asks
+  (`_source_slot_first`) and is `waiting-slot` from then on, which every gate reads as a dataset with no job, and
+  a snippet round submits nothing (`JobRef.waits`). A round looks for room before it asks
   again (`POST /budgets/<root>/room`, every five minutes; a buffer round looks once for all its datasets), and
-  each look renews the wait notes of the jobs it is for: the repair agent reads those notes, and a round with a
-  fresh one waits and is not quiet. A host's limit is `network.host_slots.start` until `learn` is on; the learned
+  each look names the jobs it is for with the hosts they wait for, which the ledger notes as waiting: the repair
+  agent reads those notes, and a round with a fresh one waits and is not quiet. A host's limit is `network.host_slots.start` until `learn` is on; the learned
   limit (`mia_buffers/hostlimits.py`) is computed from the slots and the transfers and stored nowhere. The repair
   agent closes a reservation left open by the record it names (`_left_slots`). Anything new that submits a job
   which reads a host reserves with the job's hosts as the last thing before the submit, and anything new that

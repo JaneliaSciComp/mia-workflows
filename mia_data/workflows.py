@@ -1041,7 +1041,8 @@ class MiaDataDataset:
         assert self.state.pins
         while True:
             await workflow.sleep(SLOT_WAIT)
-            free = await self._act("slot_room", self.state.pins.root, [name], [key], result_type=dict[str, int])
+            look = ("slot_room", self.state.pins.root, [name], {key: [name] if name else []})
+            free = await self._act(*look, result_type=dict[str, int])
             if free.get(name, 1) > 0:
                 return
 

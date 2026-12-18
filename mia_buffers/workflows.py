@@ -71,8 +71,11 @@ STAGED_NEXT = "approve to serve it as it is, or edit the spec and run it again"
 NOT_READY_YET = "the buffer is staged, not serving: `{label}` is refused until it serves"
 STALE_STAGED = "it is older than the staged board; approve again"
 MAX_ROUNDS_PER_EXECUTION = 20  # roll the history over between rounds at the latest after this many
-# dataset statuses that wait on a human, on mia-data or on quota: dropped at the timeout, abandoned by a new go
-WAITING = ("waiting-dataset", "waiting-drop", "blocked")
+# dataset statuses that wait on a human, on mia-data, on quota or on a slot that other rounds' jobs hold: dropped
+# at the timeout, abandoned by a new go
+WAITING = ("waiting-dataset", "waiting-drop", "blocked", "waiting-slot")
+NO_HOST_SLOT = "{host}: no slot was free at the round's last look"
+NO_JOB_SLOT = "the round's budget ran as many jobs as it may at the round's last look"
 GATE_WAITING = WAITING + ("waiting-lock",)  # no job of its own: the staged gate opens over these (spec §15)
 SETTLED = ("servable", "failed", "dropped")
 ABANDONED = "abandoned: a new buffer:go started another round"
@@ -171,11 +174,11 @@ class RoundFailed(Exception):
 
 class SlotWait(Exception):
     """A job that was told to wait for a slot, a host's or its root's: nothing is reserved, and its text is the
-    refusal's reason. `key`: the job's reservation."""
+    refusal's reason. `name`: the host that had no slot free, "" for the root's jobs at once."""
 
-    def __init__(self, reason: str, key: str) -> None:
+    def __init__(self, reason: str, name: str) -> None:
         super().__init__(reason)
-        self.key = key
+        self.name = name
 
 
 class BudgetRefused(Exception):
@@ -279,7 +282,10 @@ class MiaBuffer:
         # host), and the task that looks again while a name has nothing free
         self.room: dict[str, int] = {}
         self._looker: asyncio.Task | None = None
-        self.slot_waits: dict[str, str] = {}  # record → the reservation of its stage job that was told to wait
+        # record → (the reservation of its stage job, the hosts it waits for a slot on), while it is `waiting-slot`
+        self.slot_waits: dict[str, tuple[str, list[str]]] = {}
+        # record → the names its job was told to wait under: a host its binding named only at the second read
+        self.full_under: dict[str, set[str]] = {}
         self.rebuild: list[tuple[asyncio.Task, DatasetStatus]] = []  # degraded datasets staging again (d-lifecycle)
         self.rebuild_slots: StageSlots | None = None  # their stage slots
         self.degraded_records: set[str] = set()  # records of the degraded signals the running rebuild answers
@@ -1394,7 +1400,7 @@ class MiaBuffer:
 
     def _set(self, dataset: DatasetStatus, status: str, reason: str = "") -> None:
         """Set a dataset's status; a change bumps `progress` and goes to the status board (d-lifecycle)."""
-        if status != "pending":  # no longer told to wait for a slot: the look renews its wait note no more
+        if status != "waiting-slot":  # the look renews its wait note no more
             self.slot_waits.pop(dataset.record, None)
         changed = dataset.status != status
         dataset.status, dataset.reason = status, reason
@@ -1447,6 +1453,7 @@ class MiaBuffer:
         looker, self._looker = self._looker, None
         self.room.clear()
         self.slot_waits.clear()
+        self.full_under.clear()
         for task in (ticker, looker):
             if task is not None:
                 task.cancel()
@@ -1466,7 +1473,7 @@ class MiaBuffer:
         while any(free <= 0 for free in self.room.values()):
             await workflow.sleep(SLOT_WAIT)
             full = sorted(name for name, free in self.room.items() if free <= 0)
-            look = ("slot_room", self.state.pins.root, full, sorted(self.slot_waits.values()))
+            look = ("slot_room", self.state.pins.root, full, dict(sorted(self.slot_waits.values())))
             try:
                 found = await self._act(*look, seconds=300, result_type=dict[str, int])
             except ActivityError as error:  # buffer-api did not answer: the next look asks again
@@ -1474,13 +1481,27 @@ class MiaBuffer:
                 continue
             self.room.update(found)
 
-    async def _room(self, hosts: list[str]) -> None:
+    async def _room(self, dataset: DatasetStatus, hosts: list[str]) -> None:
         """Before a dataset takes its stage slot and its lock: wait until nothing says that its job would be told
         to wait, and take its place from what the last look found. A name no job was refused under is asked for
-        without a look."""
-        names = ["", *(host.lower() for host in hosts)]
-        while any(self.room.get(name, 1) <= 0 for name in names):  # one look wakes every waiter: the first take it
-            await workflow.wait_condition(lambda: all(self.room.get(name, 1) > 0 for name in names))
+        without a look. While it waits the dataset is `waiting-slot`, with the reason of its job's refusal or what
+        the last look found, and the round's look renews the note of its job."""
+        names = list(
+            dict.fromkeys(["", *(host.lower() for host in hosts), *sorted(self.full_under.get(dataset.record, ()))])
+        )
+
+        def full() -> list[str]:
+            return [name for name in names if self.room.get(name, 1) <= 0]
+
+        while waits := full():  # one look wakes every waiter: the first take it
+            if dataset.status != "waiting-slot":
+                host = next((name for name in waits if name), "")
+                self._set(dataset, "waiting-slot", NO_HOST_SLOT.format(host=host) if host else NO_JOB_SLOT)
+            key = job_key(self.state.issue, self.state.round_id or "", dataset.record, dataset.rebuilds)
+            self.slot_waits[dataset.record] = (key, [name for name in waits if name])
+            await workflow.wait_condition(lambda: not full())
+        if dataset.status == "waiting-slot":
+            self._set(dataset, "pending")  # no longer waiting outside the round: not dropped at the timeout
         for name in names:
             if name in self.room:
                 self.room[name] -= 1
@@ -1773,30 +1794,34 @@ class MiaBuffer:
         slotted = workflow.patched("host-slots")
         while True:
             if slotted and not reuse:
-                await self._room(binding.hosts if online else [])
+                await self._room(dataset, binding.hosts if online else [])
             if online and not reuse and not late_quota and not await self._quota(dataset, owner, locked=False):
                 return  # dropped
             wanted = [] if reuse else sources
             waited = slots.busy(wanted)
             ended = ""  # how a try that got the lock ended (`_stage_held`)
-            async with slots.take(wanted):
-                # ponytail: a pyramid another owner staged meanwhile is found only once this dataset's slot comes
-                # up; a binding re-read before the slot wait is the upgrade
-                taken = await self._act("take_lock", "raw", record, owner, limits.lock_ttl_s, result_type=LockTaken)
-                if taken.ok:
-                    self.held.add(owner)
-                    try:
-                        # ponytail: between this take and the job's first await_job poll the lock is not
-                        # heartbeated (prepare, a budget wait and submit retries could outlast lock_ttl_s); a
-                        # heartbeat in submit is the upgrade
-                        ask_quota = online and (waited or late_quota)
-                        ended = await self._stage_held(dataset, owner, holder, ask_quota, reuse)
-                    finally:
-                        await self._release(["raw", record, owner])
+            try:
+                async with slots.take(wanted):
+                    # ponytail: a pyramid another owner staged meanwhile is found only once this dataset's slot
+                    # comes up; a binding re-read before the slot wait is the upgrade
+                    lock = ("take_lock", "raw", record, owner, limits.lock_ttl_s)
+                    taken = await self._act(*lock, result_type=LockTaken)
+                    if taken.ok:
+                        self.held.add(owner)
+                        try:
+                            # ponytail: between this take and the job's first await_job poll the lock is not
+                            # heartbeated (prepare, a budget wait and submit retries could outlast lock_ttl_s); a
+                            # heartbeat in submit is the upgrade
+                            ask_quota = online and (waited or late_quota)
+                            ended = await self._stage_held(dataset, owner, holder, ask_quota, reuse)
+                        finally:
+                            await self._release(["raw", record, owner])
+            except SlotWait as full:  # the stage job was told to wait for a slot: nothing is in hand by now
+                self.full_under.setdefault(record, set()).add(full.name)
+                self._set(dataset, "waiting-slot", str(full))  # over again once a look finds room (`_room`)
+                continue
             if ended == "done":
                 return
-            if ended == "wait":  # told to wait for a slot, with nothing in hand now: over again once there is room
-                continue
             if ended in ("full", "gone"):  # the raw cache filled up, or the pyramid is gone: wait for room, stage
                 late_quota = reuse = False
                 continue
@@ -1812,12 +1837,12 @@ class MiaBuffer:
 
     async def _stage_held(
         self, dataset: DatasetStatus, owner: str, holder: str, ask_quota: bool, reuse: bool = False
-    ) -> Literal["done", "full", "gone", "lost", "wait"]:
+    ) -> Literal["done", "full", "gone", "lost"]:
         """With a stage slot and the record's lock in hand: read the binding again (`holder`, the lock's last
         other owner seen, may have staged it), then register the pyramid on disk or stage one and register it.
         `full`: `ask_quota` found the raw cache over its quota. `gone`: the pyramid a `reuse` came for is no
-        longer there. `wait`: the stage job was told to wait for a slot, and the dataset says for which. Nothing
-        was done in any of the three. `lost`: the lock was not this round's when the volumes were registered."""
+        longer there. Nothing was done in either. `lost`: the lock was not this round's when the volumes were
+        registered. SlotWait: the stage job was told to wait for a slot, and nothing was done."""
         state = self.state
         assert state.round_id and state.buffer_id
         round_id, record = state.round_id, dataset.record
@@ -1851,12 +1876,7 @@ class MiaBuffer:
                     return "done"
             if ask_quota and not (await self._act("check_quota", round_id, record, result_type=QuotaCheck)).ok:
                 return "full"
-            try:
-                staged = await self._stage_job(dataset, binding, owner, online)
-            except SlotWait as full:
-                self._set(dataset, "pending", str(full))
-                self.slot_waits[dataset.record] = full.key
-                return "wait"
+            staged = await self._stage_job(dataset, binding, owner, online)
         if staged is not None and not await self._register(dataset, staged, reused, ["raw", record, owner]):
             return "lost"
         return "done"
@@ -2142,7 +2162,7 @@ class MiaBuffer:
                 raise BudgetRefused(f"root budget: {reservation.reason}")
             self.room[reservation.host] = 0
             self._watch_room()
-            raise SlotWait(reservation.reason, key)
+            raise SlotWait(reservation.reason, reservation.host)
         tries = 0
         while True:
             if await self._act("paused", result_type=bool):

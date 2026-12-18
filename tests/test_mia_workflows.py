@@ -153,7 +153,7 @@ class Mocks(Held):
         self.lock_busy = lock_busy  # how many take_lock calls find the raw cache held by someone else
         self.paused, self.reservations = paused, reservations or {}  # job kind -> Reservation (default ok)
         self.rooms = rooms  # slot_room's answers in turn (the last repeats); default: one free under every name
-        self.looked: list[list[str]] = []  # the reservations each slot_room was for
+        self.looked: list[dict[str, list[str]]] = []  # each slot_room's reservations, with the hosts each waits for
         self.asked: list[tuple[str, JobArgs | None]] = []  # (key, the job's arguments) of each reserve
         self.assess_authorized = assess_authorized  # what the policy answers to an approve
         self.submit_error = submit_error  # a message, or the ApplicationError itself: every submit raises it
@@ -413,9 +413,9 @@ class Mocks(Held):
             return turn(self.reservations, kind, Reservation(True))
 
         @activity.defn(name="slot_room")
-        async def slot_room(root: str, names: list[str], waiting: list[str] | None = None) -> dict[str, int]:
+        async def slot_room(root: str, names: list[str], waiting: dict[str, list[str]] | None = None) -> dict[str, int]:
             rec("slot_room", names)
-            self.looked.append(waiting or [])
+            self.looked.append(waiting or {})
             return turn({"rooms": self.rooms}, "rooms", None) or dict.fromkeys(names, 1)
 
         @activity.defn(name="settle")
@@ -2992,7 +2992,8 @@ async def test_a_job_told_to_wait_looks_every_five_minutes_and_asks_when_a_slot_
     assert m.of("slot_room") == [(["files.example.org"],)] * 2
     assert [a[2] for a in m.of("reserve")][:2] == ["match", "match"] and len(m.of("submit")) == 3
     key, args = m.asked[0]
-    assert m.looked == [[key]] * 2  # each look is for the job that waits: the ledger notes that it still does
+    # each look is for the job that waits: the ledger notes that it still does
+    assert m.looked == [{key: ["files.example.org"]}] * 2
     assert key == m.of("submit")[0][0] and args == m.of("submit")[0][2]  # the job that is submitted, as it is
 
 
@@ -3020,7 +3021,7 @@ async def test_a_trusted_crop_job_told_to_wait_gives_its_lock_back(env):
         name for name, args in m.calls if name in ("take_lock", "release_lock", "slot_room") or args[1:2] == ("crop",)
     ]
     assert crop == ["take_lock", "release_lock", "slot_room", "take_lock", "submit", "release_lock"]
-    assert m.looked == [[m.of("submit")[1][0]]]  # the look is for the crop job
+    assert m.looked == [{m.of("submit")[1][0]: [HOST_FULL.host]}]  # the look is for the crop job
     assert [a[2] for a in m.of("reserve")] == ["match", "crop", "crop", "verify"]
     assert [a[1] for a in m.of("settle")] == [a[0] for a in m.of("submit")]  # each job that ran settled once
 

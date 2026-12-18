@@ -136,7 +136,7 @@ class Mocks(Held):
         rooms=None,
     ):
         self.rooms = rooms  # slot_room's answers in turn (the last repeats); default: one free under every name
-        self.looked: list[list[str]] = []  # the reservations each slot_room was for
+        self.looked: list[dict[str, list[str]]] = []  # each slot_room's reservations, with the hosts each waits for
         self.asked: list[tuple[str, list[str] | None, str]] = []  # (key, hosts, workspace) of each reserve
         self.lost = lost or {}  # record → whether register_dataset finds its lock lost, in turn (the last repeats)
         self.register_locks: list[list[str] | None] = []  # the lock each register_dataset was given
@@ -396,9 +396,9 @@ class Mocks(Held):
             return turn(self.reservations, kind, Reservation(True))
 
         @activity.defn(name="slot_room")
-        async def slot_room(root: str, names: list[str], waiting: list[str] | None = None) -> dict[str, int]:
+        async def slot_room(root: str, names: list[str], waiting: dict[str, list[str]] | None = None) -> dict[str, int]:
             rec("slot_room", names)
-            self.looked.append(waiting or [])
+            self.looked.append(waiting or {})
             return turn({"rooms": self.rooms}, "rooms", None) or dict.fromkeys(names, 1)
 
         @activity.defn(name="settle")
@@ -1634,14 +1634,14 @@ async def test_a_dataset_refused_a_host_gives_back_its_lock_and_its_slot_and_ask
         await until(lambda: m.of("release_lock"), m=m)
         await settled(h, m)
         waiting = dataset(await h.query(MiaBuffer.status), "u937")
-        assert (waiting.status, waiting.reason) == ("pending", ZENODO_FULL.reason)
+        assert (waiting.status, waiting.reason) == ("waiting-slot", ZENODO_FULL.reason)
         assert not m.of("submit") and not m.of("slot_room") and len(m.of("reserve")) == 1  # nothing in hand, no poll
         await env.sleep(timedelta(minutes=5))
         await idle(h, m, "staged")
     key = m.of("submit")[0][0]
     assert m.asked == [(key, ["zenodo.org"], "/w/i7-e11/stage-u937")] * 2
     assert m.of("slot_room") == [(["zenodo.org"],)]  # one look, at the host that refused
-    assert m.looked == [[key]]  # for the job that waits: the ledger notes that it still does
+    assert m.looked == [{key: ["zenodo.org"]}]  # for the job that waits: the ledger notes that it still does
     steps = [name for name in m.names() if name in ("take_lock", "reserve", "release_lock", "slot_room", "submit")]
     assert steps == [
         "take_lock",
@@ -1674,10 +1674,49 @@ async def test_one_look_serves_every_dataset_that_waits_and_only_as_many_ask_as_
         await until(lambda: len(m.of("submit")) == 2, m=m)
         await settled(h, m)
         assert len(m.of("reserve")) == 7 and len(m.of("slot_room")) == 1  # room for two: two asked
+        assert len(m.looked[0]) == 5 and set(map(tuple, m.looked[0].values())) == {("zenodo.org",)}
         await env.sleep(timedelta(minutes=5))
         await idle(h, m, "staged")
     assert len(m.of("reserve")) == 10 and len(m.of("submit")) == 5
     assert m.of("slot_room") == [(["zenodo.org"],), (["zenodo.org"],)]
+    assert len(m.looked[1]) == 3  # the three that still wait, though none of them has asked since
+
+
+async def test_a_dataset_refused_a_host_its_first_binding_did_not_name_waits_for_that_host(env):
+    """A host can become the dataset's between the round's first read of its binding and the read under the
+    lock: an approved redirect target, say. Refused under it, the dataset waits for a look at that host and
+    does not go round with its lock and its reservation."""
+    late = Reservation(False, "cdn.example.net: 3 jobs hold a slot, its limit is 3", wait=True, host="cdn.example.net")
+    m = Mocks(plan=ONLY_U937, reservations={"stage": [late, Reservation(True)]})
+    async with started(env, m, signal="go") as h:
+        await until(lambda: m.of("release_lock"), m=m)
+        await settled(h, m)
+        assert len(m.of("reserve")) == 1 and len(m.of("take_lock")) == 1  # it waits: no second try
+        assert dataset(await h.query(MiaBuffer.status), "u937").status == "waiting-slot"
+        await env.sleep(timedelta(minutes=5))
+        await idle(h, m, "staged")
+    assert m.of("slot_room") == [(["cdn.example.net"],)] and len(m.of("submit")) == 1
+    assert list(m.looked[0].values()) == [["cdn.example.net"]]
+
+
+async def test_the_staged_gate_opens_over_a_dataset_that_waits_for_a_host_slot(env):
+    """A dataset that waits for a slot has no job and holds nothing, as one that waits for a lock: other rounds'
+    jobs fill the host. The gate opens over it, it is named as waiting, and it joins once a look finds room."""
+    two = [DatasetPlan("first", "TEM", 0.6, False), DatasetPlan("second", "TEM", 0.4, False)]
+    m = Mocks(
+        plan=PlanResult(True, [], two, 1, levels=[1], patch=64),
+        reservations={"stage": [Reservation(True), ZENODO_FULL, Reservation(True)]},
+    )
+    async with started(env, m, signal="go") as h:
+        await idle(h, m, "staged")
+        state = await h.query(MiaBuffer.status)
+        assert sorted(d.status for d in state.datasets) == ["servable", "waiting-slot"]
+        (waits,) = [d.record for d in state.datasets if d.status == "waiting-slot"]
+        assert f"Waiting: `{waits}`" in m.of("set_stage")[-1][2]
+        await env.sleep(timedelta(minutes=5))
+        await until(lambda: len(m.of("register_dataset")) == 2, m=m)
+        await settled(h, m)
+        assert {d.status for d in (await h.query(MiaBuffer.status)).datasets} == {"servable"}
 
 
 async def test_a_job_over_the_roots_jobs_at_once_waits_with_nothing_in_hand(env):

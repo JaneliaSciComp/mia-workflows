@@ -1313,7 +1313,10 @@ def test_a_buffer_round_whose_datasets_wait_for_a_host_slot_gets_no_case(world):
     ledger.reserve("o/buffers#7", "another-rounds-job", "stage", 0.0, {}, hosts=["files.example.org"], limits=limits)
     asked = ledger.reserve("o/buffers#7", key, "stage", 0.0, {}, hosts=["files.example.org"], limits=limits)
     assert asked["wait"]
-    ledger.room("o/buffers#7", {}, limits, [key], time.time() + 2.9 * HOURS)  # the round's last look
+    look = {key: ["files.example.org"], stage_key(spec, f"i{spec}-e1", "rec-b"): ["files.example.org"]}
+    ledger.room("o/buffers#7", {}, limits, look, time.time() + 2.9 * HOURS)  # the round's last look
+    # rec-b never asked: its round knew the host to be full. The look says that it waits too
+    assert len(ledger.host_waits("files.example.org", time.time() + 2.9 * HOURS)) == 2
     world.sweep(hours=3.0)
     assert world.cases() == []
     world.sweep(hours=4.5)  # no look for over an hour and a half: the round is not looking any more

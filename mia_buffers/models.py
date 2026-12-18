@@ -212,9 +212,12 @@ class DatasetIssue:
 @dataclass
 class DatasetStatus:
     """Where one dataset of the pool is in sourcing:
-    pending | waiting-dataset | waiting-drop | waiting-lock | blocked | staging | servable | failed | dropped.
+    pending | waiting-dataset | waiting-drop | waiting-lock | waiting-slot | blocked | staging | servable | failed |
+    dropped.
     `waiting-dataset`: no approved binding yet, mia-data is working on `issue` (spec §3 step 1); `waiting-lock`:
-    another job holds the record's raw-cache lock; `blocked`: the raw cache is over its quota, the stage waits;
+    another job holds the record's raw-cache lock; `waiting-slot`: a host its stage job reads, or its root's
+    budget, has no slot free, and the dataset holds nothing; `blocked`: the raw cache is over its quota, the
+    stage waits;
     `dropped`: left out of the plan (still waiting at the timeout) and of the ready denominator. `manual` is
     in recorded histories and nothing reads it."""
 
