@@ -1,6 +1,7 @@
 # MIA: one limit per host for every job, learned from what the host does — Spec
 
-**Status:** v0.4 · 2026-12-18 · approved 2026-12-18 with the defaults of §10; v0.4 takes in what the plan
+**Status:** v0.5 · 2026-12-18 · approved 2026-12-18 with the defaults of §10; built on the branch
+`host-slots-spec` (§12 says what the build settled). v0.4 took in what the plan
 (`docs/plans/2026-12-18-host-slots.md`) settled in §5.3 and §5.8. v0.2 took in a review of v0.1, whose seven
 findings were each checked against the code and hold (§5.1 to §5.5, §9). v0.3 says where a limit is shown (§5.8,
 the user's). The direction is the user's (2026-12-18): preparation and staging share a single limit per host, and
@@ -157,9 +158,15 @@ it ends. The reservation now names the job's hosts and the address its job's rec
   the concurrency cap's wait too, which is the same answer to the same call.
   A job that follows another under the same lock (the verify job after a trusted crop job) is given no host,
   so no host refuses it; its wait for the concurrency cap is as it was.
-- **Every waiter asks at the same steady interval** (*call*: five minutes, no doubling), so a job that just
+- **Every waiter looks at the same steady interval** (*call*: five minutes, no doubling), so a job that just
   arrived has no advantage over one that has waited an hour. A slot goes to whoever asks next (§10, 5).
-  A snippet round's job asks from inside its submit activity, at the pace of that activity's retries.
+  A look is `POST /budgets/<root>/room`: it says how many slots the names have free and reserves nothing, and
+  a round asks again only when it found one. A snippet round's submit answers that its job waits, and the
+  round submits again after five minutes.
+- **A look says that its job still waits.** A waiting job no longer asks, so the look names the reservations
+  it is for and the ledger gives their wait notes the time of the look. The host's page lists a job that has
+  waited for hours, and the repair agent, which reads a round with no job and no activity as hung, reads a
+  fresh note as a wait, for a dataset round and a buffer round alike.
 - **A buffer round's waiting costs one activity every five minutes, whatever waits.** A buffer round runs its
   datasets in one workflow, whose history holds every activity, and a refused try of a dataset is six of them
   (lock, binding, workspace, pause, reservation, release). So its datasets do not each ask again. A refusal
@@ -168,7 +175,7 @@ it ends. The reservation now names the job's hosts and the address its job's rec
   (`POST /budgets/<root>/room`, which takes nothing); each free slot lets one waiting dataset go on to its
   stage slot, its lock and its reservation. A dataset that goes on can still be refused, by a job of another
   round that asked first, and waits again. A round with 120 datasets on one archive writes one activity at
-  each tick. A dataset round is a workflow of its own and asks for itself.
+  each tick. A dataset round is a workflow of its own and looks for itself, one activity a look.
 - A job that names several hosts needs a slot on each at the same moment, and jobs that need one of them can
   pass it.
 
@@ -187,7 +194,8 @@ kind of job, a dataset round's, a buffer round's or a snippet round's, by the re
 - **Its job's record ended 15 minutes ago.** Closed with what the record says the job cost, as today.
 - **No record exists at that address 30 minutes after the reservation was given.** Its job was never
   submitted. It is closed. Should the job be submitted after all, it runs without a slot, which a limit of
-  this kind can bear.
+  this kind can bear. A record that ended before the reservation was given is an earlier job's in the same
+  workspace and counts as none.
 
 Today's rule finds a reservation's record by the shape of a dataset round's job key, and skips one with no
 ended record. Both go: the reservation says where its record is.
@@ -387,3 +395,23 @@ Left to the builder:
 - After step 1 every host has the limit `start`. Preparation on a busy archive then runs `start` jobs at a
   time, where a request runs up to `max_concurrent_jobs` today.
 - The harness is not touched.
+
+## 12. What the build settled
+
+- **A computed limit is kept for the minute it was computed in**, per host. `GET /hosts` asks for each host's
+  slot rows and reads transfers only for a host that has some.
+- **One marker, `host-slots`**, in buffer rounds and dataset rounds. A snippet round needs none: a history
+  recorded before the build never carries the answer that makes it wait.
+- **A job does not look before it takes its lock.** A buffer round's dataset waits before its stage slot and
+  its lock only for a name the round was already refused under.
+- **A snippet round's reservation** is under the root `<snippets repo>#<issue>`, with no caps, and its id is
+  the address of the job's record.
+- **Slot rows freed over 30 days ago** are removed when buffer-api starts.
+- **A job under a pattern takes one slot, on the pattern's name.** The pattern's limit is learned from the
+  transfer rows of the hosts under its domain.
+- **A dataset's Hosts card marks a wait** of a job of the dataset's own round and of its stage job in a
+  buffer round. A snippet round's job for the dataset is not marked.
+- **The Source step's line names no link.** It says that each host has its limit; the waiting dataset's row
+  gives the host and the count.
+
+Owed: the check of §8 on the installation, after the merge.

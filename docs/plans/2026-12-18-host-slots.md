@@ -265,111 +265,64 @@ Behind `workflow.patched("host-slots")`:
 
 ---
 
-### Task 4: A dataset round's jobs take host slots
+### Task 4: A dataset round's jobs take host slots (built: `b9c17e4`)
 
-**Files:**
-- Modify: `mia_data/activities.py` (`reserve`, a new `_slot_hosts`, `submit`), `mia_data/workflows.py` (`_job`,
-  `_reserve`, `_smoke`, the trusted crop job's lock in `_crops`), `mia_buffers/ui/reference.html` (the round's
-  budget wait)
-- Test: `tests/test_mia_activities.py`, `tests/test_mia_workflows.py`
+Built as a look, then an ask, where the plan had a sleep and an ask: a refused job of a dataset round looks
+every five minutes whether its host (or its root's jobs at once) has a slot free and asks again only then.
 
-**Interfaces:**
-- Consumes: `Registry.reserve(..., hosts, record)`, `Reservation.host`.
-- Produces:
-  - `Activities._slot_hosts(kind: str, args: JobArgs) -> list[str]`: the hosts `submit` gives that job beyond
-    the package hosts (the spec's `allow_hosts` once the usable hosts of the dataset have joined it). `submit`
-    takes its hosts from the same function, so the two cannot differ. A job given no host returns `[]`.
-  - Activity `reserve(root, reservation_id, kind, usd, args: JobArgs | None = None)`: with `args`, sends
-    `_slot_hosts(kind, args)` and the address of `args.workspace`.
-  - `SLOT_WAIT = timedelta(minutes=5)` and `class SlotWait(Exception)` in `mia_data/workflows.py`.
-  - `_job(..., give_back: bool = False)`.
-
-Behind `workflow.patched("host-slots")`:
-
-- `_reserve` passes the job's `JobArgs`. Refused for a host (`reservation.host`), it sleeps `SLOT_WAIT` and
-  asks again, with no doubling; refused for the concurrency cap it waits as today.
-- With `give_back`, a refusal with `wait` of either kind raises `SlotWait` instead of waiting.
-- `_smoke` and the trusted crop job, the two that take the raw-cache lock before their first job, call that
-  job with `give_back=True` in a loop: `_hold_raw`, the job; on `SlotWait` `_release_raw`, sleep `SLOT_WAIT`,
-  again. The verify job that follows a crop under the same lock is given no host and waits as today.
-
-- [ ] **Step 1: Write the failing tests**
-  - `test_a_jobs_reservation_names_the_hosts_the_job_is_given` (activities): for a crop job of a dataset whose
-    usable hosts are `files.example.org` and a redirect target `cdn.example.net`, the registry receives both
-    and no package host; for a judge job it receives `[]`.
-  - `test_a_smoke_job_refused_a_host_gives_its_lock_back_and_takes_it_again` (workflows): the order of
-    activities is `take_lock`, `reserve` (refused), `release_lock`, `take_lock`, `reserve` (ok), `submit`.
-  - `test_a_trusted_crop_job_refused_a_host_gives_its_lock_back` (workflows): the same for the crop job.
-  - `test_a_job_without_a_lock_waits_five_minutes_for_a_host_and_asks_again` (workflows): a match job refused
-    for a host twice asks three times, five minutes apart (the test environment skips time), and is submitted
-    once.
-  - `test_a_round_asks_again_when_buffer_api_cannot_answer` (workflows).
-  - The existing `test_replay_*` of dataset rounds pass unchanged.
-- [ ] **Step 2: Run them and see them fail.**
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** `tests/test_mia_workflows.py`, `tests/test_mia_activities.py -k "reserv or submit"`.
-- [ ] **Step 5: Commit** (`mia-data: a job takes a slot on each host it is given, and gives its lock back when refused`).
+- `mia_core/registry.py`: `free(root, caps, names, waiting=()) -> dict[str, int]` (`""` is the root's jobs at
+  once).
+- `mia_data/activities.py`: `_given(kind, args, snapshot_dir) -> JobSpec` builds the job for `submit` and for
+  `_slot_hosts(kind, args)`, so the hosts a reservation names are the hosts the job is given; `reserve(root,
+  reservation_id, kind, usd, args: JobArgs | None = None)`; the activity `slot_room(root, names, waiting)`.
+- `mia_data/workflows.py`, behind `workflow.patched("host-slots")`: `_reserve` passes the job's `JobArgs`;
+  told to wait it calls `_free(name, key)` (sleep `SLOT_WAIT`, `slot_room`, until a slot is free) and asks
+  again. With `give_back` it raises `SlotWait(name, reason, key)`: `_crop` releases the record's lock, waits
+  through `_free` and starts over from the lock. The smoke job is replay-only and was left alone.
+- Tests: `test_a_job_told_to_wait_looks_every_five_minutes_and_asks_when_a_slot_is_free`,
+  `test_a_job_over_the_roots_jobs_at_once_looks_for_room_too`,
+  `test_a_trusted_crop_job_told_to_wait_gives_its_lock_back`,
+  `test_a_jobs_reservation_names_the_hosts_the_job_is_given`,
+  `test_a_reservation_of_a_job_that_will_be_refused_a_host_takes_no_slot`.
 
 ---
 
-### Task 5: Snippet rounds reserve, and a job delivers its transfers even when it has none
+### Task 5: Snippet rounds reserve, and a job delivers its transfers even when it has none (built: `5a39add`)
 
-**Files:**
-- Modify: `autodev/activities.py` (`submit_agent`, `await_agent`), `autodev/jobs.py` (the delivery in the
-  wait), `mia_buffers/ui/reference.html` (snippet rounds; the transfers delivery)
-- Test: `tests/test_autodev_activities.py`, `tests/test_autodev_jobs.py`
+Built with the wait in the workflow, where the plan had the activity's retries: the repair agent reads an
+activity past its tenth attempt as stuck.
 
-**Interfaces:**
-- Consumes: `Registry.reserve(..., hosts, record)`, `Registry.settle`.
-- Produces: nothing other tasks use.
-
-- `submit_agent`, when the worker has a registry and the job is given hosts named on its issue's host line:
-  reserves them under the root `snippets#<issue>` with the key of the job and no caps, before it submits. A
-  refusal with `wait` raises a retryable error whose text is the refusal's reason, so Temporal runs the
-  activity again; nothing was submitted. The workflow's code does not change.
-  `# ponytail: the wait is the activity's retries, so it ends with the activity's budget; a wait in the
-  workflow, as a dataset round has, is the upgrade when snippet rounds are seen to fail for it.`
-- `await_agent` settles the reservation when the job has ended. A wait that fails leaves it to the repair
-  agent (Task 6).
-- `autodev/jobs.py` delivers a job's transfer rows whenever it has an address and a sink, also an empty list.
-
-- [ ] **Step 1: Write the failing tests**: `test_a_snippet_job_reserves_the_hosts_of_its_issue_before_it_is_submitted`,
-  `test_a_snippet_job_refused_a_host_is_not_submitted_and_the_activity_runs_again`,
-  `test_a_snippet_job_settles_its_reservation_when_it_ends`, `test_an_autodev_without_a_registry_reserves_nothing`,
-  and in `tests/test_autodev_jobs.py` `test_a_job_with_no_transfers_delivers_an_empty_list`.
-- [ ] **Step 2: Run them and see them fail.**
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** `tests/test_autodev_activities.py tests/test_autodev_jobs.py`.
-- [ ] **Step 5: Commit** (`autodev: a snippet job takes its host slots before it is submitted`).
+- `autodev/models.py`: `JobRef.waits: str = ""`, `AwaitInput.issue: int = 0`.
+- `autodev/activities.py`: `submit_agent` reserves first (`_slots`: the root `<snippets repo>#<issue>`, kind
+  `snippet`, no caps, the record's address as the id) and answers `JobRef("", 0, waits=reason)` when a host is
+  full; `_free_slots` settles on a permanent submit error and in `await_agent`.
+- `autodev/workflows.py`: `while job.waits:` sleep `SLOT_WAIT` and submit again.
+- `autodev/jobs.py`: a job with an address and a sink delivers its transfer rows, also an empty list.
+- Tests: three in `tests/test_autodev_activities.py`,
+  `test_a_round_whose_job_is_refused_a_host_slot_asks_again_every_five_minutes`,
+  `test_a_job_with_no_transfers_delivers_an_empty_list`.
 
 ---
 
-### Task 6: The repair agent closes left reservations of every kind of job
+### Task 6: A waiting round reads as waiting, and left reservations are closed (built: `5603d26`)
 
-**Files:**
-- Modify: `mia_buffers/sweep.py` (`_left_slots`), `mia_core/registry.py` (a `job_record` lookup if none
-  exists), `mia_buffers/ui/reference.html` (the repair agent's rules)
-- Test: `tests/test_buffers_sweep.py`
+Two parts. The first was not in the plan: with a look in place of an ask, a waiting job's wait note would age,
+and the repair agent would read its round as hung.
 
-**Interfaces:**
-- Consumes: the budget row's `open[<id>] = {"kind", "usd", "at", "record"}` (Task 1), `GET /jobs/<address>`.
-- Produces: `Registry.job_record(address: str) -> dict | None` (None for a 404), unless the client already
-  has such a lookup.
-
-- A reservation whose open entry names a `record`: the record is asked of buffer-api, which serves the rounds'
-  records and the snippet jobs' alike. Ended `SLOT_ENDED_S` (900 s) ago: settled with what the record says the
-  job cost. No record `SLOT_NEVER_S = 1800` after the entry's `at`: settled with no cost.
-- A reservation whose entry names no record is closed by today's rule, unchanged.
-- The report line of a closed reservation names its root and key, as today.
-
-- [ ] **Step 1: Write the failing tests** beside `test_a_job_slot_still_held_after_its_job_ended_is_closed`:
-  `test_a_left_slot_of_a_stage_job_is_closed`, `test_a_left_slot_of_a_snippet_job_is_closed`,
-  `test_a_reservation_whose_job_was_never_submitted_is_closed_after_thirty_minutes` (at 29 minutes it stays),
-  `test_a_reservation_whose_job_still_runs_stays`, `test_a_reservation_that_names_no_record_is_closed_by_its_key`.
-- [ ] **Step 2: Run them and see them fail.**
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** `tests/test_buffers_sweep.py tests/test_buffers_repair.py`.
-- [ ] **Step 5: Commit** (`repair: a reservation left open is closed by the record it names`).
+- `Ledger.room(root, caps, limits, waiting=(), now=None)`, `RoomBody.waiting`, `Registry.room(..., waiting)`:
+  the look gives the wait notes of the reservations it is for (the budget row's `waiting`, the `host_waits`
+  rows) the time of the look. A dataset round passes its job's key; a buffer round the keys of its datasets
+  that wait (`slot_waits`).
+- `mia_buffers/sweep.py`: `_slot` reads the note of a buffer round too (`models.round_prefix`).
+- `_left_slots` closes an open reservation by the record at the address it names, read from the rounds' work
+  root and the snippets work root (`jobrecord.read_record`): ended `SLOT_ENDED_S` (900 s) ago, with what the
+  record says the job cost; no record `SLOT_NEVER_S` (1800 s) after it was taken, at no cost. A record that
+  ended before the reservation was taken counts as none. An entry that names no record keeps the key rule.
+- Tests: `test_a_look_for_room_renews_the_wait_note_of_the_job_it_is_for`,
+  `test_a_buffer_round_whose_datasets_wait_for_a_host_slot_gets_no_case`,
+  `test_a_left_reservation_of_a_stage_job_is_closed_by_the_record_it_names`,
+  `test_a_left_reservation_of_a_snippet_job_is_closed`,
+  `test_a_reservation_whose_job_was_never_submitted_is_closed_after_thirty_minutes`.
 
 ---
 

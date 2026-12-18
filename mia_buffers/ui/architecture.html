@@ -470,7 +470,7 @@ the round serves them as a buffer version.</p>
 </figure>
 <p>
   Stages share the record lock with preparation. The worker checks for an existing artifact, waits if the cache
-  exceeds its quota and limits parallel jobs per source.
+  exceeds its quota and takes a slot on each host the job reads.
 </p>
 <p>
   A file supplied through <code>incoming/</code> follows a different path. The worker checks the drop, and the job

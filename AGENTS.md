@@ -221,6 +221,20 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   evidence that its writer stopped. A buffer round's dataset tries the lock once, with its stage slot in hand, and
   gives the slot back when another owner holds it: it waits for neither while it holds the other
   (`_source_slot_first` in `mia_buffers/workflows.py`). Hand-run harness commands bypass it.
+- **A job takes a slot on each host it reads, last, and waits with nothing in hand.** buffer-api counts one slot
+  per job and host over every round (`host_slots` in the ledger), and a reservation names the job's hosts and the
+  address of its record (`Registry.reserve`): the budget and every slot are taken together or not at all. A known
+  reservation id answers `ok` and takes nothing, so the reservation is the last thing a job takes and is only
+  settled after that. A job that is told to wait holds no lock and no stage slot: a dataset round gives the record's
+  lock back (`_crop` in `mia_data/workflows.py`), a buffer round's dataset its lock and its stage slot
+  (`_stage_held`), and a snippet round submits nothing (`JobRef.waits`). A round looks for room before it asks
+  again (`POST /budgets/<root>/room`, every five minutes; a buffer round looks once for all its datasets), and
+  each look renews the wait notes of the jobs it is for: the repair agent reads those notes, and a round with a
+  fresh one waits and is not quiet. A host's limit is `network.host_slots.start` until `learn` is on; the learned
+  limit (`mia_buffers/hostlimits.py`) is computed from the slots and the transfers and stored nowhere. The repair
+  agent closes a reservation left open by the record it names (`_left_slots`). Anything new that submits a job
+  which reads a host reserves with the job's hosts as the last thing before the submit, and anything new that
+  waits for a slot waits through a look.
 - **A buffer reads what its crops touch.** No job of a buffer round downloads a record or a file ahead of its reads: the
   stage job is online and its readers decide (`io.open` by range, `io.fetch` whole), within `limits.job_bytes`: what
   writing a kept crop reads is read when the crop is kept, so a stage that reaches the cap writes the crops it kept and
