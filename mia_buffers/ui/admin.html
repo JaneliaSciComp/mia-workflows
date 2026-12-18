@@ -104,6 +104,10 @@ Every worker re-reads the file before each job.</li>
 <p><code>max_usd</code> is money paid. An agent job is reserved at its per-run cap. It is settled at the cost that
 Claude Code reports for it (<code>JobDone.cost_usd</code>, list price). Both amounts are multiplied by
 <code>autonomy.price_factor</code>. A job whose cost nobody read keeps its reservation as its cost.</p></li>
+<li><p><b>How many jobs read one host at once is in <code>network.host_slots</code>.</b></p>
+<p>Every job that reads a dataset's files holds a slot on each host it is given. <code>start</code> (3) is a host's
+limit, and <code>max</code> (12) is the most any host gets. The Reference says how slots are taken (Host
+slots).</p></li>
 <li><p><b>A worker's own limits are in <code>temporal</code>.</b></p>
 <p>The number of activities a worker runs at once on its main queue is <code>max_activities</code>. The number of
 cluster jobs it waits for at once on its await queue is <code>max_awaits</code>. A service's block may set its

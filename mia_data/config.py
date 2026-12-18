@@ -228,10 +228,26 @@ class HarnessCfg(BaseModel):
         return data
 
 
+class HostSlotsCfg(BaseModel):
+    """How many jobs may read from one host at once: every job that reads a dataset's files holds a slot on each
+    host it is given, in one count that buffer-api keeps."""
+
+    start: int = Field(default=3, ge=1)  # a host's limit before the ledger says more
+    max: int = Field(default=12, ge=1)  # no host gets more jobs than this
+    learn: bool = False  # true: a host's learned limit is the one enforced; false: it is shown, and `start` holds
+
+    @model_validator(mode="after")
+    def _max_is_not_under_start(self) -> HostSlotsCfg:
+        if self.max < self.start:
+            raise ValueError(f"network.host_slots: max {self.max} is under start {self.start}")
+        return self
+
+
 class NetworkCfg(BaseModel):
     package_hosts: list[str] = ["pypi.org", "files.pythonhosted.org", "conda.anaconda.org", "repo.prefix.dev"]
     # buffer-api approves the exact host names a dataset needs, for that dataset, without waiting for a person
     auto_approve: bool = False
+    host_slots: HostSlotsCfg = HostSlotsCfg()
 
 
 class EvaluateCfg(BaseModel):

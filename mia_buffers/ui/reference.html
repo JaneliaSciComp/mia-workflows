@@ -293,16 +293,18 @@ newest first.</li>
 Jobs are charged to their root request. The routes are:</p>
 <ul>
 <li><code>POST /budgets/&lt;root&gt;/reserve</code> is a worker route. It takes
-<code>{reservation_id, kind, usd, caps}</code> and answers <code>{ok, reason, usage}</code>. It is atomic against
-the caps <code>max_days</code>, <code>max_usd</code>, <code>max_fetch_bytes</code>, <code>max_concurrent_jobs</code>
-and <code>max_jobs</code>. A known reservation id answers <code>ok</code> without charging again.</li>
+<code>{reservation_id, kind, usd, caps}</code> and answers <code>{ok, reason, wait, usage, host}</code>. It is atomic
+against the caps <code>max_days</code>, <code>max_usd</code>, <code>max_fetch_bytes</code>,
+<code>max_concurrent_jobs</code> and <code>max_jobs</code>. A known reservation id answers <code>ok</code> without
+charging again. The same call takes the job's host slots (Host slots, below).</li>
 <li><code>POST /budgets/&lt;root&gt;/settle</code> is a worker route. It takes
 <code>{reservation_id, usd, fetched_bytes, staged_bytes}</code>. A closed or unknown reservation is a no-op.</li>
 <li><code>GET /budgets/&lt;root&gt;</code> and <code>GET /budgets</code> are read routes.</li>
 </ul>
 <p>A budget row is
 <code>{root, since, reserved_usd, spent_usd, fetched_bytes, staged_bytes, jobs, running,
-open: {id: {kind, usd, at}}, closed: [id]}</code>.</p>
+open: {id: {kind, usd, at, record}}, closed: [id], waiting: {id: at}}</code>. <code>record</code> is the address the
+job's record will have. <code>waiting</code> holds the jobs that were told to wait and when they last asked.</p>
 <h3 id="reference-the-volumes-of-a-buffer">The volumes of a buffer</h3>
 <p>A volume is one staged pyramid, registered under a version of a buffer.</p>
 <p>These routes handle a buffer's volumes:</p>
@@ -376,6 +378,37 @@ them.</p>
 <p>If a job's delivery to the ledger failed, the job is missing until its worker next starts.</p>
 <p>Rows can be missing without a sign in the routes. The minutes that such jobs shared with other jobs show less load
 than there was. The job records say which jobs these are.</p>
+<h3 id="reference-host-slots">Host slots</h3>
+<p>A host slot is one job's use of one host. The ledger keeps one count per host for the whole installation, so
+that a host is never read by more jobs than it can take, whichever round they belong to.</p>
+<p>A reservation takes the slots:</p>
+<ul>
+<li>The ledger's <code>reserve</code> is given the hosts of the job, the address of its record and a limit for
+each host. Host names are lowercased, and a host named twice is one slot.</li>
+<li>The caps of the root and the slots on every host are checked and taken in one transaction. A job gets its
+place in the budget and every slot, or nothing.</li>
+<li>A host that holds as many slots as its limit refuses with <code>wait</code>. The answer's <code>host</code>
+names it, and the reason says how many jobs hold a slot and what the limit is.</li>
+<li>A known reservation id answers <code>ok</code> and takes nothing. So a reservation is asked for last, with
+everything else the job needs in hand, and is only ever settled after that.</li>
+<li><code>settle</code> frees the slots, whether or not the budget still holds the reservation.</li>
+<li>A limit that fell evicts nobody. The host gives no new slot until enough of its jobs have ended.</li>
+</ul>
+<p>The ledger keeps two tables for this:</p>
+<ul>
+<li><code>host_slots</code> has one row per slot: <code>host</code>, <code>reservation</code>, <code>root</code>,
+<code>kind</code>, <code>record</code>, <code>taken</code>, <code>freed</code> and <code>transfers</code>. A row
+with no <code>freed</code> is a slot held now. <code>transfers</code> is 1 once the job's transfer rows have
+arrived (<code>PUT /transfers/&lt;job address&gt;</code>), also when the job had none.</li>
+<li><code>host_waits</code> has one row per job that was refused a host: the host, the reservation, its root
+and when it last asked. A job that has not asked for an hour is no longer listed.</li>
+</ul>
+<p>The settings are in the <code>network</code> block:</p>
+<ul>
+<li><code>host_slots.start</code> (3) is a host's limit before the ledger says more.</li>
+<li><code>host_slots.max</code> (12) is the most jobs any host gets. It is not under <code>start</code>.</li>
+<li><code>host_slots.learn</code> (false) says whether a host's learned limit is the one that holds.</li>
+</ul>
 <h3 id="reference-subjects">Subjects</h3>
 <p>A dataset, a buffer spec and a preparation request are each a <b>subject</b>:
 <code>{kind, number, key, stage, revision, issue, data}</code>. Three fields describe its progress:</p>

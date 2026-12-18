@@ -165,3 +165,13 @@ def test_a_datasets_row_says_what_holds_of_the_data_and_the_stage_decides_it():
         "debugging",
     ]
     assert not round_open(None) and not round_open("no such stage")
+
+
+def test_host_slots_have_defaults_and_max_is_not_under_start(tmp_path):
+    """Spec host-slots §5.7: a host's limit starts at `start` and never passes `max`; the learned limit is shown,
+    not enforced, until `learn` is on."""
+    slots = make_cfg(tmp_path).network.host_slots
+    assert (slots.start, slots.max, slots.learn) == (3, 12, False)
+    with pytest.raises(ValidationError, match=r"max 4.*start 6"):
+        make_cfg(tmp_path, network={"host_slots": {"start": 6, "max": 4}})
+    assert make_cfg(tmp_path, network={"host_slots": {"start": 6}}).network.host_slots.start == 6
