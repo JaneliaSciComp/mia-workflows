@@ -3462,6 +3462,9 @@ def test_the_card_and_the_dialog_call_the_hosts_action_route() -> None:
     )
     assert "needed because" in out["text"] and "refused by job" in out["text"] and "record URL" in out["text"]
     assert ["#find/29457523", "request 29457523"] in out["links"]
+    # a host's name links to the host's page
+    assert ["#hosts/*.dl.files.example", "*.dl.files.example"] in out["links"]
+    assert ["#hosts/olrc2.storage.example", "olrc2.storage.example"] in out["links"]
     assert out["posts"] == [
         [
             "/hosts/actions",

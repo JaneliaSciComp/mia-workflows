@@ -83,6 +83,8 @@ const madeOn = row =>
       )
     : null;
 const NO_BASE = "The csub base policy cannot be read.";
+// a host's name, linked to its page (`#hosts/<host>`)
+const hostLink = host => el("a", { class: "mono", href: "#hosts/" + encodeURIComponent(host) }, host);
 
 // a table of plain rows under headers that each say what they hold, a number's header set as its cells are. With
 // `sort` ({column, dir, onsort}) a header that has an order (its fourth entry) is clicked to sort by it, and the
@@ -138,7 +140,7 @@ export function hostsCard(record, answer, reload) {
     el(
       "tr",
       {},
-      el("td", { class: "mono" }, entry.host),
+      el("td", {}, hostLink(entry.host)),
       el("td", {}, whyWords(entry.why)),
       el("td", {}, standingWords(entry), madeOn(entry.approval)),
       el("td", {}, ...cardButtons(entry).map(word => hostButton(word, HOST_HELP[word], body[word](entry), reload))),
@@ -256,7 +258,6 @@ const CARRIED_HEADS = [
   ],
   ["last used", "The last minute in which a job downloaded from it.", false, by(entry => entry.summary?.last_minute)],
 ];
-const hostLink = host => el("a", { class: "mono", href: "#hosts/" + encodeURIComponent(host) }, host);
 
 // The buttons of a host that datasets wait for: raw GitHub is never offered for all datasets.
 const waitingButtons = entry =>
