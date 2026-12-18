@@ -55,6 +55,7 @@ def head_of(subject: dict) -> str | None:
     return head if HEAD_RE.fullmatch(head) else None
 
 
+SLOT_ROW_DAYS = 30  # how long a freed host slot's row is kept; removed when the ledger is opened
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS buffers (id TEXT PRIMARY KEY, config TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS volumes (buffer TEXT, id TEXT, data TEXT NOT NULL, PRIMARY KEY (buffer, id));
@@ -198,6 +199,10 @@ class Ledger:
             DELETE FROM kv WHERE key = 'cleaner';
             """
         )
+        # a freed slot and a wait note are kept SLOT_ROW_DAYS: a host's limit reads the last seven days
+        kept_since = time.time() - SLOT_ROW_DAYS * 86400
+        self._db.execute("DELETE FROM host_slots WHERE freed < ?", (kept_since,))
+        self._db.execute("DELETE FROM host_waits WHERE at < ?", (kept_since,))
 
     def close(self) -> None:
         with self._lock:

@@ -412,7 +412,8 @@ everything else the job needs in hand, and is only ever settled after that.</li>
 <li><code>host_slots</code> has one row per slot: <code>host</code>, <code>reservation</code>, <code>root</code>,
 <code>kind</code>, <code>record</code>, <code>taken</code>, <code>freed</code> and <code>transfers</code>. A row
 with no <code>freed</code> is a slot held now. <code>transfers</code> is 1 once the job's transfer rows have
-arrived (<code>PUT /transfers/&lt;job address&gt;</code>), also when the job had none.</li>
+arrived (<code>PUT /transfers/&lt;job address&gt;</code>), also when the job had none. A row freed over 30 days
+ago (<code>SLOT_ROW_DAYS</code>) is removed when buffer-api starts.</li>
 <li><code>host_waits</code> has one row per job that was refused a host: the host, the reservation, its root
 and when it last asked. A job that has not asked for an hour is no longer listed.</li>
 </ul>

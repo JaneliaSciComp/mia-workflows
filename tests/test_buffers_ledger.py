@@ -1109,6 +1109,22 @@ def test_room_is_what_the_cap_and_each_limit_leave_free(tmp_path):
     assert led.room("r#2", {"max_concurrent_jobs": 4}, {}) == {"jobs": 4, "hosts": {}}  # a root with no budget
 
 
+def test_slot_rows_freed_over_thirty_days_ago_go_when_the_ledger_is_opened(tmp_path, monkeypatch):
+    led = Ledger(tmp_path / "l.sqlite")
+    limits = {"files.example.org": 3}
+    month_ago = time.time() - 31 * 86400
+    _slot(led, "old", month_ago, ["files.example.org"], limits)
+    _slot(led, "held-since", month_ago, ["files.example.org"], limits)  # a job that still runs keeps its slot
+    with monkeypatch.context() as clock:
+        clock.setattr(time, "time", lambda: month_ago + 60)
+        led.settle("r#1", "old")
+    _slot(led, "new", time.time() - 60, ["files.example.org"], limits)
+    led.settle("r#1", "new")
+    led.close()
+    kept = Ledger(tmp_path / "l.sqlite").host_slots("files.example.org")
+    assert [row["reservation"] for row in kept] == ["held-since", "new"]
+
+
 def test_a_job_takes_a_slot_on_each_host_or_none(tmp_path):
     led = Ledger(tmp_path / "l.sqlite")
     limits = {"files.example.org": 1, "mirror.example.org": 1}
