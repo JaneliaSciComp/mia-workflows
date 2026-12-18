@@ -40,7 +40,7 @@
   raw quota is a threshold for eviction and waiting, not a maximum upstream dataset size. A concurrency limit makes
   a job wait. Reaching a spending cap can stop the round.
 </p>
-<h3>The settings</h3>
+<h3 id="admin-the-settings">The settings</h3>
 <p>One file configures every deployment: <code>mia.yaml</code> (copy <code>mia.yaml.example</code>; <code>MIA_CONFIG</code> names another file). Its
 top-level sections are shared; each block under <code>services</code> overlays them for one service, and the service name is its
 <code>deployment</code>. Run an application by hand with <code>MIA_SERVICE=&lt;name&gt; &lt;app&gt; check</code>; through <code>mia</code>, <code>mia exec &lt;service&gt; check</code>
@@ -102,7 +102,7 @@ listens on <code>service.url</code> and the workers call it there. By hand:
   This restores registry data, not Temporal history or image files. The recovery plan must cover those separately.
 </p>
 
-<h3>Health and restarts</h3>
+<h3 id="admin-health-and-restarts">Health and restarts</h3>
 <p><b>Health.</b> <code>GET /health</code> says whether Temporal answers and whether a worker polls the task queue of each service
 in <code>mia.yaml</code> (a queue carries its service's name). The page asks every minute and keeps a line at its top for as
 long as one is away, with the <code>mia restart</code> that brings it back. Temporal remembers a poller for about five minutes,
@@ -127,7 +127,7 @@ key the running service does not know gets 422 on <code>PUT /buffers/&lt;id&gt;<
 <li><code>pixi run mia init-token</code> creates the worker secret named by <code>service.token_file</code>. The API URL must be reachable from the worker sandbox. A loopback address inside that sandbox does not reach the host service.</li>
 <li>For each configured service, <code>pixi run mia exec SERVICE check</code> checks its configuration. After startup, <code>pixi run mia ps</code> shows processes. Overview reports whether workers actually poll their queues. A process listing alone cannot confirm that a workflow can advance.</li>
 </ol>
-<h3>Fill an empty ledger</h3>
+<h3 id="admin-fill-an-empty-ledger">Fill an empty ledger</h3>
 <p><b>Sync commands</b>, for a service with an empty ledger or one that missed writes:</p>
 <pre>mia exec mia-buffers catalog sync [--ref &lt;catalog sha&gt;]   # load the catalog records of a commit
 mia exec mia-buffers datasets sync                        # rebuild the prepared rows from storage_root

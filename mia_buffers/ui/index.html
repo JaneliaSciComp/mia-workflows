@@ -127,11 +127,19 @@
 <section data-view="decisions" hidden><div id="decBody"></div></section>
 <section data-view="docs" class="docs" hidden>
   <nav class="tabs subtabs" aria-label="Documents">
+    <button id="searchDocs" class="btn" type="button" title="Search the text of all four documents">Search docs</button>
     <a href="#docs" data-doc-tab="guide">User guide</a>
     <a href="#docs/architecture" data-doc-tab="architecture">Developer guide</a>
     <a href="#docs/admin" data-doc-tab="admin">Administrator guide</a>
     <a href="#docs/reference" data-doc-tab="reference">Reference</a>
   </nav>
+  <dialog class="ask" id="docSearch" aria-labelledby="docLabel">
+    <form method="dialog"><button class="btn" title="Close search">Close</button></form>
+    <label id="docLabel" for="docQuery">Search all four documents</label>
+    <input id="docQuery" type="search" placeholder="Try ready.min_fraction or lock" autocomplete="off">
+    <p id="docCount" role="status"></p>
+    <div id="docResults"></div>
+  </dialog>
   <article data-doc="guide"></article>
   <article data-doc="architecture" hidden></article>
   <article data-doc="admin" hidden></article>

@@ -162,7 +162,7 @@ def test_the_docs_are_served_and_link_their_chapters_and_label_their_figures() -
     assert re.findall(r'data-doc-tab="(\w+)"', FILES["index.html"]) == list(GUIDES)
     assert has('["architecture", "admin", "reference"].includes(name) ? name : "guide"')
     # a guide's contents stand beside its text and mark the chapter on screen; a guide that is not shown stays hidden
-    assert has("article.replaceChildren(...(contents ? [contents] : []), body)")
+    assert has("article.replaceChildren(contents, body)")
     assert has('window.addEventListener("scroll", markChapter, { passive: true })')
     assert has(".docs article[hidden]{display:none}") and has(".docs .contents{position:sticky")
     assert has(".docs .subtabs{position:sticky;top:var(--topbar-h,60px)")  # the sub-tabs stay under the top bar
@@ -178,15 +178,36 @@ def test_the_docs_are_served_and_link_their_chapters_and_label_their_figures() -
         # guides' chapters, to the page's views and to GitHub
         assert not re.search(r"<(script|img|iframe|link|style|form|object|embed)\b|\son\w+=|\bsrc=", guide, re.I)
         links = re.findall(r'href="([^"]*)"', guide)
-        chapters_of = {
-            other: re.findall(rf'<h2 id="chapter-{other}-(\d+)">', FILES[f"{other}.html"]) for other in GUIDES
-        }
+        assert guide.count("<h3") == guide.count(f'<h3 id="{name}-')
         for link in links:
-            if link.startswith("#docs/"):
-                other, _, number = link.removeprefix("#docs/").partition("/")
-                assert other in GUIDES and (not number or number in chapters_of[other]), link
-            else:
-                assert link.startswith(("#", "https://github.com/", "https://doi.org/")), link
+            assert link.startswith(("#", "https://github.com/", "https://doi.org/")), link
+
+
+def test_doc_links_reach_stable_chapters_or_named_sections() -> None:
+    destinations = {f"#docs/{name}" for name in GUIDES}
+    for name in GUIDES:
+        guide = FILES[f"{name}.html"]
+        ids = re.findall(rf'<h[23] id="(?:chapter-)?{name}-([a-z0-9-]+)">', guide)
+        assert len(ids) == guide.count("<h3") + guide.count("<h2") == len(set(ids))
+        destinations.update(f"#docs/{name}/{part}" for part in ids)
+    for source, text in FILES.items():
+        links = re.findall(r'"(#docs/[^"]+)"', text)
+        assert set(links) <= destinations, (source, set(links) - destinations)
+
+
+def test_doc_search_matches_all_terms_in_one_section_and_prioritizes_headings() -> None:
+    sections = [
+        {"title": "Definitions", "text": "ready.min_fraction in the plan", "href": "#docs/guide/1"},
+        {"title": "Plan", "text": "X" * 200 + "ready.min_fraction", "href": "#docs/reference/3"},
+        {"title": "Plan", "text": "ready finished", "href": "#docs/guide/4"},
+    ]
+    found, blank = run_js(
+        'print([docMatches(input, " ready.min_fraction  PLAN "), docMatches(input, " ")])',
+        {"app.js": "docMatches"},
+        sections,
+    )
+    assert [item["href"] for item in found] == ["#docs/reference/3", "#docs/guide/1"]
+    assert "ready.min_fraction" in found[0]["excerpt"] and blank == []
 
 
 def test_user_guide_sampling_example_is_a_valid_definition_fragment() -> None:

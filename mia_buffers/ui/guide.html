@@ -37,7 +37,7 @@
 </ol></nav>
 
 <h2 id="chapter-guide-1">1. How a buffer works</h2>
-<h3>From available data to the samples a model needs</h3>
+<h3 id="guide-from-available-data-to-the-samples-a-model-needs">From available data to the samples a model needs</h3>
 <p>
   Building a buffer brings together two choices: which datasets can supply reliable images, and which samples
   the experiment needs from them. Dataset preparation addresses the first question. It starts with a
@@ -79,7 +79,7 @@
   Preparing a dataset does not commit it to a particular model.
 </figcaption>
 </figure>
-<h3>The five steps on the buffer page</h3>
+<h3 id="guide-the-five-steps-on-the-buffer-page">The five steps on the buffer page</h3>
 <table class="buffer-steps"><thead><tr><th>Step</th><th>Scientific question</th><th>Result</th></tr></thead><tbody>
 <tr><td>1 · Define</td><td>Which images and fields of view suit this model, and which matching sources belong in the experiment?</td><td>A saved buffer definition with selection and sampling rules and any exclusions.</td></tr>
 <tr><td>2 · Prepare</td><td>Which sources have a checked reader?</td><td>Datasets ready for the buffer plan, or a request for additional preparation.</td></tr>
@@ -87,7 +87,7 @@
 <tr><td>4 · Source</td><td>What was actually possible to stage?</td><td>Checked image data and the coverage available for approval.</td></tr>
 <tr><td>5 · Serve</td><td>Which buffer version should a training run use?</td><td>A buffer version ID and a Python example that uses it.</td></tr>
 </tbody></table>
-<h3>Where people make decisions</h3>
+<h3 id="guide-where-people-make-decisions">Where people make decisions</h3>
 <p>
   The AI scientist decides what the model needs to learn. The pipeline can apply sampling rules, but it cannot
   decide which imaging methods matter for the experiment. The AI scientist makes that choice in the buffer
@@ -102,14 +102,14 @@
   these decisions and any problems that need attention into one place.
 </p>
 <h2 id="chapter-guide-2">2. Find and prepare datasets</h2>
-<h3>Why preparation comes first</h3>
+<h3 id="guide-why-preparation-comes-first">Why preparation comes first</h3>
 <p>
   A catalog entry describes a dataset, but it does not by itself guarantee that its files can be read correctly.
   Preparation establishes a reader and binding, checks example crops, and saves the result for future buffers. A
   reader is a small program that interprets image files. A binding connects that reader to the files and arrays of
   one particular dataset. A preparation request groups datasets that need this work.
 </p>
-<h3>Start preparation</h3>
+<h3 id="guide-start-preparation">Start preparation</h3>
 <p>
   On the Datasets tab, the user selects records and requests preparation. The Prepare step of a buffer offers the
   same choice for matching datasets. The request tracks each dataset separately. On a request, Resume leaves
@@ -134,7 +134,7 @@
   <b>Restart now</b> starts a new round without the wait. If the new round stops too, nothing more is tried
   automatically and the timeline says what is needed.
 </p>
-<h3>Review crops</h3>
+<h3 id="guide-review-crops">Review crops</h3>
 <p>
   Preparation makes example crops so that image content, channels and labels can be inspected. A label is an
   annotation such as a mask marking individual cells. The dataset page shows
@@ -154,7 +154,7 @@
   is waiting.
 </p>
 
-<h3>Approve the hosts a dataset's jobs reach</h3>
+<h3 id="guide-approve-the-hosts-a-datasets-jobs-reach">Approve the hosts a dataset's jobs reach</h3>
 <p>
   A job that reads a dataset may contact only the hosts approved for that dataset. A host is a server named in a URL,
   such as the archive that holds the files or a storage server the archive redirects to. The dataset page's
@@ -182,7 +182,7 @@
   approving for one dataset is the narrower choice.
 </p>
 
-<h3>What evidence merits approval?</h3>
+<h3 id="guide-what-evidence-merits-approval">What evidence merits approval?</h3>
 <p>
   A file that opens without error can still produce misleading data. The reviewer compares the gallery with the
   catalog description. Is an apparent channel actually a time point? Does a label outline coincide with its
@@ -192,7 +192,7 @@
   person inspected the same crop set.
 </p>
 <h2 id="chapter-guide-3">3. Define a buffer</h2>
-<h3>Why a buffer definition is needed</h3>
+<h3 id="guide-why-a-buffer-definition-is-needed">Why a buffer definition is needed</h3>
 <p>
   Different experiments need different data. The buffer definition makes the selection and sampling choices explicit, so that
   the user can inspect the buffer plan and link a training run to a specific buffer version. The
@@ -221,7 +221,7 @@
   <b>Save buffer and continue</b> gives the buffer a page. Saving does not start buffer planning.
 </p>
 
-<h3>A worked experiment: cell detail in its tissue context</h3>
+<h3 id="guide-a-worked-experiment-cell-detail-in-its-tissue-context">A worked experiment: cell detail in its tissue context</h3>
 <p>
   Consider a lab training on single-channel, two-dimensional images. A small patch shows fine structure, but a model
   may also need the surrounding tissue. The lab chooses 256 × 256 pixels at three levels. Level 1 shows the detail.
@@ -268,7 +268,7 @@
   1,024 native pixels, so a plane only 512 pixels across cannot supply this sample.
 </figcaption>
 </figure>
-<h3>How the choices translate to YAML</h3>
+<h3 id="guide-how-the-choices-translate-to-yaml">How the choices translate to YAML</h3>
 <p>
   The page supplies the catalog repository and commit. The example below shows the selection, sampling and split
   sections of the buffer definition, not a standalone file. It admits annotated 2D records under the listed licences. It
@@ -303,7 +303,7 @@ splits:
   The planner rounds that to 128 before applying the per-dataset cap. Rounding lets small changes in a pool reuse
   the same staged data. The Source table reports what was actually staged.
 </p>
-<h3>When the experiment needs labelled pixels</h3>
+<h3 id="guide-when-the-experiment-needs-labelled-pixels">When the experiment needs labelled pixels</h3>
 <p>
   Requiring annotations in the catalog admits datasets that report having labels. It says nothing about a particular
   field of view. For an experiment where a blank mask is uninformative, the following optional part of
@@ -342,7 +342,7 @@ splits:
 </p>
 
 <h2 id="chapter-guide-5">5. Stage and serve</h2>
-<h3>What staging does</h3>
+<h3 id="guide-what-staging-does">What staging does</h3>
 <p>
   Staging makes the planned samples available on shared storage. Each job reads the source regions needed by the
   planned samples and writes a <b>pyramid</b> for each volume. A pyramid stores the same image at several
@@ -400,7 +400,7 @@ splits:
   it: the Serve step names the datasets that landed late. Set it to 1 for a buffer that must not be offered before
   every dataset has finished.
 </p>
-<h3>Use a buffer version</h3>
+<h3 id="guide-use-a-buffer-version">Use a buffer version</h3>
 <p>
   The Serve step lists the included datasets and the buffer version ID to use in training. That ID identifies
   the buffer plan the training job requests. It is not a record of the individual samples the job received.
@@ -410,7 +410,7 @@ splits:
   every level side by side. <b>Previous crop</b> goes back to those already shown. Looking does not register a
   consumer and does not count as a draw.
 </p>
-<h3>When another dataset becomes available</h3>
+<h3 id="guide-when-another-dataset-becomes-available">When another dataset becomes available</h3>
 <p>
   Suppose a training job uses a buffer version built from five prepared datasets. If a sixth matching dataset
   becomes prepared later, it does not join the existing buffer plan. The user can select <b>Plan a new version</b>
@@ -455,7 +455,7 @@ print(batch["bbox"].shape)</pre>
   pixels. The training process reads the staged data locally and converts each sample into tensors, the numerical
   arrays handed to the model.
 </p>
-<h3>Read the first batch</h3>
+<h3 id="guide-read-the-first-batch">Read the first batch</h3>
 <p>
   The collate function combines individual samples into a batch. This one keeps the keys common to the samples in a
   batch. A label layer present in only some samples is not a shared batch target. For the worked example, a single
@@ -464,7 +464,7 @@ print(batch["bbox"].shape)</pre>
   each level. They locate each field in physical space. Per-sample metadata stays in a list rather than being forced
   into a common tensor.
 </p>
-<h3>Buffers with depth or time</h3>
+<h3 id="guide-buffers-with-depth-or-time">Buffers with depth or time</h3>
 <p>
   A sample has an axis for every size the buffer definition names. A buffer of planes gives the shapes above. A
   definition that sets a z patch adds planes, and one that sets a t patch adds frames before them:
@@ -517,7 +517,7 @@ print(batch["bbox"].shape)</pre>
   both intervals. The buffer page lists buffer versions and their usage.
 </p>
 
-<h3>Choose the action at the right scope</h3>
+<h3 id="guide-choose-the-action-at-the-right-scope">Choose the action at the right scope</h3>
 <table><thead><tr><th>Intent</th><th>Action and consequence</th></tr></thead><tbody>
 <tr><td>Set aside a record without judging its quality.</td><td><b>Shelve</b> records a reason. A preparation request can finish without that record. Unshelving does not prepare it.</td></tr>
 <tr><td>Correct a reader error found after review.</td><td><b>Reject</b> on the dataset identifies the saved crop set, withdraws it and starts rework. A new verdict must name the new crop set.</td></tr>
