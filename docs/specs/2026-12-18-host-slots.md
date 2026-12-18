@@ -1,6 +1,7 @@
 # MIA: one limit per host for every job, learned from what the host does — Spec
 
-**Status:** v0.1 · 2026-12-18 · draft for approval. The direction is the user's (2026-12-18): preparation and
+**Status:** v0.2 · 2026-12-18 · draft for approval; v0.2 takes in a review of v0.1, whose seven findings were
+each checked against the code and hold (§5.1 to §5.5, §9). The direction is the user's (2026-12-18): preparation and
 staging share a single limit per host, and the limit is learned for each host from what that host can handle.
 What is marked *call* is the author's, and §10 lists the decisions that are the user's to make. Rests on the
 [host throughput](2026-11-21-host-throughput.md) spec (the ledger's per-minute rows are what the limit is
@@ -35,7 +36,7 @@ dataset rounds at once and at most 36. Stage jobs kept to their limit: a round n
 Zenodo in a minute, bar five minutes where one job ended as the next began.
 
 **Each host behaves differently as jobs are added.** The wait share is the part of their time on the host that
-the jobs spent waiting before asking again (§5.4).
+the jobs spent waiting before asking again (§5.5).
 
 | Zenodo, jobs reading in the minute | minutes | MB/s | wait share |
 | --- | --- | --- | --- |
@@ -80,9 +81,9 @@ whatever `sourcing.parallel` says, although one of the two has shown no ceiling.
 
 **Non-goals**
 
-- Limiting requests or bytes. The unit is a job, which is what the system can hold back (§5.6).
+- Limiting requests or bytes. The unit is a job, which is what the system can hold back (§5.9).
 - Making a slow host faster.
-- Choosing which dataset stages next when a host is full. First come, first served (§5.3).
+- Choosing which dataset stages next when a host is full. A free slot goes to whoever asks next (§5.3).
 - A limit on the installation's total download rate. Twenty jobs use under 1 Gbps at their peak; a cap on the
   total is added when a measurement asks for one.
 - Counting the jobs of an autodev that has no `service` block. It reaches no ledger, as with its transfers.
@@ -110,62 +111,96 @@ whatever `sourcing.parallel` says, although one of the two has shown no ceiling.
 
 ### 5.1 What is counted
 
-A **host slot** is one job's use of one host. A job takes a slot on every host it is given because of its
-dataset:
+A **host slot** is one job's use of one host. A job takes a slot on every host it is given for its dataset,
+however that host came to be approved: by a row for the dataset, by a row for all datasets or by the base
+policy. That includes the hosts its dataset was refused and then approved for, such as redirect targets.
 
 | Job | Its hosts |
 | --- | --- |
-| a buffer round's stage job | the hosts of the binding's URLs (`BindingInfo.sources`) |
+| a buffer round's stage job | the hosts the job is given (`BindingInfo.hosts`), not only those of the binding's URLs |
 | a dataset round's job (match, debugger, crop and the others) | the hosts buffer-api answers as usable for the job's dataset |
 | a snippet round's job | the hosts on its issue's host line |
 
-A host under an approved pattern `*.<domain>` is counted under the pattern, as the Hosts page already adds such
-hosts up. The hosts every job gets whatever its dataset (the package hosts, the base policy) are not counted.
-A job that reads no host holds no slot: a stage of dropped files, a pyramid found on disk.
+Only the package hosts (`network.package_hosts`) are left out: every job gets them whatever its dataset. A
+host under an approved pattern `*.<domain>` is counted under the pattern, as the Hosts page already adds such
+hosts up. A job that reads no host holds no slot: a stage of dropped files, a pyramid found on disk.
 
 The count is buffer-api's, one per installation. It is the number of open reservations that name the host.
 
 ### 5.2 Asking for a slot
 
 A job already reserves in its request's budget before it runs (`POST /budgets/<root>/reserve`) and settles when
-it ends. The reservation now names the job's hosts.
+it ends. The reservation now names the job's hosts and the address its job's record will have.
 
 - The caps of the root and the slots on every named host are checked and taken in one transaction: a job gets
   all of them or none.
 - A host with no free slot refuses with `wait`, as the concurrency cap does, and the reason names the host,
   its slots held and its limit. The job is noted as waiting, so its round has something to show and the repair
   agent reads a wait and not a stuck round.
-- Settling the reservation frees the slots. A reservation left open after its job ended is closed by the repair
-  agent as today (`_left_slots`), which frees its host slots with it.
-- A retry of a known reservation answers as today, without counting again.
+- **The reservation is the last thing a job takes.** Its stage slot and its raw-cache lock are in hand when it
+  asks. So a refusal leaves nothing in the ledger to undo, and a reservation that was given is only ever
+  settled, after its job ended or could not be submitted. The ledger answers a settled id as given without
+  taking anything, which is right for a repeated call and would be wrong for a second try: no job asks again
+  under an id it gave back.
+- Settling the reservation frees the slots.
 - A snippet round's job reserves too, with no caps: it asks for its host slots alone.
+- **A limit that falls evicts nobody.** Jobs that run keep their slots. A host that holds its limit or more
+  gives no new slot until enough of them have ended.
 
 ### 5.3 Waiting
 
-- **A job that waits holds nothing.** A stage dataset takes its stage slot, asks for its host slots once, and
-  tries its raw-cache lock once. Refused at either, it gives back what it took and tries again at the round's
-  next tick. This is the rule its lock already follows.
-- **A round's waiting costs history per host, not per dataset.** Of a buffer round's datasets on one host, one
-  asks at a time; the others wait in the workflow without an activity. A round with 120 datasets on one archive
-  must not write 120 activities at each tick.
-- **A dataset round** waits as it does for the concurrency cap: `poll_minutes`, doubling to 30, then it asks
-  again.
-- **The longest waiter is served first** (*call*). buffer-api keeps when each waiting job first asked. A slot
-  that comes free is refused to a job while another that asked earlier for the same host is still asking. A
-  waiter counts as still asking for an hour after its last ask, so one whose round was cancelled holds nobody
-  up for long. Without this, a job that just arrived and asks every two minutes passes one that has backed off
-  to thirty.
-- A job that names several hosts needs a slot on each at the same moment.
+- **A job that waits for a host holds nothing, in both kinds of round.** A job asks once. Refused, it gives
+  back its raw-cache lock, a stage dataset also its stage slot, waits, and starts over from the lock. No lock
+  lapses behind a wait: the lock's lease is 15 minutes and only a running job's wait renews it. This holds for
+  the concurrency cap's wait too, which is the same answer to the same call.
+- **Every waiter asks at the same steady interval** (*call*: five minutes, no doubling), so a job that just
+  arrived has no advantage over one that has waited an hour. A slot goes to whoever asks next (§10, 5).
+- **A round's waiting costs history per host, not per dataset.** Of a buffer round's datasets on one host, at
+  most as many ask at a tick as the host's limit: more could not be served. A round with 120 datasets on one
+  archive must not write 120 activities at each tick.
+- A job that names several hosts needs a slot on each at the same moment, and jobs that need one of them can
+  pass it.
 
-### 5.4 A host's limit
+A known ceiling of asking in turn: a preparation request asks once per dataset round and a buffer round asks
+with a few datasets per host, so on a host both want, preparation is served more often. The upgrade is a queue
+in buffer-api that gives slots in order and wakes the waiter. It is not built until the check of §8 shows one
+side kept waiting.
+
+### 5.4 Slots that nobody frees
+
+A settle can fail, and a round can end between its reservation and its job. A slot left behind would count
+against its host for good, and a few would close an archive. The repair agent closes a reservation of any
+kind of job, a dataset round's, a buffer round's or a snippet round's, by the record address it names:
+
+- **Its job's record ended 15 minutes ago.** Closed with what the record says the job cost, as today.
+- **No record exists at that address 30 minutes after the reservation was given.** Its job was never
+  submitted. It is closed. Should the job be submitted after all, it runs without a slot, which a limit of
+  this kind can bear.
+
+Today's rule finds a reservation's record by the shape of a dataset round's job key, and skips one with no
+ended record. Both go: the reservation says where its record is.
+
+### 5.5 A host's limit
 
 Every host starts at `start` (*call*: 3, what a stage round has today). The limit moves between 1 and `max`
 (*call*: 12) by what the ledger holds for the last seven days.
 
-**The level of a minute** is the number of slots held on the host in that minute. buffer-api keeps each slot's
-start and end for this (§5.5).
+**The level of a minute** is the mean number of slots held on the host over that minute, rounded, as the
+levels of the host throughput routes are means. A job that ends as the next begins makes no level above the
+limit.
 
-**The wait share at a level** is taken over the transfer rows of the host in the minutes at that level:
+**A minute is evidence** only when both hold:
+
+- Every slot held in it has been freed, and the transfers of its job have arrived in the ledger. A job's rows
+  arrive when it ends, so a minute with a job still running says nothing yet. The job runner delivers a job's
+  transfers even when it has none, and the ledger notes the arrival on the slot's row.
+- The host's rows of that minute hold some connection time or some waiting. A minute in which no job read
+  says nothing.
+
+A minute that is not evidence counts for no level. A job that was killed leaves no rows, so its minutes never
+count. Missing evidence therefore never raises a limit.
+
+**The wait share at a level** is taken over the host's transfer rows in the minutes of evidence at that level:
 
     wait share = waited / (waited + connection_seconds)
     waited     = asked_wait_seconds + backoff_seconds
@@ -173,10 +208,10 @@ start and end for this (§5.5).
 Both wait totals are measured by the harness: the seconds a host asked a job to wait, and the seconds a job
 waited by itself after a failed attempt. Neither says which answer caused the wait.
 
-A level counts once the host has 30 minutes at it (*call*). Such a level is **full** when its wait share is
-over 40% (*call*, §10), and **clean** otherwise.
+A level counts once the host has 30 minutes of evidence at it (*call*). Such a level is **full** when its wait
+share is over 40% (*call*, §10), and **clean** otherwise.
 
-    limit = (the lowest full level) - 1                  when a level is full
+    limit = (the lowest full level) - 1                             when a level is full
           = the larger of start and (the highest clean level) + 1   otherwise
 
 and never under 1 or over `max`.
@@ -187,45 +222,49 @@ Read as behaviour:
 - A host whose jobs wait more than 40% of their time at some level is held one below that level.
 - Evidence is seven days old at most. A host held below a full level is tried there again once that evidence
   has aged out: 30 minutes a week at one job too many.
-- A host with little traffic never reaches a level for 30 minutes and stays at `start`.
+- A host with little traffic never has 30 minutes at a level and stays at `start`.
 
 With the figures of §2, taking jobs reading in a minute as the level (slot history does not exist yet): Zenodo
 is full at eight, so its limit is seven, where its throughput peaks. The EBI host is clean at every level and
 goes to `max`. The buckets and the portal are clean at three and go up one step at a time.
 
+Whether slots held predict waiting as well as jobs reading do is the assumption this rests on, and no data
+exists for it. So the limit is computed and shown before it is enforced (§9).
+
 The limit is computed when it is asked for. It is not written anywhere.
 
-### 5.5 What is stored
+### 5.6 What is stored
 
 - **Slot history.** A table of the ledger with one row per slot: the host, the reservation, its root and kind,
-  when it was taken and when it was freed. Open rows are the count of §5.1; rows of the last seven days give
-  the levels of §5.4. Older rows may be removed.
-- **Waiting jobs** per host, with the time of the first ask and of the last.
+  its record's address, when it was taken, when it was freed, and whether its job's transfers arrived. Open
+  rows are the count of §5.1; rows of the last seven days give the levels of §5.5. Older rows may be removed.
+- **Waiting jobs** per host, with the time of the last ask.
 - Nothing else. The transfer rows are read as they are.
 
-### 5.6 Settings
+### 5.7 Settings
 
     network:
       host_slots:
-        start: 3     # a host's limit before the ledger says more
-        max: 12      # no host gets more jobs than this
+        start: 3      # a host's limit before the ledger says more
+        max: 12       # no host gets more jobs than this
+        learn: false  # true: a host's learned limit is the one enforced; false: it is shown, and start holds
 
 `sourcing.per_source` is removed. `sourcing.parallel` stays: it bounds a round's jobs on the cluster and the
 shared storage, which is another matter than a host. `max_concurrent_jobs` stays for the same reason.
 
 There is no setting per host (*call*, §10).
 
-### 5.7 What a person sees
+### 5.8 What a person sees
 
-- **The Hosts page** gives each host its slots held now, its limit and one sentence of why, for example
-  "limit 7: at 8 its jobs waited 44% of their time, over 62 minutes" or "limit 3: not yet used at 3 for 30
-  minutes". `GET /hosts` carries the same.
+- **The Hosts page** gives each host its slots held now, the limit that holds, the limit learned and one
+  sentence of why, for example "7: at 8 its jobs waited 44% of their time, over 62 minutes" or "3: not yet
+  used at 3 for 30 minutes". `GET /hosts` carries the same.
 - **A waiting dataset** names the host: a buffer's dataset in its row of the Source step, a dataset round in
   its open pass.
 - **The Source step** says how many jobs a round runs at once and points to the Hosts page for the hosts'
   limits, where it gives `per_source` today.
 
-### 5.8 What it cannot do
+### 5.9 What it cannot do
 
 - **It counts jobs, and a host limits requests.** A match agent that thinks holds a slot beside a stage job
   that reads all the time. The learned limit is therefore right for the mix of jobs a host usually gets, and
@@ -234,27 +273,31 @@ There is no setting per host (*call*, §10).
   seen as full, and goes to `max`.
 - **Learning overshoots.** Finding a ceiling means 30 minutes above it, with refused requests asked again and
   now and then one that fails.
+- **Learning lags.** Evidence arrives when jobs end. A host whose jobs run for two hours shows what a level
+  did two hours later.
 - **Other load from the same address is invisible.** A second installation, or a person downloading by hand,
   shows up only as more waiting, which lowers the limit. That is the right response, for an unknown reason.
-- **A job on several hosts** can be passed by jobs that need one of them.
+- **It is not exact.** A job whose reservation was closed as never submitted may run without a slot, and a
+  limit that fell leaves more jobs on a host than it says until they end.
 
 ## 6. What changes and what does not
 
 | | |
 | --- | --- |
-| Changes | the reservation (it names hosts, and may refuse for one); where a stage dataset waits for its source; the Hosts page and `GET /hosts`; one settings block; the Source step's line; snippet rounds reserve |
+| Changes | the reservation (it names hosts and a record address, and may refuse for a host); what a job holds when it asks, in both kinds of round; the repair agent's rule for reservations left open; the Hosts page and `GET /hosts`; one settings block; the Source step's line; snippet rounds reserve; the job runner delivers empty transfers |
 | Goes | `sourcing.per_source`; the per-source counting in `StageSlots` |
-| Stays | the stage tables and states; `sourcing.parallel`; the budget's caps; the raw-cache lock and the quota wait; host approval; the transfer rows and what the harness measures; the harness |
+| Stays | the stage tables and states; `sourcing.parallel`; the budget's caps; the quota wait; host approval; the transfer rows and what the harness measures; the harness |
 
 ## 7. Constraints
 
-- **Workflow code is deterministic.** Both workflows change what they ask before a job. The change is behind a
-  patch marker, and a round in flight keeps the counting it started with.
+- **Workflow code is deterministic.** Both workflows change what they ask before a job and what they hold
+  when they ask. The change is behind a patch marker, and a round in flight keeps the counting it started with.
 - **Activity results are wire format.** `Reservation` gains fields with defaults.
 - **A worker is stopped, never killed.** A slot belongs to a reservation with a key, so an activity that runs
   again takes no second slot.
 - **A restart loses nothing.** Open slots are rows of the ledger. A limit is derived, so there is none to lose.
 - **The repair agent** reads a host wait as it reads a wait for the concurrency cap, and opens no case for it.
+- **One writer per raw cache.** No job waits for a host with a raw-cache lock in hand (§5.3).
 - **No lock files.** The count is a transaction of the ledger.
 - **The page holds no token.** What it shows comes from read routes.
 - **The harness is not touched.**
@@ -262,43 +305,58 @@ There is no setting per host (*call*, §10).
 ## 8. Tests and the check on the installation
 
 - The limit as a function of rows: a host with no rows; clean at its limit for 30 minutes and for 29; full at
-  one level and clean above it; evidence older than seven days; `max`; the figures of §2 as fixtures.
-- The reservation: a slot per host; all or none for a job on two hosts; a refusal that names the host; a retry
-  of a known id; a settle that frees; a waiter that asked earlier is served first; a waiter gone quiet for an
-  hour is passed.
-- A buffer round: a dataset refused a host gives its stage slot back; one dataset per host asks; the recorded
-  histories replay unchanged.
-- A dataset round and a snippet round wait and go on when a slot comes free.
-- The repair agent opens no case for a round that waits for a host.
-- **On dev:** a preparation request and a buffer round on the same archive never hold more slots than its
-  limit; the Hosts page shows the limit move after 30 minutes at it; a worker restart in the middle loses no
-  slot and leaves none behind.
+  one level and clean above it; evidence older than seven days; `max`; a minute with a job still running, a
+  minute nobody read in and a job whose transfers never arrived raise nothing; a handover within a minute
+  makes no level above the limit; the figures of §2 as fixtures.
+- The reservation: a slot per host; all or none for a job on two hosts; a refusal that names the host and
+  takes nothing; a repeated call of a known id; a settle that frees; a base-policy host and a redirect target
+  are counted and a package host is not; a host over a fallen limit gives no slot until it has drained.
+- A buffer round: a dataset refused a host gives back its lock and its stage slot; no more datasets ask per
+  host than its limit; the recorded histories replay unchanged.
+- A dataset round: a smoke job and a trusted crop job refused a host give their lock back, and take it again
+  before they ask again. A snippet round waits and goes on when a slot comes free.
+- The repair agent: closes a left reservation of each of the three kinds of job, and one whose job was never
+  submitted; opens no case for a round that waits for a host.
+- **On dev:** with a preparation request and a buffer round on the same archive, no slot is given while the
+  archive holds its limit; both rounds get slots; the Hosts page shows the learned limit move after 30 minutes
+  of evidence; a worker restart in the middle loses no slot and leaves none behind.
 
-## 9. Left to the builder
+## 9. Build order, and what is left to the builder
+
+1. **The count.** Reservations name hosts, slot history is kept from the first day, and every host has the
+   limit `start`. This ends the overload of §2.
+2. **The learned limit, shown.** The limit of §5.5 is computed and is on the Hosts page beside the one that
+   holds. `learn` is false.
+3. **The comparison.** The learned limits are read against what the hosts did. With every host held at
+   `start`, no level above it is ever seen, so for this `start` is raised for a while on an installation whose
+   busiest archive has a known ceiling (§2: Zenodo, between 7 and 8).
+4. **The learned limit, enforced.** `learn: true`.
+
+Left to the builder:
 
 - How long a computed limit is kept before it is computed again, and whether `GET /hosts` pays for it.
-- The marker names, and the order of the stage slot, the host slots and the lock within the rule of §5.3.
+- The marker names. Whether a job looks before it takes its lock, to save the lock's round trip when the host
+  is plainly full.
 - Which root a snippet round's reservation is under.
 - When old slot rows are removed.
-- The exact sentences of §5.7.
-
-**Build order.** Step 1: the one count with `start` as every host's limit, which already ends the overload of
-§2. Step 2: slot history, the learned limit and the Hosts page. Each step is usable by itself.
+- The exact sentences of §5.8.
 
 ## 10. Decisions for the user (defaults in bold)
 
 1. **When a host is full.** **Its jobs wait more than 40% of their time** / a third / half. On the figures of
-   §2 these give Zenodo a limit of 7, 5 or 9; its throughput peaks at 7 to 8.
+   §2 these give Zenodo a limit of 7, 5 or 9; its throughput peaks at 7 to 8. Provisional until the
+   comparison of §9.
 2. **Where a host starts.** **3, as a stage round has today** / 6, which lets preparation run wider on a host
    from the first hour.
 3. **The most jobs on any host.** **12** / another number.
 4. **Snippet rounds are counted.** **Yes** / no: they were 14% of the load in §2 and would stay outside.
-5. **Who gets a free slot.** **The job that has waited longest** / whoever asks first, which is less to build
-   and lets newcomers pass old waiters.
+5. **Who gets a free slot.** **Whoever asks next, all asking at the same interval** / a queue in buffer-api
+   that gives slots in the order of asking and wakes the waiter: exact, more to build, and its own spec.
 6. **A limit set by a person for one host.** **No: the learned limit and `max` are all there is** / a row on
    the Hosts page that caps a host, for an archive whose operators ask us to slow down.
-7. **The names.** **`network.host_slots.start` and `.max`** / others.
+7. **The names.** **`network.host_slots.start`, `.max` and `.learn`** / others.
 8. **How much evidence.** **30 minutes at a level, within seven days** / other figures.
+9. **Shown before enforced.** **Yes, in the steps of §9** / enforce the learned limit from the first release.
 
 ## 11. Rollout
 
@@ -307,5 +365,5 @@ There is no setting per host (*call*, §10).
 - The ledger gets its new table when buffer-api starts. Nothing is migrated.
 - Rounds open at the release keep the counting they started with until they end.
 - After step 1 every host has the limit `start`. Preparation on a busy archive then runs `start` jobs at a
-  time until step 2 is live and the host has shown what it takes.
+  time, where a request runs up to `max_concurrent_jobs` today.
 - The harness is not touched.
