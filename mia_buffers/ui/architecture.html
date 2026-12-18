@@ -2,6 +2,9 @@
 <header>
   <div class="eyebrow">Developer guide</div>
   <h1>MIA Buffers: how it is built</h1>
+  <aside><b>New to the code?</b> Start with the diagram and <a href="#docs/architecture/source-map">source map</a>,
+  follow a dataset into a buffer, then <a href="#docs/architecture/contribute">trace a crop filter</a>
+  in the tests. For a production incident use the <a href="#docs/admin/4">operator runbook</a>.</aside>
   <p>
     Training a foundation vision model for microscopy requires diverse examples from datasets distributed
     across the internet. The challenge is to draw enough examples from enough different sources without storing
@@ -18,6 +21,7 @@
   <li><a href="#docs/architecture/3">Follow a buffer</a></li>
   <li><a href="#docs/architecture/4">Storage and safety boundaries</a></li>
   <li><a href="#docs/architecture/5">Develop safely</a></li>
+  <li><a href="#docs/architecture/6">Storage layout and performance</a></li>
 </ol></nav>
 
 <h2 id="chapter-architecture-1">1. Why this architecture exists</h2>
@@ -82,6 +86,24 @@
   their GitHub-based review loop.
 </p>
 
+<h3 id="architecture-source-map">Source map</h3>
+<p>Links point to main. Use the corresponding files at your deployed tag or working commit when debugging.
+The harness and snippets live outside this repository; use the round's pinned checkout for those.</p>
+<table><thead><tr><th>Responsibility</th><th>Start reading</th><th>Question to follow</th></tr></thead><tbody>
+<tr><td>Workflow commands and retries</td><td><a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/mia_core/temporal.py"><code>mia_core/temporal.py</code></a></td><td>How does a worker hand activities back?</td></tr>
+<tr><td>Submit and wait</td><td><a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/autodev/jobs.py"><code>autodev/jobs.py</code></a></td><td>How is a job found again after a retry?</td></tr>
+<tr><td>Dataset preparation</td><td><a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/mia_data/workflows.py"><code>mia_data/workflows.py</code></a></td><td>What follows a verdict?</td></tr>
+<tr><td>Prepared row</td><td><a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/mia_data/publish.py"><code>mia_data/publish.py</code></a></td><td>Which facts cross the worker boundary?</td></tr>
+<tr><td>Buffer and preparation workflows</td><td><a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/mia_buffers/workflows.py"><code>mia_buffers/workflows.py</code></a></td><td>Which decisions survive a restart?</td></tr>
+<tr><td>Definition</td><td><a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/mia_buffers/spec.py"><code>mia_buffers/spec.py</code></a></td><td>Is this YAML allowed?</td></tr>
+<tr><td>Planning</td><td><a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/mia_buffers/plan.py"><code>mia_buffers/plan.py</code></a></td><td>Which datasets fit and in what proportions?</td></tr>
+<tr><td>Stage job</td><td><a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/mia_buffers/jobspec.py"><code>mia_buffers/jobspec.py</code></a></td><td>What runs on the cluster?</td></tr>
+<tr><td>Registration</td><td><a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/mia_buffers/register.py"><code>mia_buffers/register.py</code></a></td><td>What does a volume contribute?</td></tr>
+<tr><td>HTTP boundary</td><td><a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/mia_buffers/api.py"><code>mia_buffers/api.py</code></a></td><td>What can this caller do?</td></tr>
+<tr><td>Ledger</td><td><a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/mia_buffers/ledger.py"><code>mia_buffers/ledger.py</code></a></td><td>Which changes are atomic?</td></tr>
+<tr><td>Training</td><td><a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/mia_buffers/client.py"><code>mia_buffers/client.py</code></a></td><td>How does a draw become a batch?</td></tr>
+<tr><td>Browser</td><td><a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/mia_buffers/ui/app.js"><code>mia_buffers/ui/app.js</code></a></td><td>Which module owns the view?</td></tr>
+</tbody></table>
 <h3 id="architecture-trace-a-decision-from-the-browser-to-the-ledger">Trace a decision from the browser to the ledger</h3>
 <p>
   Suppose two reviewers have the same gallery open. An approval must not silently apply to the next crop set that
@@ -261,7 +283,7 @@
 <table><thead><tr><th>Buffer stage</th><th>Meaning for the next operation</th></tr></thead><tbody>
 <tr><td><code>new</code></td><td>The buffer definition exists. No cluster work follows merely from saving it.</td></tr>
 <tr><td><code>planning</code> → <code>plan-review</code></td><td>The worker resolves the pool before asking whether to spend resources staging it. The page requests this review. A start without <code>plan_first</code> proceeds directly to staging.</td></tr>
-<tr><td><code>sourcing</code> → <code>staged</code></td><td>The worker stages records concurrently. Once jobs settle it reports group coverage, split counts and outstanding waits. Staged and serving are distinct.</td></tr>
+<tr><td><code>sourcing</code> → <code>staged</code></td><td>The worker stages records concurrently. The progress threshold can open review while some jobs are still running. Check group coverage, split counts and outstanding waits separately. Staged and serving are distinct.</td></tr>
 <tr><td><code>serving</code></td><td>The approved buffer version hands out crops, and it is the only state in which a version does. It keeps serving while nobody draws; the keeper retires it after a long time without use.</td></tr>
 <tr><td><code>cancelled</code>, <code>stopped</code> or <code>retired</code></td><td>The timeline records why work ended. A new buffer plan produces a new buffer version ID rather than editing the old training history.</td></tr>
 </tbody></table>
@@ -360,6 +382,228 @@
   filter leaves a dataset out of the plan when its binding reads no label array. Whether a labelled dataset has
   annotation where its crops fall is known only to the stage job.
 </p>
+<p>For chunk geometry, axis order, shard counts and the trade-offs behind gathering crops by plane or frame,
+see <a href="#docs/architecture/6">Storage layout and performance</a>.</p>
+<h3 id="architecture-register-and-serve">Register and serve</h3>
+<p>
+  The API registers staged volumes and serves descriptors for planned samples. Training draws are weighted and
+  sampled with replacement. Validation and test use frozen lists. A client reads the pyramid from shared storage and
+  tensorizes the crop locally. The ledger records draws and consumers. The Source step shows the fraction of datasets in each group whose samples
+  are available to serve. Dropped datasets are excluded. The floor after approval is the lower of the required fraction and the
+  fraction accepted in that group. A deliberately accepted shortfall is not itself degradation.
+</p>
+<p>
+  An artifact ID hashes its recipe: the binding, levels, voxel size, the harness's staging version and the digest of the dataset’s sampling rule. The staging version is a value in the harness that changes only when the stage job would write different arrays, levels or layout for the same inputs, so an ordinary harness commit restages nothing. Matching recipes can reuse staged data. A new artifact for a volume changes its frozen evaluation lists.
+  Staged artifacts are immutable after the worker's rename.
+</p>
+
+<figure class="plate">
+  <div class="plate-title">Two ways to select a descriptor</div>
+  <svg viewBox="0 0 720 166" role="img" aria-label="Training draws come from weighted sampling and are recorded. Evaluation indices address frozen lists. Both return descriptors pointing to staged pixels.">
+    <defs><marker id="draw-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+    <rect x="12" y="14" width="146" height="43" rx="5" class="b"/><text x="85.0" y="40.5" class="label" text-anchor="middle">Train</text>
+    <rect x="12" y="102" width="146" height="43" rx="5" class="b"/><text x="85.0" y="128.5" class="label" text-anchor="middle">Validation / test</text>
+    <rect x="219" y="14" width="195" height="43" rx="5" class="b"/><text x="316.5" y="40.5" class="label" text-anchor="middle">Weighted draw</text>
+    <rect x="219" y="102" width="195" height="43" rx="5" class="b"/><text x="316.5" y="128.5" class="label" text-anchor="middle">Frozen list index</text>
+    <path class="e" d="M158 36 H217" marker-end="url(#draw-arrow)"/>
+    <path class="e" d="M158 124 H217" marker-end="url(#draw-arrow)"/>
+    <path class="e" d="M414 36 H466 V80 H525" marker-end="url(#draw-arrow)"/>
+    <path class="e" d="M414 124 H466 V80" marker-end="url(#draw-arrow)"/>
+    <rect x="526" y="59" width="181" height="43" rx="5" class="bs"/><text x="616.5" y="85.5" class="label" text-anchor="middle">Descriptor</text>
+  </svg>
+  <figcaption>
+  Only the service chooses a draw. Each training process retrieves descriptors in batches and opens the indicated
+  pyramid itself. Several DataLoader workers do not require several copies of the pixels.
+</figcaption>
+</figure>
+<p>
+  Under <code>/buffers/{id}</code>, a process registers at <code>consumers</code> for its split. Training requests
+  <code>next</code>. Validation and test request a page from <code>split/{name}</code>. A descriptor names a path,
+  plane, centre, levels, channels and normalization information. The client combines those with the pinned
+  tensorizer recipe. Workers in different processes register separate consumers.
+</p>
+<p>
+  The service refuses an unapproved buffer version (HTTP 409), returns no sample for an empty split (204), and refuses
+  consumers after retirement (410). Frozen evaluation lists apply to the registered artifacts. Replacing an artifact
+  can invalidate a list. For comparisons across runs, retain the buffer version ID and inspect its events for a rebuild or
+  withdrawal.
+</p>
+<h2 id="chapter-architecture-4">4. Storage and safety boundaries</h2>
+<h3 id="architecture-storage-has-distinct-purposes">Storage has distinct purposes</h3>
+<ul>
+  <li><b>Host-local state</b> holds the ledger, locks and managed Temporal state. It must not be placed on a network filesystem.</li>
+  <li><b>Prepared outputs</b> hold bindings and reviewed crops that establish whether a dataset is ready.</li>
+  <li><b>Raw cache</b> holds source files fetched whole or placed by hand. A record-specific lease allows only one job to write a record's cache at a time.</li>
+  <li><b>Staged cache</b> holds immutable sparse pyramids shared by buffer versions.</li>
+  <li><b>Job records</b> hold requests, outcomes, log tails and, for agents, sanitized conversation and prompt information.</li>
+</ul>
+<p>
+  The cache keeper is the only component that deletes from the raw and staged caches. It takes the record lock
+  before removing data. A lost raw-cache lease causes the waiting worker to kill the job and fail the round. A stale
+  lease alone does not prove that its former writer stopped.
+</p>
+<figure class="plate">
+  <div class="plate-title">Why retiring a buffer version does not delete a pyramid</div>
+  <svg viewBox="0 0 720 158" role="img" aria-label="Two buffer versions reference the same artifact. Removing one reference leaves the artifact in use by the other buffer version.">
+    <defs><marker id="refs-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+    <rect x="15" y="16" width="164" height="44" rx="5" class="b"/><text x="97.0" y="43.0" class="label" text-anchor="middle">Buffer version A</text>
+    <rect x="15" y="100" width="164" height="44" rx="5" class="b"/><text x="97.0" y="127.0" class="label" text-anchor="middle">Buffer version B</text>
+    <path class="e" d="M179 38 H228 V80 H292" marker-end="url(#refs-arrow)"/>
+    <path class="e" d="M179 122 H228 V80" marker-end="url(#refs-arrow)"/>
+    <rect x="293" y="57" width="163" height="45" rx="5" class="bs"/><text x="374.5" y="84.5" class="label" text-anchor="middle">Artifact</text>
+    <path class="e" d="M456 80 H524" marker-end="url(#refs-arrow)"/>
+    <rect x="525" y="57" width="175" height="45" rx="5" class="b"/><text x="612.5" y="84.5" class="label" text-anchor="middle">Saved pyramid</text>
+  </svg>
+  <figcaption>
+  References belong to buffer versions. Files belong to the cache. The keeper, not the retiring workflow, decides when
+  unreferenced files can be evicted.
+</figcaption>
+</figure>
+<p>
+  Revocation is different from eviction. A revoked artifact is quarantined for <code>autonomy.quarantine_days</code>
+  rather than immediately reused or removed. The keeper also reports missing pyramids. The workflow of a serving buffer rechecks the
+  report and can rebuild under the original recipe. An unresolved loss below the accepted group floor can leave the
+  buffer waiting for human action.
+</p>
+<h3 id="architecture-failures">What survives a failure?</h3>
+<table><thead><tr><th>Interruption</th><th>Recovery path</th><th>Invariant to test</th></tr></thead><tbody>
+<tr><td>Worker drains mid-activity</td><td>Temporal hands unfinished activities back. A crash instead waits for timeout.</td><td>Replay recorded decisions. Keep side effects in retryable activities.</td></tr>
+<tr><td>Job accepted but submit result lost</td><td>Retry with the same job key. A wait locates the existing job by ID, even if it has finished.</td><td>One submission per key. A deliberate new attempt gets a fresh key.</td></tr>
+<tr><td>Registry unavailable</td><td>An awaited stage write retries. A lost response to an action can be retried with the same key.</td><td>Do not advance past an unrecorded stage or treat an accepted action as its result. Reuse timeline markers.</td></tr>
+<tr><td>Two rounds need the same record</td><td>The loser releases its slot, waits and rechecks for an artifact after acquiring the lock.</td><td>Hold the lease through registration, even for reuse. A lost lease aborts the writer.</td></tr>
+<tr><td>Published files disappear</td><td>The keeper signals missing volumes. The workflow rechecks and can rebuild under the original recipe.</td><td>A recipe is not a checksum of drawn samples. Refresh shared candidates and invalidate affected evaluation lists.</td></tr>
+<tr><td>Deployment during a wait</td><td>Replay the old history on the new worker. Preserve prior command ordering behind a patch.</td><td>Add result fields with defaults. A successful fresh run is not proof of compatibility.</td></tr>
+</tbody></table>
+<p>For the precise contracts see <a href="#docs/reference/1">workflow invariants</a>,
+<a href="#docs/reference/the-raw-lock">lock ownership</a> and <a href="#docs/reference/actions">action delivery</a>.</p>
+<h3 id="architecture-useful-paths-relative-to-the-installation">Useful paths, relative to the installation</h3>
+<table><thead><tr><th>Location</th><th>Contents and ownership</th></tr></thead><tbody>
+<tr><td><code>local_root/service/buffers.sqlite</code></td><td>The API ledger holds subject histories, registry rows, references, consumers and draws. Its backup belongs on a different failure boundary from the live disk.</td></tr>
+<tr><td><code>local_root/locks/raw/</code></td><td>Workers coordinate writes per record. Waiting for the cluster job also renews the lease. A lease is not a substitute for checking job liveness.</td></tr>
+<tr><td><code>raw_root/RECORD/</code></td><td>Shared whole files and their inventory. A manual delivery goes under <code>incoming/</code> and must finish copying before the worker takes it.</td></tr>
+<tr><td><code>staged_root</code></td><td>Jobs write a temporary <code>.building-</code> directory. Only the worker publishes the checked result. Training mounts the published path for reading.</td></tr>
+<tr><td><code>state_dir/archive/</code></td><td>Retirement archives the buffer version’s draw history as compressed JSON lines. Its buffer configuration and volume information remain available for inspection.</td></tr>
+</tbody></table>
+<h3 id="architecture-access-is-intentional">Access is intentional</h3>
+<p>
+  The page stores no worker token. Page actions are checked against stage rules and request work from workflows.
+  Worker routes that write results require the service token and use the shared registry client. Consumers receive
+  sample descriptors, not permission to write workflow results. Restrict access to the page itself because it has no
+  built-in login.
+</p>
+<p>
+  Sandboxed job output is untrusted. Workers read it through size and symlink checks, reduce it to typed results and
+  neutralize text before posting it to GitHub. Job sandboxes cannot write the job-record directory. Network access
+  follows the csub broker policy. A host is approved for one dataset or for all datasets, by a person on a dataset's
+  Hosts card, on the Hosts tab or when starting a run, and each approval is a row of the ledger that regenerates the
+  broker policy. The broker checks every job against the same policy, so the worker keeps each dataset to its own
+  hosts: a job is given only the hosts buffer-api says are approved for its dataset, and a worker that cannot ask
+  fails and retries. A refused host is recorded for its dataset. With <code>network.auto_approve</code> buffer-api
+  approves the exact host names a dataset needs for that dataset alone, at most five refused hosts its record does
+  not name, and never a pattern, a withdrawn host or raw.githubusercontent.com, which a person approves for each
+  dataset separately.
+</p>
+<h2 id="chapter-architecture-5">5. Develop safely</h2>
+<h3 id="architecture-find-the-code">Find the code</h3>
+<p>
+  <code>mia_core</code> holds shared configuration, locks, registry and job-record helpers. <code>autodev</code>
+  provides the GitHub and job machinery. <code>mia_data</code> owns dataset preparation. <code>mia_buffers</code>
+  owns buffer workflows, the API, client and page. <code>mia_ops</code> manages services. The import direction is
+  deliberate. Buffers can import data and autodev. Data can import autodev. All three can import core. Core must not
+  import any of the applications.
+</p>
+<p>
+  Workflow modules make deterministic decisions. An activity is the retryable unit that talks to a filesystem, API
+  or cluster. A workflow decides which activity comes next from its recorded inputs and results, not from a live
+  network call. Activity result dataclasses are part of recorded Temporal history. Add fields with defaults and do
+  not rename or remove existing fields. Changes to workflow commands require replay compatibility, normally through
+  <code>workflow.patched()</code> and a recorded replay fixture.
+</p>
+<h3 id="architecture-change-behavior-at-its-source">Change behavior at its source</h3>
+<p>
+  Stage and action tables define what each subject accepts and whether a round is open. Add a stage or action there
+  first. Stage transitions are awaited and each active stage pass records its start and result. A workflow writes
+  its results to the registry, never to a GitHub issue. The API computes human-facing status from the
+  stage, hold and repair case.
+</p>
+<p>
+  Job submission and waiting must tolerate retries and worker restarts. A job is started at most once per key and
+  found again by ID. Activities with a heartbeat timeout must use the heartbeat decorator. Only the job runner
+  writes job records. New data transfers must be bounded by what planned crops touch.
+</p>
+<h3 id="architecture-trace-two-representative-changes">Trace two representative changes</h3>
+<p>
+  <b>A new dataset step.</b> Its stage and permitted actions belong in <code>mia_data/config.py</code>. Its result
+  belongs on <code>DatasetState</code>, with a corresponding rule in <code>resume_step</code>. Build the activity
+  key, workspace and timeline marker from the round and attempt. Record the outcome before leaving the stage. Test
+  both a first pass and a resume after that step failed, as well as replay of an older history.
+</p>
+<p>
+  <b>A new crop filter.</b> Trace an existing one before adding another. Only the harness can decide
+  which pixels a crop contains; the planner can reject a record on known facts.
+</p>
+<h3 id="architecture-contribute">First contribution: trace the labelled filter</h3>
+<p>Use this exercise to locate a change without submitting jobs. Install with <code>pixi install</code>.
+Suppose a user asks why a dataset with annotations produced no labelled crops.</p>
+<ol>
+<li><b>Reproduce at the right boundary.</b> Compare <code>select.where.annotations.required</code>
+with <code>sampling.filters: [{name: labelled}]</code>. The first looks at catalog metadata. The second
+depends on the actual arrays. Find <code>LabelledFilter</code> and the filter validator in <code>spec.py</code>.</li>
+<li><b>Follow the prepared row.</b> In <code>plan.fit</code>, find <code>NO_LABELS</code> and
+<code>NO_LABELLED_FIT</code>. A paired label on an array too small for the largest field does not qualify.
+Add a test for that distinction before changing any fit rule.</li>
+<li><b>Check identity.</b> <code>plan_rule</code> includes the configured filters; <code>plan_digest</code>
+feeds artifact identity. Without filters the key must be absent, not an empty list. Compare the golden digests.</li>
+<li><b>Follow the job.</b> In the snippets harness, <code>filters.py</code> tests the coarsest footprint.
+A point outside the finest field can still pass. Test a point, an empty mask and an absent label separately.
+For new behavior, deploy the harness before the workflow that requests it.</li>
+<li><b>Check the result.</b> Read the per-split <code>selection</code> in <code>stage.json</code>.
+In <code>register.staged_share</code>, a volume with 2 of 8 requested crops gets a multiplier of 0.25.
+Test full, short and empty results rather than assuming a plan guarantees a count.</li>
+</ol>
+<pre>pixi run pytest tests/test_buffers_spec.py tests/test_buffers_plan.py -k 'filter or labelled or digest'
+pixi run pytest tests/test_buffers_register.py -k short</pre>
+<aside class="example"><b>Expected outcome:</b> missing labels exclude a known-ineligible record before staging;
+a short selection reduces weight at registration; changing nothing about an unfiltered plan leaves its digest unchanged.
+For a new predicate update the <a href="#docs/reference/filters">filter contract</a> and the editor if it exposes the choice.</aside>
+<h3 id="architecture-review-a-change-to-the-service-boundary">Review a change to the service boundary</h3>
+<p>
+  The page may read results or request an action. It may not declare that a job succeeded. Put worker result writes
+  behind the token and call them through <code>mia_core.registry.Registry</code>. Validate an action against the
+  stage table, the revision and, for a crop verdict, the crop set ID. A label or a comment on a GitHub issue is
+  never an alternative control for the same workflow: a new feature gets an action route and a button.
+</p>
+<p>
+  Workflows can wait through a deployment. In a workflow test, replay a recorded history as well as testing a fresh
+  start. If an intentional change issues different Temporal commands, the older path must still replay. A successful
+  fresh run alone cannot establish this. In an activity test, simulate the worker stopping after submission but
+  before recording completion. The retry should attach to the existing job rather than submit another one.
+</p>
+<h3 id="architecture-check-changes">Check changes</h3>
+<p>
+  Install the environment with <code>pixi install</code>. Before pushing, run the following from the repository
+  root. Tests include Temporal replay and do not require a live GitHub service, cluster or Temporal server.
+</p>
+<pre>pixi run fmt
+pixi run lint
+pixi run typecheck
+pixi run test</pre>
+<p>
+  The page is static HTML, CSS and ES modules with no build step. Modules must not form import cycles or touch the
+  DOM at import time beyond the established DOM module. Insert job and record output as text, never as HTML. For
+  work on an installed release, consult the files at that release tag. The main branch also provides the
+  <a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/AGENTS.md">repository rules</a>,
+  <a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/docs/development.md">the commands for the checks, the replay fixtures and the packages</a>,
+  <a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/docs/autodev-runbook.md">autodev runbook</a>
+  and
+  <a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/docs/deployment.md">deployment and release procedures</a>.
+  Dated specifications and implementation plans are historical design records, not necessarily current behavior.
+</p>
+
+<h2 id="chapter-architecture-6">6. Storage layout and performance</h2>
+<p>Use this chapter when changing how samples are placed or investigating a slow round. Distinguish bytes
+read upstream, files written to shared storage and reads made by the trainer. Improving one need not improve
+the others.</p>
 <h3 id="architecture-how-each-dimensionality-is-staged">How each dimensionality is staged</h3>
 <p>One writer stages every record. A plane crop is a crop one voxel deep, and time is an axis as z is, except that no
 level scales it. So the four dimensionalities of the catalog (<code>dims</code>) differ in three things only: the axes a crop has
@@ -498,9 +742,9 @@ planes, <code>P</code> the patch:</p>
 dimensionalities of one buffer differ in size and do not stack, so a trainer opens one <code>BufferDataset</code> for each
 (<code>dims=[&quot;3D&quot;]</code>).</p>
 <h3 id="architecture-what-keeps-a-round-fast">What keeps a round fast</h3>
-<p>Each of these is described in a chapter of the <a href="#docs/reference">reference</a> or in a spec; this is the list of them. The numbers are from the
-live checks on the development installation that the specs record.</p>
-<p><b>Reading the source</b></p>
+<p>The measurements below are examples from development checks linked with each result, not production
+throughput guarantees. Compare like-for-like crops, channels, labels, cache contents and concurrency.</p>
+<h3 id="architecture-reads">Reading the source</h3>
 <ul>
 <li><b>Nothing is transferred ahead of a read.</b> A reader reads by range, in 1 MiB blocks kept in the job's workspace,
 and takes a file whole only where ranges will not do; only such a file lands in the raw cache, which mia-data's
@@ -528,7 +772,7 @@ are kept between requests, reads in one block are one request, and a block the j
 <li><b>The plan says what a stage will read</b> (<code>est. read</code> per dataset) and warns of one over <code>limits.job_bytes</code>
 before a job runs. A job that meets the cap all the same writes the crops it kept.</li>
 </ul>
-<p><b>Writing the pyramid</b></p>
+<h3 id="architecture-writes">Writing the pyramid</h3>
 <ul>
 <li><b>Chunks are kept in shards</b>, up to 1,024 of them to a file. The record of 256-plane crops is 77 files where a
 file per chunk makes 26,519, and a record of 32-plane crops is staged from the same cached files in 59 s where
@@ -538,24 +782,23 @@ is written once, so nothing is read back or rewritten and no chunk is held in me
 while chunks go into it (64 files at most for an array): on a network filesystem every open and close is a
 round trip.</li>
 </ul>
-<p><b>Not doing it twice</b></p>
+<h3 id="architecture-reuse">Not doing it twice</h3>
 <ul>
 <li><b>A pyramid on disk under the same artifact id is registered with no job</b> and nothing read from the source
 (The cache, An artifact id is a recipe hash). A harness commit that leaves the staging version alone restages nothing.</li>
 <li><b>A file taken whole is cached once</b> for both pipelines, until the keeper evicts it.</li>
 </ul>
-<p><b>A round's jobs</b></p>
+<h3 id="architecture-parallelism">A round's jobs</h3>
 <ul>
 <li><b><code>sourcing.parallel</code> stage jobs run at a time</b>, <code>sourcing.per_source</code> of them against one host, the heaviest
 datasets first. A dataset that waits for a lock or for quota holds no slot.</li>
-<li><b>The staged gate opens at <code>ready.finished_weight</code></b> of the sampling weight in play, so a buffer is served without
-its slowest datasets, which join when they land.</li>
+<li><b>The staged gate opens at <code>ready.finished_weight</code></b> of the sampling weight in play, so approval can precede the slowest datasets. They can join later.</li>
 </ul>
-<p><b>A trainer's reads</b></p>
+<h3 id="architecture-throughput">A trainer's reads</h3>
 <ul>
 <li>
-<p><b>No pixel crosses the service.</b> buffer-api answers a draw with descriptors, 64 to a request, and the training
-process reads the shards itself. A draw of 8 crops takes buffer-api about 6 ms, and page traffic does not delay it.</p>
+<p><b>Training draws transfer no pixels.</b> buffer-api answers a draw with descriptors, 64 per request by default, and the training
+process reads the shards itself. In the development check, a draw of 8 crops took about 6 ms even with page traffic.</p>
 </li>
 <li>
 <p><b>A deep crop is a few files, and the check that its chunks were staged is one read per shard</b> (the index, its
@@ -590,7 +833,7 @@ second, beside the same volumes laid out a file per chunk
 </table>
 </li>
 </ul>
-<p><b>The page</b></p>
+<h3 id="architecture-latency">The page</h3>
 <ul>
 <li><b>buffer-api is one process over one SQLite file.</b> Its listener queues 128 connections, a status list builds the
 views of the page it returns, an asset list reads its references in one query, a case's job records are looked up
@@ -602,185 +845,3 @@ view sooner (§6 there); <code>/hosts</code> alone takes about a second, most of
 <a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/docs/deployment.md">deployment guide</a>, When the
 page is slow).</li>
 </ul>
-<h3 id="architecture-register-and-serve">Register and serve</h3>
-<p>
-  The API registers staged volumes and serves descriptors for planned samples. Training draws are weighted and
-  sampled with replacement. Validation and test use frozen lists. A client reads the pyramid from shared storage and
-  tensorizes the crop locally. The ledger records draws and consumers. The Source step shows the fraction of datasets in each group whose samples
-  are available to serve. Dropped datasets are excluded. The floor after approval is the lower of the required fraction and the
-  fraction accepted in that group. A deliberately accepted shortfall is not itself degradation.
-</p>
-<p>
-  An artifact ID hashes its recipe: the binding, levels, voxel size, the harness's staging version and the digest of the dataset’s sampling rule. The staging version is a value in the harness that changes only when the stage job would write different arrays, levels or layout for the same inputs, so an ordinary harness commit restages nothing. Matching recipes can reuse staged data. A new artifact for a volume changes its frozen evaluation lists.
-  Staged artifacts are immutable after the worker's rename.
-</p>
-
-<figure class="plate">
-  <div class="plate-title">Two ways to select a descriptor</div>
-  <svg viewBox="0 0 720 166" role="img" aria-label="Training draws come from weighted sampling and are recorded. Evaluation indices address frozen lists. Both return descriptors pointing to staged pixels.">
-    <defs><marker id="draw-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
-    <rect x="12" y="14" width="146" height="43" rx="5" class="b"/><text x="85.0" y="40.5" class="label" text-anchor="middle">Train</text>
-    <rect x="12" y="102" width="146" height="43" rx="5" class="b"/><text x="85.0" y="128.5" class="label" text-anchor="middle">Validation / test</text>
-    <rect x="219" y="14" width="195" height="43" rx="5" class="b"/><text x="316.5" y="40.5" class="label" text-anchor="middle">Weighted draw</text>
-    <rect x="219" y="102" width="195" height="43" rx="5" class="b"/><text x="316.5" y="128.5" class="label" text-anchor="middle">Frozen list index</text>
-    <path class="e" d="M158 36 H217" marker-end="url(#draw-arrow)"/>
-    <path class="e" d="M158 124 H217" marker-end="url(#draw-arrow)"/>
-    <path class="e" d="M414 36 H466 V80 H525" marker-end="url(#draw-arrow)"/>
-    <path class="e" d="M414 124 H466 V80" marker-end="url(#draw-arrow)"/>
-    <rect x="526" y="59" width="181" height="43" rx="5" class="bs"/><text x="616.5" y="85.5" class="label" text-anchor="middle">Descriptor</text>
-  </svg>
-  <figcaption>
-  Only the service chooses a draw. Each training process retrieves descriptors in batches and opens the indicated
-  pyramid itself. Several DataLoader workers do not require several copies of the pixels.
-</figcaption>
-</figure>
-<p>
-  Under <code>/buffers/{id}</code>, a process registers at <code>consumers</code> for its split. Training requests
-  <code>next</code>. Validation and test request a page from <code>split/{name}</code>. A descriptor names a path,
-  plane, centre, levels, channels and normalization information. The client combines those with the pinned
-  tensorizer recipe. Workers in different processes register separate consumers.
-</p>
-<p>
-  The service refuses an unapproved buffer version (HTTP 409), returns no sample for an empty split (204), and refuses
-  consumers after retirement (410). Frozen evaluation lists apply to the registered artifacts. Replacing an artifact
-  can invalidate a list. For comparisons across runs, retain the buffer version ID and inspect its events for a rebuild or
-  withdrawal.
-</p>
-<h2 id="chapter-architecture-4">4. Storage and safety boundaries</h2>
-<h3 id="architecture-storage-has-distinct-purposes">Storage has distinct purposes</h3>
-<ul>
-  <li><b>Host-local state</b> holds the ledger, locks and managed Temporal state. It must not be placed on a network filesystem.</li>
-  <li><b>Prepared outputs</b> hold bindings and reviewed crops that establish whether a dataset is ready.</li>
-  <li><b>Raw cache</b> holds source files fetched whole or placed by hand. A record-specific lease allows only one job to write a record's cache at a time.</li>
-  <li><b>Staged cache</b> holds immutable sparse pyramids shared by buffer versions.</li>
-  <li><b>Job records</b> hold requests, outcomes, log tails and, for agents, sanitized conversation and prompt information.</li>
-</ul>
-<p>
-  The cache keeper is the only component that deletes from the raw and staged caches. It takes the record lock
-  before removing data. A lost raw-cache lease causes the waiting worker to kill the job and fail the round. A stale
-  lease alone does not prove that its former writer stopped.
-</p>
-<figure class="plate">
-  <div class="plate-title">Why retiring a buffer version does not delete a pyramid</div>
-  <svg viewBox="0 0 720 158" role="img" aria-label="Two buffer versions reference the same artifact. Removing one reference leaves the artifact in use by the other buffer version.">
-    <defs><marker id="refs-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
-    <rect x="15" y="16" width="164" height="44" rx="5" class="b"/><text x="97.0" y="43.0" class="label" text-anchor="middle">Buffer version A</text>
-    <rect x="15" y="100" width="164" height="44" rx="5" class="b"/><text x="97.0" y="127.0" class="label" text-anchor="middle">Buffer version B</text>
-    <path class="e" d="M179 38 H228 V80 H292" marker-end="url(#refs-arrow)"/>
-    <path class="e" d="M179 122 H228 V80" marker-end="url(#refs-arrow)"/>
-    <rect x="293" y="57" width="163" height="45" rx="5" class="bs"/><text x="374.5" y="84.5" class="label" text-anchor="middle">Artifact</text>
-    <path class="e" d="M456 80 H524" marker-end="url(#refs-arrow)"/>
-    <rect x="525" y="57" width="175" height="45" rx="5" class="b"/><text x="612.5" y="84.5" class="label" text-anchor="middle">Saved pyramid</text>
-  </svg>
-  <figcaption>
-  References belong to buffer versions. Files belong to the cache. The keeper, not the retiring workflow, decides when
-  unreferenced files can be evicted.
-</figcaption>
-</figure>
-<p>
-  Revocation is different from eviction. A revoked artifact is quarantined for <code>autonomy.quarantine_days</code>
-  rather than immediately reused or removed. The keeper also reports missing pyramids. The workflow of a serving buffer rechecks the
-  report and can rebuild under the original recipe. An unresolved loss below the accepted group floor can leave the
-  buffer waiting for human action.
-</p>
-<h3 id="architecture-useful-paths-relative-to-the-installation">Useful paths, relative to the installation</h3>
-<table><thead><tr><th>Location</th><th>Contents and ownership</th></tr></thead><tbody>
-<tr><td><code>local_root/service/buffers.sqlite</code></td><td>The API ledger holds subject histories, registry rows, references, consumers and draws. Its backup belongs on a different failure boundary from the live disk.</td></tr>
-<tr><td><code>local_root/locks/raw/</code></td><td>Workers coordinate writes per record. Waiting for the cluster job also renews the lease. A lease is not a substitute for checking job liveness.</td></tr>
-<tr><td><code>raw_root/RECORD/</code></td><td>Shared whole files and their inventory. A manual delivery goes under <code>incoming/</code> and must finish copying before the worker takes it.</td></tr>
-<tr><td><code>staged_root</code></td><td>Jobs write a temporary <code>.building-</code> directory. Only the worker publishes the checked result. Training mounts the published path for reading.</td></tr>
-<tr><td><code>state_dir/archive/</code></td><td>Retirement archives the buffer version’s draw history as compressed JSON lines. Its buffer configuration and volume information remain available for inspection.</td></tr>
-</tbody></table>
-<h3 id="architecture-access-is-intentional">Access is intentional</h3>
-<p>
-  The page stores no worker token. Page actions are checked against stage rules and request work from workflows.
-  Worker routes that write results require the service token and use the shared registry client. Consumers receive
-  sample descriptors, not permission to write workflow results. Restrict access to the page itself because it has no
-  built-in login.
-</p>
-<p>
-  Sandboxed job output is untrusted. Workers read it through size and symlink checks, reduce it to typed results and
-  neutralize text before posting it to GitHub. Job sandboxes cannot write the job-record directory. Network access
-  follows the csub broker policy. A host is approved for one dataset or for all datasets, by a person on a dataset's
-  Hosts card, on the Hosts tab or when starting a run, and each approval is a row of the ledger that regenerates the
-  broker policy. The broker checks every job against the same policy, so the worker keeps each dataset to its own
-  hosts: a job is given only the hosts buffer-api says are approved for its dataset, and a worker that cannot ask
-  fails and retries. A refused host is recorded for its dataset. With <code>network.auto_approve</code> buffer-api
-  approves the exact host names a dataset needs for that dataset alone, at most five refused hosts its record does
-  not name, and never a pattern, a withdrawn host or raw.githubusercontent.com, which a person approves for each
-  dataset separately.
-</p>
-<h2 id="chapter-architecture-5">5. Develop safely</h2>
-<h3 id="architecture-find-the-code">Find the code</h3>
-<p>
-  <code>mia_core</code> holds shared configuration, locks, registry and job-record helpers. <code>autodev</code>
-  provides the GitHub and job machinery. <code>mia_data</code> owns dataset preparation. <code>mia_buffers</code>
-  owns buffer workflows, the API, client and page. <code>mia_ops</code> manages services. The import direction is
-  deliberate. Buffers can import data and autodev. Data can import autodev. All three can import core. Core must not
-  import any of the applications.
-</p>
-<p>
-  Workflow modules make deterministic decisions. An activity is the retryable unit that talks to a filesystem, API
-  or cluster. A workflow decides which activity comes next from its recorded inputs and results, not from a live
-  network call. Activity result dataclasses are part of recorded Temporal history. Add fields with defaults and do
-  not rename or remove existing fields. Changes to workflow commands require replay compatibility, normally through
-  <code>workflow.patched()</code> and a recorded replay fixture.
-</p>
-<h3 id="architecture-change-behavior-at-its-source">Change behavior at its source</h3>
-<p>
-  Stage and action tables define what each subject accepts and whether a round is open. Add a stage or action there
-  first. Stage transitions are awaited and each active stage pass records its start and result. A workflow writes
-  its results to the registry, never to a GitHub issue. The API computes human-facing status from the
-  stage, hold and repair case.
-</p>
-<p>
-  Job submission and waiting must tolerate retries and worker restarts. A job is started at most once per key and
-  found again by ID. Activities with a heartbeat timeout must use the heartbeat decorator. Only the job runner
-  writes job records. New data transfers must be bounded by what planned crops touch.
-</p>
-<h3 id="architecture-trace-two-representative-changes">Trace two representative changes</h3>
-<p>
-  <b>A new dataset step.</b> Its stage and permitted actions belong in <code>mia_data/config.py</code>. Its result
-  belongs on <code>DatasetState</code>, with a corresponding rule in <code>resume_step</code>. Build the activity
-  key, workspace and timeline marker from the round and attempt. Record the outcome before leaving the stage. Test
-  both a first pass and a resume after that step failed, as well as replay of an older history.
-</p>
-<p>
-  <b>A new crop filter.</b> The buffer definition grammar is in <code>mia_buffers/spec.py</code>. The predicate belongs in
-  the snippets harness, where the pixels are available. The planner includes configured filters in the recipe but
-  must not insert an empty filters key. That would change the digest of every dataset’s sampling rule and restage every unaffected buffer.
-  Test a full selection, a short selection and an unchanged recipe with filtering absent.
-</p>
-<h3 id="architecture-review-a-change-to-the-service-boundary">Review a change to the service boundary</h3>
-<p>
-  The page may read results or request an action. It may not declare that a job succeeded. Put worker result writes
-  behind the token and call them through <code>mia_core.registry.Registry</code>. Validate an action against the
-  stage table, the revision and, for a crop verdict, the crop set ID. A label or a comment on a GitHub issue is
-  never an alternative control for the same workflow: a new feature gets an action route and a button.
-</p>
-<p>
-  Workflows can wait through a deployment. In a workflow test, replay a recorded history as well as testing a fresh
-  start. If an intentional change issues different Temporal commands, the older path must still replay. A successful
-  fresh run alone cannot establish this. In an activity test, simulate the worker stopping after submission but
-  before recording completion. The retry should attach to the existing job rather than submit another one.
-</p>
-<h3 id="architecture-check-changes">Check changes</h3>
-<p>
-  Install the environment with <code>pixi install</code>. Before pushing, run the following from the repository
-  root. Tests include Temporal replay and do not require a live GitHub service, cluster or Temporal server.
-</p>
-<pre>pixi run fmt
-pixi run lint
-pixi run typecheck
-pixi run test</pre>
-<p>
-  The page is static HTML, CSS and ES modules with no build step. Modules must not form import cycles or touch the
-  DOM at import time beyond the established DOM module. Insert job and record output as text, never as HTML. For
-  work on an installed release, consult the files at that release tag. The main branch also provides the
-  <a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/AGENTS.md">repository rules</a>,
-  <a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/docs/development.md">the commands for the checks, the replay fixtures and the packages</a>,
-  <a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/docs/autodev-runbook.md">autodev runbook</a>
-  and
-  <a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/docs/deployment.md">deployment and release procedures</a>.
-  Dated specifications and implementation plans are historical design records, not necessarily current behavior.
-</p>
