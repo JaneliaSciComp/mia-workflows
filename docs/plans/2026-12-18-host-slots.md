@@ -221,32 +221,41 @@ reservation's open slot rows whether or not the budget row still holds the id. `
   - Activity `reserve(root, reservation_id, kind, usd, hosts: list[str] | None = None, workspace: str = "")`:
     sends the hosts without `cfg.network.package_hosts` and the record's address (`mia_core.jobrecord.address`
     of the workspace). With `hosts` None it sends none, as today.
-  - `SourcingLimits.host_askers: int = 0`, filled from `cfg.network.host_slots.max`.
+  - `Ledger.room(root, caps, limits) -> {jobs, hosts}`, `POST /budgets/<root>/room` (worker route, body
+    `{caps, hosts}`), `Registry.room(root, caps, hosts)` and the activity `slot_room(root, names) -> dict[str,
+    int]`, where the name `""` is the root's `max_concurrent_jobs`: what is free now. Nothing is taken.
   - `SLOT_WAIT = timedelta(minutes=5)` and `class SlotWait(Exception)` (its text is the refusal's reason) in
     `mia_buffers/workflows.py`.
 
+A refused try of a dataset is six activities in the round's history, and a round has no continue-as-new while
+it sources. So the round's datasets do not each ask again (spec §5.3): the round looks once for all of them.
+
 Behind `workflow.patched("host-slots")`:
 
-- `_slots` builds `StageSlots(limits.parallel, limits.host_askers)`: at most `host_askers` of a round's
-  datasets on one source hold a stage slot at once, which bounds how many ask per host.
-- `_charge(key, kind, hosts, workspace)` asks once. Refused with `wait`, it raises `SlotWait`.
-- `_stage_held` returns the new literal `"wait"` when its job's `_charge` raised `SlotWait`; nothing was
-  submitted. `_source_slot_first` then has released the lock and the stage slot (its `finally` and `async
-  with`), sets the dataset `pending` with the refusal's reason, sleeps `SLOT_WAIT` and starts over.
+- `_slots` builds `StageSlots(limits.parallel, 0)`: the round counts nothing by source.
+- `_charge(key, kind, hosts, workspace)` asks once. Refused with `wait`, it marks the refusal's host (the root
+  for the concurrency cap) as full in `self.room`, starts the look and raises `SlotWait`.
+- `_look_for_room` runs while a name has nothing free: every `SLOT_WAIT` one `slot_room` for those names.
+- `_room(hosts)`, at the top of `_source_slot_first`'s loop: wait until no name of the dataset is marked, and
+  take one of what the look found.
+- `_stage_held` returns the new literal `"wait"` when its job's `_charge` raised `SlotWait`, with the dataset
+  `pending` and the refusal's reason; nothing was submitted. `_source_slot_first` has then released the lock
+  and the stage slot (its `finally` and `async with`) and starts over.
 - A job's hosts are `BindingInfo.hosts`, the ones the job is given, not `sources`.
+- `SourcingCfg.per_source` goes, and with it `per_source` of `/meta` and of the Source step's line.
 
 - [ ] **Step 1: Write the failing tests**
   - `test_a_stage_job_asks_for_the_hosts_it_is_given` (activities): the registry receives `hosts` without the
-    package hosts and `record` equal to the workspace's address.
+    package hosts and `record` equal to the workspace's address; `slot_room` answers what is free.
+  - `test_room_is_what_the_cap_and_each_limit_leave_free` (ledger),
+    `test_the_room_route_says_what_is_free_and_takes_nothing` (api).
   - `test_a_dataset_refused_a_host_gives_back_its_lock_and_its_slot_and_asks_again` (workflows): `reserve`
-    answers `Reservation(False, "files.example.org: 3 jobs hold a slot, its limit is 3", wait=True,
-    host="files.example.org")` once, then ok. Assert: no `submit` before the second `reserve`; `release_lock`
-    ran between them; the dataset's board row read `pending` with that reason; the round ends with the dataset
-    servable; `settle` ran once.
-  - `test_no_more_datasets_of_a_round_ask_for_a_host_than_host_askers` (workflows): `host_askers=2`, five
-    datasets on one source, `reserve` always refused: at most two `take_lock` calls are in flight at a time.
-  - `test_a_round_asks_again_when_buffer_api_cannot_answer` (workflows): `reserve` raises once, then answers;
-    `submit` runs once, after the answer.
+    answers `Reservation(False, "zenodo.org: 3 jobs hold a slot, its limit is 3", wait=True,
+    host="zenodo.org")` once, then ok. Assert: no `submit` and no `slot_room` before five minutes passed;
+    `release_lock` ran; the dataset reads `pending` with that reason; the round ends staged; `settle` ran once.
+  - `test_one_look_serves_every_dataset_that_waits_and_only_as_many_ask_as_it_found_room_for` (workflows):
+    five datasets on one host, all refused; a look that finds two slots lets two ask, the next the other three.
+  - `test_a_job_over_the_roots_jobs_at_once_waits_with_nothing_in_hand` (workflows).
   - The existing `test_replay_*` of buffer rounds pass unchanged.
 - [ ] **Step 2: Run them and see them fail.**
 - [ ] **Step 3: Implement.**

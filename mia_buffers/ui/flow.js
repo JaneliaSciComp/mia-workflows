@@ -795,7 +795,7 @@ function planStep(pane, subject, redraw, _wanted, entries) {
 // What a dataset that is not on disk does, by its status on the board and in the order a round passes them.
 const DOING = {
   staging: "being staged",
-  pending: "waiting for a stage slot",
+  pending: "waiting for a slot",
   "waiting-lock": "waiting for a lock on the raw cache",
   blocked: "waiting for room in the raw cache",
   "waiting-drop": "waiting for their files",
@@ -810,7 +810,7 @@ export function restLine(board, limits) {
     counts = {};
   for (const dataset of rest) counts[dataset.status] = (counts[dataset.status] || 0) + 1;
   const slots = limits?.parallel
-      ? ` (${num(limits.parallel)} jobs at once, ${num(limits.per_source)} on one host)`
+      ? ` (${num(limits.parallel)} jobs at once in a round, and each host has its limit)`
       : "",
     parts = [...new Set([...Object.keys(DOING), ...Object.keys(counts)])]
       .filter(status => counts[status])

@@ -133,7 +133,10 @@ class Mocks(Held):
         live=None,
         kill_error=None,
         lost=None,
+        rooms=None,
     ):
+        self.rooms = rooms  # slot_room's answers in turn (the last repeats); default: one free under every name
+        self.asked: list[tuple[str, list[str] | None, str]] = []  # (key, hosts, workspace) of each reserve
         self.lost = lost or {}  # record → whether register_dataset finds its lock lost, in turn (the last repeats)
         self.register_locks: list[list[str] | None] = []  # the lock each register_dataset was given
         self.live = live or []  # the buffers the registry still holds for the issue, beside the round's own
@@ -384,9 +387,17 @@ class Mocks(Held):
             return turn({"p": self.paused}, "p", False)  # a list: answers in turn, the last repeats
 
         @activity.defn(name="reserve")
-        async def reserve(root: str, reservation_id: str, kind: str, usd: float) -> Reservation:
+        async def reserve(
+            root: str, reservation_id: str, kind: str, usd: float, hosts: list[str] | None = None, workspace: str = ""
+        ) -> Reservation:
             rec("reserve", root, reservation_id, kind, usd)
+            self.asked.append((reservation_id, hosts, workspace))
             return turn(self.reservations, kind, Reservation(True))
+
+        @activity.defn(name="slot_room")
+        async def slot_room(root: str, names: list[str]) -> dict[str, int]:
+            rec("slot_room", names)
+            return turn({"rooms": self.rooms}, "rooms", None) or dict.fromkeys(names, 1)
 
         @activity.defn(name="settle")
         async def settle(root: str, reservation_id: str, usd: float | None = None, fetched_bytes: int = 0) -> None:
@@ -423,6 +434,7 @@ class Mocks(Held):
             missing_records,
             paused,
             reserve,
+            slot_room,
             settle,
             kill_job,
         ]
@@ -1608,20 +1620,75 @@ async def test_a_dataset_that_waited_for_a_stage_slot_is_checked_again_and_waits
     ]
 
 
-async def test_one_stage_job_per_source_and_the_other_sources_go_on(env):
-    """With one job per source, the second dataset of a host waits for the first one's job while a dataset of
-    another host is staged beside it, though the total would let all three run."""
-    m = two_sources()
-    submitted = lambda: [args[1].record for args in m.of("submit")]  # noqa: E731
-    async with started(env, m) as h:
-        await approve(h, m)
-        await until(lambda: len(submitted()) == 2, m=m)
-        await settled(h, m)  # a third job, were it allowed, is submitted by now
-        first = submitted()
-        assert "fig" in first and len(first) == 2  # one zenodo dataset and the other source; no third job
-        m.gate.set()
-        await ready(h, m)
-    assert sorted(submitted()) == ["fig", "z1", "z2"]
+ZENODO_FULL = Reservation(False, "zenodo.org: 3 jobs hold a slot, its limit is 3", wait=True, host="zenodo.org")
+
+
+async def test_a_dataset_refused_a_host_gives_back_its_lock_and_its_slot_and_asks_again(env):
+    """Spec host-slots §5.2, §5.3: the reservation names the hosts the job is given and is asked for last and
+    once. Told to wait, the dataset gives back the record's lock and its stage slot and says why; the round
+    looks for room after five minutes, and the dataset starts over from the lock."""
+    m = Mocks(plan=ONLY_U937, reservations={"stage": [ZENODO_FULL, Reservation(True)]})
+    async with started(env, m, signal="go") as h:
+        await until(lambda: m.of("release_lock"), m=m)
+        await settled(h, m)
+        waiting = dataset(await h.query(MiaBuffer.status), "u937")
+        assert (waiting.status, waiting.reason) == ("pending", ZENODO_FULL.reason)
+        assert not m.of("submit") and not m.of("slot_room") and len(m.of("reserve")) == 1  # nothing in hand, no poll
+        await env.sleep(timedelta(minutes=5))
+        await idle(h, m, "staged")
+    key = m.of("submit")[0][0]
+    assert m.asked == [(key, ["zenodo.org"], "/w/i7-e11/stage-u937")] * 2
+    assert m.of("slot_room") == [(["zenodo.org"],)]  # one look, at the host that refused
+    steps = [name for name in m.names() if name in ("take_lock", "reserve", "release_lock", "slot_room", "submit")]
+    assert steps == [
+        "take_lock",
+        "reserve",
+        "release_lock",
+        "slot_room",
+        "take_lock",
+        "reserve",
+        "submit",
+        "release_lock",
+    ]
+    assert [args[1] for args in m.of("settle")] == [key]
+
+
+async def test_one_look_serves_every_dataset_that_waits_and_only_as_many_ask_as_it_found_room_for(env):
+    """Spec host-slots §5.3: a round's wait costs one look every five minutes, however many of its datasets
+    wait for a host, and no dataset asks for a slot the look did not find."""
+    five = [DatasetPlan(f"z{number}", "TEM", 0.2, False) for number in range(5)]
+    m = Mocks(
+        plan=PlanResult(True, [], five, 1, levels=[1], patch=64),
+        limits=SourcingLimits(20, 120, "http://svc:8765"),
+        reservations={"stage": [ZENODO_FULL] * 5 + [Reservation(True)]},
+        rooms=[{"zenodo.org": 2}, {"zenodo.org": 3}],
+    )
+    async with started(env, m, signal="go") as h:
+        await until(lambda: len(m.of("release_lock")) == 5, m=m)  # no limit by source in the round: all five asked
+        await settled(h, m)
+        assert len(m.of("reserve")) == 5 and not m.of("submit")
+        await env.sleep(timedelta(minutes=5))
+        await until(lambda: len(m.of("submit")) == 2, m=m)
+        await settled(h, m)
+        assert len(m.of("reserve")) == 7 and len(m.of("slot_room")) == 1  # room for two: two asked
+        await env.sleep(timedelta(minutes=5))
+        await idle(h, m, "staged")
+    assert len(m.of("reserve")) == 10 and len(m.of("submit")) == 5
+    assert m.of("slot_room") == [(["zenodo.org"],), (["zenodo.org"],)]
+
+
+async def test_a_job_over_the_roots_jobs_at_once_waits_with_nothing_in_hand(env):
+    """The concurrency cap's wait is the same answer to the same call: the lock and the slot go back, and the
+    look asks how many more jobs the root may run."""
+    over = Reservation(False, "root o/buffers#7: 20 jobs running, max_concurrent_jobs 20", wait=True)
+    m = Mocks(plan=ONLY_U937, reservations={"stage": [over, Reservation(True)]})
+    async with started(env, m, signal="go") as h:
+        await until(lambda: m.of("release_lock"), m=m)
+        await settled(h, m)
+        assert dataset(await h.query(MiaBuffer.status), "u937").reason == over.reason and not m.of("submit")
+        await env.sleep(timedelta(minutes=5))
+        await idle(h, m, "staged")
+    assert m.of("slot_room") == [([""],)] and len(m.of("submit")) == 1
 
 
 async def test_dropped_files_mark_the_raw_row_and_stage_offline_without_a_quota_wait(env):
@@ -2998,16 +3065,6 @@ async def test_a_failed_stage_submit_settles_its_reservation(env):
     async with started(env, m, signal="go") as h:
         await idle(h, m, "stopped")
     assert [a[1] for a in m.of("settle")] == [a[1] for a in m.of("reserve")] == [m.of("submit")[0][0]]
-
-
-async def test_a_concurrency_refusal_waits_and_tries_again(env):
-    busy = Reservation(False, "root o/buffers#7: 20 jobs running, max_concurrent_jobs 20", wait=True)
-    m = Mocks(plan=ONLY_U937, reservations={"stage": [busy, Reservation(True)]})
-    async with started(env, m, signal="go") as h:
-        await until(lambda: m.of("reserve"), m=m)
-        await env.sleep(timedelta(minutes=3))  # past the first wait (poll_minutes)
-        await idle(h, m, "staged")
-    assert [a[2] for a in m.of("reserve")] == ["stage", "stage"] and len(m.of("submit")) == 1
 
 
 async def test_a_superseded_buffer_still_unregisters_a_revoked_record(env):

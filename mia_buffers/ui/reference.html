@@ -300,6 +300,9 @@ against the caps <code>max_days</code>, <code>max_usd</code>, <code>max_fetch_by
 charging again. The same call takes the job's host slots (Host slots, below).</li>
 <li><code>POST /budgets/&lt;root&gt;/settle</code> is a worker route. It takes
 <code>{reservation_id, usd, fetched_bytes, staged_bytes}</code>. A closed or unknown reservation is a no-op.</li>
+<li><code>POST /budgets/&lt;root&gt;/room</code> is a worker route. It takes <code>{caps, hosts}</code> and answers
+<code>{jobs, hosts}</code>: how many more jobs the root may run at once, and the free slots of each host. It takes
+nothing.</li>
 <li><code>GET /budgets/&lt;root&gt;</code> and <code>GET /budgets</code> are read routes.</li>
 </ul>
 <p>A budget row is
@@ -370,8 +373,7 @@ The routes compute and label nothing.</p>
 <p>A minute's level is its mean connections open, which is <code>connection_seconds / 60</code>, rounded. So three
 connections open for twenty seconds and one open for the whole minute are both level 1. The <code>peak</code> added
 over jobs is only an upper bound.</p>
-<p>The levels are the loads that rounds ran at. A host's limit is found by raising
-<code>sourcing.per_source</code> for a while.</p>
+<p>The levels are the loads that rounds ran at.</p>
 <h3 id="reference-jobs-that-leave-no-rows">Jobs that leave no rows</h3>
 <p>A host's figures add up the transfer rows that jobs deliver to the ledger. A job that delivers none is missing from
 them.</p>
@@ -420,6 +422,21 @@ and when it last asked. A job that has not asked for an hour is no longer listed
 host's limit (<code>_slot_limit</code> in <code>mia_buffers/api.py</code>) and refuses with 422 a name that is
 neither a host nor a pattern. A pattern is counted under its own name. <code>/meta</code> gives the three
 settings as <code>host_slots</code>.</p>
+<h3 id="reference-a-rounds-wait">A round's wait for a slot</h3>
+<p>A buffer round runs many datasets in one workflow, and every activity it starts is kept in the workflow's history.
+So its datasets do not each ask again for a slot. The round looks once for all of them:</p>
+<ul>
+<li>A reservation that is told to wait marks its host as full for the round. A refusal by
+<code>max_concurrent_jobs</code> marks the root.</li>
+<li>While something is marked, the round reads <code>POST /budgets/&lt;root&gt;/room</code> every five minutes
+(<code>SLOT_WAIT</code>, the activity <code>slot_room</code>) for the marked names.</li>
+<li>Each free slot the look finds lets one waiting dataset go on to its stage slot, its lock and its reservation.
+The others wait for the next look.</li>
+<li>A look takes nothing. A dataset that goes on can still be refused, when a job of another round took the slot
+first. It then waits again.</li>
+</ul>
+<p>The wait costs the round one activity every five minutes, however many datasets wait and on however many hosts
+(<code>_look_for_room</code> and <code>_room</code> in <code>mia_buffers/workflows.py</code>).</p>
 <h3 id="reference-subjects">Subjects</h3>
 <p>A dataset, a buffer spec and a preparation request are each a <b>subject</b>:
 <code>{kind, number, key, stage, revision, issue, data}</code>. Three fields describe its progress:</p>
@@ -743,7 +760,7 @@ planned crops from the source and writes one pyramid per volume.</p>
 <p>The round creates the buffer in buffer-api. Its id is the round id,
 <code>i&lt;number&gt;-e&lt;action id&gt;</code>.</p>
 <p>The round then sources the datasets in parallel, heaviest first. It runs <code>sourcing.parallel</code> stage jobs
-at a time, <code>sourcing.per_source</code> of them on one host. Each dataset goes through three steps:</p>
+at a time, each with a slot on every host it is given (Host slots). Each dataset goes through three steps:</p>
 <ol>
 <li>The round reads the binding from <code>&lt;storage_root&gt;/&lt;dataset folder&gt;/binding.yaml</code>. The
 binding is prepared only with the <code>manifest.json</code> mia-data saved for it. The rule is
@@ -1299,12 +1316,11 @@ pyramid.</li>
 <li><p><b>Quota wait.</b> While the raw cache is over <code>quota.raw_bytes</code>, the dataset is
 <code>blocked</code>. It holds no stage slot and no lock. The check looks at what the cache holds now, and it charges
 the record nothing.</p></li>
-<li><p><b>Stage slot.</b> The dataset takes one of <code>sourcing.parallel</code> in all. It also takes one of
-<code>sourcing.per_source</code> on each host that holds the binding's files. Those hosts are
-<code>BindingInfo.sources</code>, the hosts of its URLs.</p>
-<p>So few jobs ask one archive at a time, while the datasets of other archives go on (<code>StageSlots</code> in
-<code>mia_buffers/workflows.py</code>). A job that stages dropped files reads the cache alone and counts against no
-source.</p></li>
+<li><p><b>Room.</b> A dataset whose job would be told to wait for a slot does not ask. It waits until the round's
+look finds a slot free on each of its hosts and under the root's <code>max_concurrent_jobs</code> (A round's wait
+for a slot). It holds no stage slot and no lock meanwhile.</p></li>
+<li><p><b>Stage slot.</b> The dataset takes one of <code>sourcing.parallel</code> (<code>StageSlots</code> in
+<code>mia_buffers/workflows.py</code>).</p></li>
 <li><p><b>Lock.</b> With the slot in hand, the worker tries <code>locks/raw/&lt;record&gt;</code> once. If another
 owner holds the lock, the dataset gives the slot back. It is <code>waiting-lock</code> until its next try.</p>
 <p>Once the round has the lock, it keeps the lock until the volumes are registered. With the lock, it reads the
@@ -1314,6 +1330,10 @@ in the meantime, the dataset gives back the slot and the lock, and waits.</p>
 <p>The registration renews the lease before and after it writes the volumes (<code>register_dataset</code>). If it
 finds the lock gone, or held by another owner, it settles nothing. The dataset is then <code>waiting-lock</code>
 until it takes the lock and looks at the disk again.</p></li>
+<li><p><b>Reservation.</b> The job's reservation is the last thing the round asks for, and it asks once. The
+reservation names the hosts the job is given (<code>BindingInfo.hosts</code>) and takes a slot on each. A job that
+stages dropped files names no host. If the answer is <code>wait</code>, the dataset gives back the lock and the
+stage slot. It is <code>pending</code> with the refusal's reason, and starts over from Room.</p></li>
 <li><p><b>Stage job.</b> The job runs <code>harness stage</code>, then <code>harness check-stage</code>. It gets the
 binding's hosts and the record's raw cache, read-write. The job opens the binding's arrays and reads the planned
 regions. Each read goes where its reader sends it (the table below).</p></li>
@@ -3241,6 +3261,7 @@ last report and the budget of each root request.</p>
 <tr><td><code>GET /budgets/{root}</code></td><td>read</td><td>-</td><td>one budget</td></tr>
 <tr><td><code>POST /budgets/{root}/reserve</code></td><td>worker</td><td>reservation_id, kind; usd, caps, hosts, record</td><td>reservation decision</td></tr>
 <tr><td><code>POST /budgets/{root}/settle</code></td><td>worker</td><td>reservation_id; usd, fetched_bytes, staged_bytes</td><td>updated budget</td></tr>
+<tr><td><code>POST /budgets/{root}/room</code></td><td>worker</td><td>caps, hosts</td><td>jobs and host slots free now</td></tr>
 </tbody></table>
 <h3 id="reference-api-health">Health, repair and page</h3>
 <p>These routes are about the installation itself: the health of Temporal and the queues, the workers, the open runs,

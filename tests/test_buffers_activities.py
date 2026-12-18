@@ -1217,7 +1217,6 @@ async def test_refusing_an_event_that_is_no_action_explains_and_touches_no_label
 async def test_limits_come_from_config(acts):
     limits = await acts.limits()
     assert (limits.parallel, limits.walltime_min, limits.service_url) == (20, 120, "http://127.0.0.1:8765")
-    assert limits.per_source == 1
     assert (limits.poll_minutes, limits.lock_ttl_s) == (2, 900)
 
 
@@ -2520,6 +2519,33 @@ async def test_reserve_and_settle_charge_the_root(acts):
     await acts.settle("o/buffers#7", "mia-7-i7-e11-u937-0", fetched_bytes=4096)
     assert acts.registry.budget("o/buffers#7")["fetched_bytes"] == 4096
     assert (await acts.reserve("", "k", "stage", 0.0)) == Reservation(True, "no budget")
+
+
+async def test_a_stage_job_asks_for_the_hosts_it_is_given(acts):
+    """Spec host-slots §5.1, §5.2: the reservation names the hosts the job is given, the package hosts aside, and
+    the address its record will have. A full host answers `wait` and is named."""
+    root, work = "o/buffers#7", acts.cfg.paths.work_root
+
+    async def ask(key: str) -> Reservation:
+        return await acts.reserve(root, key, "stage", 0.0, ["Zenodo.org", "pypi.org"], str(work / "issue-7" / key))
+
+    for key in ("stage-a", "stage-b", "stage-c"):
+        assert await ask(key) == Reservation(True)
+    assert acts.registry.budget(root)["open"]["stage-a"]["record"] == "issue-7/stage-a"
+    listed = acts.registry.request("GET", "/hosts")["hosts"]
+    held = {entry["host"]: entry["slots"]["held"] for entry in listed if entry["slots"]["held"]}
+    assert held == {"zenodo.org": 3}  # nothing on the package host
+    refused = await ask("stage-d")
+    assert refused == Reservation(False, "zenodo.org: 3 jobs hold a slot, its limit is 3", wait=True, host="zenodo.org")
+    assert await acts.slot_room(root, ["", "zenodo.org", "figshare.com"]) == {
+        "": 17,
+        "zenodo.org": 0,
+        "figshare.com": 3,
+    }
+    acts.cfg.autonomy.root.max_concurrent_jobs = 5
+    assert (await acts.slot_room(root, [""])) == {"": 2}
+    await acts.settle(root, "stage-a")
+    assert await ask("stage-d") == Reservation(True)
 
 
 async def test_paused_reads_the_manifest_fresh(acts, tmp_path, monkeypatch):

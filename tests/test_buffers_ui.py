@@ -2354,13 +2354,13 @@ def test_the_source_step_counts_every_dataset_that_is_not_on_disk() -> None:
     on a dataset's row links its record."""
     statuses = ["servable"] * 2 + ["staging"] * 2 + ["pending"] * 6 + ["waiting-lock", "blocked", "failed"]
     board = [{"status": status} for status in statuses]
-    body = "print([restLine(input, { parallel: 8, per_source: 3 }), restLine(input), restLine(input.slice(0, 2))]);"
+    body = "print([restLine(input, { parallel: 8 }), restLine(input), restLine(input.slice(0, 2))]);"
     limits, bare, none = run_js(body, {"flow.js": "restLine"}, board)
     assert limits == (
-        " 2 being staged, 6 waiting for a stage slot (8 jobs at once, 3 on one host), "
+        " 2 being staged, 6 waiting for a slot (8 jobs at once in a round, and each host has its limit), "
         "1 waiting for a lock on the raw cache, 1 waiting for room in the raw cache, 1 failed."
     )
-    assert "6 waiting for a stage slot, 1 waiting" in bare and none == ""
+    assert "6 waiting for a slot, 1 waiting" in bare and none == ""
 
 
 def test_the_source_step_says_what_an_approve_at_a_gate_with_jobs_running_serves() -> None:

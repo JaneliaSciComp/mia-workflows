@@ -160,14 +160,21 @@ it ends. The reservation now names the job's hosts and the address its job's rec
 - **Every waiter asks at the same steady interval** (*call*: five minutes, no doubling), so a job that just
   arrived has no advantage over one that has waited an hour. A slot goes to whoever asks next (§10, 5).
   A snippet round's job asks from inside its submit activity, at the pace of that activity's retries.
-- **A round's waiting costs history per host, not per dataset.** Of a buffer round's datasets on one host, at
-  most as many ask at a tick as the host's limit: more could not be served. A round with 120 datasets on one
-  archive must not write 120 activities at each tick.
+- **A buffer round's waiting costs one activity every five minutes, whatever waits.** A buffer round runs its
+  datasets in one workflow, whose history holds every activity, and a refused try of a dataset is six of them
+  (lock, binding, workspace, pause, reservation, release). So its datasets do not each ask again. A refusal
+  marks the host, or the root for the concurrency cap, as full for the round; while something is marked, the
+  round reads from buffer-api every five minutes how many slots the marked names have free
+  (`POST /budgets/<root>/room`, which takes nothing); each free slot lets one waiting dataset go on to its
+  stage slot, its lock and its reservation. A dataset that goes on can still be refused, by a job of another
+  round that asked first, and waits again. A round with 120 datasets on one archive writes one activity at
+  each tick. A dataset round is a workflow of its own and asks for itself.
 - A job that names several hosts needs a slot on each at the same moment, and jobs that need one of them can
   pass it.
 
 A known ceiling of asking in turn: a preparation request asks once per dataset round and a buffer round asks
-with a few datasets per host, so on a host both want, preparation is served more often. The upgrade is a queue
+with as many datasets as its last look found slots free, so on a host both want, preparation is served more
+often. The upgrade is a queue
 in buffer-api that gives slots in order and wakes the waiter. It is not built until the check of §8 shows one
 side kept waiting.
 

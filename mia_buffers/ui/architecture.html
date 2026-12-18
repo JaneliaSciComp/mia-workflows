@@ -1001,8 +1001,10 @@ open and close is a round trip.</p></li>
 </ul>
 <h3 id="architecture-parallelism">A round's jobs</h3>
 <ul>
-<li><b><code>sourcing.parallel</code> stage jobs run at a time</b>, <code>sourcing.per_source</code> of them against one host, the heaviest
-datasets first. A dataset that waits for a lock or for quota holds no slot.</li>
+<li><b><code>sourcing.parallel</code> stage jobs run at a time</b>, the heaviest datasets first. A dataset that waits for a lock, for
+quota or for a host holds no slot.</li>
+<li><b>Each job takes a slot on every host it is given.</b> buffer-api counts the slots of a host over all rounds, and a job that finds a
+host full waits with nothing in hand.</li>
 <li><b>The staged gate opens at <code>ready.finished_weight</code></b> of the sampling weight in play, so approval can precede the slowest datasets. They can join later.</li>
 </ul>
 <h3 id="architecture-throughput">A trainer's reads</h3>

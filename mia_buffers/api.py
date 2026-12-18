@@ -560,6 +560,11 @@ class ReserveBody(_Strict):
     record: str = ""  # the address the job's record will have
 
 
+class RoomBody(_Strict):
+    caps: dict[str, float] = {}
+    hosts: list[str] = []
+
+
 class SettleBody(_Strict):
     reservation_id: str
     usd: float | None = None
@@ -748,6 +753,7 @@ ROUTES = [
     ("GET", re.compile(r"^/decisions$"), "decisions", "read"),
     ("POST", re.compile(r"^/budgets/([^/]+)/reserve$"), "reserve", "worker"),
     ("POST", re.compile(r"^/budgets/([^/]+)/settle$"), "settle", "worker"),
+    ("POST", re.compile(r"^/budgets/([^/]+)/room$"), "room", "worker"),
     ("GET", re.compile(r"^/budgets/([^/]+)$"), "get_budget", "read"),
     ("GET", re.compile(r"^/budgets$"), "list_budgets", "read"),
     ("DELETE", re.compile(r"^/buffers/([^/]+)/volumes/([^/]+)$"), "delete_volume", "worker"),
@@ -2859,6 +2865,13 @@ class BufferService:
         """How many jobs may hold a slot on the host at once: `network.host_slots.start`."""
         return self._host_slots().start
 
+    def _room(self, root: str, *, query: dict[str, str], body: bytes) -> Response:
+        """How many more jobs the root may run at once and how many slots each named host has free: what a round
+        that was told to wait reads before it asks again. It takes nothing."""
+        parsed = _parse(RoomBody, body)
+        limits = {host: self._slot_limit(host) for host in sorted({host.lower() for host in parsed.hosts})}
+        return 200, self.ledger.room(root, parsed.caps, limits), {}
+
     def _reserve(self, root: str, *, query: dict[str, str], body: bytes) -> Response:
         """Charge a job to its root and take its slot on each host it names, each within the host's limit."""
         parsed = _parse(ReserveBody, body)
@@ -3584,7 +3597,7 @@ def page_meta(cfg: Config) -> dict:
         },
         "quota": cfg.quota.model_dump(),
         "keeper": cfg.keeper.model_dump(),
-        "sourcing": {"parallel": cfg.sourcing.parallel, "per_source": cfg.sourcing.per_source},
+        "sourcing": {"parallel": cfg.sourcing.parallel},
         "host_slots": cfg.network.host_slots.model_dump(),
         "auto_approve": cfg.network.auto_approve,
         "lines": LINES,

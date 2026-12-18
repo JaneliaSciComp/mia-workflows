@@ -1322,6 +1322,17 @@ class Ledger:
 
     # --- host slots: one per job and host it is given, open while the job's reservation is ---------
 
+    def room(self, root: str, caps: Mapping[str, float], limits: Mapping[str, int]) -> dict:
+        """What is free now, for a round that was told to wait and looks before it asks again: {jobs, hosts}.
+        `jobs` is how many more jobs `root` may run at once under `caps` (None with no such cap), `hosts` how
+        many slots each host of `limits` has left of its limit. A count under zero says a limit fell below what
+        is held. Nothing is taken: a reservation asked for after a look can still be refused."""
+        budget = self.budget(root)
+        cap = caps.get("max_concurrent_jobs")
+        jobs = None if cap is None else int(cap) - int(budget["running"] if budget else 0)
+        held = self.slots_held()
+        return {"jobs": jobs, "hosts": {host: limit - held.get(host, 0) for host, limit in limits.items()}}
+
     def slots_held(self) -> dict[str, int]:
         """How many slots are held on each host now; a host with none is left out."""
         with self._lock:
@@ -1332,7 +1343,8 @@ class Ledger:
         """The slot rows (of one host when given) that are held or were freed at or after `since`, oldest first:
         {host, reservation, root, kind, record, taken, freed (None while held), transfers (1 once the job's
         transfers arrived)}."""
-        query, arguments = "SELECT * FROM host_slots WHERE 1", []
+        query = "SELECT * FROM host_slots WHERE 1"
+        arguments: list[str | float] = []
         if host is not None:
             query, arguments = query + " AND host = ?", [*arguments, host]
         if since is not None:
@@ -1346,7 +1358,8 @@ class Ledger:
         """The jobs that wait for a slot (on one host when given) and asked within the last hour, the one that
         asked longest ago first: {host, reservation, root, at}. A job whose round ended stops asking."""
         asked_since = (time.time() if now is None else now) - 3600
-        query, arguments = "SELECT host, reservation, root, at FROM host_waits WHERE at >= ?", [asked_since]
+        query = "SELECT host, reservation, root, at FROM host_waits WHERE at >= ?"
+        arguments: list[str | float] = [asked_since]
         if host is not None:
             query, arguments = query + " AND host = ?", [*arguments, host]
         with self._lock:

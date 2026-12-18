@@ -991,7 +991,8 @@ def test_meta_route(tmp_path):
     assert set(meta) == set(empty) and meta["buffers_repo"] == cfg.github.buffers_repo
     assert (meta["datasets_repo"], meta["catalog_repo"]) == (cfg.github.datasets_repo, cfg.github.catalog_repo)
     assert meta["service_url"] == cfg.service.url
-    assert meta["sourcing"] == {"parallel": cfg.sourcing.parallel, "per_source": cfg.sourcing.per_source}
+    assert meta["sourcing"] == {"parallel": cfg.sourcing.parallel}
+    assert meta["host_slots"] == {"start": 3, "max": 12, "learn": False}
     assert meta["datasets_workflow_url"] is None
     cfg.temporal.ui_url = "https://temporal.example.org:8443/"
     repo = quote(cfg.github.datasets_repo, safe="")
@@ -1395,6 +1396,20 @@ def test_a_reservation_names_its_hosts_and_is_refused_for_a_full_one(tmp_path):
     assert _reserve_on(s, "job-4", ["files.example.org", "mirror.example.org"])[1]["ok"]
     assert s.ledger.slots_held() == {"files.example.org": 3, "mirror.example.org": 1}
     assert s.ledger.budget("o/buffers#7")["open"]["job-2"]["record"] == "r/job-2"
+
+
+def test_the_room_route_says_what_is_free_and_takes_nothing(tmp_path):
+    """Spec host-slots §5.3: a round that was told to wait looks before one of its datasets asks again."""
+    s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t")
+    for name in ("job-1", "job-2"):
+        _reserve_on(s, name, ["files.example.org"])
+    asked = {"caps": {"max_concurrent_jobs": 5}, "hosts": ["Files.Example.org", "idle.example.org"]}
+    assert call(s, "POST", "/budgets/o%2Fbuffers%237/room", payload=asked)[0] == 401
+    status, room, _ = worker(s, "POST", "/budgets/o%2Fbuffers%237/room", asked)
+    assert status == 200 and room == {"jobs": 3, "hosts": {"files.example.org": 1, "idle.example.org": 3}}
+    assert worker(s, "POST", "/budgets/o%2Fbuffers%237/room", {"hosts": []})[1] == {"jobs": None, "hosts": {}}
+    assert worker(s, "POST", "/budgets/nobody/room", asked)[1]["jobs"] == 5  # a root with no budget yet
+    assert s.ledger.slots_held() == {"files.example.org": 2} and s.ledger.budget("nobody") is None
 
 
 def test_a_reservation_with_a_name_that_is_no_host_is_refused(tmp_path):

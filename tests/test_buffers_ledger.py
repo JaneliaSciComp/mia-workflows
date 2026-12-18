@@ -1096,6 +1096,19 @@ def _slot(led, name, at, hosts, limits, record=""):
     return led.reserve("r#1", name, "stage", 0.0, {}, at, hosts=hosts, record=record, limits=limits)
 
 
+def test_room_is_what_the_cap_and_each_limit_leave_free(tmp_path):
+    led = Ledger(tmp_path / "l.sqlite")
+    limits = {"files.example.org": 3, "mirror.example.org": 1}
+    _slot(led, "job-a", 100.0, ["files.example.org", "mirror.example.org"], limits)
+    _slot(led, "job-b", 101.0, ["files.example.org"], limits)
+    assert led.room("r#1", {"max_concurrent_jobs": 4}, limits) == {
+        "jobs": 2,
+        "hosts": {"files.example.org": 1, "mirror.example.org": 0},
+    }
+    assert led.room("r#1", {}, {"mirror.example.org": 0})["hosts"] == {"mirror.example.org": -1}  # a limit that fell
+    assert led.room("r#2", {"max_concurrent_jobs": 4}, {}) == {"jobs": 4, "hosts": {}}  # a root with no budget
+
+
 def test_a_job_takes_a_slot_on_each_host_or_none(tmp_path):
     led = Ledger(tmp_path / "l.sqlite")
     limits = {"files.example.org": 1, "mirror.example.org": 1}

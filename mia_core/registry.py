@@ -359,6 +359,12 @@ class Registry:
         body |= {"hosts": list(hosts), "record": record}
         return self.request("POST", f"/budgets/{quote(root, safe='')}/reserve", json=body)
 
+    def room(self, root: str, caps: dict[str, float], hosts: Sequence[str]) -> dict:
+        """What is free now: {jobs, hosts}. `jobs` is how many more jobs the root may run at once under `caps`
+        (None with no such cap), `hosts` the free slots of each of `hosts`. It takes nothing."""
+        body = {"caps": caps, "hosts": list(hosts)}
+        return self.request("POST", f"/budgets/{quote(root, safe='')}/room", json=body)
+
     def settle(
         self, root: str, reservation_id: str, *, usd: float | None = None, fetched_bytes: int = 0, staged_bytes: int = 0
     ) -> dict:
