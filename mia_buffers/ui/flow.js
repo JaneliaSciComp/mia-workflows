@@ -849,27 +849,20 @@ export const joinLater = board => {
   const running = stillRunning(board).length;
   return running ? ` ${plural(running, "dataset")} ${running === 1 ? "joins" : "join"} later.` : "";
 };
-// What a version that serves still lacks or got late: the datasets still being staged with their share of the
-// weight in play, and those that became servable after its first `serving` event (`events`: newest first).
-export function lateLines(board, events) {
+// What a version that serves still lacks: how many datasets are still being staged, with their share of the weight
+// in play. The step's table names them; when one landed is not stored, so the line says nothing of those on disk.
+export function stagingLine(board) {
   const running = stillRunning(board),
-    served = events.filter(event => event.kind === "serving").at(-1)?.at,
-    late = served == null ? [] : board.filter(d => d.status === "servable" && d.updated_at > served),
-    names = rows => rows.map(dataset => dataset.record).join(", "),
     one = running.length === 1,
     share = shareOf(running, board);
-  return [
-    running.length
-      ? `${plural(running.length, "dataset")}${share ? ` with ${share} of the sampling weight in play` : ""} ` +
+  return running.length
+    ? `${plural(running.length, "dataset")}${share ? ` with ${share} of the sampling weight in play` : ""} ` +
         `${one ? "is" : "are"} still being staged and ${one ? "joins" : "join"} this version as ` +
-        `${one ? "it lands" : "they land"}: ${names(running)}.`
-      : "",
-    late.length
-      ? `Became servable after this version began to serve: ${names(late)}. A validation or test list read ` +
-        "before a dataset landed was drawn without it."
-      : "",
-  ].filter(Boolean);
+        `${one ? "it lands" : "they land"}. A validation or test list read before then is drawn without ` +
+        `${one ? "it" : "them"}.`
+    : "";
 }
+const stagingShown = { id: null, line: "" }; // the line of the last draw, so a redraw of the same version paints it at once
 async function sourceStep(pane, subject, redraw, wanted) {
   const version = shown.version,
     board = await boardOf(version);
@@ -941,13 +934,15 @@ function serveStep(pane, subject, redraw, wanted) {
     newer = version && subject.serving && subject.serving !== version.id ? subject.serving : null;
   const url = S.meta.service_url || location.origin,
     buttons = el("div", { class: "stepfoot above" }), // above the cards, where a long table cannot hide them
-    late = el("div", { class: "small" }); // filled once the board and the events are read
+    staging = el("p", { class: "small" }, stagingShown.id === version?.id ? stagingShown.line : "");
+  staging.hidden = !staging.textContent;
   if (version)
-    Promise.all([boardOf(version), load(`/buffers/${encodeURIComponent(version.id)}/events?limit=200`)]).then(
-      ([board, events]) => {
-        if (wanted()) late.replaceChildren(...lateLines(board, events?.events || []).map(line => el("p", {}, line)));
-      },
-    );
+    boardOf(version).then(board => {
+      Object.assign(stagingShown, { id: version.id, line: stagingLine(board) });
+      if (!wanted()) return;
+      staging.textContent = stagingShown.line;
+      staging.hidden = !stagingShown.line;
+    });
   const parts = [
     buttons,
     version
@@ -980,7 +975,7 @@ function serveStep(pane, subject, redraw, wanted) {
                 ]
               : []),
           ),
-          late,
+          staging,
           el(
             "pre",
             { class: "snippet" },
