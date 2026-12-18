@@ -1,13 +1,13 @@
 # MIA: one limit per host for every job, learned from what the host does — Spec
 
-**Status:** v0.3 · 2026-12-18 · draft for approval. v0.2 took in a review of v0.1, whose seven findings were each
-checked against the code and hold (§5.1 to §5.5, §9). v0.3 says where a limit is shown (§5.8, the user's). The
-direction is the user's (2026-12-18): preparation and staging share a single limit per host, and the limit is
-learned for each host from what that host can handle. What is marked *call* is the author's, and §10 lists the
-decisions that are the user's to make. Rests on the [host throughput](2026-11-21-host-throughput.md) spec (the
-ledger's per-minute rows are what the limit is learned from), the autonomous-gates spec (§8: a job reserves in its
-request's budget before it runs) and the [stage on demand](2026-11-20-stage-on-demand.md) spec (a stage job reads
-its source while it runs).
+**Status:** v0.3 · 2026-12-18 · approved 2026-12-18 with the defaults of §10. v0.2 took in a review of v0.1, whose
+seven findings were each checked against the code and hold (§5.1 to §5.5, §9). v0.3 says where a limit is shown
+(§5.8, the user's). The direction is the user's (2026-12-18): preparation and staging share a single limit per
+host, and the limit is learned for each host from what that host can handle. What is marked *call* is the author's,
+and §10 lists the decisions that are the user's to make. Rests on the [host
+throughput](2026-11-21-host-throughput.md) spec (the ledger's per-minute rows are what the limit is learned from),
+the autonomous-gates spec (§8: a job reserves in its request's budget before it runs) and the [stage on
+demand](2026-11-20-stage-on-demand.md) spec (a stage job reads its source while it runs).
 
 ## 1. Intent
 
@@ -350,7 +350,7 @@ Left to the builder:
 - When old slot rows are removed.
 - The exact sentences of §5.8.
 
-## 10. Decisions for the user (defaults in bold)
+## 10. Decisions for the user (defaults in bold; the user took every default, 2026-12-18)
 
 1. **When a host is full.** **Its jobs wait more than 40% of their time** / a third / half. On the figures of
    §2 these give Zenodo a limit of 7, 5 or 9; its throughput peaks at 7 to 8. Provisional until the
