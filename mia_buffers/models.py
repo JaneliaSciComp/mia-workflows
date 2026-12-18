@@ -338,8 +338,13 @@ class PrepState:
     result: str = ""  # what the open pass found
 
 
+def round_prefix(issue: int, round_id: str) -> str:
+    """What the key of every stage job of the buffer round starts with, and no other round's."""
+    return f"buf-{issue}-{round_id}-"
+
+
 def job_key(issue: int, round_id: str, record: str, rebuild: int = 0) -> str:
     """csub job key of a dataset's stage job: unique per round, record and rebuild, within csub's 120 characters."""
     digest = hashlib.sha256(record.encode()).hexdigest()[:8]
     stage = f"stage{rebuild}" if rebuild else "stage"
-    return f"buf-{issue}-{round_id}-{stage}-{record[:40]}-{digest}"
+    return f"{round_prefix(issue, round_id)}{stage}-{record[:40]}-{digest}"

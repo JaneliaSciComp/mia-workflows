@@ -69,6 +69,11 @@ def record_path(work_root: Path, where: str) -> Path:
     return Path(work_root) / RECORDS_DIR / f"{where}.json.gz"
 
 
+def read_record(work_root: Path, where: str) -> dict:
+    """The record at address `where` as stored; {} when there is none or it cannot be read."""
+    return _load(record_path(work_root, where))
+
+
 def transferred_bytes(work_root: Path, workspace: str | Path) -> int:
     """The body bytes of the transfers in the record of the job that ran in `workspace`: what the job runner read
     from the job's transfer files when the job ended. 0 for a job with no record, or none of its transfers in it."""

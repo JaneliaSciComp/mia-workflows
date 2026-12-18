@@ -171,7 +171,11 @@ class RoundFailed(Exception):
 
 class SlotWait(Exception):
     """A job that was told to wait for a slot, a host's or its root's: nothing is reserved, and its text is the
-    refusal's reason."""
+    refusal's reason. `key`: the job's reservation."""
+
+    def __init__(self, reason: str, key: str) -> None:
+        super().__init__(reason)
+        self.key = key
 
 
 class BudgetRefused(Exception):
@@ -275,6 +279,7 @@ class MiaBuffer:
         # host), and the task that looks again while a name has nothing free
         self.room: dict[str, int] = {}
         self._looker: asyncio.Task | None = None
+        self.slot_waits: dict[str, str] = {}  # record → the reservation of its stage job that was told to wait
         self.rebuild: list[tuple[asyncio.Task, DatasetStatus]] = []  # degraded datasets staging again (d-lifecycle)
         self.rebuild_slots: StageSlots | None = None  # their stage slots
         self.degraded_records: set[str] = set()  # records of the degraded signals the running rebuild answers
@@ -1389,6 +1394,8 @@ class MiaBuffer:
 
     def _set(self, dataset: DatasetStatus, status: str, reason: str = "") -> None:
         """Set a dataset's status; a change bumps `progress` and goes to the status board (d-lifecycle)."""
+        if status != "pending":  # no longer told to wait for a slot: the look renews its wait note no more
+            self.slot_waits.pop(dataset.record, None)
         changed = dataset.status != status
         dataset.status, dataset.reason = status, reason
         if changed:
@@ -1439,6 +1446,7 @@ class MiaBuffer:
         ticker, self._ticker = self._ticker, None
         looker, self._looker = self._looker, None
         self.room.clear()
+        self.slot_waits.clear()
         for task in (ticker, looker):
             if task is not None:
                 task.cancel()
@@ -1451,15 +1459,16 @@ class MiaBuffer:
 
     async def _look_for_room(self) -> None:
         """While a name has nothing free: one look every SLOT_WAIT for the whole round, at how many slots each
-        such name has free now. So a round's wait costs one activity a look, however many datasets wait."""
+        such name has free now. So a round's wait costs one activity a look, however many datasets wait. Each
+        look renews the ledger's note of every job that waits: the repair agent reads a wait, never a round that
+        hangs."""
         assert self.state.pins
         while any(free <= 0 for free in self.room.values()):
             await workflow.sleep(SLOT_WAIT)
             full = sorted(name for name, free in self.room.items() if free <= 0)
+            look = ("slot_room", self.state.pins.root, full, sorted(self.slot_waits.values()))
             try:
-                found = await self._act(
-                    "slot_room", self.state.pins.root, full, seconds=300, result_type=dict[str, int]
-                )
+                found = await self._act(*look, seconds=300, result_type=dict[str, int])
             except ActivityError as error:  # buffer-api did not answer: the next look asks again
                 workflow.logger.warning("issue #%d: no look for room: %s", self.state.issue, error_message(error))
                 continue
@@ -1846,6 +1855,7 @@ class MiaBuffer:
                 staged = await self._stage_job(dataset, binding, owner, online)
             except SlotWait as full:
                 self._set(dataset, "pending", str(full))
+                self.slot_waits[dataset.record] = full.key
                 return "wait"
         if staged is not None and not await self._register(dataset, staged, reused, ["raw", record, owner]):
             return "lost"
@@ -2132,7 +2142,7 @@ class MiaBuffer:
                 raise BudgetRefused(f"root budget: {reservation.reason}")
             self.room[reservation.host] = 0
             self._watch_room()
-            raise SlotWait(reservation.reason)
+            raise SlotWait(reservation.reason, key)
         tries = 0
         while True:
             if await self._act("paused", result_type=bool):

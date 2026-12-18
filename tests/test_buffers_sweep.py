@@ -18,6 +18,7 @@ from mia_buffers.api import BufferService
 from mia_buffers.config import RepairCfg
 from mia_buffers.diagnose import case_dir
 from mia_buffers.ledger import Ledger
+from mia_buffers.models import job_key as stage_key
 from mia_buffers.sweep import run_sweep
 from mia_core.jobrecord import address, write_finished, write_submitted
 from mia_core.registry import Registry
@@ -572,6 +573,68 @@ def test_a_job_slot_still_held_after_its_job_ended_is_closed(world):
     report = world.sweep(0.5)
     assert ledger.budget(root)["running"] == 0 and ledger.budget(root)["closed"] == [key]
     assert report["did"] == [f"{root}: closed the job slot of `{key}`, whose job has ended"]
+
+
+def _left(world, where, kind="stage", at=None):
+    """A reservation of `o/buffers#7` on one host that names the record at `where`; its key and that workspace."""
+    root, work_root, limits = "o/buffers#7", world.cfg.paths.work_root, {"files.example.org": 3}
+    reserved = world.service.ledger.reserve(
+        root, f"key-of-{kind}", kind, 0.0, {}, at, hosts=["files.example.org"], record=where, limits=limits
+    )
+    assert reserved["ok"]
+    return f"key-of-{kind}", work_root / where
+
+
+def test_a_left_reservation_of_a_stage_job_is_closed_by_the_record_it_names(world):
+    """Spec host-slots §5.5: a reservation holds a slot on each of its job's hosts, so one left open keeps a
+    host short of a job. The reservation names its job's record, whatever kind of job it is and however its key
+    is built."""
+    ledger, work_root = world.service.ledger, world.cfg.paths.work_root
+    key, workspace = _left(world, "issue-9/i9-e1/stage-rec-a")
+    workspace.mkdir(parents=True)
+    write_submitted(work_root, workspace, service="mia-buffers", key=key, job_id="78", request={})
+    world.sweep(0.6)  # the job has no end: it runs
+    assert ledger.slots_held() == {"files.example.org": 1}
+    write_finished(work_root, workspace, job_id="78", outcome={"state": "DONE", "exit_code": 0})
+    report = world.sweep(0.5)
+    assert ledger.slots_held() == {} and ledger.budget("o/buffers#7")["running"] == 0
+    assert report["did"] == [f"o/buffers#7: closed the job slot of `{key}`, whose job has ended"]
+
+
+def test_a_left_reservation_of_a_snippet_job_is_closed(world, tmp_path):
+    """Spec host-slots §5.5: a snippet job's record is under the snippets work root, and its reservation is
+    under its issue's root, named by the record's address."""
+    snippets_root, ledger = tmp_path / "snippets-work", world.service.ledger
+    world.activities.cfg = world.cfg.model_copy(update={"snippets_work_root": snippets_root})
+    where, root, limits = "o-snippets/issue-5/run-1/agent-0", "o/snippets#5", {"files.example.org": 3}
+    assert ledger.reserve(root, where, "snippet", 0.0, {}, hosts=["files.example.org"], record=where, limits=limits)[
+        "ok"
+    ]
+    (snippets_root / where).mkdir(parents=True)
+    write_submitted(
+        snippets_root, snippets_root / where, service="snippets", key="autodev-5-0", job_id="79", request={}
+    )
+    write_finished(snippets_root, snippets_root / where, job_id="79", outcome={"state": "DONE", "exit_code": 0})
+    report = world.sweep(0.5)
+    assert ledger.slots_held() == {}
+    assert report["did"] == [f"{root}: closed the job slot of `{where}`, whose job has ended"]
+
+
+def test_a_reservation_whose_job_was_never_submitted_is_closed_after_thirty_minutes(world):
+    """Spec host-slots §5.5: a round that ends between its reservation and its submit leaves a reservation no
+    job will close. A record that ended before the reservation was taken is an earlier job's in that workspace."""
+    ledger, work_root = world.service.ledger, world.cfg.paths.work_root
+    key, workspace = _left(world, "issue-9/i9-e1/stage-rec-a")
+    workspace.mkdir(parents=True)
+    write_submitted(work_root, workspace, service="mia-buffers", key="the-build-before", job_id="70", request={})
+    write_finished(work_root, workspace, job_id="70", outcome={"state": "DONE", "exit_code": 0})
+    ledger.settle("o/buffers#7", key)
+    key, _ = _left(world, "issue-9/i9-e1/stage-rec-a", "rebuild", time.time() + 60)
+    world.sweep(0.4)  # 23 minutes: its submit may still come
+    assert ledger.slots_held() == {"files.example.org": 1}
+    report = world.sweep(0.6)
+    assert ledger.slots_held() == {}
+    assert report["did"] == [f"o/buffers#7: closed the job slot of `{key}`, whose job was never submitted"]
 
 
 def test_a_request_whose_datasets_are_all_prepared_is_told_to_look_again(world):
@@ -1238,6 +1301,24 @@ def test_a_round_that_waits_for_a_job_slot_of_its_request_gets_no_case(world):
     world.sweep(hours=4.1)  # it did not: nothing has asked for a slot for over an hour and a half
     (case,) = world.cases()
     assert case["rule"] == "diagnosis" and "at `matching`, told to wait for a job slot" in case["data"]["seen"]
+
+
+def test_a_buffer_round_whose_datasets_wait_for_a_host_slot_gets_no_case(world):
+    """Spec host-slots §5.3: a buffer round whose datasets all wait for a slot on a host that other rounds' jobs
+    fill has no job and no activity. Its look renews the wait note of each, and the note says that it waits."""
+    spec = act(world.service, "/specs", {"spec": SPEC_TEXT})[1]["subject"]["number"]
+    world.stage("buffer", spec, "sourcing")
+    world.temporal.runs[spec] = dict(RUN)
+    ledger, limits, key = world.service.ledger, {"files.example.org": 1}, stage_key(spec, f"i{spec}-e1", "rec-a")
+    ledger.reserve("o/buffers#7", "another-rounds-job", "stage", 0.0, {}, hosts=["files.example.org"], limits=limits)
+    asked = ledger.reserve("o/buffers#7", key, "stage", 0.0, {}, hosts=["files.example.org"], limits=limits)
+    assert asked["wait"]
+    ledger.room("o/buffers#7", {}, limits, [key], time.time() + 2.9 * HOURS)  # the round's last look
+    world.sweep(hours=3.0)
+    assert world.cases() == []
+    world.sweep(hours=4.5)  # no look for over an hour and a half: the round is not looking any more
+    (case,) = world.cases()
+    assert case["rule"] == "diagnosis" and "at `sourcing`, told to wait for a job slot" in case["data"]["seen"]
 
 
 def test_what_no_rule_covers_is_diagnosed_and_only_the_menu_is_carried_out(world):

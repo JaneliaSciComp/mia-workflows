@@ -129,9 +129,9 @@ class SlotWait(Exception):
     """A job that was told to wait for a slot under `name` (a host, or "" for its root's jobs at once), raised
     to a caller that holds a lock it must give back first. Nothing is reserved."""
 
-    def __init__(self, name: str, reason: str) -> None:
+    def __init__(self, name: str, reason: str, key: str) -> None:
         super().__init__(reason)
-        self.name = name
+        self.name, self.key = name, key  # `key`: the job's reservation
 
 
 class RoundFailed(Exception):
@@ -1026,21 +1026,22 @@ class MiaDataDataset:
                 raise RoundFailed(f"root budget: {reservation.reason}", blocked=True)
             if args:
                 if give_back:
-                    raise SlotWait(reservation.host, reservation.reason)
-                await self._free(reservation.host)
+                    raise SlotWait(reservation.host, reservation.reason, key)
+                await self._free(reservation.host, key)
                 continue
             poll_minutes = (await self._limits()).poll_minutes
             await workflow.sleep(timedelta(minutes=min(poll_minutes * 2**tries, 30)))
             tries += 1
 
-    async def _free(self, name: str) -> None:
-        """After a job was told to wait under `name` (a host, or "" for the root's jobs at once): look every
-        SLOT_WAIT until a slot is free. A look is one activity and takes nothing, so a round that waits for days
-        stays within its history, and the reservation asked for next can still be refused."""
+    async def _free(self, name: str, key: str) -> None:
+        """After the job `key` was told to wait under `name` (a host, or "" for the root's jobs at once): look
+        every SLOT_WAIT until a slot is free. A look is one activity and reserves nothing, so a round that waits
+        for days stays within its history, and the reservation asked for next can still be refused. Each look
+        renews the ledger's note that the job waits: the repair agent reads a wait, never a round that hangs."""
         assert self.state.pins
         while True:
             await workflow.sleep(SLOT_WAIT)
-            free = await self._act("slot_room", self.state.pins.root, [name], result_type=dict[str, int])
+            free = await self._act("slot_room", self.state.pins.root, [name], [key], result_type=dict[str, int])
             if free.get(name, 1) > 0:
                 return
 
@@ -1111,10 +1112,10 @@ class MiaDataDataset:
             try:
                 return await self._crop_held(tag, sha, n_crops, seed, batch, trusted, existing, lock)
             except SlotWait as full:
-                name = full.name
+                waits = full
             finally:
                 await self._release_raw(lock)
-            await self._free(name)
+            await self._free(waits.name, waits.key)
 
     async def _crop_held(
         self,

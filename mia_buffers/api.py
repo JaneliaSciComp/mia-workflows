@@ -563,6 +563,7 @@ class ReserveBody(_Strict):
 class RoomBody(_Strict):
     caps: dict[str, float] = {}
     hosts: list[str] = []
+    waiting: list[str] = []  # the reservations the look is for: their wait notes get the time of the look
 
 
 class SettleBody(_Strict):
@@ -2867,10 +2868,11 @@ class BufferService:
 
     def _room(self, root: str, *, query: dict[str, str], body: bytes) -> Response:
         """How many more jobs the root may run at once and how many slots each named host has free: what a round
-        that was told to wait reads before it asks again. It takes nothing."""
+        that was told to wait reads before it asks again. It reserves nothing, and it renews the wait notes of the
+        reservations it is for."""
         parsed = _parse(RoomBody, body)
         limits = {host: self._slot_limit(host) for host in sorted({host.lower() for host in parsed.hosts})}
-        return 200, self.ledger.room(root, parsed.caps, limits), {}
+        return 200, self.ledger.room(root, parsed.caps, limits, parsed.waiting), {}
 
     def _reserve(self, root: str, *, query: dict[str, str], body: bytes) -> Response:
         """Charge a job to its root and take its slot on each host it names, each within the host's limit."""

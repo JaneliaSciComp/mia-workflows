@@ -136,6 +136,7 @@ class Mocks(Held):
         rooms=None,
     ):
         self.rooms = rooms  # slot_room's answers in turn (the last repeats); default: one free under every name
+        self.looked: list[list[str]] = []  # the reservations each slot_room was for
         self.asked: list[tuple[str, list[str] | None, str]] = []  # (key, hosts, workspace) of each reserve
         self.lost = lost or {}  # record → whether register_dataset finds its lock lost, in turn (the last repeats)
         self.register_locks: list[list[str] | None] = []  # the lock each register_dataset was given
@@ -395,8 +396,9 @@ class Mocks(Held):
             return turn(self.reservations, kind, Reservation(True))
 
         @activity.defn(name="slot_room")
-        async def slot_room(root: str, names: list[str]) -> dict[str, int]:
+        async def slot_room(root: str, names: list[str], waiting: list[str] | None = None) -> dict[str, int]:
             rec("slot_room", names)
+            self.looked.append(waiting or [])
             return turn({"rooms": self.rooms}, "rooms", None) or dict.fromkeys(names, 1)
 
         @activity.defn(name="settle")
@@ -1639,6 +1641,7 @@ async def test_a_dataset_refused_a_host_gives_back_its_lock_and_its_slot_and_ask
     key = m.of("submit")[0][0]
     assert m.asked == [(key, ["zenodo.org"], "/w/i7-e11/stage-u937")] * 2
     assert m.of("slot_room") == [(["zenodo.org"],)]  # one look, at the host that refused
+    assert m.looked == [[key]]  # for the job that waits: the ledger notes that it still does
     steps = [name for name in m.names() if name in ("take_lock", "reserve", "release_lock", "slot_room", "submit")]
     assert steps == [
         "take_lock",

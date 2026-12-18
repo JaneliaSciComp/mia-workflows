@@ -300,15 +300,17 @@ against the caps <code>max_days</code>, <code>max_usd</code>, <code>max_fetch_by
 charging again. The same call takes the job's host slots (Host slots, below).</li>
 <li><code>POST /budgets/&lt;root&gt;/settle</code> is a worker route. It takes
 <code>{reservation_id, usd, fetched_bytes, staged_bytes}</code>. A closed or unknown reservation is a no-op.</li>
-<li><code>POST /budgets/&lt;root&gt;/room</code> is a worker route. It takes <code>{caps, hosts}</code> and answers
-<code>{jobs, hosts}</code>: how many more jobs the root may run at once, and the free slots of each host. It takes
-nothing.</li>
+<li><code>POST /budgets/&lt;root&gt;/room</code> is a worker route. It takes <code>{caps, hosts, waiting}</code> and
+answers <code>{jobs, hosts}</code>: how many more jobs the root may run at once, and the free slots of each host. It
+reserves nothing. <code>waiting</code> names the reservations the look is for: the wait note of each that was told to
+wait gets the time of the look.</li>
 <li><code>GET /budgets/&lt;root&gt;</code> and <code>GET /budgets</code> are read routes.</li>
 </ul>
 <p>A budget row is
 <code>{root, since, reserved_usd, spent_usd, fetched_bytes, staged_bytes, jobs, running,
 open: {id: {kind, usd, at, record}}, closed: [id], waiting: {id: at}}</code>. <code>record</code> is the address the
-job's record will have. <code>waiting</code> holds the jobs that were told to wait and when they last asked.</p>
+job's record will have. <code>waiting</code> holds the jobs that were told to wait and when they last asked or
+their round last looked for room.</p>
 <h3 id="reference-the-volumes-of-a-buffer">The volumes of a buffer</h3>
 <p>A volume is one staged pyramid, registered under a version of a buffer.</p>
 <p>These routes handle a buffer's volumes:</p>
@@ -425,7 +427,12 @@ settings as <code>host_slots</code>.</p>
 <h3 id="reference-a-rounds-wait">A round's wait for a slot</h3>
 <p>A job that is told to wait holds nothing while it waits, and its round looks before it asks again. A look is
 <code>POST /budgets/&lt;root&gt;/room</code> (the activity <code>slot_room</code>), every five minutes
-(<code>SLOT_WAIT</code>). It takes nothing, so the reservation that follows can still be refused.</p>
+(<code>SLOT_WAIT</code>). It reserves nothing, so the reservation that follows can still be refused.</p>
+<p>A look names the reservations it is for, and the ledger gives their wait notes the time of the look. A job that
+waits for hours therefore stays in its host's list of waiting jobs. The repair agent reads the same note
+(<code>_slot</code> in <code>mia_buffers/sweep.py</code>, for a dataset round and a buffer round): a round whose note
+is younger than <code>MAX_POLL_MINUTES</code> waits for a slot and is not quiet, though it has no job and no
+activity.</p>
 <p>A dataset round asks for the hosts its job is given: <code>Activities._slot_hosts</code> in
 <code>mia_data/activities.py</code> reads them from the function that <code>submit</code> builds the job with
 (<code>_given</code>), so the two cannot differ. A job that <code>submit</code> will refuse for a host takes no slot.
@@ -2196,8 +2203,16 @@ leaves them out.</p>
 <li><code>job</code>: a job alive after its round ended;</li>
 <li><code>snippets</code>: an open issue or pull request of ours nobody follows.</li>
 </ul>
-<p>A job slot of a request may still be held <code>SLOT_ENDED_S</code> after its job's record ended. Such a slot gets
-no case. The pass closes the reservation (<code>_left_slots</code>) and says so in its report.</p>
+<p>A reservation may be left open: its round gave up on the write that closes it, or ended before it submitted the
+job. It then counts against its root's jobs at once and holds a slot on each of its job's hosts. Such a reservation
+gets no case. The pass closes it (<code>_left_slots</code>) and says so in its report:</p>
+<ul>
+<li>one whose job's record ended <code>SLOT_ENDED_S</code> ago, with what the record says the job cost;</li>
+<li>one that names a record no job wrote <code>SLOT_NEVER_S</code> after it was taken, at no cost.</li>
+</ul>
+<p>The record is the one at the address the reservation names, whatever kind of job it is for. A record that ended
+before the reservation was taken is an earlier job's in the same workspace and counts as none. A reservation whose
+job's record has no end stays.</p>
 </li>
 <li>
 <p><b>Carrying cases on.</b> In <code>act</code> mode each open case does its remaining steps in order, until one
@@ -3280,7 +3295,7 @@ last report and the budget of each root request.</p>
 <tr><td><code>GET /budgets/{root}</code></td><td>read</td><td>-</td><td>one budget</td></tr>
 <tr><td><code>POST /budgets/{root}/reserve</code></td><td>worker</td><td>reservation_id, kind; usd, caps, hosts, record</td><td>reservation decision</td></tr>
 <tr><td><code>POST /budgets/{root}/settle</code></td><td>worker</td><td>reservation_id; usd, fetched_bytes, staged_bytes</td><td>updated budget</td></tr>
-<tr><td><code>POST /budgets/{root}/room</code></td><td>worker</td><td>caps, hosts</td><td>jobs and host slots free now</td></tr>
+<tr><td><code>POST /budgets/{root}/room</code></td><td>worker</td><td>caps, hosts, waiting</td><td>jobs and host slots free now</td></tr>
 </tbody></table>
 <h3 id="reference-api-health">Health, repair and page</h3>
 <p>These routes are about the installation itself: the health of Temporal and the queues, the workers, the open runs,

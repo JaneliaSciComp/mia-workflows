@@ -1412,6 +1412,22 @@ def test_the_room_route_says_what_is_free_and_takes_nothing(tmp_path):
     assert s.ledger.slots_held() == {"files.example.org": 2} and s.ledger.budget("nobody") is None
 
 
+def test_a_look_for_room_renews_the_wait_note_of_the_job_it_is_for(tmp_path, monkeypatch):
+    """Spec host-slots §5.3: a job that was told to wait asks again only when a look found room, so the look says
+    that it still waits; else the host's page would list nobody and the repair agent would read a hung round."""
+    s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t")
+    for name in ("job-1", "job-2", "job-3", "job-4"):
+        full = _reserve_on(s, name, ["files.example.org"])[1]
+    assert full["wait"] and full["host"] == "files.example.org"
+    asked = s.ledger.budget("o/buffers#7")["waiting"]["job-4"]
+    monkeypatch.setattr(api_module.time, "time", lambda: asked + 300)
+    look = {"hosts": ["files.example.org"], "waiting": ["job-4", "job-1", "never-asked"]}
+    assert worker(s, "POST", "/budgets/o%2Fbuffers%237/room", look)[1]["hosts"] == {"files.example.org": 0}
+    assert s.ledger.budget("o/buffers#7")["waiting"] == {"job-4": asked + 300}  # a job that holds a slot is no waiter
+    assert [wait["at"] for wait in s.ledger.host_waits("files.example.org", asked + 300)] == [asked + 300]
+    assert s.ledger.slots_held() == {"files.example.org": 3}  # and still nothing taken
+
+
 def test_a_reservation_with_a_name_that_is_no_host_is_refused(tmp_path):
     s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t")
     for bad in (["not a host"], ["files.example.org", "../x"], "files.example.org"):
