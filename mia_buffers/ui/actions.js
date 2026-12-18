@@ -12,7 +12,7 @@ export const BUTTON_HELP = {
   plan: "Plan this buffer over the datasets that are prepared now. The round stops at its plan: nothing is read from a source until you press Run.",
   run: "Accept the plan and start the jobs: its datasets are staged, then the round stops for your approval.",
   serve:
-    "Serve this version as the table shows it. Each group’s floor is the lower of its current coverage and the required fraction.",
+    "Serve this version as the table shows it. Each group's floor is the lower of its current coverage and the required fraction.",
   back: "Cancel the round in progress, so that the buffer can be changed. Its cluster jobs are killed and the work so far is not kept.",
   planAgain:
     "Plan this buffer again over the datasets that are prepared now. Existing versions can keep serving alongside the new one.",
@@ -22,7 +22,8 @@ export const BUTTON_HELP = {
   clone: "Open New buffer on a copy of this buffer's definition. Saving there makes a buffer of its own.",
   dropped:
     "Tell the round that this dataset's files are in its incoming/ folder. Press it once the copy has finished: the worker checks them and moves them into the cache.",
-  revokeTicked: "Quarantine the selected staged pyramids. All versions sharing them lose access. Nothing is deleted.",
+  revokeTicked:
+    "Quarantine the staged pyramids of the checked datasets. Every version that shares them loses those samples. Nothing is deleted.",
   retry: "Send the same action again. It carries the same key, so it cannot run twice.",
   prepare:
     "Prepare the selected datasets: one that never ran starts, one that stopped runs what is left, one that is prepared is left alone. Crops that wait at review are kept, and judged if the judge never looked. One whose round is running is left to it.",
@@ -98,7 +99,7 @@ export const ACTION_HELP = {
     approve: s =>
       s.stage === "plan-review"
         ? "Accept the plan and start the jobs: the pool's datasets are staged, then the round stops for your approval."
-        : "Serve the buffer as the board shows it. Each group’s floor is the lower of its current coverage and the required fraction.",
+        : "Serve the buffer as the board shows it. Each group's floor is the lower of its current coverage and the required fraction.",
     retire:
       "Retire the buffer from wherever it is: a round in progress is cancelled, every version still registered is released and training jobs are refused from then on. The space can be reclaimed.",
     cancel: "Stop the round in progress: its cluster jobs are killed and its buffer is retired.",

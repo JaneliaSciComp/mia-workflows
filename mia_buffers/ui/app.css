@@ -399,7 +399,7 @@ td:has(img.thumb){padding-top:2px;padding-bottom:2px}
 
 /* Documentation: local search, section links and the visual language shared by the four guides. */
 .docs .subtabs{align-items:center}
-.docs .doc-body{min-width:0;overflow-wrap:anywhere}
+.docs .doc-body{min-width:0;overflow-wrap:break-word}  /* a long name wraps; a table column keeps its words whole */
 .docs .doc-body h3{scroll-margin-top:calc(var(--topbar-h,60px) + var(--tabs-h) + 12px)}
 .docs .doc-body pre{margin-bottom:14px}
 .docs .doc-body aside{padding:12px 16px;margin:14px 0;background:var(--surface);border-left:3px solid var(--accent)}
@@ -412,5 +412,6 @@ td:has(img.thumb){padding-top:2px;padding-bottom:2px}
 #docSearch form{float:right}
 #docQuery{width:100%;padding:8px;border:1px solid var(--axis);background:var(--bg);border-radius:5px;margin:8px 0}
 #docResults{max-height:50vh;overflow:auto}
-#docResults a{display:block;padding:10px 4px;border-top:1px solid var(--grid);overflow-wrap:anywhere}
+#docResults a{display:block;padding:10px 4px;border-top:1px solid var(--grid);overflow-wrap:anywhere;text-decoration:none}
+#searchDocs{margin-left:10px}
 #docResults span{display:block;font-size:14px;color:var(--fg2)}
