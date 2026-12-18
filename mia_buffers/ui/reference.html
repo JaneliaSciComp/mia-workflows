@@ -349,8 +349,8 @@ cannot be read. Each host says:</p>
 <li>which datasets that were run wait for it, and why;</li>
 <li>its <code>summary</code> over the window: minutes with load, bytes, bytes per second, requests, the answers and
 the last minute seen. A pattern's summary adds up the hosts under its domain;</li>
-<li>its <code>slots</code>: how many jobs hold one now (<code>held</code>) and the <code>limit</code> that holds
-(Host slots, below).</li>
+<li>its <code>slots</code>: how many jobs hold one now (<code>held</code>), the <code>limit</code> that holds and
+the limit <code>learned</code> (A host's limit, below).</li>
 </ul>
 <h3 id="reference-one-host">One host</h3>
 <p>A single host has two read routes of its own.</p>
@@ -359,9 +359,10 @@ the last minute seen. A pattern's summary adds up the hosts under its domain;</l
 <li>what the host carried by load level, as <code>levels</code>. For a pattern, the levels add up the hosts under its
 domain;</li>
 <li>the entry the list has for the host, as <code>approval</code>;</li>
-<li>its <code>slots</code>: <code>held</code>, <code>limit</code> and <code>waiting</code>, the jobs that were refused
-a slot on the host and asked within the last hour, each with its <code>reservation</code>, its <code>root</code> and
-when it last asked (<code>at</code>);</li>
+<li>its <code>slots</code>: <code>held</code>, <code>limit</code>, the limit <code>learned</code> with
+<code>why</code> and <code>levels</code> (A host's limit, below), and <code>waiting</code>, the jobs that were refused
+a slot on the host and asked or looked within the last hour, each with its <code>reservation</code>, its
+<code>root</code> and when it last did (<code>at</code>);</li>
 <li>each dataset that needs the host or holds a row for it. Each such dataset comes with why, how the host is approved
 for that dataset, and the dataset's status.</li>
 </ul>
@@ -418,12 +419,43 @@ and when it last asked. A job that has not asked for an hour is no longer listed
 <ul>
 <li><code>host_slots.start</code> (3) is a host's limit before the ledger says more.</li>
 <li><code>host_slots.max</code> (12) is the most jobs any host gets. It is not under <code>start</code>.</li>
-<li><code>host_slots.learn</code> (false) says whether a host's learned limit is the one that holds.</li>
+<li><code>host_slots.learn</code> (false) says whether a host's learned limit is the one that holds. Off, every
+host's limit is <code>start</code>, and the learned limit is only shown.</li>
 </ul>
 <p>The reserve route names the job's hosts and the address of its record. buffer-api gives the ledger each
 host's limit (<code>_slot_limit</code> in <code>mia_buffers/api.py</code>) and refuses with 422 a name that is
 neither a host nor a pattern. A pattern is counted under its own name. <code>/meta</code> gives the three
 settings as <code>host_slots</code>.</p>
+<h3 id="reference-a-hosts-limit">A host's limit</h3>
+<p>A host's limit is learned from what its jobs did in the last seven days: the slots they held and the transfer
+rows they delivered. It is computed when it is asked for (<code>_learned</code> in <code>mia_buffers/api.py</code>,
+kept for the minute it was computed in) and written nowhere. The arithmetic is in
+<code>mia_buffers/hostlimits.py</code>.</p>
+<ul>
+<li><b>The level of a minute</b> is the mean number of slots held on the host over that minute, rounded. A job that
+ends as the next begins makes no level above the limit.</li>
+<li><b>A minute is evidence</b> when every slot held in it is freed and its job's transfers have arrived, and the
+host's transfer rows of that minute hold some connection time or some waiting. Any other minute counts for no
+level. So a running job, a killed job and a minute in which nobody read never raise a limit.</li>
+<li><b>The wait share of a level</b> is taken over the host's transfer rows in the level's minutes of evidence:
+<code>waited / (waited + connection_seconds)</code>, where <code>waited</code> is <code>asked_wait_seconds +
+backoff_seconds</code>. Both are measured by the harness, and neither says which answer caused the wait.</li>
+<li>A level counts once it has 30 minutes of evidence (<code>EVIDENCE_MINUTES</code>). It is <b>full</b> when its
+wait share is over 40% (<code>FULL_SHARE</code>), and clean otherwise.</li>
+<li><b>The limit</b> is one below the lowest full level. With no full level it is one above the highest clean
+level, and at least <code>start</code>. It is never under 1 or over <code>max</code>.</li>
+</ul>
+<p>Read as behaviour:</p>
+<ul>
+<li>A host that is used at its limit for 30 minutes without much waiting gets one more job.</li>
+<li>A host whose jobs wait more than 40% of their time at some level is held one below that level. It is tried at
+that level again once the evidence is over seven days old.</li>
+<li>A host with little traffic never has 30 minutes at a level and stays at <code>start</code>.</li>
+</ul>
+<p>A pattern's limit is read from the transfer rows of the hosts under its domain. <code>GET /hosts</code> gives
+each host's learned limit as <code>slots.learned</code>. <code>GET /hosts/&lt;host&gt;</code> adds one sentence of
+why (<code>slots.why</code>) and the levels it was read from (<code>slots.levels</code>: per level the minutes of
+evidence, the wait share and whether it is full, which is null under 30 minutes).</p>
 <h3 id="reference-a-rounds-wait">A round's wait for a slot</h3>
 <p>A job that is told to wait holds nothing while it waits, and its round looks before it asks again. A look is
 <code>POST /budgets/&lt;root&gt;/room</code> (the activity <code>slot_room</code>), every five minutes

@@ -54,6 +54,7 @@ from mia_core.untrusted import neutralize, read_untrusted
 from mia_data import config as mia_data_config
 from mia_data.models import LabelEvent
 
+from . import hostlimits
 from .config import PREP_STAGE_ACTIONS, STAGE_ACTIONS, Config, stage_word
 from .dispatch import DispatchError, dispatcher_for
 from .explore import (
@@ -843,6 +844,7 @@ class BufferService:
         # (`<owner>__<repo>`, autodev's `repo_slug`); None: that service's records are not served
         self.snippets_work_root = snippets_work_root if snippets_repo else None
         self.snippets_slug = (snippets_repo or "").replace("/", "__")
+        self._limits: dict[str, tuple[int, dict]] = {}  # host -> (the minute it was computed in, `_learned`'s answer)
         self.raw_root, self.staged_root = raw_root, staged_root  # the assets sync scans these; None skips one
         self.locks = locks  # the workers' lock files, shown read-only; None shows none
         self.archive_dir = archive_dir  # a retire writes the buffer's draws here; None keeps them (a dev service)
@@ -1108,7 +1110,8 @@ class BufferService:
         system row that approves it, its approved rows for single datasets, its withdrawn rows, how many datasets
         need it, which datasets that were run wait for it and why, what it carried in the window (`minutes`:
         host -> its minutes; a pattern adds up the hosts under its domain), and its `slots`: how many jobs hold
-        one now (`held`: host -> slots held, read from the ledger when not given) and the limit that holds."""
+        one now (`held`: host -> slots held, read from the ledger when not given), the limit that holds and the
+        limit learned."""
         held = self.ledger.slots_held() if held is None else held
         base = facts.base or []
         scope = HostCheck.approved_as(host, "", facts.rows_of(""), base)
@@ -1129,7 +1132,11 @@ class BufferService:
             "waiting": waiting,
             "why": sorted({why for record in waiting for why in self._why(host, record, facts)}),
             "summary": summary(carried) if carried else None,
-            "slots": {"held": held.get(host, 0), "limit": self._slot_limit(host)},
+            "slots": {
+                "held": held.get(host, 0),
+                "limit": self._slot_limit(host),
+                "learned": self._learned(host)["learned"],
+            },
         }
 
     def _host_summaries(self, *, query: dict[str, str], body: bytes) -> Response:
@@ -1152,7 +1159,8 @@ class BufferService:
     def _host_levels(self, host: str, *, query: dict[str, str], body: bytes) -> Response:
         """One host's window by load level (a pattern's: the hosts under its domain; a host with no rows has no
         levels), how it stands (`approval`: `_host_entry` without what it carried), its `slots` (held, the limit
-        that holds, and the jobs that wait for one: reservation, root, when it last asked), and every dataset that
+        that holds, the limit `learned` with `why` and the `levels` it was read from, and the jobs that wait for a
+        slot: reservation, root, when it last asked), and every dataset that
         needs it or holds a row for it, with why, how the host is approved for it (null when the base policy cannot be read)
         and the dataset's status (null for a dataset that was never run)."""
         days, since, until = self._window(query)
@@ -1165,7 +1173,7 @@ class BufferService:
         approval = self._host_entry(host, facts, {})
         del approval["summary"]
         waits = [{name: wait[name] for name in ("reservation", "root", "at")} for wait in self.ledger.host_waits(host)]
-        slots = {**approval.pop("slots"), "waiting": waits}
+        slots = {**approval.pop("slots"), **self._learned(host), "waiting": waits}
         records = {record for name, ids in facts.needed.items() if _under(name, host) for record in ids}
         records |= {row["record"] for row in facts.rows if row["host"] == host and row["record"]}
         statuses = self._dataset_statuses()
@@ -2863,8 +2871,31 @@ class BufferService:
         return self.hosts.network.host_slots if self.hosts is not None else mia_data_config.HostSlotsCfg()
 
     def _slot_limit(self, host: str) -> int:
-        """How many jobs may hold a slot on the host at once: `network.host_slots.start`."""
-        return self._host_slots().start
+        """How many jobs may hold a slot on the host at once: the limit learned for it with
+        `network.host_slots.learn`, else `network.host_slots.start`."""
+        slots = self._host_slots()
+        return self._learned(host)["learned"] if slots.learn else slots.start
+
+    def _learned(self, host: str) -> dict:
+        """The limit the host's slots and transfers of the last seven days give it (`hostlimits`): {learned, why,
+        levels}. It is computed when asked for and written nowhere; an answer is kept for the minute it was
+        computed in. A pattern's transfers are those of the hosts under its domain."""
+        now = time.time()
+        minute = int(now // 60)
+        kept = self._limits.get(host)
+        if kept is not None and kept[0] == minute:
+            return kept[1]
+        since = now - hostlimits.WINDOW_DAYS * 86400
+        slots, rows = self.ledger.host_slots(host, since), []
+        if slots and pattern_domain(host) is None:
+            rows = self.ledger.transfers(int(since // 60), minute, host)
+        elif slots:
+            rows = [row for row in self.ledger.transfers(int(since // 60), minute) if covered(row["host"], host)]
+        found = hostlimits.levels(slots, rows, now)
+        cfg = self._host_slots()
+        limit, why = hostlimits.learned(found, cfg.start, cfg.max)
+        self._limits[host] = (minute, {"learned": limit, "why": why, "levels": found})
+        return self._limits[host][1]
 
     def _room(self, root: str, *, query: dict[str, str], body: bytes) -> Response:
         """How many more jobs the root may run at once and how many slots each named host has free: what a round

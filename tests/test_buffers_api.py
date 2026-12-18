@@ -1445,12 +1445,45 @@ def test_the_hosts_routes_say_slots_held_and_the_limit(tmp_path):
         _reserve_on(s, name, ["files.example.org"])
     _reserve_on(s, "job-4", ["files.example.org"])
     listed = {entry["host"]: entry for entry in call(s, "GET", "/hosts")[1]["hosts"]}
-    assert listed["files.example.org"]["slots"] == {"held": 3, "limit": 3}  # listed though it carried nothing yet
+    # listed though it carried nothing yet
+    assert listed["files.example.org"]["slots"] == {"held": 3, "limit": 3, "learned": 3}
     one = call(s, "GET", "/hosts/files.example.org")[1]
     assert (one["slots"]["held"], one["slots"]["limit"]) == (3, 3)
     assert [(wait["reservation"], wait["root"]) for wait in one["slots"]["waiting"]] == [("job-4", "o/buffers#7")]
     idle = call(s, "GET", "/hosts/idle.example.org")[1]["slots"]
     assert (idle["held"], idle["limit"], idle["waiting"]) == (0, 3, [])
+
+
+def test_the_learned_limit_is_shown_and_holds_only_with_learn(tmp_path, monkeypatch):
+    """Spec host-slots §5.5, §9: a host used at its limit for 30 minutes without waiting has learned one more job.
+    The limit is shown before it holds: only `network.host_slots.learn` makes a reservation go by it."""
+    from mia_data.config import HostSlotsCfg
+
+    s, host, root = BufferService(Ledger(tmp_path / "l.sqlite"), token="t"), "files.example.org", "o/buffers#7"
+    began = time.time() // 60 * 60 - 3600
+    for name in ("old-1", "old-2", "old-3"):
+        s.ledger.reserve(root, name, "stage", 0.0, {}, began, hosts=[host], record=f"r/{name}", limits={host: 3})
+    with monkeypatch.context() as clock:
+        clock.setattr(time, "time", lambda: began + 1800)
+        for name in ("old-1", "old-2", "old-3"):
+            s.ledger.settle(root, name)
+    read = {"host": host, "requests": 9, "connection_seconds": 54.0, "peak": 2, "bytes": 1000, "backoff_seconds": 2.0}
+    read |= {"asked_wait_seconds": 4.0, "answers": {"200": 9}, "recovered": {}, "final": {}}
+    s.ledger.put_transfers("r/old-1", "mia-buffers", [{**read, "minute": int(began // 60) + i} for i in range(30)])
+    for name in ("old-2", "old-3"):
+        s.ledger.put_transfers(f"r/{name}", "mia-buffers", [])  # a job that read nothing delivers that too
+    for name in ("job-1", "job-2", "job-3"):
+        assert _reserve_on(s, name, [host])[1]["ok"]
+    assert _reserve_on(s, "job-4", [host])[1]["wait"]  # the learned limit does not hold yet
+    slots = call(s, "GET", f"/hosts/{host}")[1]["slots"]
+    assert (slots["held"], slots["limit"], slots["learned"]) == (3, 3, 4)
+    assert slots["why"] == "4: not yet used at 4 for 30 minutes"
+    assert slots["levels"] == [{"level": 3, "minutes": 30, "wait_share": pytest.approx(0.1), "full": False}]
+    listed = {entry["host"]: entry["slots"] for entry in call(s, "GET", "/hosts")[1]["hosts"]}
+    assert listed[host] == {"held": 3, "limit": 3, "learned": 4}
+    monkeypatch.setattr(s, "_host_slots", lambda: HostSlotsCfg(learn=True))
+    assert _reserve_on(s, "job-4", [host])[1]["ok"]
+    assert call(s, "GET", f"/hosts/{host}")[1]["slots"]["limit"] == 4
 
 
 def test_volumes_routes_and_quarantined_status(tmp_path):
