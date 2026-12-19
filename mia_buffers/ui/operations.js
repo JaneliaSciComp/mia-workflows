@@ -30,7 +30,7 @@ function meter(label, used, quota) {
   const over = quota > 0 && used > quota;
   return el(
     "div",
-    {},
+    { class: "metric" },
     el("div", { class: "label small" }, label),
     el(
       "div",
