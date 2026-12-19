@@ -223,7 +223,9 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   (`_source_slot_first` in `mia_buffers/workflows.py`). Hand-run harness commands bypass it.
 - **A job takes a slot on each host it reads, last, and waits with nothing in hand.** buffer-api counts one slot
   per job and host over every round (`host_slots` in the ledger), and a reservation names the job's hosts and the
-  address of its record (`Registry.reserve`): the budget and every slot are taken together or not at all. A known
+  address of its record (`Registry.reserve`): the budget and every slot are taken together or not at all. A root
+  gets no slot on a host while another root waits there that holds fewer, or as many and was given its last
+  one earlier, and the look answers what the reservation would (`Ledger._slots_for`, the one place that decides who may have a slot). A known
   reservation id answers `ok` and takes nothing, so the reservation is the last thing a job takes and is only
   settled after that. A job that is told to wait holds no lock and no stage slot: a dataset round gives the record's
   lock back (`_crop` in `mia_data/workflows.py`), a buffer round's dataset its lock and its stage slot

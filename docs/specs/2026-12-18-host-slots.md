@@ -1,8 +1,11 @@
 # MIA: one limit per host for every job, learned from what the host does — Spec
 
-**Status:** v0.7 · 2026-12-19 · approved 2026-12-18 with the defaults of §10; built on the branch
-`host-slots-spec` (§12 says what the build settled). v0.7: the time between looks grows (§5.3, the user's go
-2026-12-19). v0.6 takes in a second review of the branch (§5.3, §5.4, §12). v0.4 took in what the plan
+**Status:** v0.9 · 2026-12-19 · approved 2026-12-18 with the defaults of §10; built on the branch
+`host-slots-spec` (§12 says what the build settled). v0.9: roots that hold the same take turns (§5.2; a
+review of v0.8 showed a root kept waiting on a host of one slot, and among four roots on three slots).
+v0.8: a root gets no further slot on a host while a root
+that holds fewer there waits (§5.2, §5.3; what the check on dev found, §12, and the user's go 2026-12-19).
+v0.7: the time between looks grows (§5.3, the user's go 2026-12-19). v0.6 takes in a second review of the branch (§5.3, §5.4, §12). v0.4 took in what the plan
 (`docs/plans/2026-12-18-host-slots.md`) settled in §5.3 and §5.8. v0.2 took in a review of v0.1, whose seven
 findings were each checked against the code and hold (§5.1 to §5.5, §9). v0.3 says where a limit is shown (§5.8,
 the user's). The direction is the user's (2026-12-18): preparation and staging share a single limit per host, and
@@ -141,6 +144,17 @@ it ends. The reservation now names the job's hosts and the address its job's rec
 - A host with no free slot refuses with `wait`, as the concurrency cap does, and the reason names the host,
   its slots held and its limit. The job is noted as waiting, so its round has something to show and the repair
   agent reads a wait and not a stuck round.
+- **A root gets no slot on a host while another root that waits there comes before it.** A root comes
+  before one that holds more slots on the host, and of two that hold the same, before the one that was
+  given a slot there later; a root that never had one comes before any that had. So the roots that want a
+  host take turns at it, whichever asks first or most often: on a host of one slot two roots alternate, and
+  four roots on three slots are each given every fourth slot that frees. The answer is the full host's:
+  `wait`, with the host named. What a root holds is its open slots on the host, and when it was last given
+  one is read from the slot rows the ledger keeps. A root waits for a host while one of its jobs is noted as
+  waiting there (§5.3) and asked within the last 25 minutes, which is longer than the longest time between
+  two looks. The root that comes first among those that wait is never refused by this, so a free slot
+  always has a root that may take it. The check is part of the reservation, so a job that never looked is
+  held to it as well.
 - **The reservation is the last thing a job takes.** Its stage slot and its raw-cache lock are in hand when it
   asks. So a refusal leaves nothing in the ledger to undo, and a reservation that was given is only ever
   settled, after its job ended or could not be submitted. The ledger answers a settled id as given without
@@ -166,9 +180,9 @@ it ends. The reservation now names the job's hosts and the address its job's rec
   waiting is about 800 events. Twenty minutes stays under the 30 after which the repair agent reads a round
   with no fresh note as quiet. The cost: a job that just arrived looks sooner than one that has waited an
   hour, and a slot that frees while one job waits for it can stay unused for up to twenty minutes. A slot goes
-  to whoever asks next (§10, 5).
-  A look is `POST /budgets/<root>/room`: it says how many slots the names have free and reserves nothing, and
-  a round asks again only when it found one. A snippet round's submit answers that its job waits, and the
+  to whoever asks next among the roots that may have it (§5.2).
+  A look is `POST /budgets/<root>/room`: it says how many slots of each name its root could take now, which
+  is what a reservation would answer, and reserves nothing. A round asks again only when it found one. A snippet round's submit answers that its job waits, and the
   round submits again at the same growing interval.
 - **A look says that its job still waits.** A waiting job no longer asks, so the look names the reservations
   it is for, each with the hosts it waits for, and the ledger notes them as waiting at the time of the look.
@@ -191,11 +205,22 @@ it ends. The reservation now names the job's hosts and the address its job's rec
 - A job that names several hosts needs a slot on each at the same moment, and jobs that need one of them can
   pass it.
 
-A known ceiling of asking in turn: a preparation request asks once per dataset round and a buffer round asks
-with as many datasets as its last look found slots free, so on a host both want, preparation is served more
-often. The upgrade is a queue
-in buffer-api that gives slots in order and wakes the waiter. It is not built until the check of §8 shows one
-side kept waiting.
+**Between roots, a host's slots go in turn** (§5.2). A buffer round and a preparation request on a host of
+three slots hold two and one, and the third slot goes to each alternately, however many jobs each has
+waiting and however often each looks. Among the jobs of one root, a slot goes to whoever asks first. What
+this leaves:
+
+- A slot a root was refused stays unused until a root that may have it looks, up to twenty minutes.
+- A waiter whose round ended without saying so holds a slot back for 25 minutes. A buffer round names the
+  jobs that wait no longer; a dataset round that is cancelled does not.
+- A buffer round's dataset that waits for a host and for its root's concurrency cap is noted on the host, and
+  holds other roots back from it while only the cap keeps the dataset.
+- A snippet round's root is its issue, so each snippet job is a root of its own. A request whose datasets
+  need forty new readers takes its turn as forty roots beside a buffer round's one, and a snippet issue that
+  never had a slot comes before every root that had.
+
+The upgrade is a queue in buffer-api that orders the waiters and wakes the next one. It is not built until
+these cost more than they are seen to.
 
 ### 5.4 Slots that nobody frees
 
@@ -355,6 +380,11 @@ A learned limit is a number nobody typed, so it is shown wherever a host is (the
 - The reservation: a slot per host; all or none for a job on two hosts; a refusal that names the host and
   takes nothing; a repeated call of a known id; a settle that frees; a base-policy host and a redirect target
   are counted and a package host is not; a host over a fallen limit gives no slot until it has drained.
+- The share between roots: a root that holds a host's three slots and has nine jobs waiting is refused the
+  slot that frees while a root that holds none waits, and that root is given it; the same with 200 waiting
+  against 8; a root alone on a host takes every slot; two roots on a host of one slot alternate and four on
+  three slots are given as many each, with the same root asking first every time; a wait noted more than 25
+  minutes ago holds nobody back; the look answers a root what its reservation would.
 - A buffer round: a dataset refused a host gives back its lock and its stage slot; no more datasets ask per
   host than its limit; the recorded histories replay unchanged.
 - A dataset round: a smoke job and a trusted crop job refused a host give their lock back, and take it again
@@ -396,6 +426,8 @@ Left to the builder:
 4. **Snippet rounds are counted.** **Yes** / no: they were 14% of the load in §2 and would stay outside.
 5. **Who gets a free slot.** **Whoever asks next, all asking at the same interval** / a queue in buffer-api
    that gives slots in the order of asking and wakes the waiter: exact, more to build, and its own spec.
+   The check on dev (§12) showed one side kept waiting. The user took the share of §5.2 (2026-12-19), not
+   the queue.
 6. **A limit set by a person for one host.** **No: the learned limit and `max` are all there is** / a row on
    the Hosts page that caps a host, for an archive whose operators ask us to slow down.
 7. **The names.** **`network.host_slots.start`, `.max` and `.learn`** / others.
@@ -456,5 +488,24 @@ after what it holds:
   on a host are no evidence for the learned limit.
 - **A dataset's Hosts card shows the pattern's slots** for a host under a pattern approved for the dataset.
 
-Owed: the check of §8 on the installation, after the merge. It also measures what §5.3 only counts: the
-events a look costs.
+### The check on dev (2026-12-19)
+
+A buffer round of 12 prepared datasets and a preparation request of 8 datasets, all on one archive, started
+within a minute of each other, with the limit 3.
+
+- **The limit held.** No more than three jobs held a slot on the archive, with up to 17 waiting.
+- **A restart of every service lost nothing**: the same reservations held the same slots before and after,
+  and no lock was lost.
+- **The buffer round took every slot that freed, for 76 minutes.** Its look came some 25 seconds before the
+  dataset rounds' each time, and it looks again five minutes after a look that found a slot while they had
+  backed off to twenty. The request got its first slot when the buffer round had nothing left waiting. This
+  is what §5.2's share between roots answers.
+- **A freed slot stayed unused for 19 minutes**, once only the request's jobs waited: all had backed off to
+  twenty minutes and look at the same moment (§5.3, what the share leaves).
+- **The archive throttles at three jobs.** Its jobs spent 76 to 90% of their time waiting on it at every
+  level seen, so the learned limit stayed at 3.
+- **Three faults of the page**, not yet fixed: a package host shows slots though no job takes one there; a
+  dataset whose job waits for a slot still names its stage's work in its top line; a waiting dataset's reason
+  keeps the count of the moment it was refused.
+
+Owed: what §5.3 only counts, the events a look costs.
