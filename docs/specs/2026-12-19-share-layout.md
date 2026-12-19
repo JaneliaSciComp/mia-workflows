@@ -1,12 +1,13 @@
 # MIA: one place that names every directory, a share laid out to be read, and a disk that cannot fill unseen — Spec
 
-**Status:** v0.1 · 2026-12-19 · draft, not approved. The direction is the user's (2026-12-19): every part of the
-code takes its directories from the same settings, so that a directory can be moved; a one-time offline script
-reorganises the share, tested on dev and then run on prod; names say what a directory holds (`raw`, `staged`),
-and directories that exist once do not sit among directories that exist once per subject. What is marked *call*
-is the author's, and §9 lists the decisions that are the user's to make. Rests on the
-[job records](2026-11-14-job-records.md) spec (a job's address is its workspace relative to the work root) and
-the [stage on demand](2026-11-20-stage-on-demand.md) spec (the raw quota is where staging waits and the keeper
+**Status:** v0.2 · 2026-12-19 · draft, not approved. v0.2 takes in a review of v0.1, whose seven findings were
+each checked against the code and hold (§5.1, §5.3, §5.4, §5.5). The direction is the user's (2026-12-19): every
+part of the code takes its directories from the same settings, so that a directory can be moved; a one-time
+offline script reorganises the share, tested on dev and then run on prod; names say what a directory holds
+(`raw`, `staged`), and directories that exist once do not sit among directories that exist once per subject.
+What is marked *call* is the author's, and §9 lists the decisions that are the user's to make. Rests on the [job
+records](2026-11-14-job-records.md) spec (a job's address is its workspace relative to the work root) and the
+[stage on demand](2026-11-20-stage-on-demand.md) spec (the raw quota is where staging waits and the keeper
 evicts).
 
 ## 1. Intent
@@ -66,7 +67,7 @@ reading the setting. Ten fixed names are joined onto the work root across the pa
 
 **Not goals.** Moving the code (`releases/`, `current`, the harness checkout): their environments hold absolute
 paths and would be installed again for no gain. Moving `state_root` or the host-local root. A size for the work
-root on the page: it is a walk of millions of files.
+root on the page: it is a walk of millions of files. Removing the copies jobs read (§8).
 
 **What would make this a failure.** A round that was open before the move and cannot go on after it. A trainer
 whose samples no longer open. A ledger row written by hand. A second layout that lives beside the first.
@@ -140,8 +141,21 @@ What follows from the settings and is not written twice:
 - **`mia up`'s checks** (`cli.py` of both packages) walk the layout's directories: each exists, is writable by
   the service that writes it, and none is inside another service's writable bind that it should not be in.
 
+- **What a public pull request may not name** (`Activities._private` in `mia_data/activities.py`) is every
+  directory of the layout and the host of every root's URL. Today it lists the work root, which covers the raw
+  cache, the records, the copies and the evidence only because they lie inside it.
+
 A test reads every module of the five packages and fails on a string joined onto a `paths` root outside
-`mia_core/layout.py` (*call*: by the AST, not a text match, so a comment cannot trip it).
+`mia_core/layout.py` (*call*: by the AST, not a text match, so a comment cannot trip it). A second builds a
+config with every root outside the work root and checks that a fix naming any of them, or a URL's host, is
+refused.
+
+**Services must agree.** A service's `paths` block may override the shared one, so one class does not make one
+layout: mia-data and mia-buffers could still resolve two raw caches. `mia up` and the script load every
+service's layout and refuse to go on unless the services that share a directory name the same one: `raw_root`,
+`storage_root`, `inputs_root`, `evidence_root` and `records_root` between mia-data and mia-buffers, the
+snippets service's records root against what buffer-api reads as `snippets_work_root`'s, and `evidence_root`
+between mia-data and the snippets service.
 
 **What a setting cannot move.** Three places are stored as absolute paths in things this change does not
 rewrite, and moving them stays out of reach of a setting alone:
@@ -191,21 +205,34 @@ through and delete; nothing reads it. Records of the old `cleaner` cases stay re
 service and no service runs it.
 
 - **It takes two configs:** the `mia.yaml` the installation ran with and the one it will run with. The places
-  of today come from the first through the layout's defaults; the new places from the second. It does nothing
-  the two files do not imply, and a setting that is the same in both moves nothing.
+  of today come from the first through the layout's defaults; the new places from the second. A setting that is
+  the same in both moves nothing. It refuses a pair that differs in `work_root`, `staged_root`, `storage_root`,
+  a `state_dir` or `local_root` (§5.1, what a setting cannot move), and one whose services do not agree.
 - **It refuses to start** unless: no service of the installation is alive and Temporal is down; no lock is held
   under the host-local root; the operator has passed the list of the installation's live cluster jobs and it is
-  empty; each new place is on the same filesystem as its old one; and no new place exists with something in it.
+  empty; and each new place is on the same filesystem as its old one.
 - **Every move is a rename of a whole directory.** About ten renames for the main services and one for the
   snippets service: no file is copied and none is read, so it takes seconds whatever the directories hold.
-- **Without `--apply` it prints the moves** and what it found that no setting names. With it, it writes each
-  move to a journal on the host-local root before making it. A move whose source is gone and whose destination
-  is there counts as made, so a second run finishes a first. `--undo` makes the journal's moves backwards.
-- **It writes no ledger row and no workflow state.** A raw cache's row holds its path; buffer-api's asset sync
-  finds each cache at its new place and writes the row, as it does for any cache it finds.
-- **`--check`, after the services are up,** asks buffer-api: every raw row's path is under `raw_root`; a job
-  record of each kind opens by its address; the snapshot of the snippets commit a resting round pins exists;
-  no name is left in `work/` but subjects, `repair` and `test-pr`.
+- **Without `--apply` it prints the moves**, what it found that no setting names, and the datasets that wait
+  for files a person delivers: the entry that asked for them links the old `incoming` directory, and the
+  operator passes the new place on.
+- **A journal says what a run is.** `--apply` first writes the whole plan to a journal on the host-local root:
+  the installation's name, the hash of each config, and for every move the source, the destination and the
+  source directory's device and inode. Then it makes the moves, marking each as made.
+  - *A fresh run* has no journal. Every source must exist and every destination must not.
+  - *A run with a journal* is a recovery. The configs must hash as the journal says. Each move is then in one
+    of two states it accepts: not made (the source is there with the journal's inode, the destination is not)
+    or made (the source is gone, the destination is there with the journal's inode). It makes the first kind
+    and stops, changing nothing, at any other state.
+  - `--undo` reads the same journal and accepts the same two states, backwards.
+- **It writes no ledger row and no workflow state.**
+- **`--check`, after the services are up,** runs the asset sync through the registry client and waits for its
+  answer: the sync is otherwise a step of the keeper's pass and may not have run. It then compares the ledger
+  with the disk. Every raw cache on disk has a `ready` row whose path is under `raw_root`, and every such row
+  has its directory. Rows at `missing`, `evicted` and `waiting-drop` keep the path they were written with, or
+  have none, and are listed apart, not counted as wrong. It also opens a job record of each kind by its
+  address, looks for the snapshot of the snippets commit and of the catalog ref that a resting round pins, and
+  lists any name in `work/` that is not a subject, `repair` or `test-pr`.
 
 Open rounds need no preparation: a round that waits holds workspaces, and those do not move. A job that runs
 has its mounts under the old names, which is why the list of live jobs must be empty.
@@ -216,20 +243,36 @@ has its mounts under the old names, which is why the list of live jobs must be e
 read 0 bytes when writes failed and 1.9 TiB a minute after the clean-up, so the limit that stops jobs is the
 one it sees. It counts every writer on the share, which is the space our jobs can use.
 
-- **A setting:** `quota.free_bytes`, the least free space the installation works with (*call*: default 0, which
-  is off; 200e9 on the installations).
-- **A finding.** The repair agent's pass reads the free space of each root's filesystem, once per filesystem.
-  Under the limit it is a service finding, and the agent leaves every subject alone, as it does behind a worker
-  that is down. No case is opened for a disk.
-- **A wait.** `check_quota` answers "wait" when the raw root's filesystem is under the limit, with the reason,
-  on the timer that already looks at the quota. The job runner refuses to submit a job while its work root's
-  filesystem is under the limit, with an error Temporal retries: no workflow gets a new wait.
-- **A figure.** buffer-api serves the free and total bytes of each root's filesystem with the quotas, and the
-  Cache page shows one meter per filesystem beside the raw and staged ones.
-- **The keeper evicts for space too.** Its target today is the quota less the headroom. With the share under
-  the limit it evicts unreferenced assets past the hold as if the quota were what the cache holds now.
+The roots of an installation may lie on several filesystems, so everything below is per filesystem: the layout
+groups the roots by device, and each group is read once.
+
+- **A setting:** `quota.free_bytes`, the least free space the installation works with on each filesystem it
+  writes (*call*: default 0, which is off; 200e9 on the installations). It is a margin, not a promise: other
+  writers on the share can take it between a reading and a job's last write.
+- **A finding.** The repair agent's pass reads each filesystem. One under the limit is a service finding, and
+  the agent leaves every subject alone, as it does behind a worker that is down. No case is opened for a disk.
+- **A wait before a job is admitted, never after.** A job is told to wait while a filesystem it writes is
+  under the limit: the work root's for every job, the raw root's for a job that gets the raw cache read-write,
+  the staged root's for a stage job, the storage root's where crops are saved. The answer comes from the two
+  places that already admit a job, and a workflow gets no new wait:
+  - a stage is asked by `check_quota`, which a round calls while it holds no slot and no lock;
+  - every job's reservation in buffer-api answers `wait` with the reason, as it does for a full host. A caller
+    with a lock in hand gives it back first (`SlotWait`); one without waits on its timer and asks again.
+
+  Nothing is refused at submit. A round that reaches the submit holds its raw lock, its slot and its host
+  reservations, only the wait for the job renews the lock, and a submit retried for hours would start a writer
+  after another round took the lock. A job that was submitted is found again by its id and is never asked.
+- **A figure.** buffer-api serves the free and total bytes of each filesystem with the quotas, and the Cache
+  page shows one meter per filesystem beside the raw and staged ones.
+- **The keeper evicts for the shortfall, and only for it.** For each filesystem under the limit the shortfall
+  is the limit less the free space. The keeper evicts from the caches on that filesystem, the raw cache first
+  and then the pyramids, under the rules it has (unreferenced, past the hold, not locked, not in an open
+  round, not in quarantine), until what it removed covers the shortfall. It reads the free space again before
+  it turns to the second cache and before its next pass. A cache on another filesystem is not touched, and the
+  quota's own eviction is as it was.
 
 A quota per user or group, set apart from the share's, would not show in this figure. None is in force there.
+Snippet developer jobs take no reservation and are not held back (*call*: their workspaces are small).
 
 ### 5.5 What a job leaves
 
@@ -237,9 +280,6 @@ A quota per user or group, set apart from the share's, would not show in this fi
   `cache-private` directory under the workspace and every `staging` directory that holds only `blocks`.
 - **Not covered:** a job killed because its lock was lost and a job whose wait was cancelled keep theirs.
   *Call:* leave it, and look at the size of such leftovers a month after the release.
-- **The copies jobs read are never removed.** The keeper removes a directory under `inputs/` that no job
-  mounted for `quota.hold_hours` and that no open round pins (*call*: both conditions; each copy is made again
-  from the mirror or the harness checkout when a round asks for it).
 
 ### 5.6 The quotas of an installation
 
@@ -251,14 +291,17 @@ against 1.15 TB held and 1.9 TiB free.
 Each step is a release or a hand step of its own, in this order.
 
 1. **Merge `drop-private-caches`** onto `dev`, restart dev. Nothing to move.
-2. **The settings module** (§5.1) on a branch, merged onto `dev`. With no new setting in `mia.yaml`, every path
-   is what it was: the checks are that dev's rounds, the page's links and `mia up` behave as before.
-3. **Free space** (§5.4) and the keeper's care of `inputs/` (§5.5) on branches, merged onto `dev`.
+2. **The settings module** (§5.1) with its defaults, the privacy check and the agreement between services, on
+   a branch, merged onto `dev`. With no new setting in `mia.yaml`, every path is what it was: the checks are
+   that dev's rounds, the page's links and `mia up` behave as before.
+3. **Free space** (§5.4): the readings, the finding, the two waits, the keeper's shortfall and the page's
+   figure, on a branch, merged onto `dev`.
 4. **The script, on dev.** Stop dev, write the new settings into dev's `mia.yaml`, add the new directories to
    the csub base policy's allowed roots, run the script, start dev, run `--check`. Then one dataset round and
-   one buffer round from start to end, one resumed round that was waiting before the move, and a client read
-   of a version staged before it. Then `--undo` and the old `mia.yaml` once, to see the way back work, and the
-   move again.
+   one buffer round from start to end, one resumed round that was waiting before the move, a buffer that
+   waited for delivered files before it, and a client read of a version staged before it. The rehearsal also
+   stops a run half way (a move refused by a directory made in its way) and finishes it with a second run, and
+   runs `--undo` with the old `mia.yaml` once before the final move.
 5. **Prod.** One pull request, tag and release (steps 1 to 3 change nothing on disk). Then, at a time with no
    job on the cluster: the before picture, `mia down` including Temporal, the new `mia.yaml` (the settings of
    §5.2, `quota.raw_bytes`, `quota.free_bytes`), the allowed roots, the script, `mia up`, `--check`, and the
@@ -269,17 +312,25 @@ layout.
 
 ## 7. Tests
 
-- The layout: each directory from a `paths` block with and without the new settings; the test of §5.1 that no
-  other module joins a name onto a root.
-- The script, on a directory tree made in the test: the moves it prints, a run cut off half way and finished by
-  the next, `--undo`, and each refusal of §5.3.
-- Free space, with the reading injected: the finding, `check_quota`'s wait and its end, the keeper's target.
-- The keeper and `inputs/`: a copy an open round pins stays, an old one nobody pins goes.
+- The layout: each directory from a `paths` block with and without the new settings; no other module joins a
+  name onto a root; the privacy check with every root outside the work root; services that disagree are
+  refused by `mia up` and by the script.
+- The script, on a directory tree made in the test: the moves it prints; a fresh run; a run cut off half way
+  and finished by the next; a recovery under another config, with a destination that is not the journal's
+  directory, and with both source and destination present, each refused; `--undo`; each refusal to start; a
+  pair of configs that moves a root which cannot move.
+- Free space, with the reading injected: the finding; `check_quota`'s wait and its end; a reservation told to
+  wait gives its lock back and nothing is submitted; a job found again by its id is not asked; the keeper
+  removes the shortfall and no more, from the filesystem that is short and no other.
 
 ## 8. What this leaves
 
 - The word `issue` in a subject's directory and in every job address (§4, B).
 - The staged root, the work root and the state directory are not movable by a setting (§5.1).
+- The copies jobs read (`inputs/`) are never removed: 15 to 30 GiB there. They cannot simply be evicted. A
+  buffer reads a record from its round's catalog copy by path and never makes the copy again, a serving buffer
+  may need it for a rebuild months later, a stopped dataset resumes with its pins, and nothing records when a
+  copy was last mounted. Their lifecycle is a design of its own.
 - The size of the work root is on no page. After §5.5 what is left in a workspace is small: on that
   installation about 0.3 TiB remained outside the raw cache.
 
