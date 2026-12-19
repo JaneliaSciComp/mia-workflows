@@ -4,30 +4,32 @@
 > superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Every directory an installation writes is named by one module and one setting, the share can be moved
-to a readable layout by an offline script, and low free space is a finding, a wait and a figure.
+to a readable layout by an offline script, and no job is started while the share is short of free space.
 
 **Architecture:** `mia_core/layout.py` holds a pydantic `Layout` that the three packages' `PathsCfg` inherit, so
 `cfg.paths` is the layout: its settings default to the places of today, and every other module asks it for a
-path. Free space is read per filesystem by one function, served by buffer-api (`/health`, the reservation, the
-page) and used by `check_quota` and the keeper. The move is a script outside the packages that renames whole
+path. Free space is read by one function in buffer-api, which answers `wait` to a reservation while the share
+has less than `quota.headroom_bytes` free and serves the figure to the page. The move is a script outside the
+packages that renames whole
 directories under a journal.
 
 **Tech Stack:** Python 3.12, pydantic, Temporal activities, the page's ES modules, pytest.
 
-**Spec:** `docs/specs/2026-12-19-share-layout.md` (v0.3). Read it with this plan.
+**Spec:** `docs/specs/2026-12-19-share-layout.md` (v0.4). Read it with this plan.
 
 ## Global Constraints
 
 - Three branches, each in a worktree, each merged onto `dev` only on the user's word and followed by
-  `mia restart`: `layout` (Tasks 1 to 5), `free-space` (Tasks 6 to 9), `share-move-script` (Tasks 10 to 12).
+  `mia restart`: `layout` (Tasks 1 to 5), `free-space` (Tasks 6 and 7), `share-move-script` (Tasks 8 to 10).
 - With no new setting in `mia.yaml` every path is what it is today (spec §5.1). Task 3 changes no path.
 - No workflow code changes (`workflows.py` of any package): no replay fixture is re-recorded.
-- Activity result dataclasses are wire format: a new field has a default (`QuotaCheck.reason`).
+- No activity result dataclass changes.
 - No real path or host name in a tracked file; line length 120; a plain-language line on each new module,
   class and non-obvious function.
 - The Docs tab is changed in the commit that changes what it describes (`mia_buffers/ui/reference.html`,
   `admin.html`).
-- Values from the spec: `quota.free_bytes` default 0 (off); defaults `<work_root>/_jobs`, `<work_root>/_cache`,
+- Values from the spec: no new quota setting; the disk is read at most every 30 seconds; defaults
+  `<work_root>/_jobs`, `<work_root>/_cache`,
   `<work_root>/_evidence`, `<work_root>/_snapshots`, `_snippet_catalogs`, `_harness`, `_catalog`; with
   `inputs_root` set: `snippets/`, `snippet-catalogs/`, `harness/`, `catalog/` under it.
 - Run only the tests a task names, then `pixi run lint` and `pixi run typecheck` before each merge.
@@ -37,11 +39,10 @@ directories under a journal.
 1. A `mia.yaml` with `work_root` as `{path, url}` and no new setting: `raw_root_url` and `records_root_url` must
    follow the work root's url as `raw_root_url` does today (Task 1).
 2. A destination that is a link, or a source that is a link (`current`-style), given to the script: it must
-   refuse, never rename through it (Task 10).
-3. Two roots on one filesystem: free space is read once and the meter, the finding and the shortfall each
-   count that filesystem once (Task 6).
-4. `disk_usage` raising (a root unmounted): no wait, no finding of low space, an error line in the report;
-   a missing mount must not hold every job for ever silently (Task 7).
+   refuse, never rename through it (Task 8).
+3. Roots on two filesystems: the one with the least free space decides, and the figure names it (Task 6).
+4. `disk_usage` raising (a root unmounted): no job waits for it, and the served figure says the root could not
+   be read; a missing mount must not hold every job silently (Task 6).
 5. A job address given to buffer-api with `..` in it must still be refused once records have a root of their
    own (Task 3).
 
@@ -215,89 +216,55 @@ def test_an_address_never_leaves_its_root():
 
 ## Part B: free space (branch `free-space`, after Part A is on `dev`)
 
-### Task 6: one reading per filesystem
+### Task 6: no job is reserved while the share is short of room
 
 **Files:**
 - Create: `mia_core/disk.py`
-- Modify: `mia_core/config.py` (`QuotaCfg.free_bytes: float = Field(default=0, ge=0)`)
-- Test: `tests/test_disk.py`
+- Modify: `mia_buffers/api.py` (`_reserve` and the `slot_room` route; the served config gains `disk`),
+  `mia_buffers/ui/reference.html` (the reservation's answers; the quotas)
+- Test: `tests/test_disk.py`, `tests/test_buffers_api*.py`
 
 **Interfaces:**
 - Produces:
-  - `@dataclass Filesystem: roots: list[str]; free: int; total: int; low: bool; error: str = ""`;
-  - `filesystems(directories: dict[str, Path], limit: float, usage=shutil.disk_usage, device=...) ->
-    list[Filesystem]`: the directories grouped by `os.stat(path).st_dev`, each group read once; `low` is
-    `limit > 0 and free < limit`; a directory that cannot be read is a `Filesystem` of its own with `error` and
-    `low=False`;
-  - `shortfall(fs: Filesystem, limit: float) -> int` (0 when not low);
-  - `written_by(kind: str, paths: Layout) -> list[str]`: the setting names a job of `kind` writes:
-    `work_root`, `records_root`, plus `raw_root` and `staged_root` for `stage`, plus `raw_root` for every
-    other kind.
+  - `@dataclass Room: free: int; total: int; root: str; error: str = ""` and
+    `room(directories: dict[str, Path], usage=shutil.disk_usage) -> Room`: the directories grouped by
+    `os.stat(path).st_dev`, each device read once, the one with the least free space returned with the name of
+    its first root; a directory that cannot be read is skipped and named in `error`; all unreadable gives
+    `free=0, total=0` and the error;
+  - in buffer-api: `self._room() -> Room`, read at most every 30 seconds, and `self._short() -> str`: the
+    reason `"<root> has <free> free, under quota.headroom_bytes (<limit>)"` while `room.total` is not 0 and
+    `room.free < quota.headroom_bytes`, else `""`;
+  - `_reserve` answers `{"ok": False, "wait": True, "reason": <reason>, "host": ""}` before it asks the ledger
+    while `_short()` says so; the `slot_room` route answers 0 for every name asked while it says so;
+  - the served config: `"disk": {"free", "total", "root", "error", "short": bool}`.
 
-- [ ] **Step 1: Failing tests:** two roots on one device are one `Filesystem` with both names; `low` under and
-  over the limit and with limit 0; `usage` raising gives `error` and `low=False`; `written_by("stage", ...)`.
-- [ ] **Step 2 to 4:** Run, implement, run.
-- [ ] **Step 5:** Commit `disk: the free space of each filesystem an installation writes`.
+- [ ] **Step 1: Failing tests:** in `tests/test_disk.py`, two roots on one device are read once, the lower of
+  two devices decides, an unreadable root is named in `error` and skipped; in the api tests,
+  `test_a_reservation_waits_while_the_share_is_short_of_room` (the answer is `wait` with the reason, the
+  ledger holds no reservation and no slot afterwards, `slot_room` answers 0, and with the injected reading
+  over the headroom the same reservation is ok) and `test_a_root_that_cannot_be_read_holds_no_job`.
+- [ ] **Step 2:** Run them. Expected: FAIL.
+- [ ] **Step 3:** Implement.
+- [ ] **Step 4:** Run `pixi run pytest tests/test_disk.py tests/test_buffers_api*.py -q`. Expected: PASS.
+- [ ] **Step 5:** Commit `buffer-api: no job is reserved while the share is short of room`.
 
-### Task 7: buffer-api says it, the repair agent reports it, a reservation waits for it
-
-**Files:**
-- Modify: `mia_buffers/api.py` (`/health` gains `disk: [Filesystem...]`, read at most every 30 s; the served
-  config gains the same list; `_reserve` answers `{"ok": false, "wait": true, "reason": ..., "host": ""}`
-  before it asks the ledger when a filesystem that `written_by(parsed.kind, ...)` names is low),
-  `mia_buffers/repair.py` (`service_findings`: one finding per low filesystem, `id: "disk <first root>"`,
-  `kinds`: every kind; one per `error`, `kinds: []`), `mia_buffers/ui/reference.html` (the repair agent's
-  findings; the reservation's answers)
-- Test: `tests/test_buffers_api*.py`, `tests/test_repair*.py`
-
-**Interfaces:**
-- Consumes: `filesystems`, `written_by`.
-- Produces: the reason text `"<roots> has <free> free, under quota.free_bytes (<limit>)"`, sizes as the page
-  formats them; `health["disk"]`.
-
-- [ ] **Step 1: Failing tests:** `test_a_reservation_waits_while_a_filesystem_its_job_writes_is_low` (the answer
-  is `wait`, the ledger holds no reservation and no slot afterwards, and the same call succeeds once the
-  injected reading is over the limit); `test_a_low_filesystem_is_a_finding_and_every_subject_is_left_alone`;
-  `test_a_root_that_cannot_be_read_is_reported_and_holds_nothing` (Review Focus 4).
-- [ ] **Step 2 to 4:** Run, implement, run.
-- [ ] **Step 5:** Commit `buffer-api: a job waits and the repair agent reports while the share is low`.
-
-### Task 8: a stage waits before it takes anything, and the keeper frees the shortfall
+### Task 7: the Cache page shows the share's free space
 
 **Files:**
-- Modify: `mia_buffers/models.py` (`QuotaCheck.reason: str = ""`), `mia_buffers/activities.py` (`check_quota`:
-  not ok, with the reason, when a filesystem among `raw_root`, `staged_root`, `work_root` is low; the keeper's
-  eviction of a kind: the quota it passes to `plan_evictions` is the smaller of the configured one and
-  `live_bytes - shortfall + headroom_bytes`, at least 1, with the filesystem read again before the second
-  kind), `mia_buffers/ui/reference.html` (Sourcing on demand; the keeper)
-- Test: `tests/test_buffers_activities*.py`, `tests/test_keeper*.py`
-
-**Interfaces:**
-- Consumes: `filesystems`, `shortfall`; `Activities` gets the reading injected as its registry and clock are.
-- Produces: the keeper's report gains `low: [text per low filesystem]`.
-
-- [ ] **Step 1: Failing tests:** `test_check_quota_waits_while_the_raw_caches_filesystem_is_low` and its end;
-  `test_the_keeper_frees_a_filesystems_shortfall_and_no_more` (three free assets of 100 each, a shortfall of
-  150: two go, with a quota of 0 and with a quota far above what is held);
-  `test_the_keeper_leaves_a_cache_on_a_filesystem_that_is_not_short`.
-- [ ] **Step 2 to 4:** Run, implement, run.
-- [ ] **Step 5:** Commit `staging waits and the keeper evicts for a share that is low`.
-
-### Task 9: the Cache page shows each filesystem
-
-**Files:**
-- Modify: `mia_buffers/ui/operations.js` (one `meter` per filesystem: used of total, the roots as its label,
-  marked when low), `mia_buffers/ui/guide.html` (the Cache page)
+- Modify: `mia_buffers/ui/operations.js` (one `meter`: used of total, labelled with the root, marked while
+  `disk.short`, with the error in place of the meter when there is one), `mia_buffers/ui/guide.html` (the
+  Cache page), `mia_buffers/ui/admin.html` (`quota.headroom_bytes`: what it now also means)
 - Test: `tests/test_buffers_ui.py`
 
-- [ ] **Step 1 to 4:** A node test renders the meters from a served list of two filesystems; run, implement, run.
-- [ ] **Step 5:** Commit `page: the Cache page shows the free space of each filesystem`.
+- [ ] **Step 1 to 4:** A node test renders the meter from a served `disk`, once short and once with an error;
+  run, implement, run.
+- [ ] **Step 5:** Commit `page: the Cache page shows the free space of the share`.
 
 ---
 
 ## Part C: the script (branch `share-move-script`, after Part A is on `dev`)
 
-### Task 10: the plan of a move, and every refusal
+### Task 8: the plan of a move, and every refusal
 
 **Files:**
 - Create: `scripts/move_share_layout.py`
@@ -325,7 +292,7 @@ def test_an_address_never_leaves_its_root():
 - [ ] **Step 2 to 4:** Run, implement, run.
 - [ ] **Step 5:** Commit `script: the moves from one layout to another, and when it refuses`.
 
-### Task 11: apply, recover, undo
+### Task 9: apply, recover, undo
 
 **Files:**
 - Modify: `scripts/move_share_layout.py`
@@ -345,7 +312,7 @@ def test_an_address_never_leaves_its_root():
 - [ ] **Step 2 to 4:** Run, implement, run.
 - [ ] **Step 5:** Commit `script: a journal tells a fresh run from a recovery, and undo reads it`.
 
-### Task 12: `--check`, and the administrator's guide
+### Task 10: `--check`, and the administrator's guide
 
 **Files:**
 - Modify: `scripts/move_share_layout.py`, `mia_buffers/ui/admin.html` (a section "Moving the share's layout":
@@ -372,12 +339,11 @@ def test_an_address_never_leaves_its_root():
 
 1. Dev rehearsal (spec §6, step 4), with its results written into the spec's status line.
 2. Prod: one pull request, tag, release; then the move (spec §6, step 5) with `quota.raw_bytes: 1.5e12` and
-   `quota.free_bytes: 200e9`.
+   `quota.headroom_bytes: 200e9`.
 
 ## What the plan settles that the spec left open
 
 - The layout is the `paths` block itself (`cfg.paths`), not a second object beside it.
 - `state_dir` and `local_root` stay where they are, and their fixed children (`rounds`, `jobs`, `locks`, ...)
   are named by the layout too, so the test of Task 3 covers every join.
-- buffer-api reads the disk at most every 30 seconds.
 - The retired directories go to `retired/` beside the new `raw_root`.

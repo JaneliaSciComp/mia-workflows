@@ -1,15 +1,18 @@
 # MIA: one place that names every directory, a share laid out to be read, and a disk that cannot fill unseen — Spec
 
-**Status:** v0.3 · 2026-12-19 · approved 2026-12-19 with the defaults of §9. The plan is
-`docs/plans/2026-12-19-share-layout.md`; its last section says what it settled (the layout is the `paths` block
-itself). v0.2 took in a review of v0.1, whose seven findings were each checked against the code and hold (§5.1,
-§5.3, §5.4, §5.5). The direction is the user's (2026-12-19): every part of the code takes its directories from
-the same settings, so that a directory can be moved; a one-time offline script reorganises the share, tested on
-dev and then run on prod; names say what a directory holds (`raw`, `staged`), and directories that exist once do
-not sit among directories that exist once per subject. What is marked *call* is the author's, and §9 lists the
-decisions that were the user's, as decided. Rests on the [job records](2026-11-14-job-records.md) spec (a job's
-address is its workspace relative to the work root) and the [stage on demand](2026-11-20-stage-on-demand.md)
-spec (the raw quota is where staging waits and the keeper evicts).
+**Status:** v0.4 · 2026-12-19 · approved 2026-12-19 with the defaults of §9. v0.4 makes free space one limit
+enforced in one place (§5.4, the user's, 2026-12-19): the headroom the quotas already have, asked at the
+reservation every job takes; `quota.free_bytes`, the wait in `check_quota`, the keeper's eviction for a
+shortfall and the repair agent's finding are gone. The plan is `docs/plans/2026-12-19-share-layout.md`; its last
+section says what it settled (the layout is the `paths` block itself). v0.2 took in a review of v0.1, whose
+seven findings were each checked against the code and hold (§5.1, §5.3, §5.4, §5.5). The direction is the user's
+(2026-12-19): every part of the code takes its directories from the same settings, so that a directory can be
+moved; a one-time offline script reorganises the share, tested on dev and then run on prod; names say what a
+directory holds (`raw`, `staged`), and directories that exist once do not sit among directories that exist once
+per subject. What is marked *call* is the author's, and §9 lists the decisions that were the user's, as decided.
+Rests on the [job records](2026-11-14-job-records.md) spec (a job's address is its workspace relative to the
+work root) and the [stage on demand](2026-11-20-stage-on-demand.md) spec (the raw quota is where staging waits
+and the keeper evicts).
 
 ## 1. Intent
 
@@ -62,8 +65,8 @@ reading the setting. Ten fixed names are joined onto the work root across the pa
    under a name that says what it is. A directory that holds one entry per subject holds nothing else.
 3. **One offline script moves an installation from the layout of today to the new one.** It runs with the
    services down, moves by renaming, changes nothing it cannot put back, and is tested on dev first.
-4. **The share's free space is something the installation knows.** Low space is a finding of the repair agent,
-   a wait for staging and for new dataset jobs, and a figure on the page.
+4. **The share's free space is something the installation knows.** While it is low no job is started, and the
+   page shows the figure.
 5. **What a job downloaded for itself does not outlive the job.**
 
 **Not goals.** Moving the code (`releases/`, `current`, the harness checkout): their environments hold absolute
@@ -243,36 +246,36 @@ has its mounts under the old names, which is why the list of live jobs must be e
 read 0 bytes when writes failed and 1.9 TiB a minute after the clean-up, so the limit that stops jobs is the
 one it sees. It counts every writer on the share, which is the space our jobs can use.
 
-The roots of an installation may lie on several filesystems, so everything below is per filesystem: the layout
-groups the roots by device, and each group is read once.
+**One limit.** The share keeps `quota.headroom_bytes` free. The setting exists: it is the room the keeper keeps
+under each quota for what running jobs still write, and the room kept on the disk is for the same thing. No
+setting is added. Where the roots lie on several filesystems, the one with the least free space counts.
 
-- **A setting:** `quota.free_bytes`, the least free space the installation works with on each filesystem it
-  writes (*call*: default 0, which is off; 200e9 on the installations). It is a margin, not a promise: other
-  writers on the share can take it between a reading and a job's last write.
-- **A finding.** The repair agent's pass reads each filesystem. One under the limit is a service finding, and
-  the agent leaves every subject alone, as it does behind a worker that is down. No case is opened for a disk.
-- **A wait before a job is admitted, never after.** A job is told to wait while a filesystem it writes is
-  under the limit: the work root's for every job, the raw root's for a job that gets the raw cache read-write,
-  the staged root's for a stage job, the storage root's where crops are saved. The answer comes from the two
-  places that already admit a job, and a workflow gets no new wait:
-  - a stage is asked by `check_quota`, which a round calls while it holds no slot and no lock;
-  - every job's reservation in buffer-api answers `wait` with the reason, as it does for a full host. A caller
-    with a lock in hand gives it back first (`SlotWait`); one without waits on its timer and asks again.
+**One place.** A job is not started while the share has less. buffer-api's reservation, which every dataset
+job and every stage job asks for before it is submitted, answers `wait` with the reason, as it does for a full
+host, and the look a waiting job repeats (`slot_room`) finds no room until the space is back. Nothing else
+changes: the caller gives back a lock it holds before it waits, each look renews the ledger's note that the job
+waits, so the repair agent reads a wait and opens no case, and a job that was submitted is found again by its
+id and is never asked.
 
-  Nothing is refused at submit. A round that reaches the submit holds its raw lock, its slot and its host
-  reservations, only the wait for the job renews the lock, and a submit retried for hours would start a writer
-  after another round took the lock. A job that was submitted is found again by its id and is never asked.
-- **A figure.** buffer-api serves the free and total bytes of each filesystem with the quotas, and the Cache
-  page shows one meter per filesystem beside the raw and staged ones.
-- **The keeper evicts for the shortfall, and only for it.** For each filesystem under the limit the shortfall
-  is the limit less the free space. The keeper evicts from the caches on that filesystem, the raw cache first
-  and then the pyramids, under the rules it has (unreferenced, past the hold, not locked, not in an open
-  round, not in quarantine), until what it removed covers the shortfall. It reads the free space again before
-  it turns to the second cache and before its next pass. A cache on another filesystem is not touched, and the
-  quota's own eviction is as it was.
+Nothing is refused at submit. A round that reaches the submit holds its raw lock, its slot and its host
+reservations, only the wait for the job renews the lock, and a submit retried for hours would start a writer
+after another round took the lock.
 
-A quota per user or group, set apart from the share's, would not show in this figure. None is in force there.
-Snippet developer jobs take no reservation and are not held back (*call*: their workspaces are small).
+**One figure.** buffer-api serves the free and total bytes with the quotas, read at most every 30 seconds, and
+the Cache page shows them as a meter beside the raw and staged ones, marked while jobs wait for it.
+
+What this does not do:
+
+- **Nothing frees space by itself.** Jobs wait until a person frees some or lowers a quota, after which the
+  keeper evicts as it does today.
+- **It is a margin, not a promise.** Jobs that run keep writing after the reading, and so do the share's other
+  writers.
+- **Two kinds of job take no reservation** and are not held: a snippet developer's and the repair agent's
+  diagnosis. Their workspaces are small.
+- **A root that cannot be read holds nothing.** The figure says that it could not be read.
+
+The quotas stay. They cap what the installation itself takes of a disk it shares; a floor on the free space
+alone would let the caches grow until every writer had only the margin left.
 
 ### 5.5 What a job leaves
 
@@ -294,8 +297,8 @@ Each step is a release or a hand step of its own, in this order.
 2. **The settings module** (§5.1) with its defaults, the privacy check and the agreement between services, on
    a branch, merged onto `dev`. With no new setting in `mia.yaml`, every path is what it was: the checks are
    that dev's rounds, the page's links and `mia up` behave as before.
-3. **Free space** (§5.4): the readings, the finding, the two waits, the keeper's shortfall and the page's
-   figure, on a branch, merged onto `dev`.
+3. **Free space** (§5.4): the reading, the reservation's wait and the page's figure, on a branch, merged onto
+   `dev`.
 4. **The script, on dev.** Stop dev, write the new settings into dev's `mia.yaml`, add the new directories to
    the csub base policy's allowed roots, run the script, start dev, run `--check`. Then one dataset round and
    one buffer round from start to end, one resumed round that was waiting before the move, a buffer that
@@ -304,7 +307,7 @@ Each step is a release or a hand step of its own, in this order.
    runs `--undo` with the old `mia.yaml` once before the final move.
 5. **Prod.** One pull request, tag and release (steps 1 to 3 change nothing on disk). Then, at a time with no
    job on the cluster: the before picture, `mia down` including Temporal, the new `mia.yaml` (the settings of
-   §5.2, `quota.raw_bytes`, `quota.free_bytes`), the allowed roots, the script, `mia up`, `--check`, and the
+   §5.2, `quota.raw_bytes`, `quota.headroom_bytes`), the allowed roots, the script, `mia up`, `--check`, and the
    checks after any restart.
 
 The way back from step 5 is `mia down`, `--undo`, the old `mia.yaml`, `mia up`: the release itself reads either
@@ -319,9 +322,9 @@ layout.
   and finished by the next; a recovery under another config, with a destination that is not the journal's
   directory, and with both source and destination present, each refused; `--undo`; each refusal to start; a
   pair of configs that moves a root which cannot move.
-- Free space, with the reading injected: the finding; `check_quota`'s wait and its end; a reservation told to
-  wait gives its lock back and nothing is submitted; a job found again by its id is not asked; the keeper
-  removes the shortfall and no more, from the filesystem that is short and no other.
+- Free space, with the reading injected: a reservation is told to wait and holds nothing afterwards; the look
+  finds no room until the space is back; the same reservation then succeeds; a root that cannot be read holds
+  nothing.
 
 ## 8. What this leaves
 
@@ -340,6 +343,7 @@ Decided 2026-12-19, each as proposed.
 
 1. **The subject directories keep their name and place** (§4, A).
 2. **The staged root does not become movable now.**
-3. **`quota.free_bytes` is 200e9** on both installations.
+3. **No setting is added for free space** (decided again 2026-12-19, in place of `quota.free_bytes`):
+   `quota.headroom_bytes` is also the room the share keeps, 200e9 on both installations.
 4. **`quota.raw_bytes` on prod is 1.5e12.**
 5. **`retired/` is moved aside by the script** and deleted by hand after a look.
