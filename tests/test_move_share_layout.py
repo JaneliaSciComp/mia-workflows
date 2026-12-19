@@ -444,15 +444,11 @@ def test_a_stray_name_in_the_work_root_is_a_problem(tmp_path):
     ]
 
 
-def test_a_round_whose_pinned_copy_is_missing_is_a_problem(tmp_path):
+def test_a_copy_that_a_round_pins_and_the_keeper_removed_is_no_problem(tmp_path):
     layouts, registry = moved_share(tmp_path)
     (tmp_path / "share/inputs/catalog/ref").rmdir()
     (tmp_path / "share/inputs/snippets/abc").rmdir()
-    problems = move.check(registry, layouts)
-    assert problems == [
-        f"{tmp_path / 'share/inputs/catalog/ref'} is missing: 1 round pins it",
-        f"{tmp_path / 'share/inputs/snippets/abc'} is missing: 1 round pins it",
-    ]
+    assert move.check(registry, layouts) == []  # whatever needs the copy again makes it
 
 
 def test_a_job_record_that_cannot_be_opened_is_a_problem(tmp_path):

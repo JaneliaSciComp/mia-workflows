@@ -459,3 +459,15 @@ def test_a_copy_that_nothing_was_given_is_dropped(tmp_path):
     assert jobspec.drop_copy(cfg, copy, now)
     assert list(copy.parent.iterdir()) == []
     assert jobspec.lock_dir(cfg).holder("snapshot", COMMIT) is None
+
+
+def test_only_a_commits_hidden_directory_is_what_a_cut_off_removal_left(tmp_path):
+    cfg = make_cfg(tmp_path)
+    directory = cfg.paths.copies()["snippets"]
+    left, notes, elsewhere = directory / f".{COMMIT}.gone", directory / ".notes.gone", tmp_path / "elsewhere"
+    for made in (left, notes, elsewhere):
+        made.mkdir(parents=True)
+    link = directory / f".{'b' * 40}.gone"
+    link.symlink_to(elsewhere)
+    assert jobspec.drop_left_copies(cfg) == []
+    assert not left.exists() and notes.is_dir() and link.is_symlink() and elsewhere.is_dir()

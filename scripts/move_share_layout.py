@@ -9,7 +9,7 @@ Every move is a rename of a whole directory on one filesystem: no file is copied
 `--apply` it prints what it would do. `--apply` writes the plan to a journal on the host-local root before the
 first rename and marks each move there as it is made, so a run that was cut off is finished by the next, and
 `--undo` reads the same journal backwards. `--check` asks the running installation to scan its caches and
-compares the ledger, the records and the rounds' pins with the disk. No service imports this file and none runs it; it writes no ledger
+compares the ledger and the records with the disk. No service imports this file and none runs it; it writes no ledger
 row and no workflow state."""
 
 from __future__ import annotations
@@ -20,7 +20,6 @@ import json
 import os
 import re
 import sys
-from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -339,8 +338,7 @@ def _a_record(layout: Layout, under: str) -> str | None:
 def check(registry: Any, found: dict[str, Layout]) -> list[str]:
     """What does not hold of the installation `found` after a move, a line each; none when all does. It runs
     the asset sync and waits for its answer, then compares the ledger's `ready` raw rows with the directories of
-    the raw cache, both ways; opens a job record of each kind by its address; looks for the copy of the
-    snippets commit and of the catalog ref that each round pins; and names what lies in the main work root
+    the raw cache, both ways; opens a job record of each kind by its address; and names what lies in the main work root
     that is neither a tree of workspaces nor a directory the config names. Rows that keep an old path by design
     are printed, not counted, and a raw directory with such a row is explained by it."""
     main = _main(found)
@@ -383,18 +381,6 @@ def check(registry: Any, found: dict[str, Layout]) -> list[str]:
             print(f"no job record of {whose} to open")
         elif not read_record(layout, address):
             problems.append(f"the job record {address} of {whose} cannot be read")
-    pinned: Counter[Path] = Counter()
-    for layout in found.values():
-        rounds = layout.state("rounds")
-        for pins_file in sorted(rounds.glob("*/pins.json")) if rounds.is_dir() else []:
-            pins = json.loads(pins_file.read_text())
-            if sha := pins.get("snippets_commit"):
-                pinned[layout.snippets_snapshot(sha)] += 1
-            if ref := pins.get("catalog_ref"):
-                pinned[layout.catalog(ref)] += 1
-    for copy, rounds_count in sorted(pinned.items()):
-        if not copy.is_dir():
-            problems.append(f"{copy} is missing: {rounds_count} round{'s pin' if rounds_count > 1 else ' pins'} it")
     named = _named(found, found) | {main.raw_root.parent / "retired"}
     for entry in sorted(main.work_root.iterdir()) if main.work_root.is_dir() else []:
         if not SUBJECTS.fullmatch(entry.name) and entry not in named:

@@ -184,6 +184,8 @@ def drop_left_copies(cfg: Config) -> list[str]:
     failed = []
     for directory in cfg.paths.copies().values():
         for left in directory.glob(f".*{GONE}"):
+            if not SHA_RE.fullmatch(left.name[1 : -len(GONE)]) or left.is_symlink():
+                continue  # not the keeper's
             try:
                 _delete(left)
             except (OSError, subprocess.CalledProcessError) as error:
