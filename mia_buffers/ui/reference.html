@@ -302,8 +302,8 @@ charging again. The same call takes the job's host slots (Host slots, below).</l
 <code>{reservation_id, usd, fetched_bytes, staged_bytes}</code>. A closed or unknown reservation is a no-op.</li>
 <li><code>POST /budgets/&lt;root&gt;/room</code> is a worker route. It takes
 <code>{caps, hosts, waiting, renew, gone}</code> and
-answers <code>{jobs, hosts}</code>: how many more jobs the root may run at once, and the free slots of each host. It
-reserves nothing. <code>waiting</code> maps each reservation the look is for to the hosts it waits for a slot on:
+answers <code>{jobs, hosts}</code>: how many more jobs the root may run at once, and how many slots of each host
+the root could take now, which is what a reservation would answer (Host slots, below). It reserves nothing. <code>waiting</code> maps each reservation the look is for to the hosts it waits for a slot on:
 each is noted as waiting at the time of the look, in the budget row and with a <code>host_waits</code> row per host.
 A reservation the root holds or has closed is no waiter. Every note of the root whose reservation begins with
 <code>renew</code> is a wait at the time of the look too, and the notes of the reservations in <code>gone</code>
@@ -406,6 +406,13 @@ each host. Host names are lowercased, and a host named twice is one slot.</li>
 place in the budget and every slot, or nothing.</li>
 <li>A host that holds as many slots as its limit refuses with <code>wait</code>. The answer's <code>host</code>
 names it, and the reason says how many jobs hold a slot and what the limit is.</li>
+<li>A root gets no further slot on a host while another root that holds fewer slots there waits for one
+(<code>_slots_for</code> in <code>mia_buffers/ledger.py</code>). The answer is the same <code>wait</code>, and the
+reason names the root that waits and what each holds. So a buffer round and a preparation request that read one
+host of three slots settle at two and one, however many jobs each has waiting. A root waits for a host while one of
+its jobs was noted as waiting there within the last 25 minutes (<code>WAIT_FRESH_S</code>), which is longer than
+the longest time between two looks. Roots that hold the same number, and the jobs of one root, are served in the
+order they ask.</li>
 <li>A known reservation id answers <code>ok</code> and takes nothing. So a reservation is asked for last, with
 everything else the job needs in hand, and is only ever settled after that.</li>
 <li><code>settle</code> frees the slots, whether or not the budget still holds the reservation.</li>
@@ -474,7 +481,8 @@ doubles the time to the next, up to twenty minutes (<code>SLOT_WAIT_MAX</code>; 
 workflow whose history passes 51,200 events: a round that waits for weeks on a host that stays full stays well
 within that. Twenty minutes is under the 30 after which the repair agent reads a round with no fresh note as
 quiet. A job that begins to wait looks sooner than one that has waited long, and a slot goes to whoever asks
-next.</p>
+next among the roots that may have it. A slot that a root was refused for another root's sake stays free until
+that root looks.</p>
 <p>A look names the reservations it is for, each with the hosts it waits for a slot on, and the ledger notes each
 as waiting at the time of the look. A buffer round's look is for every dataset that is <code>waiting-slot</code>,
 also one that never asked because the round knew its host to be full. It names a reservation once, when it begins

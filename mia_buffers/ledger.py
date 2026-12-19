@@ -57,6 +57,7 @@ def head_of(subject: dict) -> str | None:
 
 
 SLOT_ROW_DAYS = 30  # how long a freed host slot's row is kept; removed when the ledger is opened
+WAIT_FRESH_S = 25 * 60  # a noted wait counts for this long: more than the longest time between two looks
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS buffers (id TEXT PRIMARY KEY, config TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS volumes (buffer TEXT, id TEXT, data TEXT NOT NULL, PRIMARY KEY (buffer, id));
@@ -1227,16 +1228,38 @@ class Ledger:
         return "", False
 
     @staticmethod
-    def _full_host(db: sqlite3.Connection, hosts: list[str], limits: Mapping[str, int]) -> tuple[str, str]:
-        """The first of `hosts` that holds as many slots as its limit, as (host, reason); ('', '') when each has
-        room. A host that `limits` does not name has no limit."""
+    def _slots_for(db: sqlite3.Connection, root: str, host: str, limit: int, now: float) -> tuple[int, str]:
+        """How many slots of `host` the root could take now, and why no more: what the limit leaves, and of that
+        no more than puts the root one above the root that holds the fewest among the others that wait there.
+        So a root gets no further slot while one that holds fewer waits, and the one that holds the fewest
+        always may. A root waits while a job of it was noted on the host within `WAIT_FRESH_S`."""
+        query = "SELECT root, COUNT(*) FROM host_slots WHERE host = ? AND freed IS NULL GROUP BY root"
+        held = dict(db.execute(query, (host,)).fetchall())
+        taken, mine = sum(held.values()), held.get(root, 0)
+        if taken >= limit:
+            jobs = "1 job holds" if taken == 1 else f"{taken} jobs hold"
+            return limit - taken, f"{host}: {jobs} a slot, its limit is {limit}"
+        query = "SELECT DISTINCT root FROM host_waits WHERE host = ? AND root != ? AND at >= ?"
+        others = [other for (other,) in db.execute(query, (host, root, now - WAIT_FRESH_S)).fetchall()]
+        if not others:
+            return limit - taken, ""
+        first = min(others, key=lambda other: (held.get(other, 0), other))
+        fewest = held.get(first, 0)
+        why = f"{host}: {first} waits for a slot and holds {fewest}, {root} holds {mine}"
+        return min(limit - taken, max(0, fewest - mine + 1)), why
+
+    @classmethod
+    def _full_host(
+        cls, db: sqlite3.Connection, root: str, hosts: list[str], limits: Mapping[str, int], now: float
+    ) -> tuple[str, str]:
+        """The first of `hosts` that has no slot for `root` (`_slots_for`), as (host, reason); ('', '') when each
+        has one. A host that `limits` does not name has no limit."""
         for host in hosts:
             if host not in limits:
                 continue
-            (held,) = db.execute("SELECT COUNT(*) FROM host_slots WHERE host = ? AND freed IS NULL", (host,)).fetchone()
-            if held >= limits[host]:
-                jobs = "1 job holds" if held == 1 else f"{held} jobs hold"
-                return host, f"{host}: {jobs} a slot, its limit is {limits[host]}"
+            free, why = cls._slots_for(db, root, host, limits[host], now)
+            if free <= 0:
+                return host, why
         return "", ""
 
     def reserve(
@@ -1259,7 +1282,8 @@ class Ledger:
         taken: none of a refusal. A root with nothing running
         whose epoch is older than `max_days` starts a fresh one (counters reset): the caps bound an episode of work,
         and a request busy for `max_days` straight is the runaway they stop. A host that holds as many slots as
-        `limits` gives it refuses with `wait`, as the concurrency cap does, and `host` names it. A job told to wait
+        `limits` gives it refuses with `wait`, as the concurrency cap does, and `host` names it; so does a host
+        on which another root that holds fewer slots waits for one (`_slots_for`). A job told to wait
         is noted in the row's `waiting` with the time, and for a host in `host_waits`, until it is reserved or
         refused for good: its round has nothing else to show for the wait. `record` is the address its job's
         record will have, kept with the reservation and its slots."""
@@ -1277,7 +1301,7 @@ class Ledger:
             reason, wait = self._over_caps(row, usd, caps, now)
             full = ""
             if not reason:
-                full, reason = self._full_host(db, named, limits or {})
+                full, reason = self._full_host(db, root, named, limits or {}, now)
                 wait = bool(full)
             waiting = row.setdefault("waiting", {})  # a row written before the note has none
             waiting.pop(reservation_id, None)
@@ -1345,7 +1369,8 @@ class Ledger:
     ) -> dict:
         """What is free now, for a round that was told to wait and looks before it asks again: {jobs, hosts}.
         `jobs` is how many more jobs `root` may run at once under `caps` (None with no such cap), `hosts` how
-        many slots each host of `limits` has left of its limit. A count under zero says a limit fell below what
+        many slots of each host of `limits` the root could take now (`_slots_for`: what a reservation would
+        answer). A count under zero says a limit fell below what
         is held. Nothing is taken: a reservation asked for after a look can still be refused. `waiting` names
         the reservations the look is for, each with the hosts it waits for a slot on: each is noted as waiting
         at the time of the look (the row's `waiting`, a `host_waits` row per host), so a job that waits long
@@ -1372,10 +1397,10 @@ class Ledger:
                     kept = (now, root, len(renew), renew)
                     db.execute("UPDATE host_waits SET at = ? WHERE root = ? AND substr(reservation, 1, ?) = ?", kept)
                 db.execute("INSERT OR REPLACE INTO budgets VALUES (?, ?, ?)", (root, json.dumps(row), now))
-            slots = db.execute("SELECT host, COUNT(*) FROM host_slots WHERE freed IS NULL GROUP BY host").fetchall()
-        cap, held = caps.get("max_concurrent_jobs"), dict(slots)
+            free = {host: self._slots_for(db, root, host, limit, now)[0] for host, limit in limits.items()}
+        cap = caps.get("max_concurrent_jobs")
         jobs = None if cap is None else int(cap) - int(row.get("running", 0))
-        return {"jobs": jobs, "hosts": {host: limit - held.get(host, 0) for host, limit in limits.items()}}
+        return {"jobs": jobs, "hosts": free}
 
     @staticmethod
     def _known(row: dict, reservation_id: str) -> bool:
