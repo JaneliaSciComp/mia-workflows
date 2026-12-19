@@ -59,7 +59,7 @@ from mia_core.untrusted import text as _text
 from mia_core.untrusted import texts as _texts
 from mia_core.untrusted import write_atomic as write_atomic
 
-from . import catalog
+from . import catalog, snippets
 from . import publish as crop_publish
 from .binding import check_binding, hosts, network_hosts, record_gaps, record_urls, usable_hosts
 from .config import HUMAN_LABELS, STAGE_SENTENCES, STAGES, dataset_state, round_open
@@ -287,42 +287,10 @@ def history_text(found: dict, limit: int) -> str:
     return text if len(text) <= limit else "(earlier entries are cut)\n\n" + text[-limit:]
 
 
-def withdrawn_snippets(snapshot_dir: Path) -> dict[str, str]:
-    """snippet name -> reason, from the snapshot's WITHDRAWN.yaml."""
-    entries = yaml.safe_load(read_untrusted(snapshot_dir, "WITHDRAWN.yaml", 1 << 20) or "") or []
-    return {
-        entry["name"]: _text(entry.get("reason"))
-        for entry in entries
-        if isinstance(entry, dict) and isinstance(entry.get("name"), str)
-    }
-
-
-def usable_snippets(snapshot_dir: Path) -> dict[str, str]:
-    """snippet name -> its snippet.yaml text, for every snippet of the snapshot that is not withdrawn: what a
-    binding that was tested may name. One that another snippet supersedes is among them."""
-    root = snapshot_dir / "snippets"
-    withdrawn = withdrawn_snippets(snapshot_dir)
-    return {
-        entry.name: text
-        for entry in sorted(root.iterdir() if root.is_dir() else [])
-        if entry.name not in withdrawn
-        and (text := read_untrusted(snapshot_dir, f"snippets/{entry.name}/snippet.yaml", 1 << 20)) is not None
-    }
-
-
-def visible_snippets(snapshot_dir: Path) -> dict[str, str]:
-    """snippet name -> its snippet.yaml text, hiding withdrawn snippets and ones another snippet supersedes: what
-    a new match is offered."""
-    catalog_text = usable_snippets(snapshot_dir)
-    hidden: set[str] = set()
-    for text in catalog_text.values():
-        parsed = yaml.safe_load(text)
-        superseded = parsed and isinstance(parsed, dict) and parsed.get("supersedes")
-        if isinstance(superseded, str):
-            hidden.add(superseded)
-        elif isinstance(superseded, list):
-            hidden |= {name for name in superseded if isinstance(name, str)}
-    return {name: text for name, text in catalog_text.items() if name not in hidden}
+def withdrawn_snippets(checkout: Path) -> dict[str, str]:
+    """snippet name -> reason, from the WITHDRAWN.yaml of a snippets checkout. A round asks its commit's catalog
+    (`snippets.names`)."""
+    return snippets.withdrawn_of(read_untrusted(checkout, "WITHDRAWN.yaml", 1 << 20) or "")
 
 
 class Activities:
@@ -583,6 +551,10 @@ class Activities:
 
     async def _snapshot(self, sha: str) -> Path:
         return await asyncio.to_thread(snapshot, self.cfg, sha, self.gh_snippets.tokens)
+
+    async def _names(self, sha: str) -> snippets.Names:
+        """The snippet names of commit `sha`, from its catalog, which is built where there is none."""
+        return await asyncio.to_thread(snippets.names, self.cfg, sha, self.gh_snippets.tokens)
 
     # --- admission and display ---------------------------------------------------------------
 
@@ -1075,13 +1047,10 @@ class Activities:
 
     async def _agent_inputs(self, workspace: Path, round_id: str, pins: Pins) -> None:
         """What an agent reads about the round's dataset, written into its workspace: record.yaml, downloads.json,
-        the downloader's conversion.json / manifest.json, catalog/<name>.yaml (visible snippets only) and SPEC.md."""
+        the downloader's conversion.json / manifest.json and SPEC.md. The descriptions of the snippets it is
+        offered are its job's to copy, from the catalog of its commit."""
         round_dir = self._round_dir(round_id)
         snapshot_dir = await self._snapshot(pins.snippets_commit)
-        shutil.rmtree(workspace / "catalog", ignore_errors=True)
-        (workspace / "catalog").mkdir()
-        for name, text in visible_snippets(snapshot_dir).items():
-            (workspace / "catalog" / f"{name}.yaml").write_text(text)
         shutil.copyfile(round_dir / "record.yaml", workspace / "record.yaml")
         shutil.copyfile(round_dir / "downloads.json", workspace / "downloads.json")
         dataset_dir = json.loads((round_dir / "downloads.json").read_text()).get("dataset_dir")
@@ -1376,6 +1345,8 @@ class Activities:
         snapshot_dir = (
             await self._snapshot(args.sha or args.pins.snippets_commit) if kind in ("smoke", "crop") else None
         )
+        if kind in ("match", "debug"):  # the job copies its commit's catalog, whichever code prepared its workspace
+            await asyncio.to_thread(snippets.catalog, self.cfg, args.pins.snippets_commit, self.gh_snippets.tokens)
 
         async def build() -> JobSpec:
             spec = self._spec(kind, args, snapshot_dir)
@@ -1509,9 +1480,10 @@ class Activities:
             return {}, ["the binding is missing or unreadable"]
         try:
             binding = yaml.safe_load(text)
-            snapshot_dir = await self._snapshot(sha)
-            names = set(usable_snippets(snapshot_dir) if tested else visible_snippets(snapshot_dir))
-            errors = check_binding(binding, self._record(round_id), names, pins=pins)
+            names = await self._names(sha)
+            errors = check_binding(
+                binding, self._record(round_id), set(names.usable if tested else names.offered), pins=pins
+            )
             if not errors:  # a malformed URL raises in urlsplit
                 hosts(
                     [url for array in binding["raw"] + (binding.get("labels") or []) for url in array["urls"]], self.cfg
@@ -1685,7 +1657,7 @@ class Activities:
         previews = [path / "preview" for path in sorted(attempts, key=lambda path: (len(path.name), path.name))[::-1]]
         if binding and not Path(binding).resolve().is_relative_to(self._round_dir(round_id).resolve()):
             raise ValueError(f"binding {binding} is not one of round {round_id}'s")
-        withdrawn = withdrawn_snippets(await self._snapshot(sha))
+        withdrawn = (await self._names(sha)).withdrawn
         timeout = activity.info().start_to_close_timeout if activity.in_activity() else None
         pins = self._pins(round_id)
         dataset_dir = self._dataset_dir(round_id, pins)

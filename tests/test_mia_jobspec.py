@@ -250,7 +250,9 @@ def test_match_job(tmp_path):
     cache = str(cfg.paths.work_root / "_cache" / "rec-1")
     assert cache in s.ro_mounts and s.rw_mounts == [] and s.env["MIA_HARNESS_CACHE_WRITABLE"] == "0"
     hsnap = str(cfg.paths.work_root / "_harness" / pins.harness_commit)
-    assert sorted(s.ro_mounts) == sorted([str(cfg.harness.dir), hsnap, snap, cache]) and snap in s.command
+    offered = str(cfg.paths.work_root / "_snippet_catalogs" / pins.snippets_commit)
+    assert sorted(s.ro_mounts) == sorted([str(cfg.harness.dir), hsnap, snap, offered, cache]) and snap in s.command
+    assert f"rm -rf catalog && \\\ncp -r --no-preserve=mode {offered}/catalog catalog && \\\nclaude -p" in s.command
     assert (s.env["MIA_HARNESS_COMMIT"], s.env["MIA_HARNESS_ENV_DIGEST"]) == (pins.harness_commit, pins.env_digest)
 
 

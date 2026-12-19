@@ -2,6 +2,8 @@ import dataclasses
 import hashlib
 import json
 import logging
+import shutil
+import subprocess
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -25,7 +27,7 @@ from mia_buffers.hosts import HostCheck
 from mia_buffers.ledger import Ledger
 from mia_core.jobrecord import write_finished, write_submitted
 from mia_core.registry import Registry, RegistryError
-from mia_data.activities import Activities, history_text, mia_permanent_errors, visible_snippets
+from mia_data.activities import Activities, history_text, mia_permanent_errors
 from mia_data.binding import record_gaps
 from mia_data.jobspec import (
     HostsNotAllowed,
@@ -157,7 +159,7 @@ async def test_admit_charges_the_root_its_go_carries_or_the_dataset_itself(tmp_p
 async def _match_ws(t, outcome, binding=None):
     pins = await t.a.admit(1, "99")
     ws = Path(await t.a.prepare_match(1, ROUND, pins, 1))
-    assert sorted(p.name for p in (ws / "catalog").iterdir()) == ["tiff-zip-member.yaml"]  # withdrawn hidden
+    assert not (ws / "catalog").exists()  # the job copies its commit's descriptions (test_submit_builds_...)
     assert (ws / "conversion.json").read_text() == '{"axes": "zyx"}' and "rec-1" in (ws / "prompt.md").read_text()
     if outcome is not None:
         (ws / "outcome.json").write_text(json.dumps(outcome))
@@ -193,7 +195,7 @@ async def test_prepare_debug_gives_the_agent_what_the_rounds_jobs_left(tmp_path)
     assert yaml.safe_load((debug / "binding.yaml").read_text())["record"] == "rec-1"  # the checked one
     prompt = (debug / "prompt.md").read_text()
     assert "rec-1" in prompt and "$" not in prompt and "outcome.json" in prompt and "failure.md" in prompt
-    assert (debug / "catalog" / "tiff-zip-member.yaml").is_file() and (debug / "record.yaml").is_file()
+    assert (debug / "record.yaml").is_file() and (debug / "SPEC.md").read_text() == "spec\n"
     again = Path(await t.a.prepare_debug(1, ROUND, pins, failure, None))  # a retry, of a round with no binding
     assert again == debug and not (debug / "binding.yaml").exists() and not (debug / "round" / "debug-1").exists()
     with pytest.raises(ApplicationError, match="is not one of round"):
@@ -284,7 +286,7 @@ async def test_the_debugger_of_a_round_reads_the_datasets_history_and_briefs_the
     assert left["reason"] == "how do the vertex lists split?"
     assert "minutes per job" in (advise / "limits.md").read_text() and (advise / "record.yaml").is_file()
     prompt = (advise / "prompt.md").read_text()
-    assert "rec-1" in prompt and "$" not in prompt and (advise / "catalog" / "tiff-zip-member.yaml").is_file()
+    assert "rec-1" in prompt and "$" not in prompt and (advise / "record.yaml").is_file()
     for word in ("history/timeline.md", "limits.md", "--text", "rerun", "blocked", "outcome.json"):
         assert word in prompt
     # what it leaves is the match agent's briefing, whatever note the go carried; `blocked` briefs nobody
@@ -617,20 +619,33 @@ async def test_read_match_takes_the_agents_word_for_why_it_stopped(tmp_path):
     assert (await t.a.read_match(str(ws))).outcome == "failed"  # a word that is neither: nothing to act on
 
 
-async def test_prepare_match_malformed_snippet_yaml_is_permanent(tmp_path):
-    t = _setup(tmp_path)
-    pins = await t.a.admit(1, "99")
-    (t.cfg.paths.work_root / "_snapshots" / SNIP_SHA / "snippets" / "tiff-zip-member" / "snippet.yaml").write_text(
-        "a: [\n"
-    )
-    with pytest.raises(ApplicationError) as e:
-        await t.a.prepare_match(1, ROUND, pins, 1)
-    assert e.value.non_retryable and e.value.type in ("ParserError", "ScannerError")
-
-
 async def _submit_match(t):
     pins, ws = await _match_ws(t, None)
     return await t.a.submit(job_key(1, ROUND, "match", 1), "match", JobArgs(str(ws), ROUND, pins))
+
+
+@pytest.mark.parametrize("kind", ["match", "debug"])
+async def test_submit_builds_the_catalog_its_job_copies_whichever_code_prepared_the_workspace(tmp_path, kind):
+    """A worker restart between a round's prepare and its submit: the workspace was written by the code before,
+    with a directory of descriptions at `catalog` and no catalog built for its commit."""
+    t = _setup(tmp_path)
+    pins, ws = await _match_ws(t, None)
+    if kind == "debug":
+        ws = Path(await t.a.prepare_debug(1, ROUND, pins, "the crop job failed", None))
+    (ws / "catalog").mkdir()
+    (ws / "catalog" / "old-tiff.yaml").write_text("name: old-tiff\n")  # as an earlier commit offered it
+    built = t.cfg.paths.work_root / "_snippet_catalogs" / SNIP_SHA
+    assert not built.exists()
+    await t.a.submit(job_key(1, ROUND, kind, 1), kind, JobArgs(str(ws), ROUND, pins))
+    job = t.csub.submitted[-1]
+    command = job["command"]
+    assert {"path": str(built), "mode": "ro"} in job["mounts"]
+    copy = command[command.index("ln -sfn") : command.index("claude -p")].rstrip(" \\\n&")
+    for _ in range(2):  # a job run again copies over its own copy
+        subprocess.run(["sh", "-c", copy], cwd=ws, check=True)
+        assert [path.name for path in (ws / "catalog").iterdir()] == ["tiff-zip-member.yaml"]  # withdrawn hidden
+    assert (ws / "catalog" / "tiff-zip-member.yaml").read_text() == "name: tiff-zip-member\n"
+    assert (ws / "snapshot").resolve() == t.cfg.paths.work_root / "_snapshots" / SNIP_SHA
 
 
 async def test_submit_refuses_moved_harness(tmp_path):
@@ -1309,10 +1324,18 @@ async def test_adopt_pr_binding_takes_an_example_that_names_a_snippet_superseded
     (snapshot / "snippets" / "tiff-zip-member-2" / "snippet.yaml").write_text(
         "name: tiff-zip-member-2\nsupersedes: tiff-zip-member\n"
     )
-    assert "tiff-zip-member" not in visible_snippets(snapshot)  # the match agent is not offered it
+    assert "tiff-zip-member" not in (await t.a._names(SNIP_SHA)).offered  # the match agent is not offered it
     assert (await t.a.adopt_pr_binding(ROUND, 5, SNIP_SHA))["errors"] == []
-    (snapshot / "WITHDRAWN.yaml").write_text("- {name: tiff-zip-member, reason: transposes yx}\n")
-    assert "unknown snippet 'tiff-zip-member'" in " ".join((await t.a.adopt_pr_binding(ROUND, 5, SNIP_SHA))["errors"])
+    later = "c" * 40  # a commit that withdraws it: a commit's catalog never changes
+    shutil.copytree(snapshot, snapshot.with_name(later))
+    (snapshot.with_name(later) / "WITHDRAWN.yaml").write_text("- {name: tiff-zip-member, reason: transposes yx}\n")
+    t.snip.files = {(path, later if sha == SNIP_SHA else sha): data for (path, sha), data in t.snip.files.items()}
+
+    async def dir_sha(path, ref):
+        return "tree1"
+
+    t.snip.dir_sha = dir_sha
+    assert "unknown snippet 'tiff-zip-member'" in " ".join((await t.a.adopt_pr_binding(ROUND, 5, later))["errors"])
 
 
 @pytest.mark.parametrize(
