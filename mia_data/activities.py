@@ -1023,16 +1023,22 @@ class Activities:
     async def prepare_match(self, issue: int, round_id: str, pins: Pins, attempt: int = 1) -> str:
         """Make the match agent's workspace: prompt.md, what `_agent_inputs` writes and its advice as advice.md:
         the briefing this attempt's debugger wrote (spec advice-step §3.1), else the note of the round's go when
-        that is an adviser's. Returns its path."""
-        workspace = self._make_workspace(issue, round_id, "match", attempt)
-        await self._agent_inputs(workspace, round_id, pins)
-        briefing = self._briefing(issue, round_id, attempt)
+        that is an adviser's. Returns its path. Its file work runs in a thread, as every workspace builder's
+        does: a round start never holds the worker's loop for a disk."""
+        snapshot_dir = await self._snapshot(pins.snippets_commit)
+        briefing = await asyncio.to_thread(self._briefing, issue, round_id, attempt)
         advice = briefing or await self._advice(issue, round_id)
-        (workspace / ADVICE_FILE).unlink(missing_ok=True)
-        if advice:
-            (workspace / ADVICE_FILE).write_text(advice + "\n")
-        (workspace / "prompt.md").write_text(match_prompt(pins, advised=bool(advice), briefed=bool(briefing)))
-        return str(workspace)
+
+        def write() -> Path:
+            workspace = self._make_workspace(issue, round_id, "match", attempt)
+            self._agent_inputs(workspace, round_id, snapshot_dir)
+            (workspace / ADVICE_FILE).unlink(missing_ok=True)
+            if advice:
+                (workspace / ADVICE_FILE).write_text(advice + "\n")
+            (workspace / "prompt.md").write_text(match_prompt(pins, advised=bool(advice), briefed=bool(briefing)))
+            return workspace
+
+        return str(await asyncio.to_thread(write))
 
     def _briefing(self, issue: int, round_id: str, attempt: int) -> str:
         """What the round's newest debugger up to this attempt advises its match agent (a match that runs again
@@ -1045,12 +1051,11 @@ class Activities:
             return ""
         return self._clean(_text(outcome.get("advice"), ADVICE_CHARS))
 
-    async def _agent_inputs(self, workspace: Path, round_id: str, pins: Pins) -> None:
+    def _agent_inputs(self, workspace: Path, round_id: str, snapshot_dir: Path) -> None:
         """What an agent reads about the round's dataset, written into its workspace: record.yaml, downloads.json,
-        the downloader's conversion.json / manifest.json and SPEC.md. The descriptions of the snippets it is
-        offered are its job's to copy, from the catalog of its commit."""
+        the downloader's conversion.json / manifest.json and the SPEC.md of the round's snippets snapshot. The
+        descriptions of the snippets it is offered are its job's to copy, from the catalog of its commit."""
         round_dir = self._round_dir(round_id)
-        snapshot_dir = await self._snapshot(pins.snippets_commit)
         shutil.copyfile(round_dir / "record.yaml", workspace / "record.yaml")
         shutil.copyfile(round_dir / "downloads.json", workspace / "downloads.json")
         dataset_dir = json.loads((round_dir / "downloads.json").read_text()).get("dataset_dir")
@@ -1084,16 +1089,22 @@ class Activities:
         earlier = [name for name in dict.fromkeys(rounds) if isinstance(name, str) and name != round_id]
         if not earlier:
             return ""
-        workspace = self._make_workspace(issue, round_id, "advise", attempt)
-        await self._agent_inputs(workspace, round_id, pins)
-        shutil.rmtree(workspace / "history", ignore_errors=True)
-        (workspace / "history").mkdir()
-        (workspace / "history" / "timeline.md").write_text(self._clean(history_text(found, HISTORY_CHARS)) + "\n")
-        kept = [name for name in earlier if ROUND_RE.fullmatch(name) and not TEST_PR_RE.fullmatch(name)]
-        for name in kept[-HISTORY_ROUNDS:]:
-            self._copy_left(self._round_workspace(issue, name), workspace / "history" / name)
-        (workspace / "limits.md").write_text(self._limits_text())
-        (workspace / "prompt.md").write_text(advise_prompt(pins))
+        snapshot_dir = await self._snapshot(pins.snippets_commit)
+
+        def write() -> Path:
+            workspace = self._make_workspace(issue, round_id, "advise", attempt)
+            self._agent_inputs(workspace, round_id, snapshot_dir)
+            shutil.rmtree(workspace / "history", ignore_errors=True)
+            (workspace / "history").mkdir()
+            (workspace / "history" / "timeline.md").write_text(self._clean(history_text(found, HISTORY_CHARS)) + "\n")
+            kept = [name for name in earlier if ROUND_RE.fullmatch(name) and not TEST_PR_RE.fullmatch(name)]
+            for name in kept[-HISTORY_ROUNDS:]:
+                self._copy_left(self._round_workspace(issue, name), workspace / "history" / name)
+            (workspace / "limits.md").write_text(self._limits_text())
+            (workspace / "prompt.md").write_text(advise_prompt(pins))
+            return workspace
+
+        workspace = await asyncio.to_thread(write)
         await self._catalog_text(workspace, round_id, pins)
         return str(workspace)
 
@@ -1104,9 +1115,13 @@ class Activities:
         request) are kept in the round's state directory, which no job can write: a fix the debugger leaves is
         checked against these. A record that is no longer on the catalog's main gets none of them."""
         round_dir, branch = self._round_dir(round_id), FIX_BRANCH.format(record=pins.record)
-        for left in (workspace / FIX_SOURCE, workspace / "record.schema.json", round_dir / FIX_SOURCE):
-            left.unlink(missing_ok=True)
-        (round_dir / FIX_BASE).unlink(missing_ok=True)
+
+        def clear() -> None:
+            for left in (workspace / FIX_SOURCE, workspace / "record.schema.json", round_dir / FIX_SOURCE):
+                left.unlink(missing_ok=True)
+            (round_dir / FIX_BASE).unlink(missing_ok=True)
+
+        await asyncio.to_thread(clear)
         path = (await catalog.record_paths(self.gh_catalog)).get(pins.record)
         if path is None:
             return
@@ -1118,11 +1133,15 @@ class Activities:
         if held is None:
             return
         schema = await self.gh_catalog.get_file("schema/dataset.schema.json", pins.record_commit)
-        (workspace / FIX_SOURCE).write_bytes(held)
-        if schema is not None:
-            (workspace / "record.schema.json").write_bytes(schema)
-        write_atomic(round_dir / FIX_SOURCE, held)
-        write_atomic(round_dir / FIX_BASE, json.dumps({"path": path, "ref": ref, "pr": number}))  # last
+
+        def keep() -> None:
+            (workspace / FIX_SOURCE).write_bytes(held)
+            if schema is not None:
+                (workspace / "record.schema.json").write_bytes(schema)
+            write_atomic(round_dir / FIX_SOURCE, held)
+            write_atomic(round_dir / FIX_BASE, json.dumps({"path": path, "ref": ref, "pr": number}))  # last
+
+        await asyncio.to_thread(keep)
 
     def _copy_left(self, round_workspace: Path, into: Path, skip: Path | None = None) -> None:
         """Copy what each job of a round left (ROUND_FILES and the end of its stdout and stderr) from
@@ -1164,19 +1183,24 @@ class Activities:
 
         It takes exactly the arguments the workflow sends: Temporal converts an argument to its annotated type
         only when their number matches the parameters', and `pins` must arrive as `Pins`."""
-        workspace = self._make_workspace(issue, round_id, "debug", attempt)
-        await self._agent_inputs(workspace, round_id, pins)
-        (workspace / "binding.yaml").unlink(missing_ok=True)
-        if binding:
-            if not Path(binding).resolve().is_relative_to(self._round_dir(round_id).resolve()):
-                raise ValueError(f"binding {binding} is not one of round {round_id}'s")
-            shutil.copyfile(binding, workspace / "binding.yaml")
-        shutil.rmtree(workspace / "round", ignore_errors=True)
-        self._copy_left(self._round_workspace(issue, round_id), workspace / "round", skip=workspace)
-        failed = f"# What stopped the round\n\n{self._clean(_text(failure, 8000))}\n\n"
-        (workspace / "failure.md").write_text(failed + self._limits_text())
-        (workspace / "prompt.md").write_text(debug_prompt(pins))
-        return str(workspace)
+        snapshot_dir = await self._snapshot(pins.snippets_commit)
+
+        def write() -> Path:
+            workspace = self._make_workspace(issue, round_id, "debug", attempt)
+            self._agent_inputs(workspace, round_id, snapshot_dir)
+            (workspace / "binding.yaml").unlink(missing_ok=True)
+            if binding:
+                if not Path(binding).resolve().is_relative_to(self._round_dir(round_id).resolve()):
+                    raise ValueError(f"binding {binding} is not one of round {round_id}'s")
+                shutil.copyfile(binding, workspace / "binding.yaml")
+            shutil.rmtree(workspace / "round", ignore_errors=True)
+            self._copy_left(self._round_workspace(issue, round_id), workspace / "round", skip=workspace)
+            failed = f"# What stopped the round\n\n{self._clean(_text(failure, 8000))}\n\n"
+            (workspace / "failure.md").write_text(failed + self._limits_text())
+            (workspace / "prompt.md").write_text(debug_prompt(pins))
+            return workspace
+
+        return str(await asyncio.to_thread(write))
 
     @activity.defn(name="read_debug")
     @mia_permanent_errors
@@ -1220,13 +1244,20 @@ class Activities:
         job_workspace, round_dir = self._job_workspace(issue, round_id, workspace), self._round_dir(round_id)
         record, gh = self._pins(round_id).record, self.gh_catalog
         branch = FIX_BRANCH.format(record=record)
-        try:
-            base, source = json.loads((round_dir / FIX_BASE).read_text()), (round_dir / FIX_SOURCE).read_bytes()
-        except (OSError, ValueError):
+
+        def left() -> tuple[Any, bytes, bytes | None, Any] | None:
+            """What the round kept of the record, and the fix and outcome the job left; None with no copy kept."""
+            try:
+                base, source = json.loads((round_dir / FIX_BASE).read_text()), (round_dir / FIX_SOURCE).read_bytes()
+            except (OSError, ValueError):
+                return None
+            fixed = read_untrusted(job_workspace, FIX_FILE, FIX_BYTES + 1, binary=True)
+            return base, source, fixed, _job_json(job_workspace, "outcome.json")
+
+        if (found := await asyncio.to_thread(left)) is None:
             return FixResult(refused="this round kept no copy of the record to check a fix against")
+        base, source, fixed, outcome = found
         path = base["path"]
-        fixed = read_untrusted(job_workspace, FIX_FILE, FIX_BYTES + 1, binary=True)
-        outcome = _job_json(job_workspace, "outcome.json")
         entries = outcome.get("record_fix") if isinstance(outcome, dict) else None
         opened = await gh.find_pr(branch)
         waiting = FixResult(pr=opened["number"], url=opened["html_url"], filed=True) if opened else FixResult()

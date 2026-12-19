@@ -4,6 +4,7 @@ import json
 import logging
 import shutil
 import subprocess
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -166,6 +167,31 @@ async def _match_ws(t, outcome, binding=None):
     if binding is not None:
         (ws / "binding.yaml").write_text(yaml.safe_dump(binding))
     return pins, ws
+
+
+async def test_the_workspace_builders_write_no_file_on_the_workers_loop(tmp_path, monkeypatch):
+    """Incident 2026-12-16: a request opened 200 rounds, each round start wrote its workspace on the worker's
+    event loop, and the worker answered nothing for eight minutes."""
+    t = _setup(tmp_path)
+    pins = await _run_before(t)
+    writers = set()
+
+    def seen(function):
+        def spying(*args, **kwargs):
+            writers.add(threading.current_thread())
+            return function(*args, **kwargs)
+
+        return spying
+
+    for owner, name in ((Path, "write_text"), (Path, "write_bytes"), (Path, "mkdir"), (shutil, "copyfile")):
+        monkeypatch.setattr(owner, name, seen(getattr(owner, name)))
+    for workspace in (
+        await t.a.prepare_match(1, "i1-e98", pins, 1),
+        await t.a.prepare_advise(1, "i1-e98", pins, 1),
+        await t.a.prepare_debug(1, "i1-e98", pins, "the crop job failed", None),
+    ):
+        assert (Path(workspace) / "prompt.md").is_file()
+    assert writers and threading.current_thread() not in writers
 
 
 async def test_prepare_debug_gives_the_agent_what_the_rounds_jobs_left(tmp_path):
