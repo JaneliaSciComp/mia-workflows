@@ -311,14 +311,18 @@ def apply(journal: Path, head: dict, moves: Sequence[Move]) -> int:
 
 
 def undo(journal: Path, head: dict, moves: Sequence[Move]) -> int:
-    """Take back every move of `moves` that is made, the last first; how many it took back. The journal is
-    removed once none is made: the next run is a fresh one."""
+    """Take back every move of `moves` that is made, the last first; how many it took back. A directory that
+    held only destinations (`inputs/`, `retired/`) is removed once it is empty, and the journal once no move is
+    made: the next run is a fresh one."""
     undone = 0
     for move in reversed(moves):
         if move.made:
             _rename(move.destination, move.source)
             move.made, undone = False, undone + 1
             _write(journal, head, moves)
+    for parent in {move.destination.parent for move in moves}:
+        if parent.is_dir() and not any(parent.iterdir()):
+            parent.rmdir()
     journal.unlink()
     return undone
 

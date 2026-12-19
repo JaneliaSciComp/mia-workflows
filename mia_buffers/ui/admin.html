@@ -467,11 +467,16 @@ installation ran with and the one it will run with. It copies no file, so it tak
 the filesystem it was on. The work root, the staged root, the storage root, the state directories and the
 host-local root cannot be moved this way: running rounds and handed-out descriptors hold their paths.</p>
 <ol>
+<li>Look at the installation's jobs on the cluster while it still runs, and go on when it has none, or only jobs
+that end soon. A running job mounts the old names, so nothing is renamed while one is alive, and the installation
+stays stopped until the last has ended. csub runs each job in a directory under the installation's csub state
+directory, which <code>bjobs -l</code> shows in the job's command: that tells its jobs from those of another
+installation of the same account.</li>
 <li>Run <code>mia down</code> with no service named, which stops Temporal too, and keep a copy of
-<code>mia.yaml</code>: this is <code>OLD.yaml</code>.</li>
-<li>Wait until the installation has no job left on the cluster, and write the list of its live jobs to a file: it
-must be empty. A running job mounts the old names, and a stopped installation starts no new one: the stop lasts as
-long as the longest job in flight, so choose a time when the cluster holds none.</li>
+<code>mia.yaml</code>: this is <code>OLD.yaml</code>. A stopped installation starts no new job.</li>
+<li>List the installation's jobs again and write those still alive to a file: it must be empty before the move.
+Let a stage job end by itself. A dataset round's agent job that would take long may be killed: its round fails
+and, once, runs again by itself after the start.</li>
 <li>Write the new settings into <code>mia.yaml</code> and keep a copy of that too: <code>NEW.yaml</code>. A service
 with a work root of its own names its own <code>records_root</code>, and one that sets
 <code>agent.evidence_dir</code> names the new evidence root there or drops the line. Add the new directories to the

@@ -338,9 +338,11 @@ def test_both_source_and_destination_present_stops_the_run(tmp_path, monkeypatch
 
 def test_undo_puts_everything_back(tmp_path, capsys):
     share(tmp_path)
+    before = tree(tmp_path)
     assert run(tmp_path, "--undo") != 0 and "nothing to undo" in capsys.readouterr().out
     assert run(tmp_path, "--apply") == 0 and run(tmp_path, "--undo") == 0
     assert moved(tmp_path) == [False] * len(MOVES)
+    assert tree(tmp_path) == before  # the directories the moves were made into are gone too
     assert all((tmp_path / "share" / made).is_dir() for made in TODAY)
     assert not (tmp_path / "local/share-move.json").exists()  # so the next run is a fresh one
     assert run(tmp_path, "--apply") == 0 and moved(tmp_path) == [True] * len(MOVES)
