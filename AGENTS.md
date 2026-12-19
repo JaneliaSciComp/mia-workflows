@@ -137,10 +137,17 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   carries its result out (`mia_data.status.stage_entries`); a failed or cancelled pass's result is also the entry
   that moves the subject to the stage it rests at, so no stage ends without saying how. A new ending or a new
   stage sets the result (`_found`) before its stage write, or calls `_flush` where none follows.
+- **One module names every directory.** A service's `cfg.paths` is a `Layout` (`mia_core/layout.py`): it
+  answers for a directory by name or by the id that names it (`raw(record)`, `round(number, round_id)`,
+  `record_file(address)`, `state("rounds")`), and each root is a setting of the `paths` block whose default is
+  its place in the work root. No other module joins a name onto a root: `test_layout.py` reads every module
+  and fails on one. A new directory is a function of the layout; a new root is a setting there, a row of
+  `ACCESS` for each worker that uses it (the sandbox binds and the start checks come from that table), and a
+  line of the Reference (Directories). `mia up` refuses services that name a shared directory differently.
 - **Every job leaves a record, and only the job runner writes it.** `CsubJobs` writes
-  `<work_root>/_jobs/<workspace relative to work_root>.json.gz` (`mia_core.jobrecord`): the request with `env` as
+  `<records_root>/<workspace relative to work_root>.json.gz` (`mia_core.jobrecord`): the request with `env` as
   names only, csub's answer, the outcome, LSF usage, log ends, and for an agent its prompt and conversation with
-  tool output dropped and credentials scrubbed. No job gets `_jobs` writable (`CsubJobs` refuses the mount),
+  tool output dropped and credentials scrubbed. No job gets the records root writable (`CsubJobs` refuses the mount),
   nothing deletes a record, buffer-api serves the file as it is (`GET /jobs/<address>`) and the page shows it at
   `#job/<address>`. Writing one is best effort and never fails a submit or a wait. An agent command prints
   `stream-json` to `claude.jsonl` and `keep_result` copies its last line to the file the result is read from.

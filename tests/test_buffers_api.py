@@ -990,6 +990,8 @@ def test_meta_route(tmp_path):
         "service_url": None,
         "datasets_workflow_url": None,
         "version": None,
+        "address_pattern": None,
+        "snippet_address_pattern": None,
         "roots": {},
         "root_paths": {},
         "quota": {},
@@ -1028,6 +1030,10 @@ def test_meta_route(tmp_path):
         "staged_root": "https://fg/staged",
         "harness_dir": None,
     }
+    assert (meta["address_pattern"], meta["snippet_address_pattern"]) == (
+        r"^issue-(\d+)/",
+        r"^[^/]+__[^/]+/issue-(\d+)/",
+    )
     places = {root: str(path) for root, path in cfg.paths.shared().items()}
     assert meta["root_paths"] == {**places, "harness_dir": str(tmp_path / "harness")}
     # `harness.dir` as {path, url}: the checkout is where it was, and the page gets its URL

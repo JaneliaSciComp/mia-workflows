@@ -247,12 +247,14 @@ function directoriesCard(record, meta) {
   return lines.length ? card("Directories", DIRECTORIES_SUB, kv(lines)) : null;
 }
 
-export function subjectOf(record, address) {
-  // whose round a job ran in, from its address (`issue-<number>/<round>/…`): mia-data's rounds are a dataset's,
-  // of the others an `i…` round is a buffer spec's and a `p…` round a preparation request's. null: no round's job
-  const named = /^issue-(\d+)\/([ip])/.exec(address);
-  if (!named) return null;
-  const kind = part(record).service === "mia-data" ? "dataset" : named[2] === "p" ? "prep" : "buffer";
+export function subjectOf(record, address, meta = {}) {
+  // whose round a job ran in, from its address (`issue-<number>/<round>/…`, by the pattern `/meta` serves):
+  // mia-data's rounds are a dataset's, of the others an `i…` round is a buffer spec's and a `p…` round a
+  // preparation request's. null: no round's job
+  const named = new RegExp(meta.address_pattern || "^issue-(\\d+)/").exec(address);
+  const round = named ? address.slice(named[0].length)[0] : "";
+  if (!named || !"ip".includes(round)) return null;
+  const kind = part(record).service === "mia-data" ? "dataset" : round === "p" ? "prep" : "buffer";
   return { kind, number: Number(named[1]) };
 }
 
@@ -323,7 +325,7 @@ export async function viewJob(address) {
     failure = e;
   }
   let subject = null;
-  const whose = failure ? null : subjectOf(record, address);
+  const whose = failure ? null : subjectOf(record, address, S.meta);
   if (whose) {
     try {
       const found = (await api(`/lookup?q=${whose.number}`))?.subjects || [];

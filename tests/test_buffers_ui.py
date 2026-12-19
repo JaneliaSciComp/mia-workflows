@@ -3825,3 +3825,24 @@ def test_the_page_names_each_dimensionalitys_crop_and_the_buffers_axes() -> None
     )
     assert said == ["2D 256 × 256 · 3D 32 × 256 × 256; axes z, y, x", "2D 256 × 256; axes y, x", "", ""]
     assert '<select id="patchZ"><option>1</option>' in (UI_DIR / "index.html").read_text()
+
+
+def test_a_jobs_subject_is_read_from_its_address_by_the_served_pattern() -> None:
+    """Spec share-layout §5.1: the page parses an address with the pattern buffer-api serves with the roots."""
+    served = {"address_pattern": r"^subject-(\d+)/", "snippet_address_pattern": r"^[^/]+--[^/]+/ticket-(\d+)/"}
+    script = (
+        "const [meta, record] = input;"
+        "print([subjectOf(record, 'subject-7/p7-e1/plan-1', meta), subjectOf(record, 'issue-7/p7-e1/plan-1', meta),"
+        " subjectOf({ service: 'mia-data' }, 'issue-9/i9-e2/match-1', {}),"
+        " jobName('o--s/ticket-49/01a1/round-1', meta), jobName('o__s/issue-49/01a1/round-1', {}),"
+        " jobName('issue-9/i9-e2/match-1', meta)]);"
+    )
+    found = run_js(script, {"job.js": "subjectOf", "operations.js": "jobName"}, [served, {"service": "mia-buffers"}])
+    assert found == [
+        {"kind": "prep", "number": 7},
+        None,
+        {"kind": "dataset", "number": 9},
+        "snippets #49 round-1",
+        "snippets #49 round-1",
+        "match-1",
+    ]

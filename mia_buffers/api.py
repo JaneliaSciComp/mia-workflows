@@ -3482,6 +3482,8 @@ class BufferService:
             "service_url",
             "datasets_workflow_url",
             "version",
+            "address_pattern",
+            "snippet_address_pattern",
         )
         empty: dict[str, dict] = {
             "roots": {},
@@ -3667,6 +3669,8 @@ def page_meta(cfg: Config) -> dict:
         "version": code_version(),
         "roots": {**{root: getattr(paths, f"{root}_url") for root in places}, "harness_dir": cfg.harness.dir_url},
         "root_paths": {**{root: str(path) for root, path in places.items()}, "harness_dir": str(cfg.harness.dir)},
+        "address_pattern": paths.ADDRESS_RE,
+        "snippet_address_pattern": paths.SNIPPET_ADDRESS_RE,
         "quota": cfg.quota.model_dump(),
         "keeper": cfg.keeper.model_dump(),
         "sourcing": {"parallel": cfg.sourcing.parallel},

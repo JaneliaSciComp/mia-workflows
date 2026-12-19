@@ -28,7 +28,10 @@ class Layout(BaseModel):
     browser (Fileglancer) shows that folder; a page then links the folders it mentions."""
 
     ROOTS: ClassVar[tuple[str, ...]] = ("work_root", "records_root", "raw_root", "inputs_root", "evidence_root")
-    ADDRESS_RE: ClassVar[str] = r"^issue-(\d+)/"  # the address of a job of a subject's round names the subject
+    # how the address of a job says whose it is: a subject's round's by the subject's number, one of autodev's by
+    # its issue. buffer-api serves both to the page, which parses an address by them
+    ADDRESS_RE: ClassVar[str] = r"^issue-(\d+)/"
+    SNIPPET_ADDRESS_RE: ClassVar[str] = r"^[^/]+__[^/]+/issue-(\d+)/"
 
     state_dir: Path  # trusted and never mounted into a job: mirrors, job ids, logs
     work_root: Path  # job workspaces, and nothing else once every other root has a place of its own

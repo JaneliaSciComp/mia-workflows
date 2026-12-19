@@ -70,6 +70,7 @@ Check permissions and restrict access to the service before startup. Page action
 Keep the ledger's service directory outside every writable sandbox mount.</td></tr>
 <tr><td>temporal.state_dir, csub.run_dir</td><td>Local disk for managed Temporal and runtime sockets. Verify space and ownership.</td></tr>
 <tr><td>paths.work_root, storage_root, raw_root, staged_root</td><td>Shared with jobs. Training nodes must read the staged path under the same absolute name.</td></tr>
+<tr><td>paths.records_root, inputs_root, evidence_root</td><td>Optional. Left out, each lies in the work root. Set, each must exist before <code>mia up</code>, and mia-data and mia-buffers must name the same one (Reference, Directories).</td></tr>
 <tr><td>paths.state_root</td><td>Prefer backed-up storage separate from the ledger disk. Check the service-specific state directory for backups and archives.</td></tr>
 <tr><td>csub.policy_dir</td><td>Under home, accessible to the broker but outside writable worker mounts.</td></tr>
 </tbody></table>
@@ -124,8 +125,9 @@ activity (a job submit) hold up every round's next step.</p></li>
 sandbox: localhost inside it is not the host.</p>
 <p>If clients use a different address through a proxy, set <code>service.public_url</code> for links and training
 examples. Workers still call <code>service.url</code>.</p>
-<p>Match the buffers service's <code>storage_root</code> to mia-data's prepared outputs. The default raw cache
-is mia-data's <code>&lt;work_root&gt;/_cache</code>.</p>
+<p>mia-data and mia-buffers share the saved crops, the raw cache, the job records, the copies jobs read and the
+evidence. Name each once, in the shared <code>paths</code> block: <code>mia up</code> refuses a file whose services
+name two. The default raw cache is <code>&lt;work_root&gt;/_cache</code>.</p>
 <p><code>buffers_repo</code> identifies workflows and budget roots. It is not an issue queue.</p>
 <h2 id="chapter-admin-2">2. Start, stop and observe</h2>
 <p>
