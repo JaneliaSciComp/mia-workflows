@@ -140,8 +140,8 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
 - **One module names every directory.** A service's `cfg.paths` is a `Layout` (`mia_core/layout.py`): it
   answers for a directory by name or by the id that names it (`raw(record)`, `round(number, round_id)`,
   `record_file(address)`, `state("rounds")`), and each root is a setting of the `paths` block whose default is
-  its place in the work root. No other module joins a name onto a root: `test_layout.py` reads every module
-  and fails on one. A new directory is a function of the layout; a new root is a setting there, a row of
+  its place in the work root. No other module joins a fixed name onto a root: `test_layout.py` reads every
+  module and fails on one. A new directory is a function of the layout; a new root is a setting there, a row of
   `ACCESS` for each worker that uses it (the sandbox binds and the start checks come from that table), and a
   line of the Reference (Directories). `mia up` refuses services that name a shared directory differently.
 - **Every job leaves a record, and only the job runner writes it.** `CsubJobs` writes
