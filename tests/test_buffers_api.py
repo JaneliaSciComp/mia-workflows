@@ -1522,7 +1522,8 @@ def test_the_learned_limit_is_shown_and_holds_only_with_learn(tmp_path, monkeypa
     slots = call(s, "GET", f"/hosts/{host}")[1]["slots"]
     assert (slots["held"], slots["limit"], slots["learned"]) == (3, 3, 4)
     assert slots["why"] == "4: not yet used at 4 for 30 minutes"
-    assert slots["levels"] == [{"level": 3, "minutes": 30, "wait_share": pytest.approx(0.1), "full": False}]
+    level = {"level": 3, "minutes": 30, "wait_share": pytest.approx(0.1), "full": False, "again": False}
+    assert slots["levels"] == [level]
     listed = {entry["host"]: entry["slots"] for entry in call(s, "GET", "/hosts")[1]["hosts"]}
     assert listed[host] == {"held": 3, "limit": 3, "learned": 4}
     monkeypatch.setattr(s, "_host_slots", lambda: HostSlotsCfg(learn=True))

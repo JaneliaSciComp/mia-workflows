@@ -453,25 +453,37 @@ ends as the next begins makes no level above the limit.</li>
 <li><b>A minute is evidence</b> when every slot held in it is freed and its job's transfers have arrived, and the
 host's transfer rows of that minute hold some connection time or some waiting. Any other minute counts for no
 level. So a running job, a killed job and a minute in which nobody read never raise a limit.</li>
-<li><b>The wait share of a level</b> is taken over the host's transfer rows in the level's minutes of evidence:
+<li><b>The wait share of a level</b> is taken over the host's transfer rows in the level's newest 30 minutes of
+evidence, whatever came before them:
 <code>waited / (waited + connection_seconds)</code>, where <code>waited</code> is <code>asked_wait_seconds +
 backoff_seconds</code>. Both are measured by the harness, and neither says which answer caused the wait.</li>
 <li>A level counts once it has 30 minutes of evidence (<code>EVIDENCE_MINUTES</code>). It is <b>full</b> when its
 wait share is over 40% (<code>FULL_SHARE</code>), and clean otherwise.</li>
-<li><b>The limit</b> is one below the lowest full level. With no full level it is one above the highest clean
-level, and at least <code>start</code>. It is never under 1 or over <code>max</code>.</li>
+<li><b>A full level is tried again</b> once its newest evidence is over six hours old
+(<code>RETRY_HOURS</code>): with the limit below it no job runs there, so nothing new would be learned. It is on
+trial while a pause of six hours lies among its newest 30 minutes of evidence, whatever the minutes since the pause
+say, and is listed with the wait share it was full by (<code>_verdict</code>). Once its newest 30 minutes have no
+such pause among them, they alone say full or clean. A clean level stays clean for the seven days.</li>
+<li><b>The limit</b> is one below the lowest full level that is not on trial, whatever is above that level. With
+no such level it is one above the highest clean level, and at least <code>start</code>. Whichever it is, it is no
+more than the lowest level on trial, so levels are tried again one at a time, from the lowest. A level with under
+30 minutes of evidence decides nothing. The limit is never under 1 or over <code>max</code>.</li>
 </ul>
 <p>Read as behaviour:</p>
 <ul>
 <li>A host that is used at its limit for 30 minutes without much waiting gets one more job.</li>
-<li>A host whose jobs wait more than 40% of their time at some level is held one below that level. It is tried at
-that level again once the evidence is over seven days old.</li>
+<li>A host whose jobs wait more than 40% of their time at some level is held one below that level. Six hours after
+its last job there it is given one job more, up to that level: 30 minutes of jobs there send it back down for
+another six hours, or let it go on up.</li>
+<li>A host that has stopped refusing, or has begun to, shows it after 30 minutes of jobs at the level, however
+long it was otherwise before.</li>
 <li>A host with little traffic never has 30 minutes at a level and stays at <code>start</code>.</li>
 </ul>
 <p>A pattern's limit is read from the transfer rows of the hosts under its domain. <code>GET /hosts</code> gives
 each host's learned limit as <code>slots.learned</code>. <code>GET /hosts/&lt;host&gt;</code> adds one sentence of
 why (<code>slots.why</code>) and the levels it was read from (<code>slots.levels</code>: per level the minutes of
-evidence, the wait share and whether it is full, which is null under 30 minutes).</p>
+evidence, the wait share of the newest 30 or, of a level on trial, the one it was full by, whether it is full,
+which is null under 30 minutes, and as <code>again</code> whether a full level is on trial).</p>
 <h3 id="reference-a-rounds-wait">A round's wait for a slot</h3>
 <p>A job that is told to wait holds nothing while it waits, and its round looks before it asks again. A look is
 <code>POST /budgets/&lt;root&gt;/room</code> (the activity <code>slot_room</code>). It reserves nothing, so the
