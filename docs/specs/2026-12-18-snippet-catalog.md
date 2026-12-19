@@ -1,6 +1,6 @@
 # MIA: the snippet catalog as it grows — Spec
 
-**Status:** draft v0.3 · 2026-12-18 · not approved; nothing is built. The question is the user's (2026-12-18): the
+**Status:** draft v0.4 · 2026-12-18 · not approved; nothing is built. The question is the user's (2026-12-18): the
 snippets repository holds several hundred snippets now; how does that scale, how are snippets matched, and what
 should change. This spec records what was measured that day (§2), weighs a review by Codex the user passed on (§3),
 and says what to build (§4) and what to leave, with what would reopen each (§5). Choices that are the author's and
@@ -9,13 +9,15 @@ agent: which activities already keep off the loop (§4.2), who makes the link (�
 the rule and what a snippets issue names (§4.3), and the fallback if a linked catalog cannot be searched (§6).
 v0.3 takes in a second review by Codex, each point checked against the code: a catalog is complete or absent
 (§4.1), a round prepared before the restart runs after it (§4.1), what the lineage rule stops and what it does
-not (§4.3), what rules a reader out (§4.4), and what the ranking test measured (§2).
+not (§4.3), what rules a reader out (§4.4), and what the ranking test measured (§2). v0.4 holds the user's
+decision of 2026-12-18 on the lineage of snippets: no check is built, in CI or in a round; the snippets issue of
+a rework names the newest version of the reader (§4.3, §5.3).
 
 ## 1. Intent
 
 A round that needs a reader finds the one that exists, at the cost it has today, however many snippets there are.
-Starting two hundred rounds at once does not stall the worker. A new snippet builds on the newest version of the
-reader it replaces, where that version is known when the snippet is tested.
+Starting two hundred rounds at once does not stall the worker. A rework of a dataset is asked to build on the
+newest version of its reader.
 
 Nothing is added that has to be operated or kept in step by hand: no search service, no index a person maintains,
 no second description of a snippet beside its `snippet.yaml`.
@@ -84,7 +86,7 @@ The scripts behind these numbers are in the local `notes/2026-12-18-snippet-cata
 | A. Build the catalog once per commit, share it read-only, use it for binding validation, move the file work off the loop | Taken whole (§4.1, §4.2). It is the fix the note of 2026-12-16 proposed. |
 | B. A searchable index and a ranked shortlist of 10 to 20 candidates per array | Not built (§5.1). The ranking that the existing metadata allows puts the right reader in the first 20 for 22 % of reuses; a list that is wrong four times in five steers the agent away. The prompt is corrected to say how the catalog is searched (§4.4). |
 | C. Before `needs_snippet`, name the closest readers and why they fail | Holds already; the prompt says it outright (§4.4). |
-| C. Before developing, look for a snippet merged since the round's pin | Not built (§5.2). The copies that were written close together were written at the same time: nothing was merged yet to find. What is built is the rule that a new snippet builds on the newest version (§4.3). |
+| C. Before developing, look for a snippet merged since the round's pin | Not built (§5.2). The copies that were written close together were written at the same time: nothing was merged yet to find. What is built: the snippets issue of a rework names the newest version of the reader (§4.3). |
 | D. An offline benchmark of candidate retrieval | Run once, by hand (§2). It measures a retriever, and none is built. §5 says which numbers reopen B. |
 | No mass consolidation, no retrieval service, keep immutable snippets and the agent | Agreed. |
 
@@ -136,51 +138,21 @@ hundred.
 *Call:* the other activities with a file read or write of their own on the loop (the note of 2026-12-16 counts
 nineteen in all) stay as they are until a measurement names one.
 
-### 4.3 A new snippet builds on the newest version
+### 4.3 A rework is asked to build on the newest version
 
-A new snippet may not supersede a snippet that already has a successor which is not withdrawn: it supersedes
-the successor. Those are the names `visible_snippets` hides for a successor today, so the rule has no definition
-of its own. A withdrawn snippet with no such successor may be superseded: that is how a withdrawn reader is
-replaced. Where a snippet has several newest versions (the six forks), superseding one of them passes.
+38 of the 45 superseded snippets are still named by the bindings of prepared datasets. A rework of such a
+dataset (a reviewer rejected its crops) asks the developer to supersede the binding's reader, and a snippet that
+supersedes a reader which already has a successor forks it.
 
-What the rule is for: 38 of the 45 superseded snippets are still named by the bindings of prepared datasets,
-and a rework of such a dataset asks the developer to supersede the binding's reader, which forks it. Of the six
-forks of §2 the rule would have refused one when its head was tested (the one written four days after the first
-successor), and the one written by hand at the pull request to the prod repository. It stops a fork that is
-known when a snippet is tested; it does not make forks impossible.
+`open_snippet_issue`: an issue that asks for a snippet to supersede a binding's reader names the newest versions
+of that reader at the round's pin, from `names.json`, where the reader has any, and asks the developer to
+supersede those. The newer reader is not tried on the dataset first: a person's Restart matches among the
+offered snippets.
 
-- **mia-snippets, `ci/check_pr.py`:** a pull request fails when a snippet it adds names in `supersedes` a
-  snippet the base does not hold, or one that a snippet of the base which is not withdrawn already supersedes
-  (the message names the offered snippets that descend from it), or when two snippets it adds supersede the
-  same one. `SPEC.md` §1 states the rule. This covers pull requests written by hand and the one that takes work
-  to the prod repository.
-- **mia-data, `adopt_pr_binding`:** the head of an open pull request that breaks the rule against the base
-  branch as it stands fails its test, as a wrongly named snippet does, and the developer is told which snippet to
-  supersede. How the worker learns the base's lineage (the catalog of the base's head, §4.1) is the builder's.
-- **mia-data, `open_snippet_issue`:** an issue that asks for a snippet to supersede a binding's reader (a
-  reviewer rejected its crops) names the newest versions of that reader at the round's pin, from `names.json`,
-  where the reader has any. The newer reader is not tried on the dataset first: a person's Restart matches
-  among the offered snippets.
-- A snippet that became superseded after the round's pin is found by the check alone: the head fails once and
-  the developer builds on the newer one. That costs one more developer round in those cases.
-- The six forks that exist stay. Each newest version is a valid reader, and a later snippet may supersede several
-  (`supersedes` takes a list).
-
-Known limits, accepted:
-
-- Two pull requests that both pass still fork when the second head was last tested before the first was merged.
-  That can be days: a set may wait that long for its review, and nothing tests a head again when the base
-  moves. The two pairs merged ten minutes apart are this case.
-- A merge of the prod repository's `main` into a fork brings whatever the two installations each wrote, and
-  work on the snippets `dev` branch reaches the fork's `main` by a merge with no pull request.
-- The rule is about lineage. Nothing checks, today or with it, that a successor reads everything the snippet it
-  hides reads; a successor that does not is withdrawn, which puts the hidden reader back on offer.
-
-The first two show in the count of §2 when it is taken again.
-
-*Call:* both places. The check in CI alone would cover every pull request, but it runs when a head is pushed and
-says nothing to autodev's developer; the check in `adopt_pr_binding` runs against the base as it is when the head
-is tested and reaches the developer as a failed test.
+Nothing checks what the developer then writes (§5.3). A reader that got a successor after the round's pin, two
+snippets written at the same time, and the work of two installations fork as they do today. The six forks that
+exist stay: each newest version is a valid reader, and a later snippet may supersede several (`supersedes` takes
+a list).
 
 ### 4.4 The match prompt says how the catalog is searched
 
@@ -212,13 +184,19 @@ No worker check is added: the agent does this today in every case measured.
 2. **A second match before a snippet is commissioned.** It costs a match for every request and finds only a
    snippet that was merged in the meantime. Reopened if the count of §2 shows copies written hours apart, after
    the first was merged.
-3. **Embeddings, a vector store, a retrieval service.** Nothing above needs one.
-4. **Consolidating the existing snippets.** A merged snippet is never edited, and 38 of the 45 superseded
+3. **A check that a new snippet supersedes only a newest version**, in the snippets repository's CI or where a
+   round tests the head of a pull request (`adopt_pr_binding`). Decided by the user. Of the six forks of §2 it
+   would have refused one when its head was tested and one at the pull request to the prod repository; the others
+   were written at the same time or by two installations. A fork loses no reader: both newest versions stay on
+   offer. Reopened if forks written a day or more after the first successor keep appearing once the issue names
+   the newest version.
+4. **Embeddings, a vector store, a retrieval service.** Nothing above needs one.
+5. **Consolidating the existing snippets.** A merged snippet is never edited, and 38 of the 45 superseded
    snippets are still named by the bindings of prepared datasets.
-5. **Tar, rar5 and 7z members in the harness's transport.** 51 offered snippets carry their own reading of these
+6. **Tar, rar5 and 7z members in the harness's transport.** 51 offered snippets carry their own reading of these
    archives. The harness holds what every dataset needs (mia-snippets `SPEC.md` §0), and no round fails for the
    lack of it.
-6. **Image and annotation snippets apart, or code shared between snippets.** 14 % of the snippets' lines are
+7. **Image and annotation snippets apart, or code shared between snippets.** 14 % of the snippets' lines are
    function bodies found in two or more snippets. A snippet costs $7.60 to write; the split is a redesign of
    the reader interface. Reopened by a decision of the user's, not by a number.
 
@@ -235,12 +213,7 @@ No worker check is added: the agent does this today in every case measured.
   command, run in that workspace, leaves `catalog` a link to it. The replay fixtures cannot show this.
 - `_check_binding` accepts and refuses the same bindings as before, for a new match and for a tested binding
   that names a superseded snippet, and never parses a `snippet.yaml`.
-- `adopt_pr_binding` fails the head of an open pull request whose snippet supersedes a snippet the base already
-  supersedes, names the snippets to supersede, and passes one that supersedes a newest version, a snippet whose
-  only successor is withdrawn, or a withdrawn snippet with no successor. A merged pull request is not failed.
 - `open_snippet_issue` for a rejected binding whose reader has a successor at the pin names the successor.
-- `ci/test_check_pr.py` in mia-snippets: the same cases, a list in `supersedes`, a name the base does not
-  hold, and two added snippets that supersede the same one.
 - The replay fixtures pass unchanged.
 - After the next request that opens a hundred rounds or more on dev: the worker's log holds no `TMPRL1101` for
   those rounds, and the `limits` activity's median latency in the first ten minutes stays under half a second
@@ -257,8 +230,7 @@ No worker check is added: the agent does this today in every case measured.
    before would submit a workspace prepared without copies, and its match would see no catalog; such a round is
    restarted.
 2. §4.4, the same way; it changes only a prompt.
-3. §4.3: the CI rule and the `SPEC.md` sentence on the snippets repository's `dev`, merged into the fork's
-   `main`; then `adopt_pr_binding`, on a branch here, merged onto `dev`, `mia restart`.
+3. §4.3, on a branch here, merged onto `dev`, `mia restart`. The snippets repository is not changed.
 
 Each step stands alone; none needs a harness change or a new staging version, and no dataset or buffer is
 touched.
@@ -266,9 +238,8 @@ touched.
 ## 8. Calls open to the user
 
 1. Only the four workspace builders move their file work to a thread now (§4.2).
-2. The rule that a new snippet builds on the newest version is checked in two places, CI and
-   `adopt_pr_binding`, a rework issue names the newest version at the pin without trying it first, and the six
-   existing forks are left (§4.3). It stops the forks known at a test, one or two of the six.
+2. Decided by the user, 2026-12-18: a rework issue names the newest version of the reader at the pin without
+   trying it first, no lineage check is built, and the six existing forks are left (§4.3, §5.3).
 3. No index and no shortlist until one of the three numbers of §5.1 is reached.
 4. No second match before a snippet is commissioned (§5.2).
-5. The split of image and annotation snippets stays undecided, as the draft of 2026-11-16 left it (§5.6).
+5. The split of image and annotation snippets stays undecided, as the draft of 2026-11-16 left it (§5.7).
