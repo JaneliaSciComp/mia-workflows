@@ -7,6 +7,7 @@ import {
   el,
   flowRow,
   ghIcon,
+  helpLink,
   lifecycle,
   link,
   stageHelp,
@@ -486,6 +487,7 @@ export function timelineCard(entries, skips, actions, cases) {
   const log = el(
     "div",
     { class: "card" },
+    helpLink("#docs/guide/7", "How to read a timeline"),
     el("h2", {}, "Timeline"),
     el("div", { class: "sub" }, "What was asked and what each round did, newest first: a round opens on a click."),
   );

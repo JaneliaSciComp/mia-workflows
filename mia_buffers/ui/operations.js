@@ -10,6 +10,7 @@ import {
   fmtBytes,
   folderLink,
   ghIcon,
+  helpLink,
   kv,
   num,
   pct,
@@ -95,11 +96,10 @@ export async function viewCache() {
   const totals = card(
     "Totals against the quotas",
     rules.filter(Boolean).join(" "),
+    helpLink("#docs/admin/5", "How to check capacity and eviction"),
     meter("raw cache", raw?.bytes || 0, quota.raw_bytes),
     meter("staged pyramids", staged?.bytes || 0, quota.staged_bytes),
   );
-  const help = "How to check capacity and eviction";
-  totals.prepend(el("a", { class: "btn help", href: "#docs/admin/5", title: help, "aria-label": help }, "?"));
   root.replaceChildren(
     el(
       "section",

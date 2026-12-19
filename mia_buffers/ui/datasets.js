@@ -13,6 +13,7 @@ import {
   fmtBytes,
   folderLink,
   ghIcon,
+  helpLink,
   kv,
   link,
   num,
@@ -394,6 +395,7 @@ export function datasetCards(d) {
       card(
         "Crops",
         `${num(ds.crops || ds.previews.length)} saved; the first ${num(ds.previews.length)} with their annotation overlay. Hover one for its full size, click to open it.`,
+        helpLink("#docs/guide/what-evidence-merits-approval", "How should I assess a crop?"),
         el(
           "div",
           { class: "gallery" },

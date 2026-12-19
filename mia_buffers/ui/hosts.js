@@ -1,7 +1,7 @@
 // The hosts jobs may download from: on a dataset's page how each it needs stands, with the buttons that approve it
 // for the dataset or for all datasets or take an approval back; the Hosts page, which lists every host the
 // installation knows with what it carried; a host's own page; and the one call to the route that approves them.
-import { $, card, datasetLink, el, fmtBytes, KIND_WORDS, num, pct, plural, statePill, when } from "./dom.js";
+import { $, card, datasetLink, el, fmtBytes, helpLink, KIND_WORDS, num, pct, plural, statePill, when } from "./dom.js";
 import { api, banner, JSON_HEADERS, load, S } from "./api.js";
 import { failedAnswer } from "./job.js";
 
@@ -129,7 +129,7 @@ export function hostsCard(record, answer, reload) {
     card(
       "Hosts",
       "Each host this dataset's jobs download from or were refused, and whether they may reach it.",
-      el("a", { href: "#docs/guide/hosts" }, "Which hosts should I approve?"),
+      helpLink("#docs/guide/hosts", "Which hosts should I approve?"),
       ...kids,
     );
   if (!answer) return null; // the request failed: the banner says how
@@ -419,7 +419,12 @@ function hostsTable(name, items, reload) {
     draw();
   };
   draw();
-  return card(titles[name], HOSTS_SUB[name], box);
+  return card(
+    titles[name],
+    HOSTS_SUB[name],
+    name === "waiting" ? helpLink("#docs/guide/hosts", "Which hosts should I approve?") : null,
+    box,
+  );
 }
 
 // The Hosts page (no `host`) or a host's page.
@@ -516,6 +521,7 @@ function slotsCard(slots) {
   return card(
     "Jobs at once",
     "How many jobs may read from this host at the same time, counted over every dataset and round.",
+    helpLink("#docs/reference/a-hosts-limit", "How a host's limit is set"),
     el("p", {}, `${jobsWords(slots)} jobs hold a slot now.`),
     el(
       "p",

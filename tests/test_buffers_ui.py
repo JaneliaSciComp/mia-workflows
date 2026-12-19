@@ -196,6 +196,20 @@ def test_doc_links_reach_stable_chapters_or_named_sections() -> None:
         assert set(links) <= destinations, (source, set(links) - destinations)
 
 
+def test_a_help_link_is_a_question_mark_in_its_cards_corner() -> None:
+    """A link to the docs about a card is a round "?" before the card's title, wherever it is among the content,
+    and says where it leads as its help text. The page spells no such link out."""
+    kids = run_js(
+        'print(card("Hosts", "sub", "text", helpLink("#docs/guide/hosts", "Which hosts?")).kids.map(html));',
+        {"dom.js": "card, helpLink"},
+    )
+    link = '<a class="btn help" href="#docs/guide/hosts" title="Which hosts?" aria-label="Which hosts?">?</a>'
+    assert kids == [link, "<h2>Hosts</h2>", '<div class="sub">sub</div>', "text"]
+    for source, text in FILES.items():
+        if source.endswith(".js") or source == "index.html":
+            assert not re.search(r'el\("a", \{ href: "#docs/[^"]+" \}, "[A-Z]|<p[^>]*><a href="#docs/', text), source
+
+
 def test_doc_search_matches_all_terms_in_one_section_and_prioritizes_headings() -> None:
     sections = [
         {"title": "Definitions", "text": "ready.min_fraction in the plan", "href": "#docs/guide/1"},

@@ -13,6 +13,7 @@ import {
   fmt,
   folderLink,
   ghIcon,
+  helpLink,
   hoverable,
   kv,
   lifecycle,
@@ -370,6 +371,7 @@ async function viewBuffer(root, id, refresh) {
         card(
           "Recipe",
           "What this buffer was built with, and what it serves.",
+          helpLink("#docs/guide/reproduce", "Can I reproduce a run with its buffer ID?"),
           status
             ? kv([
                 [
