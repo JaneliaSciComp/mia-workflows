@@ -1,7 +1,8 @@
 # MIA: one limit per host for every job, learned from what the host does — Spec
 
-**Status:** v0.10 · 2026-12-19 · approved 2026-12-18 with the defaults of §10; built on the branch
-`host-slots-spec` (§12 says what the build settled). v0.10: a level is judged by its newest evidence and a
+**Status:** v0.11 · 2026-12-19 · approved 2026-12-18 with the defaults of §10; built on the branch
+`host-slots-spec` (§12 says what the build settled). v0.11: what a trial is and how several levels decide
+one limit (§5.5; a review of v0.10's build, §12, the design and the figures kept on the user's word). v0.10: a level is judged by its newest evidence and a
 full level is tried again after six hours, so a limit rises as readily as it falls (§5.5; the check on dev,
 §12, and the user's go 2026-12-19). v0.9: roots that hold the same take turns (§5.2; a
 review of v0.8 showed a root kept waiting on a host of one slot, and among four roots on three slots).
@@ -278,16 +279,37 @@ share is over 40% (*call*, §10), and **clean** otherwise.
 
 **A full level is tried again after six hours** (*call*). With the limit held below it no job runs at a full
 level, so nothing new is learned there, and what filled the host may have gone: another installation's jobs
-from the same address, an hour of the archive's own trouble. A full level whose newest evidence is over six
-hours old is **on trial**: it no longer holds the limit down, and it stays on trial until 30 minutes of
-evidence have come in at it with no pause of six hours among them, which then say full or clean. A clean
-level stays clean for the seven days.
+from the same address, an hour of the archive's own trouble.
 
-    limit = (the lowest full level that is not on trial) - 1        when there is one
-          = the larger of start and (the highest clean level) + 1   otherwise,
-            and no more than the lowest level on trial
+- A full level whose newest evidence is over six hours old is **on trial**. It no longer holds the limit
+  down.
+- **A trial ends with 30 new minutes, and with nothing less.** While a pause of six hours lies among the
+  level's newest 30 minutes of evidence, the level is on trial whatever the minutes since the pause say: one
+  clean minute does not make it clean, and 29 do not. It is shown with the wait share it was full by.
+- Once its newest 30 minutes have no such pause among them, they alone say full or clean. Full, it holds the
+  limit down for six hours more.
+- A trial that is broken off goes on: ten minutes at the level, a pause of six hours and ten more are still
+  a trial.
+- A clean level stays clean for the seven days, and a level that was clean before a pause is judged by its
+  newest 30 minutes as any other.
 
-and never under 1 or over `max`.
+**Each level is in one of four states**: no verdict (under 30 minutes of evidence), clean, full, on trial.
+One limit comes from all of them, in three steps:
+
+    1. limit = (the lowest full level) - 1                              when a level is full
+             = the larger of start and (the highest clean level) + 1    otherwise
+    2. limit = no more than the lowest level on trial
+    3. limit = at least 1 and at most max
+
+Read level by level:
+
+- **A level with no verdict** decides nothing: it neither holds the limit down nor raises it.
+- **The lowest full level decides, whatever is above it.** A clean level above a full one changes nothing.
+- **A level on trial caps the limit at itself**, under a full level above it, under clean levels above it
+  and under `start`. A level on trial above the limit of step 1 changes nothing.
+- **Levels on trial are tried one at a time, from the lowest.** With two and three both on trial the limit is
+  two. When two has turned clean the limit is three, and three is tried. When two has turned full the limit
+  is one, and three waits on trial.
 
 Read as behaviour:
 
@@ -296,8 +318,9 @@ Read as behaviour:
 - Six hours after its last job at that level the host is given one job more, up to that level. Thirty minutes
   of jobs there send it back down for another six hours, or let it go on up, one level at a time.
 - A host with little traffic never has 30 minutes at a level and stays at `start`.
-- A host that is used at a level for a few minutes a day, and refuses each time, never has 30 minutes there
-  without a pause: the level stays on trial and the limit is not held below it.
+- A host that is used at a level for a few minutes a day, and refuses each time, is full there once it has
+  30 minutes, and from the next day on never has 30 minutes without a pause: the level stays on trial, and
+  the limit is at it and not below it.
 
 With the figures of §2, taking jobs reading in a minute as the level (slot history does not exist yet): Zenodo
 is full at eight, so its limit is seven, where its throughput peaks. The EBI host is clean at every level and
@@ -391,7 +414,9 @@ A learned limit is a number nobody typed, so it is shown wherever a host is (the
 - The limit as a function of rows: a host with no rows; clean at its limit for 30 minutes and for 29; full at
   one level and clean above it; evidence older than seven days; `max`; 30 clean minutes after a long time full
   and 30 full minutes after a long time clean; a full level five and seven hours after its last job; a level
-  on trial with ten new minutes, with 30 clean ones and with 30 full ones; a minute with a job still running, a
+  on trial with ten new minutes, with 30 clean ones and with 30 full ones; a level that was full at 41% with
+  1, 10 and 29 clean minutes since; a trial over a second pause; a level on trial under a full level, and
+  under clean ones; two levels on trial, the lower one then clean and then full; a minute with a job still running, a
   minute nobody read in and a job whose transfers never arrived raise nothing; a handover within a minute
   makes no level above the limit; the figures of §2 as fixtures.
 - The reservation: a slot per host; all or none for a job on two hosts; a refusal that names the host and
@@ -532,5 +557,13 @@ within a minute of each other, with the limit 3.
   learned on such a day has to rise again when the day is over, which v0.10 is for: with the seven days
   pooled, 58 full minutes at a level needed 75 clean ones to be outweighed, and with `learn` on no job would
   have run at that level to deliver them.
+
+A review of v0.10's build (2026-12-19) reported two defects of the learned limit, each reproduced as a test
+before it was fixed:
+
+- **A trial ended with the first clean minute** where the level had been full by a little: the trial was read
+  from the mixed share of old and new minutes. It is read from what the level was before the pause.
+- **A full level above a level on trial passed it**: the limit was one below the full level. The lowest level
+  on trial caps the limit whichever rule gave it, which v0.10's formula did not say.
 
 Owed: what §5.3 only counts, the events a look costs.

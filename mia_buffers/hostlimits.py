@@ -24,8 +24,8 @@ def levels(slots: list[dict], transfers: list[dict], now: float) -> list[dict]:
     level is the mean number of slots held over it, rounded. A minute is evidence when every slot held in it is
     freed and its job's transfers have arrived, and the host's rows of the minute hold connection time or
     waiting; any other minute counts for no level. `minutes` are all of the level's, `wait_share` is over its
-    newest EVIDENCE_MINUTES, and `full` is None under EVIDENCE_MINUTES. `again`: the level is full and on trial
-    (`_judged`)."""
+    newest EVIDENCE_MINUTES, and `full` is None under EVIDENCE_MINUTES. `again`: the level is full and on trial,
+    and its `wait_share` is the one it was full by (`_verdict`)."""
     oldest = now - WINDOW_DAYS * 86400
     held: dict[int, float] = defaultdict(float)  # minute -> slot-seconds
     open_minutes: set[int] = set()  # a job still runs in it, or its transfers have not arrived
@@ -53,41 +53,48 @@ def levels(slots: list[dict], transfers: list[dict], now: float) -> list[dict]:
 
 
 def _judged(slots_held: int, minutes: list[tuple[int, float, float]], now: float) -> dict:
-    """One level's entry from its minutes of evidence, newest first. Its wait share is over the newest
-    EVIDENCE_MINUTES. A full level is on trial (`again`) once its newest evidence is over RETRY_HOURS old, and
-    until its newest EVIDENCE_MINUTES have no pause that long among them: what it was like before the pause
-    no longer holds the limit down, and a few new minutes do not yet say what it is like now."""
+    """One level's entry from its minutes of evidence, newest first."""
+    full, again, share = _verdict(minutes, now)
+    return {"level": slots_held, "minutes": len(minutes), "wait_share": share, "full": full, "again": again}
+
+
+def _verdict(minutes: list[tuple[int, float, float]], now: float) -> tuple[bool | None, bool, float]:
+    """What a level's minutes of evidence, newest first, say of it: (full, on trial, wait share). Its wait
+    share is over its newest EVIDENCE_MINUTES, and it is full over FULL_SHARE; under EVIDENCE_MINUTES there
+    is no verdict. A full level is on trial once its newest evidence is over RETRY_HOURS old. It stays on
+    trial, with the share it was full by, while a pause that long lies among its newest EVIDENCE_MINUTES:
+    the minutes since the pause are too few to say what the level is like now, however clean they are."""
     newest, pause = minutes[:EVIDENCE_MINUTES], RETRY_HOURS * 60
     waited, connected = sum(minute[1] for minute in newest), sum(minute[2] for minute in newest)
-    full = waited / (waited + connected) > FULL_SHARE if len(minutes) >= EVIDENCE_MINUTES else None
-    paused = any(later[0] - earlier[0] > pause for later, earlier in zip(newest, newest[1:], strict=False))
-    return {
-        "level": slots_held,
-        "minutes": len(minutes),
-        "wait_share": waited / (waited + connected),
-        "full": full,
-        "again": bool(full) and (paused or now / 60 - newest[0][0] > pause),
-    }
+    share = waited / (waited + connected)
+    since = next((at for at in range(1, len(newest)) if newest[at - 1][0] - newest[at][0] > pause), None)
+    if since is not None:
+        was_full, _, was_share = _verdict(minutes[since:], now)  # the level before the pause, itself on trial or not
+        if was_full:
+            return True, True, was_share
+    full = share > FULL_SHARE if len(minutes) >= EVIDENCE_MINUTES else None
+    return full, bool(full) and now / 60 - newest[0][0] > pause, share
 
 
 def learned(found: list[dict], start: int, most: int) -> tuple[int, str]:
-    """The host's limit from its `levels`, and one sentence of why: one below its lowest full level that is not
-    on trial, else one above its highest clean level, at least `start` and no more than its lowest level on
-    trial; never under 1 or over `most`."""
+    """The host's limit from its `levels`, and one sentence of why. One below its lowest full level that is not
+    on trial; with none, one above its highest clean level and at least `start`. Whichever it is, no more than
+    its lowest level on trial: levels are tried again one at a time, from the lowest. Never under 1 or over
+    `most`."""
     counted = [at for at in found if at["full"] is not None]
     full = next((at for at in counted if at["full"] and not at["again"]), None)
+    clean = max((at["level"] for at in counted if not at["full"]), default=0)
     if full is not None:
         limit = min(max(full["level"] - 1, 1), most)
         share = round(full["wait_share"] * 100)
-        why = f"at {full['level']} its jobs waited {share}% of their time, over its last {EVIDENCE_MINUTES} minutes"
-        return limit, f"{limit}: {why} there"
-    clean = max((at["level"] for at in counted if not at["full"]), default=0)
-    limit = min(max(start, clean + 1, 1), most)
-    trial = next((at for at in counted if at["full"]), None)
+        why = (
+            f"at {full['level']} its jobs waited {share}% of their time, over its last {EVIDENCE_MINUTES} minutes there"
+        )
+    else:
+        limit = min(max(start, clean + 1, 1), most)
+        why = "no host gets more" if clean >= limit else f"not yet used at {limit} for {EVIDENCE_MINUTES} minutes"
+    trial = next((at for at in counted if at["again"]), None)
     if trial is not None and trial["level"] <= limit:
         limit, share = trial["level"], round(trial["wait_share"] * 100)
         why = f"tried again, {RETRY_HOURS} hours after its jobs waited {share}% of their time at {limit}"
-        return limit, f"{limit}: {why}"
-    if clean >= limit:
-        return limit, f"{limit}: no host gets more"
-    return limit, f"{limit}: not yet used at {limit} for {EVIDENCE_MINUTES} minutes"
+    return limit, f"{limit}: {why}"

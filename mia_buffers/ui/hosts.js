@@ -530,7 +530,7 @@ function slotsCard(slots) {
             ["minutes", "The minutes at that many jobs in which every job has ended and delivered what it read.", true],
             [
               "waited",
-              "The share of their time the jobs spent waiting, over the newest 30 minutes at that many jobs.",
+              "The share of their time the jobs spent waiting in the newest 30 minutes at that many jobs.",
               true,
             ],
             ["", "Full: the jobs waited over 40% of their time. A full level is tried again after six hours."],

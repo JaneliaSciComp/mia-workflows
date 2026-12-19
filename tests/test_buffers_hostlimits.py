@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from mia_buffers.hostlimits import learned, levels
 
 NOW = 1_800_000_000.0 - 1_800_000_000.0 % 60  # on a minute
@@ -75,10 +77,53 @@ def test_a_full_level_is_tried_again_six_hours_after_its_last_job():
     assert after(used(4, 30, 0.9, 5.5))[0] == 3  # its last job at four ended five hours ago
     tried = (4, "4: tried again, 6 hours after its jobs waited 90% of their time at 4")
     assert after(used(4, 30, 0.9, 7)) == tried
-    assert after(used(4, 30, 0.9, 7), used(4, 10, 0.1, 0.5)) == (4, tried[1].replace("90%", "63%"))  # still on trial
+    assert after(used(4, 30, 0.9, 7), used(4, 10, 0.1, 0.5)) == tried  # still on trial
     assert after(used(4, 30, 0.9, 7), used(4, 30, 0.1, 0.5))[0] == 5  # thirty clean minutes: it goes on up
     assert after(used(4, 30, 0.9, 7), used(4, 30, 0.8, 0.5))[0] == 3  # thirty full ones: down for six hours more
     assert after(used(5, 30, 0.9, 7))[0] == 4  # a level on trial above the next one changes nothing
+
+
+@pytest.mark.parametrize(("new_minutes", "expected"), [(0, 4), (1, 4), (10, 4), (29, 4), (30, 5)])
+def test_a_trial_ends_with_thirty_new_minutes_however_clean_the_first_ones_are(new_minutes, expected):
+    """A level that was just full, at 41%: one clean minute brings its newest thirty under 40%."""
+    parts = [used(3, 30, 0.1, 1), used(4, 30, 0.41, 7)]
+    parts += [used(4, new_minutes, 0.0, 0.5)] if new_minutes else []
+    slots, rows = (sum(part, []) for part in zip(*parts, strict=True))
+    found = levels(slots, rows, NOW)
+    assert learned(found, 3, 12)[0] == expected
+    assert found[-1]["again"] is (new_minutes < 30) and found[-1]["full"] is (new_minutes < 30)
+
+
+def test_a_level_on_trial_caps_the_limit_below_a_full_level_above_it():
+    slots, rows = (sum(part, []) for part in zip(used(2, 30, 0.9, 7), used(5, 30, 0.9, 1), strict=True))
+    assert learned(levels(slots, rows, NOW), 3, 12) == (
+        2,
+        "2: tried again, 6 hours after its jobs waited 90% of their time at 2",
+    )
+
+
+def _limit_of(*uses):
+    """The limit learned from `used` results, with start 3 and at most 12."""
+    slots, rows = (sum(part, []) for part in zip(*uses, strict=True))
+    return learned(levels(slots, rows, NOW), 3, 12)[0]
+
+
+def test_levels_on_trial_are_tried_one_at_a_time_from_the_lowest():
+    both = [used(2, 30, 0.9, 9), used(3, 30, 0.9, 8)]
+    assert _limit_of(*both) == 2  # two and three were full, and both are on trial
+    assert _limit_of(*both, used(2, 30, 0.1, 1)) == 3  # two is clean now: three is tried
+    assert _limit_of(*both, used(2, 30, 0.8, 1)) == 1  # two is full again: three is not tried
+    assert _limit_of(*both, used(2, 30, 0.1, 2), used(3, 30, 0.1, 1)) == 4
+
+
+def test_a_clean_level_above_one_on_trial_does_not_pass_it():
+    assert _limit_of(used(2, 30, 0.9, 7), used(3, 30, 0.1, 1), used(4, 30, 0.1, 2)) == 2
+
+
+def test_a_trial_goes_on_over_a_second_pause():
+    twice = [used(4, 30, 0.9, 20), used(4, 10, 0.0, 13), used(4, 10, 0.0, 0.5)]  # ten minutes, twice, hours apart
+    assert _limit_of(used(3, 30, 0.1, 1), *twice) == 4
+    assert levels(*(sum(part, []) for part in zip(*twice, strict=True)), NOW)[0]["again"] is True
 
 
 def test_a_level_on_trial_is_listed_as_such():

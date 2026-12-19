@@ -461,11 +461,13 @@ backoff_seconds</code>. Both are measured by the harness, and neither says which
 wait share is over 40% (<code>FULL_SHARE</code>), and clean otherwise.</li>
 <li><b>A full level is tried again</b> once its newest evidence is over six hours old
 (<code>RETRY_HOURS</code>): with the limit below it no job runs there, so nothing new would be learned. It is on
-trial until its newest 30 minutes of evidence have no pause of six hours among them, and they then say full or
-clean. A clean level stays clean for the seven days.</li>
-<li><b>The limit</b> is one below the lowest full level that is not on trial. With none it is one above the
-highest clean level, at least <code>start</code>, and no more than the lowest level on trial. It is never under 1
-or over <code>max</code>.</li>
+trial while a pause of six hours lies among its newest 30 minutes of evidence, whatever the minutes since the pause
+say, and is listed with the wait share it was full by (<code>_verdict</code>). Once its newest 30 minutes have no
+such pause among them, they alone say full or clean. A clean level stays clean for the seven days.</li>
+<li><b>The limit</b> is one below the lowest full level that is not on trial, whatever is above that level. With
+no such level it is one above the highest clean level, and at least <code>start</code>. Whichever it is, it is no
+more than the lowest level on trial, so levels are tried again one at a time, from the lowest. A level with under
+30 minutes of evidence decides nothing. The limit is never under 1 or over <code>max</code>.</li>
 </ul>
 <p>Read as behaviour:</p>
 <ul>
@@ -480,8 +482,8 @@ long it was otherwise before.</li>
 <p>A pattern's limit is read from the transfer rows of the hosts under its domain. <code>GET /hosts</code> gives
 each host's learned limit as <code>slots.learned</code>. <code>GET /hosts/&lt;host&gt;</code> adds one sentence of
 why (<code>slots.why</code>) and the levels it was read from (<code>slots.levels</code>: per level the minutes of
-evidence, the wait share of the newest 30, whether it is full, which is null under 30 minutes, and as
-<code>again</code> whether a full level is on trial).</p>
+evidence, the wait share of the newest 30 or, of a level on trial, the one it was full by, whether it is full,
+which is null under 30 minutes, and as <code>again</code> whether a full level is on trial).</p>
 <h3 id="reference-a-rounds-wait">A round's wait for a slot</h3>
 <p>A job that is told to wait holds nothing while it waits, and its round looks before it asks again. A look is
 <code>POST /budgets/&lt;root&gt;/room</code> (the activity <code>slot_room</code>). It reserves nothing, so the
