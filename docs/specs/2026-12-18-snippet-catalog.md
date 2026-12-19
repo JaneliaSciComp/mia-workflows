@@ -1,6 +1,6 @@
 # MIA: the snippet catalog as it grows — Spec
 
-**Status:** draft v0.4 · 2026-12-18 · not approved; nothing is built. The question is the user's (2026-12-18): the
+**Status:** v0.5 · 2026-12-18 · approved by the user 2026-12-18 at v0.4. The question is the user's (2026-12-18): the
 snippets repository holds several hundred snippets now; how does that scale, how are snippets matched, and what
 should change. This spec records what was measured that day (§2), weighs a review by Codex the user passed on (§3),
 and says what to build (§4) and what to leave, with what would reopen each (§5). Choices that are the author's and
@@ -11,7 +11,10 @@ v0.3 takes in a second review by Codex, each point checked against the code: a c
 (§4.1), a round prepared before the restart runs after it (§4.1), what the lineage rule stops and what it does
 not (§4.3), what rules a reader out (§4.4), and what the ranking test measured (§2). v0.4 holds the user's
 decision of 2026-12-18 on the lineage of snippets: no check is built, in CI or in a round; the snippets issue of
-a rework names the newest version of the reader (§4.3, §5.3).
+a rework names the newest version of the reader (§4.3, §5.3). v0.5 holds what the check of §6 found before
+the build: Claude Code's `Glob` and `Grep` see a linked directory only when it is given as their path, so a job
+copies the commit's catalog into its workspace and links nothing (§4.1); and the directory is
+`_snippet_catalogs`, since `work_root/_catalog/<ref>` is a snapshot of the datasets catalog.
 
 ## 1. Intent
 
@@ -97,9 +100,9 @@ The scripts behind these numbers are in the local `notes/2026-12-18-snippet-cata
 The catalog of a commit is built once, beside its snapshot, and every job pinned to that commit reads the same
 files.
 
-- `work_root/_catalogs/<sha>/` holds `<name>.yaml` for every snippet a match is offered, byte for byte its
-  `snippet.yaml`, and `names.json`: the names a match is offered, the names a tested binding may use, the
-  withdrawn names with their reasons, and for each superseded snippet the names that supersede it.
+- `work_root/_snippet_catalogs/<sha>/` holds `catalog/<name>.yaml` for every snippet a match is offered, byte for byte
+  its `snippet.yaml`, and `names.json`: the names a match is offered, the names a tested binding may use, the withdrawn
+  names with their reasons, and for each superseded snippet the names that supersede it.
 - It is built from the snapshot by one function that any caller may call: under the snapshot's lock, into a
   temporary directory that is renamed into place, and made read-only, as a snapshot is. A caller that finds the
   directory uses it; a temporary directory a stopped build left is removed by the next one.
@@ -114,17 +117,19 @@ files.
   supersedes nothing, so that the head of a pull request with a broken file fails its own test and not the
   catalog of its commit; CI keeps such a file from the main branch.
 - The step that submits a match or a debugger job sees that the catalog of its commit exists, as it makes the
-  snapshot for a smoke or a crop job today. The job's command removes whatever is at `catalog` and makes it a
-  link to the commit's directory, beside the `snapshot` link it makes today (`_agent_job`); the job mounts the
-  directory read-only and Claude Code is given it beside the snapshot. The activities that prepare a workspace
-  write no catalog. So a workspace the code before prepared, with a directory of copies at `catalog` and no
-  catalog built for its commit, is submitted after the restart like any other: `ln -sfn` alone would put the
-  link inside that directory.
+  snapshot for a smoke or a crop job today. The job's command removes whatever is at `catalog` and copies the
+  commit's `catalog/` there, beside the `snapshot` link it makes (`_agent_job`); the job mounts the commit's
+  directory read-only. The copy is the job's work, on its own node: the worker writes no catalog file for a
+  round. A link in its place was tried: `Glob` for `catalog/*.yaml` and a `Grep` with no path find nothing
+  behind a link, and an agent that finds no description asks for a new snippet. The activities that prepare a
+  workspace write no catalog. So a workspace the code before prepared, with a directory of copies at `catalog`
+  and no catalog built for its commit, is submitted after the restart like any other.
 - The worker reads `names.json` through one function, kept per commit in the process and run in a thread; it
   builds the catalog where there is none. `_check_binding`, the save step's withdrawn check, `adopt_pr_binding`
   and the binding check of `mia_data/cli.py` ask that function, also for the head of a pull request. Only the
   builder of a catalog parses the `snippet.yaml` files.
-- A catalog is 1.3 MB beside a snapshot of 21 MB. Nothing removes either.
+- A catalog is 1.3 MB beside a snapshot of 21 MB, and each agent workspace holds a copy, as today. Nothing removes
+  them.
 
 No workflow changes: the same activities run in the same order with the same results.
 
@@ -209,8 +214,9 @@ No worker check is added: the agent does this today in every case measured.
   nothing kept in the process, and the next call builds it whole. A temporary directory a stopped build left is
   replaced. A directory with no `snippet.yaml` is left out and the build passes.
 - A workspace as the code before wrote it, with a directory of copies at `catalog` and no catalog built for its
-  commit: the submit of a match job and of a debugger job builds the catalog, and the link step of the job's
-  command, run in that workspace, leaves `catalog` a link to it. The replay fixtures cannot show this.
+  commit: the submit of a match job and of a debugger job builds the catalog, and the copy step of the job's
+  command, run in that workspace, leaves `catalog` holding the commit's descriptions. The replay fixtures cannot
+  show this.
 - `_check_binding` accepts and refuses the same bindings as before, for a new match and for a tested binding
   that names a superseded snippet, and never parses a `snippet.yaml`.
 - `open_snippet_issue` for a rejected binding whose reader has a successor at the pin names the successor.
@@ -218,17 +224,16 @@ No worker check is added: the agent does this today in every case measured.
 - After the next request that opens a hundred rounds or more on dev: the worker's log holds no `TMPRL1101` for
   those rounds, and the `limits` activity's median latency in the first ten minutes stays under half a second
   (the method of the note of 2026-12-16).
-- One match on dev before the merge, to see that the job lists, searches (`Grep`, `Glob`, `grep`) and reads the
-  linked catalog inside its sandbox. If a tool does not follow the link, the workspace keeps its copies, written
-  in a thread from the commit's catalog: the parse still happens once per commit.
+- Run before the build, in a directory with `catalog` linked to another: `Glob` with the pattern
+  `catalog/*.yaml` and `Grep` with no path found nothing, and both found the files with `catalog` as their
+  path. Hence the copy of §4.1.
 
 ## 7. Order and rollout
 
 1. §4.1 and §4.2 together, on a branch in a worktree, merged onto `dev`, `mia restart`. The Reference gets
-   `_catalogs` among the files of the work root in the same commit. Rounds that were prepared before the restart
-   are submitted after it as they are (§4.1). The other way is not covered: a worker taken back to the code
-   before would submit a workspace prepared without copies, and its match would see no catalog; such a round is
-   restarted.
+   `_snippet_catalogs` where it describes the match in the same commit. Rounds that were prepared before the restart are
+   submitted after it as they are (§4.1). The other way is not covered: a worker taken back to the code before would
+   submit a workspace prepared without copies, and its match would see no catalog; such a round is restarted.
 2. §4.4, the same way; it changes only a prompt.
 3. §4.3, on a branch here, merged onto `dev`, `mia restart`. The snippets repository is not changed.
 
