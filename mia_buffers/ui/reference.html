@@ -3691,6 +3691,18 @@ page renders it at <code>#job/&lt;address&gt;</code>.</p>
 autodev on the snippets repo.</p>
 <p>That second root is <code>snippets_work_root</code>. The <code>mia.yaml</code> loader fills it when that service has
 a root of its own. Addresses under it begin with <code>&lt;owner&gt;__&lt;repo&gt;/</code>.</p>
+<h3 id="reference-what-an-ended-job-keeps">What an ended job keeps</h3>
+<p>A job's workspace stays as the job left it, except for what the harness downloaded into it. When the wait sees
+the job end, <code>CsubJobs</code> removes two kinds of directory, wherever under the workspace the harness ran
+(<code>drop_downloads</code>):</p>
+<ul>
+<li><code>cache-private</code>: the whole files a job fetched while it had the shared raw cache read-only. An
+agent's job has it so, and a crop job of a snippet that is not merged.</li>
+<li><code>staging</code>, when it holds only <code>blocks</code>: the 1 MiB blocks of a command's range reads. A
+harness command removes its own when it exits, and one that was killed leaves it.</li>
+</ul>
+<p>No later job reads either. A job that is killed because its lock was lost keeps both: its wait ends with the
+error.</p>
 <h3 id="reference-what-a-job-asked-of-a-host">What a job asked of a host</h3>
 <p>The harness counts what a job asks of each host, minute by minute: the requests, the bytes and the answers. The job
 runner collects the counts when the job ends.</p>

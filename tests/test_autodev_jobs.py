@@ -149,6 +149,23 @@ async def test_wait_reads_exit_code_when_csub_forgot_the_job(tmp_path):
     assert (out.state, out.exit_code) == ("EXIT", 3)
 
 
+async def test_an_ended_job_keeps_its_files_and_loses_what_the_harness_downloaded(tmp_path):
+    ws, elsewhere = tmp_path / "ws", tmp_path / "elsewhere"
+    gone = [ws / "cache-private", ws / "catalog" / "cache-private", ws / "staging" / "blocks", ws / "run" / "staging"]
+    kept = [elsewhere, ws / "catalog" / "staging" / "docs"]  # a `staging` that is not the harness's block cache
+    for folder in gone + kept:
+        folder.mkdir(parents=True)
+        (folder / "block").write_bytes(b"x" * 10)
+    (ws / "run" / "staging" / "block").unlink()  # an empty one, as a command leaves it before its first read
+    (ws / "exit_code").write_text("0\n")
+    (ws / "crops").mkdir()
+    (ws / "crops" / "cache-private").symlink_to(elsewhere)  # a job's link is not followed
+    await _jobs(tmp_path, FakeCsub(states=["DONE"])).wait("777", str(ws), lambda s: None)
+    assert not any(path.exists() for path in (ws / "cache-private", ws / "catalog" / "cache-private"))
+    assert not (ws / "staging").exists() and not (ws / "run" / "staging").exists()
+    assert (ws / "exit_code").exists() and all((folder / "block").exists() for folder in kept)
+
+
 async def test_recorded_id_skips_building_the_spec(tmp_path, monkeypatch):
     from autodev_helpers import K, make_cfg
 

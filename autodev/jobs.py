@@ -13,6 +13,7 @@ import inspect
 import logging
 import os
 import re
+import shutil
 import threading
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -37,6 +38,30 @@ JOB_KEY_RE = re.compile(r"[A-Za-z0-9._-]{1,120}")
 REASON_CHARS = 200  # LSF's reason for ending a job is one line; this much of it is kept
 BROKER_CALLS = 8  # calls a job runner has at the broker at once: its socket holds 16 more and refuses the rest
 STATUS_IDS = 1000  # job ids csub takes in one status request
+PRIVATE_CACHE = "cache-private"  # where the harness keeps what a job fetched and could not put in the shared cache
+BLOCK_CACHE = "staging"  # where a harness command keeps the blocks of its range reads, in `blocks` and nothing else
+
+
+def drop_downloads(workspace: Path) -> None:
+    """Remove what the harness downloaded into an ended job's workspace, wherever in it the harness ran: every
+    `cache-private` directory (whole source files) and every `staging` directory that holds only `blocks` (a
+    command removes its own when it exits, and one that was killed does not). No later job reads either. A link
+    of such a name stays, and so does its target: what a job left is untrusted."""
+    for folder, names, _files in os.walk(workspace):
+        for name in (PRIVATE_CACHE, BLOCK_CACHE):
+            path = Path(folder) / name
+            if name not in names or (name == BLOCK_CACHE and not _only_blocks(path)):
+                continue
+            names.remove(name)
+            shutil.rmtree(path, ignore_errors=True)  # refuses a link; best effort
+
+
+def _only_blocks(path: Path) -> bool:
+    """Whether a directory named `staging` is the harness's: empty, or with `blocks` alone."""
+    try:
+        return not path.is_symlink() and {entry.name for entry in path.iterdir()} <= {"blocks"}
+    except OSError:
+        return False
 
 
 @dataclass
@@ -281,4 +306,5 @@ class CsubJobs:
                 await asyncio.to_thread(self.transfers_sink, where, rows, self.session)
             except Exception:  # best effort: a delivery never fails a wait
                 log.warning("transfers of %s were not delivered", where, exc_info=True)
+        await asyncio.to_thread(drop_downloads, Path(workspace))
         return JobOutcome(job_id, state, exit_code, exit_reason=exit_reason)
