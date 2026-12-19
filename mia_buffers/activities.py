@@ -491,8 +491,10 @@ class Activities:
         return row
 
     def _record(self, round_id: str, record: str) -> dict:
-        """The catalog record, from the round's catalog snapshot (the path the plan saw it at)."""
-        path = self.cfg.paths.catalog(self._pins(round_id).catalog_ref) / self._row(round_id, record)["path"]
+        """The catalog record, from the round's catalog snapshot (the path the plan saw it at), which is made
+        again when the keeper removed it."""
+        snapshot = catalog_snapshot(self.cfg, self._pins(round_id).catalog_ref, self.gh_catalog.tokens)
+        path = snapshot / self._row(round_id, record)["path"]
         return yaml.safe_load(path.read_text()) or {}
 
     def _binding_path(self, round_id: str, record: str) -> Path:

@@ -119,6 +119,19 @@ def snippet_catalog_dir(cfg: Config, sha: str) -> Path:
     return cfg.paths.snippet_catalog(sha)
 
 
+COPY_DAYS = 30  # how long a copy that jobs read stays after its last use; no job runs a tenth as long
+
+
+def kept(dest: Path) -> bool:
+    """Whether the copy at `dest` is there, noting this use: its directory's time is then now. The keeper removes
+    a copy whose time is older than COPY_DAYS, and the caller makes one that is missing."""
+    try:
+        os.utime(dest)
+    except FileNotFoundError:
+        return False
+    return True
+
+
 def snapshot(cfg: Config, sha: str, tokens: Callable[[], str | None] = lambda: None) -> Path:
     """`snippets/`, `WITHDRAWN.yaml` and `SPEC.md` of mia-snippets at `sha`, extracted once and read-only, at
     the layout's `snippets_snapshot(sha)`. The bare mirror in `state_dir` is fetched only when it lacks `sha`."""
@@ -150,11 +163,11 @@ def archive_snapshot(
     extraction through a lock file on the local root. mia-buffers uses this for the catalog at a spec's `catalog.ref`."""
     if not SHA_RE.fullmatch(sha):
         raise ValueError(f"not a full commit SHA: {sha!r}")
-    if dest.exists():
+    if kept(dest):
         return dest
     dest.parent.mkdir(parents=True, exist_ok=True)
     with _snapshot_lock(cfg, sha):  # one fetch + extract per sha at a time
-        if dest.exists():
+        if kept(dest):
             return dest
         repo = Mirror(cfg.paths.state("mirror") / mirror, git_url, tokens)
         if (
@@ -241,11 +254,11 @@ def harness_snapshot(cfg: Config, commit: str) -> Path:
     if not SHA_RE.fullmatch(commit):
         raise ValueError(f"not a full commit SHA: {commit!r}")
     dest = _harness_snapshot_dir(cfg, commit)
-    if dest.exists():
+    if kept(dest):
         return dest
     dest.parent.mkdir(parents=True, exist_ok=True)
     with _snapshot_lock(cfg, commit):  # one extract per commit at a time
-        if dest.exists():
+        if kept(dest):
             return dest
         tmp = dest.with_name(f".{commit}.tmp")
         if tmp.exists():  # left by a crash; read-only, like a finished one

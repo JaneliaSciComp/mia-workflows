@@ -1,6 +1,8 @@
+import os
 import stat
 import subprocess
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -140,6 +142,21 @@ def test_snapshot_concurrent_calls_extract_once(tmp_path, monkeypatch):
     with ThreadPoolExecutor(2) as ex:
         a, b = ex.map(lambda _: snapshot(cfg, sha), range(2))
     assert a == b and len(archives) == 1 and (a / "SPEC.md").read_text() == "spec\n" and _readonly(a)
+
+
+def test_a_snippets_copy_that_is_given_out_has_the_time_of_the_call(tmp_path):
+    origin, src = _origin(tmp_path)
+    cfg = make_cfg(tmp_path, github={"snippets_git_url": str(origin)})
+    made = snapshot(cfg, run_git("rev-parse", "HEAD", cwd=src))
+    os.utime(made, (0, 0))  # made long ago, used never since
+    assert snapshot(cfg, made.name) == made and time.time() - made.stat().st_mtime < 60
+
+
+def test_a_harness_copy_that_is_given_out_has_the_time_of_the_call(tmp_path):
+    cfg = _cfg(tmp_path)
+    made = harness_snapshot(cfg, harness_pin(cfg)[0])
+    os.utime(made, (0, 0))
+    assert harness_snapshot(cfg, made.name) == made and time.time() - made.stat().st_mtime < 60
 
 
 def test_snapshot_archive_error_names_stderr(tmp_path):

@@ -98,6 +98,10 @@ class Layout(BaseModel):
         under, today = INPUTS[kind]
         return (self.inputs_root / under if self.inputs_root else self.work_root / today) / name
 
+    def copies(self) -> dict[str, Path]:
+        """The directory of each kind of copy that jobs read, by kind: one entry per commit in each."""
+        return {kind: self._input(kind, "x").parent for kind in INPUTS}
+
     def snippets_snapshot(self, sha: str) -> Path:
         return self._input("snippets", sha)
 

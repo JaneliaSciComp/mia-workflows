@@ -23,7 +23,7 @@ import yaml
 from mia_core.untrusted import read_untrusted
 from mia_core.untrusted import text as _text
 
-from .jobspec import OFFERED_DIR, _snapshot_lock, snapshot, snippet_catalog_dir
+from .jobspec import OFFERED_DIR, _snapshot_lock, kept, snapshot, snippet_catalog_dir
 
 if TYPE_CHECKING:
     from .config import Config
@@ -114,12 +114,12 @@ def catalog(cfg: Config, sha: str, tokens: Callable[[], str | None] = lambda: No
     """The catalog directory of commit `sha`, built from its snapshot where there is none: one build per commit
     at a time, into a temporary directory that is renamed into place, read-only like the snapshot."""
     dest = snippet_catalog_dir(cfg, sha)
-    if dest.exists():
+    if kept(dest):
         return dest
     snapshot_dir = snapshot(cfg, sha, tokens)  # before the lock, which the snapshot takes for itself
     dest.parent.mkdir(parents=True, exist_ok=True)
     with _snapshot_lock(cfg, sha):
-        if dest.exists():
+        if kept(dest):
             return dest
         tmp = dest.with_name(f".{sha}.tmp")
         if tmp.exists():  # left by a build that stopped or failed

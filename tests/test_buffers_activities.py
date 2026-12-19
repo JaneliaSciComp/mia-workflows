@@ -728,6 +728,14 @@ async def test_a_stage_job_is_not_given_a_host_approved_for_another_dataset(acts
     assert info.manual == [] and "data.example.org" in info.hosts
 
 
+async def test_a_round_reads_a_record_from_a_catalog_copy_that_is_made_again(acts):
+    await acts.plan(7, ROUND, await admitted(acts))
+    record = acts._plan(ROUND)["rows"][0]["id"]
+    before = acts._record(ROUND, record)
+    shutil.rmtree(acts.cfg.paths.catalog(acts._pins(ROUND).catalog_ref))  # the keeper removed the round's copy
+    assert acts._record(ROUND, record) == before
+
+
 async def test_read_binding_missing_or_wrong_record(acts):
     await acts.plan(7, ROUND, await admitted(acts))
     info = await acts.read_binding(ROUND, U937)

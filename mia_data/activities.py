@@ -1439,6 +1439,7 @@ class Activities:
         )
         if kind in ("match", "debug"):  # the job copies its commit's catalog, whichever code prepared its workspace
             await asyncio.to_thread(snippets.catalog, self.cfg, args.pins.snippets_commit, self.gh_snippets.tokens)
+            await self._snapshot(args.pins.snippets_commit)  # and links the commit's copy: there, and used now
 
         async def build() -> JobSpec:
             try:
