@@ -1,0 +1,94 @@
+# MIA: a copy that nothing uses is removed — Spec
+
+**Status:** v0.1 · 2026-12-19 · approved by the user 2026-12-19 as summarised in §3. The question is the user's
+(2026-12-19): directories that only ever grow, before they get out of hand. It takes up what the
+[share layout](2026-12-19-share-layout.md) spec left open (§8 there: the lifecycle of the copies jobs read).
+
+## 1. Intent
+
+The copies that jobs mount read-only (the snippets, the snippet catalog, the harness and the dataset catalog,
+each at one commit) stop piling up. One that nothing has used for 30 days is removed, and one that is needed
+again is made again. Nothing has to be operated, and no directory is laid out differently.
+
+## 2. What was measured
+
+On the dev installation, 2026-12-19, under `inputs/`:
+
+| Kind | Copies | One copy | Together, about |
+|---|---|---|---|
+| snippets | 867 | 11 MB in 1,100 files | 10 GB in 955,000 files |
+| dataset catalog | 54 | 14 MB in 2,200 files | 0.7 GB in 119,000 files |
+| harness | 50 | 0.1 MB in 18 files | small |
+| snippet catalog | 5 | 2 MB in 750 files | small |
+
+- Of the 867 snippets copies, 116 are pinned by a round at all, 107 by the newest round of a subject, and 757
+  neither by a newest round nor by a round of the last 14 days. Most are the heads of snippet pull requests,
+  copied once for a test.
+- The prod installation holds 1,583 snippets copies.
+- Listing is not the problem yet: a directory of 6,000 entries lists in 0.1 s. The number of files is what a
+  backup, a `du` or a move of the share pays for.
+
+Every copy is an extract of one git commit, from the bare mirror the installation keeps or from the harness
+checkout. The functions that make one (`archive_snapshot`, `harness_snapshot`, `snippets.catalog`) return the
+copy that is there or make it, one caller at a time under the lock `snapshot/<commit>` on the host-local root.
+
+## 3. Design
+
+1. **Every use makes the copy when it is missing.** A job is given a copy by the function that makes it, never
+   by its path alone. Where code reads a copy by path today (an agent job's snippets copy and catalog, the look
+   at a job's hosts, a buffer round's read of a record from its catalog copy), it asks that function first.
+2. **Every use is noted.** The function that returns a copy sets the copy directory's modification time to
+   now. A copy's time is then when it was last given out, and for copies that exist today when they were made.
+3. **The keeper removes a copy that was not used for 30 days.** The buffers worker's keeper is the one that
+   deletes in the caches, and it gets this as one more step of its pass, for all four kinds.
+   - The 30 days are a constant in the code. The longest job runs 48 hours, so no job that was given a copy can
+     still be running when the copy's time is 30 days old.
+   - Under the commit's lock the keeper renames the copy to a hidden name, looks at its time once more, and
+     puts it back if it was used meanwhile. It deletes the hidden directory after it gave the lock back. A use
+     that finds no copy waits for the lock and makes one.
+   - A hidden directory left by a pass that was cut off is deleted by the next.
+   - A pass stops starting removals after ten minutes, so that the first passes on an installation with
+     thousands of old copies stay within the keeper's time. The rest goes with the following passes.
+   - The pass's report names what it removed (`removed_copies`), the Cache page shows it with the other
+     removals, and a dry run only reports.
+
+## 4. What stays
+
+- **A round's state directory.** It holds the round's pins, the dataset's record and bindings, a buffer's spec
+  and plan. Later rounds and serving versions read them, and nothing can make them again.
+- **The job runner's id files.** One small file per job, opened by name.
+- **The mirrors.** A copy is made from them.
+- **How directories are laid out.** `work/`, the records, the raw cache and the crops hold one entry per
+  subject or record, as many as the catalog has datasets. Nothing lists them but a person.
+
+## 5. What cannot be made again
+
+A commit that is on no branch any more: the head of a pull request that was pushed over or closed unmerged.
+The mirror fetches branches and prunes. Merged heads stay, because merges are merge commits. Only a round that
+is resumed on such a head asks for its copy; it fails saying that the commit cannot be archived, and a Restart
+pins anew.
+
+A timeline entry or a job's workspace that links a copy links nothing once the copy is removed.
+
+## 6. Tests
+
+- A copy that is returned has the time of the call; one that is missing is made.
+- An agent job, the look at a job's hosts and a buffer's read of a record each work with every copy removed.
+- The keeper removes a copy older than 30 days and leaves a younger one, a hidden directory in the making
+  (`.<commit>.tmp`) and everything outside the four directories; a dry run removes nothing and reports the same.
+- A copy that is used between the keeper's look and its rename is put back.
+- A hidden directory left by an earlier pass is deleted.
+- A pass that is out of time removes nothing more and reports no error.
+
+## 7. Rollout
+
+Nothing by hand. After the restart the keeper's passes remove what is older than 30 days, a few hundred copies
+a pass at most, and the report says which. On dev this is about 600 of the 867 snippets copies.
+
+## 8. Approaches
+
+- **Remove what was not used, make again what is needed** (this spec). No state of a pull request or a round
+  is read, and a wrong removal heals at the next use.
+- **Remove only what no round pins.** It needs the state of every pull request and of every round, and a copy
+  removed wrongly stays missing. Not taken.
+- **Nest the copies in bins by the first characters of the commit.** The files stay. Not taken.
