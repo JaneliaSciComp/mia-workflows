@@ -1,14 +1,14 @@
 # MIA: one place that names every directory, a share laid out to be read, and a disk that cannot fill unseen — Spec
 
-**Status:** v0.2 · 2026-12-19 · draft, not approved. v0.2 takes in a review of v0.1, whose seven findings were
-each checked against the code and hold (§5.1, §5.3, §5.4, §5.5). The direction is the user's (2026-12-19): every
-part of the code takes its directories from the same settings, so that a directory can be moved; a one-time
-offline script reorganises the share, tested on dev and then run on prod; names say what a directory holds
-(`raw`, `staged`), and directories that exist once do not sit among directories that exist once per subject.
-What is marked *call* is the author's, and §9 lists the decisions that are the user's to make. Rests on the [job
-records](2026-11-14-job-records.md) spec (a job's address is its workspace relative to the work root) and the
-[stage on demand](2026-11-20-stage-on-demand.md) spec (the raw quota is where staging waits and the keeper
-evicts).
+**Status:** v0.3 · 2026-12-19 · approved 2026-12-19 with the defaults of §9. v0.2 took in a review of v0.1,
+whose seven findings were each checked against the code and hold (§5.1, §5.3, §5.4, §5.5). The direction is the
+user's (2026-12-19): every part of the code takes its directories from the same settings, so that a directory
+can be moved; a one-time offline script reorganises the share, tested on dev and then run on prod; names say
+what a directory holds (`raw`, `staged`), and directories that exist once do not sit among directories that
+exist once per subject. What is marked *call* is the author's, and §9 lists the decisions that were the user's,
+as decided. Rests on the [job records](2026-11-14-job-records.md) spec (a job's address is its workspace
+relative to the work root) and the [stage on demand](2026-11-20-stage-on-demand.md) spec (the raw quota is where
+staging waits and the keeper evicts).
 
 ## 1. Intent
 
@@ -164,8 +164,7 @@ rewrite, and moving them stays out of reach of a setting alone:
 - `staged_root`: a pyramid's path is in the ledger's volumes and in every descriptor a trainer was handed.
 - `state_dir`: a round's checked binding is in workflow state by path.
 
-Every other directory of the table moves by a setting and a rename while the services are down. §9 asks whether
-the staged root should become movable now.
+Every other directory of the table moves by a setting and a rename while the services are down.
 
 ### 5.2 The layout
 
@@ -334,15 +333,12 @@ layout.
 - The size of the work root is on no page. After §5.5 what is left in a workspace is small: on that
   installation about 0.3 TiB remained outside the raw cache.
 
-## 9. Decisions that are the user's
+## 9. Decisions that were the user's
 
-1. **Do the subject directories keep their name and place** (A), or are they renamed by kind (B), at about
-   three times the work and with links or a translation that stays for as long as old workflows live?
-   *Proposed: A.*
-2. **Should the staged root become movable now?** It means storing a pyramid's path relative to the root and
-   joining it where a sample is handed out, for rows and descriptors that exist: the ledger's volumes, draws
-   and frozen lists would be read under both forms. *Proposed: no; nothing moves it.*
-3. **`quota.free_bytes`.** *Proposed: 200e9 on both installations.*
-4. **`quota.raw_bytes` on prod.** *Proposed: 1.5e12.*
-5. **`retired/`:** moved aside by the script and deleted by hand after a look, or deleted by the script?
-   *Proposed: moved aside.*
+Decided 2026-12-19, each as proposed.
+
+1. **The subject directories keep their name and place** (§4, A).
+2. **The staged root does not become movable now.**
+3. **`quota.free_bytes` is 200e9** on both installations.
+4. **`quota.raw_bytes` on prod is 1.5e12.**
+5. **`retired/` is moved aside by the script** and deleted by hand after a look.
