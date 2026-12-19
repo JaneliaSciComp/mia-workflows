@@ -15,7 +15,7 @@ directories under a journal.
 
 **Tech Stack:** Python 3.12, pydantic, Temporal activities, the page's ES modules, pytest.
 
-**Spec:** `docs/specs/2026-12-19-share-layout.md` (v0.4). Read it with this plan.
+**Spec:** `docs/specs/2026-12-19-share-layout.md` (v0.5). Read it with this plan.
 
 ## Global Constraints
 
@@ -76,6 +76,12 @@ directories under a journal.
     "keeper", "archive")`, `locks -> Path | None` (`local_root/locks`), `ledger_file -> Path | None`
     (`local_root/service/buffers.sqlite`);
   - `directories() -> dict[str, Path]`: every root by setting name, None-valued ones left out;
+  - `shared() -> dict[str, Path]`: the roots jobs fill, which the headroom is asked of: `work_root`,
+    `records_root`, `raw_root`, `inputs_root`, `evidence_root` and, where the class has them, `storage_root`
+    and `staged_root`; never `state_dir` or `local_root`;
+  - module-level `ACCESS: dict[str, dict[str, str]]`, by app name, each setting the worker of that app uses
+    with `"rw"` or `"ro"`, as the table of the spec's §5.1 says, and `mounts(app: str, paths: Layout) ->
+    list[tuple[str, Path]]`: `("--rw" | "--ro", path)` for each entry that is not inside `work_root`;
   - `link(path: Path) -> str | None`: as `mia_data.config.PathsCfg.link` today, over `ROOTS`.
 - A `mode="before"` validator flattens `{path, url}` and fills the defaults of the Global Constraints, each
   url default following the work root's url as `_default_raw_root` does today.
@@ -165,18 +171,21 @@ def test_an_address_never_leaves_its_root():
 
 **Interfaces:**
 - Consumes: Task 1's functions. Every join listed in the spec's §2 becomes a call of one of them.
-- Produces: `mia_ops.services.App.extra_mounts` binds, for mia-data, `raw_root` read-write and `inputs_root`
-  (when set) read-write beside what it binds today; the start checks of `mia_data/cli.py` and
-  `mia_buffers/cli.py` walk `paths.directories()` (each exists and is writable) in place of their own lists;
-  nothing else changes its signature for a caller outside these files.
+- Produces: `mia_ops.services.App.extra_mounts` returns `layout.mounts(...)` plus what is no root (the harness
+  checkout read-only, `paths.locks` read-write, never `local_root` itself); the start checks of
+  `mia_data/cli.py` and `mia_buffers/cli.py` read `ACCESS`: every directory of the service exists, and each
+  `"rw"` one takes a write probe; nothing else changes its signature for a caller outside these files.
 
 - [ ] **Step 1: Failing test** `test_only_the_layout_joins_a_name_onto_a_root`: parse every `.py` under
   `mia_core`, `autodev`, `mia_data`, `mia_buffers`, `mia_ops` except `mia_core/layout.py`; fail on an
   `ast.BinOp` with `ast.Div` whose right side is a string constant or f-string and whose left side, unparsed,
   ends in `_root`, `state_dir` or `evidence_dir`, naming file and line.
 - [ ] **Step 2:** Run it. Expected: FAIL with the joins of today (about forty lines).
-- [ ] **Step 3:** Replace each join with the layout's call. Add to `tests/test_buffers_api*.py` the Review Focus
-  test `test_a_job_address_that_leaves_the_records_root_is_refused` (`GET /jobs/../x` is 4xx with
+- [ ] **Step 3:** Replace each join with the layout's call. Add `test_a_worker_binds_each_root_it_uses` (a
+  config with every root outside `work_root`: mia-data's mounts hold `records_root`, `inputs_root` and
+  `evidence_root` read-write, mia-buffers' hold `records_root` and `inputs_root` read-write, autodev's hold
+  its `records_root` read-write, and none holds `local_root`). Add to `tests/test_buffers_api*.py` the Review
+  Focus test `test_a_job_address_that_leaves_the_records_root_is_refused` (`GET /jobs/../x` is 4xx with
   `records_root` set apart from `work_root`).
 - [ ] **Step 4:** Run `pixi run pytest tests/test_layout.py tests/test_autodev_jobs.py tests/test_jobrecord*.py
   tests/test_mia_jobspec*.py tests/test_buffers_jobspec*.py -q`, then `pixi run test` once: this task touches
@@ -220,32 +229,43 @@ def test_an_address_never_leaves_its_root():
 
 **Files:**
 - Create: `mia_core/disk.py`
-- Modify: `mia_buffers/api.py` (`_reserve` and the `slot_room` route; the served config gains `disk`),
-  `mia_buffers/ui/reference.html` (the reservation's answers; the quotas)
-- Test: `tests/test_disk.py`, `tests/test_buffers_api*.py`
+- Modify: `mia_buffers/ledger.py` (`Ledger.reserve`), `mia_buffers/api.py` (`_reserve` and the `slot_room`
+  route; the served config gains `disk`), `mia_buffers/ui/reference.html` (the reservation's answers; the
+  quotas)
+- Test: `tests/test_disk.py`, `tests/test_buffers_ledger*.py`, `tests/test_buffers_api*.py`
 
 **Interfaces:**
+- Consumes: `Layout.shared()`.
 - Produces:
   - `@dataclass Room: free: int; total: int; root: str; error: str = ""` and
     `room(directories: dict[str, Path], usage=shutil.disk_usage) -> Room`: the directories grouped by
     `os.stat(path).st_dev`, each device read once, the one with the least free space returned with the name of
     its first root; a directory that cannot be read is skipped and named in `error`; all unreadable gives
     `free=0, total=0` and the error;
-  - in buffer-api: `self._room() -> Room`, read at most every 30 seconds, and `self._short() -> str`: the
-    reason `"<root> has <free> free, under quota.headroom_bytes (<limit>)"` while `room.total` is not 0 and
-    `room.free < quota.headroom_bytes`, else `""`;
-  - `_reserve` answers `{"ok": False, "wait": True, "reason": <reason>, "host": ""}` before it asks the ledger
-    while `_short()` says so; the `slot_room` route answers 0 for every name asked while it says so;
+  - `Ledger.reserve(..., short: str = "")`: after the known-reservation answer and the caps, and before the
+    hosts are looked at, a non-empty `short` is the reason with `wait` true and `host` "", and goes through
+    the bookkeeping a full host goes through (the row's `waiting` note, the budget row written);
+  - in buffer-api: `self._room() -> Room` over `paths.shared()`, read at most every 30 seconds, and
+    `self._short(kind: str) -> str`: `"<root> has <free> free, under quota.headroom_bytes (<limit>)"` while
+    `kind != "verify"`, `room.total` is not 0 and `room.free < quota.headroom_bytes`, else `""`;
+  - `_reserve` passes `short=self._short(parsed.kind)` to the ledger; the `slot_room` route calls
+    `Ledger.room` as it does today, for its notes, and then answers 0 in place of every count above 0 while
+    the share is short;
   - the served config: `"disk": {"free", "total", "root", "error", "short": bool}`.
 
 - [ ] **Step 1: Failing tests:** in `tests/test_disk.py`, two roots on one device are read once, the lower of
-  two devices decides, an unreadable root is named in `error` and skipped; in the api tests,
-  `test_a_reservation_waits_while_the_share_is_short_of_room` (the answer is `wait` with the reason, the
-  ledger holds no reservation and no slot afterwards, `slot_room` answers 0, and with the injected reading
-  over the headroom the same reservation is ok) and `test_a_root_that_cannot_be_read_holds_no_job`.
+  two devices decides, an unreadable root is named in `error` and skipped; in the ledger tests,
+  `test_a_first_reservation_refused_for_the_disk_is_noted_as_waiting` (a root with no budget row: the answer
+  is `wait`, the row exists with the note and nothing open) and
+  `test_a_reservation_already_given_answers_ok_while_the_share_is_short`; in the api tests,
+  `test_a_reservation_waits_while_the_share_is_short_of_room` (no slot is held, `slot_room` answers 0 and the
+  note's time moves with each look, and with the injected reading over the headroom the same reservation is
+  ok), `test_a_verify_job_is_never_held_for_the_disk`, `test_the_host_local_root_is_not_asked_for_room` and
+  `test_a_root_that_cannot_be_read_holds_no_job`.
 - [ ] **Step 2:** Run them. Expected: FAIL.
 - [ ] **Step 3:** Implement.
-- [ ] **Step 4:** Run `pixi run pytest tests/test_disk.py tests/test_buffers_api*.py -q`. Expected: PASS.
+- [ ] **Step 4:** Run `pixi run pytest tests/test_disk.py tests/test_buffers_ledger*.py tests/test_buffers_api*.py
+  -q`. Expected: PASS.
 - [ ] **Step 5:** Commit `buffer-api: no job is reserved while the share is short of room`.
 
 ### Task 7: the Cache page shows the share's free space
@@ -274,10 +294,14 @@ def test_an_address_never_leaves_its_root():
 - Consumes: `load_service_config`, `layouts_disagree`, `Layout.directories`.
 - Produces:
   - `@dataclass Move: name: str; source: Path; destination: Path; device: int; inode: int; made: bool = False`;
-  - `plan(old: dict[str, Layout], new: dict[str, Layout]) -> list[Move]`: per service, each directory whose
-    path differs; the four kinds of copy and the snippets service's records as moves of their own; under each
-    old `work_root`, every entry that is not `issue-<N>`, `repair`, `test-pr` and is no move's source becomes
+  - `plan(old: dict[str, Layout], new: dict[str, Layout]) -> list[Move]`: one move per distinct pair of old
+    and new path, over all services (a directory two services share is one move); the four kinds of copy and
+    the snippets service's records as moves of their own; and `RETIRED = ("_buffers", "_judge-eval",
+    "cleaner")`: each of these that exists in the main service's old `work_root`, and that no config names, is
     a move to `<share>/retired/<name>`, the share being the parent of the new `raw_root`;
+  - `unknown(old, new) -> list[Path]`: the entries of the main `work_root` that are not `issue-<N>`, `repair`,
+    `test-pr`, a name of `RETIRED`, or a directory any service's old or new config names; printed, never
+    moved;
   - `refusals(old, new, moves, *, alive: list[str], locks: list[str], live_jobs: list[str] | None) ->
     list[str]`: a line for each of: services disagree; `work_root`, `staged_root`, `storage_root`, a
     `state_dir` or `local_root` differs between the configs; a service or Temporal alive; a lock held; the
@@ -287,8 +311,10 @@ def test_an_address_never_leaves_its_root():
 
 - [ ] **Step 1: Failing tests,** on a tree built in `tmp_path` by a helper `share(tmp_path)` that returns the two
   manifests: `test_it_prints_the_moves_and_touches_nothing`; one test per refusal above, each asserting the
-  line and an untouched tree; `test_what_no_setting_names_goes_to_retired`; `test_it_lists_datasets_that_wait
-  _for_delivered_files` (a raw directory with `incoming/` in it).
+  line and an untouched tree; `test_the_three_retired_names_go_to_retired_and_nothing_else_does` (an autodev
+  directory `<owner>__<repo>` in the snippets work root, an unchanged `_cache`, and a stray `notes` directory
+  all stay, and `notes` is printed); `test_a_directory_two_services_share_is_moved_once`;
+  `test_it_lists_datasets_that_wait_for_delivered_files` (a raw directory with `incoming/` in it).
 - [ ] **Step 2 to 4:** Run, implement, run.
 - [ ] **Step 5:** Commit `script: the moves from one layout to another, and when it refuses`.
 

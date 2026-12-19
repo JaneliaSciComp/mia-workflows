@@ -1,18 +1,21 @@
 # MIA: one place that names every directory, a share laid out to be read, and a disk that cannot fill unseen — Spec
 
-**Status:** v0.4 · 2026-12-19 · approved 2026-12-19 with the defaults of §9. v0.4 makes free space one limit
-enforced in one place (§5.4, the user's, 2026-12-19): the headroom the quotas already have, asked at the
-reservation every job takes; `quota.free_bytes`, the wait in `check_quota`, the keeper's eviction for a
-shortfall and the repair agent's finding are gone. The plan is `docs/plans/2026-12-19-share-layout.md`; its last
-section says what it settled (the layout is the `paths` block itself). v0.2 took in a review of v0.1, whose
-seven findings were each checked against the code and hold (§5.1, §5.3, §5.4, §5.5). The direction is the user's
-(2026-12-19): every part of the code takes its directories from the same settings, so that a directory can be
-moved; a one-time offline script reorganises the share, tested on dev and then run on prod; names say what a
-directory holds (`raw`, `staged`), and directories that exist once do not sit among directories that exist once
-per subject. What is marked *call* is the author's, and §9 lists the decisions that were the user's, as decided.
-Rests on the [job records](2026-11-14-job-records.md) spec (a job's address is its workspace relative to the
-work root) and the [stage on demand](2026-11-20-stage-on-demand.md) spec (the raw quota is where staging waits
-and the keeper evicts).
+**Status:** v0.5 · 2026-12-19 · approved 2026-12-19 with the defaults of §9. v0.5 takes in a second review, of
+the plan, whose five findings were each checked against the code and hold: what each worker's sandbox binds
+(§5.1), what the script may retire (§5.3), and which roots the headroom is for, where the reservation says it
+and which job is never held (§5.4). v0.4 makes free space one limit enforced in one place (§5.4, the user's,
+2026-12-19): the headroom the quotas already have, asked at the reservation every job takes; `quota.free_bytes`,
+the wait in `check_quota`, the keeper's eviction for a shortfall and the repair agent's finding are gone. The
+plan is `docs/plans/2026-12-19-share-layout.md`; its last section says what it settled (the layout is the
+`paths` block itself). v0.2 took in a review of v0.1, whose seven findings were each checked against the code
+and hold (§5.1, §5.3, §5.4, §5.5). The direction is the user's (2026-12-19): every part of the code takes its
+directories from the same settings, so that a directory can be moved; a one-time offline script reorganises the
+share, tested on dev and then run on prod; names say what a directory holds (`raw`, `staged`), and directories
+that exist once do not sit among directories that exist once per subject. What is marked *call* is the author's,
+and §9 lists the decisions that were the user's, as decided. Rests on the [job
+records](2026-11-14-job-records.md) spec (a job's address is its workspace relative to the work root) and the
+[stage on demand](2026-11-20-stage-on-demand.md) spec (the raw quota is where staging waits and the keeper
+evicts).
 
 ## 1. Intent
 
@@ -134,16 +137,26 @@ What follows from the settings and is not written twice:
 
 - **The roots that take `{path, url}`** (`ROOTS`) gain `records_root` and `raw_root` for every service, so the
   page's folder links come from the same setting.
-- **The worker sandboxes** (`mia_ops/services.py`) bind what the layout says a service writes and reads. mia-data
-  gets the raw cache only because it lies in the work root today; it gets `raw_root` read-write by name.
+- **The worker sandboxes** (`mia_ops/services.py`) bind what one table beside the layout says each service
+  writes and reads. Today a worker reaches the raw cache, the records, the copies and the evidence only because
+  they lie in its work root; once they have roots of their own, each is bound by name:
+
+  | Worker | Read-write | Read-only |
+  |---|---|---|
+  | mia-data | work, raw, records, inputs, evidence, storage | the harness checkout |
+  | mia-buffers | work, raw, staged, records, inputs | storage, the harness checkout |
+  | autodev | its work root, its records | |
+
+  A records root that is not bound would lose records without an error, since writing one is best effort. The
+  lock directory is bound as today, never the whole host-local root.
 - **Job mounts** (`jobspec.py` of both packages) take their paths from the layout.
 - **The job runner** takes `records_root` beside `work_root`. A job's address stays its workspace relative to
   `work_root`, and it refuses a job that would get `records_root` writable, as it does `_jobs` today.
 - **buffer-api's lookups** of a subject's or a case's records (`issue-<N>/<round>`, `repair/case-<id>`) call the
   layout, and so does the page's parsing of an address (`job.js`, `operations.js`: the pattern is served with
   the roots, not written in the module).
-- **`mia up`'s checks** (`cli.py` of both packages) walk the layout's directories: each exists, is writable by
-  the service that writes it, and none is inside another service's writable bind that it should not be in.
+- **`mia up`'s checks** (`cli.py` of both packages) read the same table: each directory a service uses exists,
+  and each it writes is writable.
 
 - **What a public pull request may not name** (`Activities._private` in `mia_data/activities.py`) is every
   directory of the layout and the host of every root's URL. Today it lists the work root, which covers the raw
@@ -215,9 +228,15 @@ service and no service runs it.
   under the host-local root; the operator has passed the list of the installation's live cluster jobs and it is
   empty; and each new place is on the same filesystem as its old one.
 - **Every move is a rename of a whole directory.** About ten renames for the main services and one for the
-  snippets service: no file is copied and none is read, so it takes seconds whatever the directories hold.
-- **Without `--apply` it prints the moves**, what it found that no setting names, and the datasets that wait
-  for files a person delivers: the entry that asked for them links the old `incoming` directory, and the
+  snippets service: no file is copied and none is read, so it takes seconds whatever the directories hold. The
+  moves are planned over the distinct directories of all services, so one that two services share is moved
+  once, and a directory that any service's old or new config names is never anything but the source or the
+  destination of its own move.
+- **It retires three names and no others:** `_buffers`, `_judge-eval` and `cleaner`, in the main work root, go
+  to `retired/`. Anything else it does not know there is printed for a look and left where it is. It retires
+  nothing in another service's work root.
+- **Without `--apply` it prints the moves**, what it will retire, what it does not know, and the datasets that
+  wait for files a person delivers: the entry that asked for them links the old `incoming` directory, and the
   operator passes the new place on.
 - **A journal says what a run is.** `--apply` first writes the whole plan to a journal on the host-local root:
   the installation's name, the hash of each config, and for every move the source, the destination and the
@@ -248,14 +267,24 @@ one it sees. It counts every writer on the share, which is the space our jobs ca
 
 **One limit.** The share keeps `quota.headroom_bytes` free. The setting exists: it is the room the keeper keeps
 under each quota for what running jobs still write, and the room kept on the disk is for the same thing. No
-setting is added. Where the roots lie on several filesystems, the one with the least free space counts.
+setting is added. It is asked of the roots that jobs fill: work, records, raw, staged, storage, inputs and
+evidence. The state directory and the host-local root are not among them: a host disk smaller than the
+headroom must not stop an installation. Where those roots lie on several filesystems, the one with the least
+free space counts.
 
 **One place.** A job is not started while the share has less. buffer-api's reservation, which every dataset
 job and every stage job asks for before it is submitted, answers `wait` with the reason, as it does for a full
-host, and the look a waiting job repeats (`slot_room`) finds no room until the space is back. Nothing else
-changes: the caller gives back a lock it holds before it waits, each look renews the ledger's note that the job
-waits, so the repair agent reads a wait and opens no case, and a job that was submitted is found again by its
-id and is never asked.
+host, and the look a waiting job repeats (`slot_room`) finds no room until the space is back.
+
+The ledger's reservation says it, not a check in front of it, because the reservation keeps two promises the
+wait must not break. A reservation that was already given answers ok again, whatever the disk does meanwhile:
+its answer may have been lost on the way. And a job told to wait is noted as waiting in the ledger, the note
+is renewed by each look, and the repair agent reads the note: a wait the ledger never heard of would look like
+a round that hangs.
+
+A crop job that holds its record's raw lock gives the lock back before it waits, as it does for a full host.
+A verify job is never held back for the disk: it follows its crop job with the lock still in hand, mounts no
+cache and writes a report, and a wait there would let the lock lapse.
 
 Nothing is refused at submit. A round that reaches the submit holds its raw lock, its slot and its host
 reservations, only the wait for the job renews the lock, and a submit retried for hours would start a writer
@@ -322,9 +351,10 @@ layout.
   and finished by the next; a recovery under another config, with a destination that is not the journal's
   directory, and with both source and destination present, each refused; `--undo`; each refusal to start; a
   pair of configs that moves a root which cannot move.
-- Free space, with the reading injected: a reservation is told to wait and holds nothing afterwards; the look
-  finds no room until the space is back; the same reservation then succeeds; a root that cannot be read holds
-  nothing.
+- Free space, with the reading injected: a first reservation is told to wait, holds nothing and is noted as
+  waiting; the look finds no room and renews the note until the space is back; the same reservation then
+  succeeds; a reservation already given answers ok while the share is short; a verify job is not held; the
+  host-local root and the state directory are not read; a root that cannot be read holds nothing.
 
 ## 8. What this leaves
 
@@ -334,6 +364,11 @@ layout.
   buffer reads a record from its round's catalog copy by path and never makes the copy again, a serving buffer
   may need it for a rebuild months later, a stopped dataset resumes with its pins, and nothing records when a
   copy was last mounted. Their lifecycle is a design of its own.
+- Two reads that no worker's sandbox reaches, before the move and after it: the buffers worker reads the
+  snippets service's job records (`_slot_record` in `mia_buffers/sweep.py`), and the snippets service's
+  worker looks for an issue's evidence folder (`evidence_folder` in `autodev/agent.py`). Seen on dev,
+  2026-12-19: neither worker's sandbox holds the directory. Each is a read-only row of the table in §5.1 when
+  it is taken up.
 - The size of the work root is on no page. After §5.5 what is left in a workspace is small: on that
   installation about 0.3 TiB remained outside the raw cache.
 
