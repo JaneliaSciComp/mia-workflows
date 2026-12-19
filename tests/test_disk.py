@@ -38,3 +38,9 @@ def test_a_root_that_cannot_be_read_is_named_and_skipped(tmp_path):
     none = room({"staged_root": OTHER}, usage)
     assert (none.free, none.total, none.root) == (0, 0, "") and "staged_root" in none.error
     assert room({}, usage) == room({})  # nothing to read: no figure, and no error
+
+
+def test_a_filesystem_that_says_it_has_no_size_is_named_and_never_counted(tmp_path):
+    readings = {tmp_path: Reading(1000, 950, 50), OTHER: Reading(0, 0, 0)}
+    found = room({"work_root": tmp_path, "staged_root": OTHER}, readings.__getitem__)
+    assert (found.free, found.total, found.root) == (50, 1000, "work_root") and "staged_root" in found.error

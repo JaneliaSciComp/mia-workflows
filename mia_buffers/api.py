@@ -93,6 +93,9 @@ from .throughput import by_level, by_minute, summary
 
 RETRY_AFTER_S = 30
 DISK_READ_S = 30  # the share's free space is read this often at most
+# jobs a reservation never tells to wait for the share: a verify job follows its crop job with the record's lock
+# in hand, and a snippet developer's job and the repair agent's diagnosis write little
+NEVER_SHORT = ("verify", "snippet", "diagnose")
 DEFAULT_SPLIT_SIZE = 256
 MAX_N = 1024  # descriptors per request; consumers are untrusted (§7)
 # no row = unprepared; `revoked`: withdrawn (spec autonomous-gates §6)
@@ -844,6 +847,7 @@ class BufferService:
         self.headroom_bytes = headroom_bytes
         self.disk_usage = disk_usage  # what reads a filesystem's free space (a test's stand-in)
         self._disk_kept: tuple[float, Room] | None = None  # (when it was read, the reading)
+        self._disk_lock = threading.Lock()  # one request reads the share; the others go on with the last reading
         self.peeker = peeker  # draws a peek's crop (`peek.Peeker`, or a test's stand-in); None: no harness, no peek
         self._peek_lock = threading.Lock()  # one harness process at a time, however many pages ask
         self.hosts = hosts  # which hosts a run needs that the csub policy lacks; None cannot say
@@ -2941,18 +2945,24 @@ class BufferService:
 
     def _disk(self) -> Room:
         """The room of the roots jobs fill (the layout's shared roots: never the state directory or the
-        host-local root), read at most every DISK_READ_S seconds."""
-        now = time.monotonic()
-        if self._disk_kept is None or now - self._disk_kept[0] >= DISK_READ_S:
-            self._disk_kept = (now, room(self.layout.shared() if self.layout else {}, self.disk_usage))
-        return self._disk_kept[1]
+        host-local root), read at most every DISK_READ_S seconds. One request reads at a time: while a file
+        server does not answer, every other request gets the last reading, and with none a share that holds no
+        job."""
+        due = self._disk_kept is None or time.monotonic() - self._disk_kept[0] >= DISK_READ_S
+        if due and self._disk_lock.acquire(blocking=False):
+            try:
+                found = room(self.layout.shared() if self.layout else {}, self.disk_usage)
+                self._disk_kept = (time.monotonic(), found)
+            finally:
+                self._disk_lock.release()
+        return self._disk_kept[1] if self._disk_kept else Room()
 
     def _short(self, kind: str = "") -> str:
         """Why a job of `kind` may not start now for want of room on the share, "" when it may: the share has
-        less than `quota.headroom_bytes` free. A verify job is never held (it follows its crop job with the
-        record's lock in hand), and neither is any job while the share cannot be read."""
+        less than `quota.headroom_bytes` free. A job of NEVER_SHORT is never told to wait, and neither is any job
+        while the share cannot be read."""
         found = self._disk()
-        if kind == "verify" or not found.total or found.free >= self.headroom_bytes:
+        if kind in NEVER_SHORT or not found.total or found.free >= self.headroom_bytes:
             return ""
         limit = human_bytes(int(self.headroom_bytes))
         return f"{found.root} has {human_bytes(found.free)} free, under quota.headroom_bytes ({limit})"
@@ -3509,7 +3519,7 @@ class BufferService:
 
     def _meta(self, *, query: dict[str, str], body: bytes) -> Response:
         """What the page reads from mia.yaml, and with the quotas the room of the share as it was last read
-        (`disk`: `short` while jobs wait for it)."""
+        (`disk`: `short` while it has less free than the headroom)."""
         disk = {**asdict(self._disk()), "short": bool(self._short())}
         if self.meta is not None:
             return 200, {**self.meta, "disk": disk}, {}

@@ -13,7 +13,7 @@ from typing import Any
 @dataclass
 class Room:
     """The free and total bytes of the filesystem with the least free space, named by the first root on it;
-    `error` names the roots that could not be read, and all of them unreadable leaves the figures at 0."""
+    `error` names the roots that could not be read or report no size, and all of them so leaves the figures at 0."""
 
     free: int = 0
     total: int = 0
@@ -31,6 +31,8 @@ def room(directories: Mapping[str, Path], usage: Callable[[Path], Any] = shutil.
             device = os.stat(directory).st_dev
             if device not in read:
                 found = usage(directory)
+                if not found.total:  # no figure to hold a job by, and none that may hide a fuller filesystem
+                    raise OSError(0, "reports no size")
                 read[device] = Room(found.free, found.total, name)
         except OSError as error:
             unread.append(f"{name}: {error.strerror or error}")

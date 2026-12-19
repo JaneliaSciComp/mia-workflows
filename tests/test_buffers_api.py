@@ -1561,13 +1561,34 @@ def test_the_share_is_read_at_most_every_thirty_seconds(tmp_path):
     assert len(read) == 1 and api_module.DISK_READ_S == 30
 
 
-def test_a_verify_job_is_never_held_for_the_disk(tmp_path):
-    """Spec share-layout §5.4: a verify job follows its crop job with the raw lock in hand; a wait would let the
-    lock lapse."""
+@pytest.mark.parametrize("kind", ["verify", "snippet", "diagnose"])
+def test_three_kinds_of_job_are_never_told_to_wait_for_the_disk(tmp_path, kind):
+    """Spec share-layout §5.4: a verify job follows its crop job with the raw lock in hand, and a wait would let
+    the lock lapse; a snippet developer's job and the repair agent's diagnosis write little."""
     s = _disk_service(tmp_path, lambda path: Reading(1000e9, 0, 0))
-    body = {"reservation_id": "verify-1", "kind": "verify"}
+    body = {"reservation_id": f"{kind}-1", "kind": kind}
     assert worker(s, "POST", "/budgets/o%2Fbuffers%237/reserve", body)[1]["ok"]
     assert _reserve_on(s, "job-1", [])[1]["wait"]
+
+
+def test_a_read_of_the_share_that_hangs_holds_one_request_and_no_other(tmp_path):
+    """A file server that does not answer parks the one thread that asked it: every other request goes on with
+    the reading it has, and with none holds no job."""
+    asked, answer = threading.Event(), threading.Event()
+
+    def usage(path):
+        asked.set()
+        answer.wait(10)
+        return Reading(1000e9, 0, 0)
+
+    s = _disk_service(tmp_path, usage)
+    first = threading.Thread(target=s._disk)
+    first.start()
+    assert asked.wait(10)
+    assert _reserve_on(s, "job-1", [])[1]["ok"] and call(s, "GET", "/meta")[1]["disk"]["total"] == 0
+    answer.set()
+    first.join(10)
+    assert _reserve_on(s, "job-2", [])[1]["wait"]  # the reading is in
 
 
 def test_the_host_local_root_is_not_asked_for_room(tmp_path):
