@@ -26,8 +26,7 @@ import { load, S } from "./api.js";
 import { pagedTable, pageOf } from "./table.js";
 
 // ---- cache
-function meter(label, used, quota) {
-  const over = quota > 0 && used > quota;
+function meter(label, used, quota, over = quota > 0 && used > quota, note = "") {
   return el(
     "div",
     { class: "metric" },
@@ -47,18 +46,37 @@ function meter(label, used, quota) {
     el(
       "div",
       { class: "small" },
-      quota > 0 ? `${fmtBytes(used)} of ${fmtBytes(quota)} (${pct(used / quota)})` : `${fmtBytes(used)} · unlimited`,
+      (quota > 0 ? `${fmtBytes(used)} of ${fmtBytes(quota)} (${pct(used / quota)})` : `${fmtBytes(used)} · unlimited`) +
+        note,
     ),
   );
+}
+// the room of the share (`disk` of /meta) as a meter: what is used of the filesystem that counts, named by its
+// root and marked while jobs wait for room; where the share could not be read, that in the meter's place;
+// nothing for a service that reads no share
+export function diskMeter(disk) {
+  if (!disk?.total && !disk?.error) return null;
+  if (!disk.total)
+    return el(
+      "div",
+      { class: "metric" },
+      el("div", { class: "label small" }, "share"),
+      el("div", { class: "small" }, `The share ${disk.error}.`),
+    );
+  const note = ` · ${fmtBytes(disk.free)} free` + (disk.short ? " · jobs wait for room" : "");
+  const drawn = meter(`share (${disk.root})`, disk.total - disk.free, disk.total, !!disk.short, note);
+  if (disk.error) drawn.append(el("div", { class: "small" }, `Part of it ${disk.error}.`));
+  return drawn;
 }
 const list = xs => (xs?.length ? el("div", {}, ...xs.map(x => el("div", { class: "mono" }, x))) : "none");
 export async function viewCache() {
   const root = $("cacheBody");
   root.replaceChildren(el("div", { class: "empty" }, "loading…"));
-  const [raw, staged, keeper] = await Promise.all([
+  const [raw, staged, keeper, now] = await Promise.all([
     load("/assets/raw?limit=1"),
     load("/assets/staged?limit=1"),
     load("/keeper"),
+    load("/meta"), // for the room of the share as it reads now
   ]);
   const quota = S.meta.quota || {},
     roots = S.meta.roots || {},
@@ -91,12 +109,14 @@ export async function viewCache() {
     quota.headroom_bytes
       ? `The keeper starts evicting when a cache has less than ${fmtBytes(quota.headroom_bytes)} of headroom under its quota.`
       : "",
+    quota.headroom_bytes ? `No job starts while the share has less than ${fmtBytes(quota.headroom_bytes)} free.` : "",
   ];
   const totals = card(
     "Totals against the quotas",
     rules.filter(Boolean).join(" "),
     meter("raw cache", raw?.bytes || 0, quota.raw_bytes),
     meter("staged pyramids", staged?.bytes || 0, quota.staged_bytes),
+    diskMeter(now?.disk),
   );
   const help = "How to check capacity and eviction";
   totals.prepend(el("a", { class: "btn help", href: "#docs/admin/5", title: help, "aria-label": help }, "?"));

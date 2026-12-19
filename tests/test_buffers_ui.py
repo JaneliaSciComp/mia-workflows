@@ -780,6 +780,30 @@ def test_the_catalog_in_use_is_named_on_the_datasets_view_with_a_link_to_that_co
     assert has('el("div", { class: "viewhead" }, el("h2", {}, "Datasets"), catalogLine(')
 
 
+def test_the_cache_page_shows_the_free_space_of_the_share() -> None:
+    """Spec share-layout §5.4: one figure beside the quotas, marked while jobs wait for room, and where the share
+    could not be read, that in its place."""
+    script = """
+    print(input.map(disk => {
+      const drawn = diskMeter(disk);
+      return drawn ? [textOf(drawn), html(drawn).includes("meter over")] : null;
+    }));
+    """
+    disks = [
+        {"free": 50e9, "total": 1000e9, "root": "work_root", "error": "", "short": True},
+        {"free": 300e9, "total": 1000e9, "root": "work_root", "error": "", "short": False},
+        {"free": 0, "total": 0, "root": "", "error": "could not be read: work_root: Stale file handle", "short": False},
+        {"free": 0, "total": 0, "root": "", "error": "", "short": False},
+        None,
+    ]
+    short, room, unread, unset, absent = run_js(script, {"operations.js": "diskMeter"}, disks)
+    assert short[1] and "work_root" in short[0] and "50.0 GB free" in short[0] and "jobs wait" in short[0]
+    assert not room[1] and "700.0 GB of 1.0 TB" in room[0] and "jobs wait" not in room[0]
+    assert "could not be read: work_root: Stale file handle" in unread[0] and not unread[1]
+    assert unset is None and absent is None
+    assert 'load("/meta")' in FILES["operations.js"]  # the reading is of now, not of the page's first load
+
+
 def test_every_file_the_page_loads_is_one_of_its_own() -> None:
     """index.html links app.css and boots app.js; a module imports only modules beside it, and never in a circle:
     a module can be read, and imported by a test, without the modules above it."""

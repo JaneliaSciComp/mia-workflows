@@ -497,7 +497,8 @@ plan: {auto_approve: false}</pre>
 </p>
 <p>
   A job can also wait for cache space or another job's lock. A wait for space means the shared cache is over its
-  quota. A lock wait means a different job has exclusive write access to this record. Neither is a reason to start
+  quota, or the file share has less free space than the installation keeps. The <a href="#cache">Cache</a> tab
+  shows both. A lock wait means a different job has exclusive write access to this record. Neither is a reason to start
   a second preparation round.
 </p>
 <figure class="plate">
