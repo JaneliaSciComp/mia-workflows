@@ -310,11 +310,13 @@ def _named(config: dict, root: str) -> str | None:
 def layouts_disagree(manifest: dict) -> list[str]:
     """A sentence for each directory that two services of `manifest` share and name differently: a service's
     `paths` block may override the shared one, and two services with two raw caches would each be right alone.
-    The snippets service is asked only where it names its evidence itself: one that names none looks for none."""
+    Of the autodev services only the one on mia-data's snippets repo is asked, and only where it names its
+    evidence itself: one that names none looks for none. A service with a config file of its own is not asked."""
     services = manifest.get("services")
     services = services if isinstance(services, dict) else {}
-    configs = {name: service_config(manifest, name) for name in services}
-    by_app = {app: [name for name in services if _app_of(services[name]) == app] for app in APP_NAMESPACE}
+    asked = [name for name, block in services.items() if isinstance(block, dict) and "config" not in block]
+    configs = {name: service_config(manifest, name) for name in asked}
+    by_app = {app: [name for name in asked if _app_of(services[name]) == app] for app in APP_NAMESPACE}
     pairs = [
         (first, other, root) for first in by_app["mia-data"] for other in by_app["mia-buffers"] for root in SHARED_ROOTS
     ]
@@ -325,8 +327,13 @@ def layouts_disagree(manifest: dict) -> list[str]:
                 **configs[other],
                 "paths": {**theirs, "evidence_root": theirs.get("evidence_root") or old},
             }
-        if old or theirs.get("evidence_root"):
-            pairs += [(first, other, "evidence_root") for first in by_app["mia-data"]]
+        repo = (configs[other].get("github") or {}).get("repo")
+        if repo and (old or theirs.get("evidence_root")):
+            pairs += [
+                (first, other, "evidence_root")
+                for first in by_app["mia-data"]
+                if (configs[first].get("github") or {}).get("snippets_repo") == repo
+            ]
     lines = []
     for first, other, root in pairs:
         ours, theirs = _named(configs[first], root), _named(configs[other], root)

@@ -139,6 +139,17 @@ def test_the_snippets_service_reads_the_evidence_where_mia_data_leaves_it():
     assert len(lines) == 1 and all(word in lines[0] for word in ("evidence_root", "mia-data", "snippets"))
 
 
+def test_only_the_snippets_service_is_asked_for_its_evidence():
+    changed = copy.deepcopy(MANIFEST)
+    changed["services"]["code"] = {"app": "autodev", "github": {"repo": "o/code"}, "agent": {"evidence_dir": "/own"}}
+    assert layouts_disagree(changed) == []
+
+
+def test_a_service_with_a_config_file_of_its_own_is_not_compared():
+    legacy = manifest(**{"mia-data": {"config": "mia-data.yaml"}, "buffers": {"paths": {"raw_root": "/elsewhere"}}})
+    assert layouts_disagree(legacy) == []
+
+
 def test_a_buffers_service_learns_the_paths_of_the_snippets_service():
     theirs = service_config(MANIFEST, "buffers")["snippets_paths"]
     assert (theirs["work_root"], theirs["state_dir"]) == ("/snips", "/state/snippets")
@@ -186,3 +197,8 @@ def test_a_worker_binds_each_root_it_uses():
     assert mounts("autodev", AutodevPaths(work_root="/w", records_root="/rec")) == [("--rw", Path("/rec"))]
     # what lies in the work root comes with it, and the host-local root is never bound whole
     assert mounts("mia_data", DataPaths(work_root="/w", state_dir="/s", storage_root="/c")) == [("--rw", Path("/c"))]
+
+
+def test_a_read_only_root_inside_the_work_root_is_still_bound_read_only():
+    paths = BuffersPaths(work_root="/w", state_dir="/s", storage_root="/w/crops", staged_root="/st")
+    assert mounts("mia_buffers", paths) == [("--ro", Path("/w/crops")), ("--rw", Path("/st"))]

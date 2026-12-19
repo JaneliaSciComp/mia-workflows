@@ -210,5 +210,9 @@ def used(app: str, paths: Layout) -> list[tuple[str, Path]]:
 
 def mounts(app: str, paths: Layout) -> list[tuple[str, Path]]:
     """What a worker's sandbox binds beside its work root: (`--rw` or `--ro`, directory) for each root the worker
-    uses that does not lie in the work root, which is bound read-write whole."""
-    return [(f"--{access}", path) for access, path in used(app, paths) if not path.is_relative_to(paths.work_root)]
+    uses, but one it writes that lies in the work root, which is bound read-write whole."""
+    return [
+        (f"--{access}", path)
+        for access, path in used(app, paths)
+        if access == "ro" or not path.is_relative_to(paths.work_root)
+    ]
