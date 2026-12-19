@@ -485,6 +485,10 @@ const STATE_WORDS = {
   waiting: "not approved",
 };
 
+// What a level of a host's learned limit says: too few minutes of evidence, clean, full, or full and tried again.
+const levelWords = level =>
+  level.full == null ? "too few minutes" : level.again ? "full, tried again" : level.full ? "full" : "clean";
+
 // The Jobs at once card of a host's page from the `slots` of `GET /hosts/<host>`: the slots held and the limit
 // that holds, the limit learned with why, the levels it was read from, and the jobs that wait for a slot.
 function slotsCard(slots) {
@@ -497,7 +501,7 @@ function slotsCard(slots) {
       el("td", { class: "num" }, num(level.level)),
       el("td", { class: "num" }, num(level.minutes)),
       el("td", { class: "num" }, pct(level.wait_share)),
-      el("td", {}, level.full == null ? "too few minutes" : level.full ? "full" : "clean"),
+      el("td", {}, levelWords(level)),
     ),
   );
   const waitRows = (slots.waiting || []).map(wait =>
@@ -526,10 +530,10 @@ function slotsCard(slots) {
             ["minutes", "The minutes at that many jobs in which every job has ended and delivered what it read.", true],
             [
               "waited",
-              "The share of their time the jobs spent waiting: asked to by the host, or after a failed try.",
+              "The share of their time the jobs spent waiting, over the newest 30 minutes at that many jobs.",
               true,
             ],
-            ["", "Full: the jobs waited over 40% of their time. A level counts after 30 minutes."],
+            ["", "Full: the jobs waited over 40% of their time. A full level is tried again after six hours."],
           ],
           levelRows,
         )

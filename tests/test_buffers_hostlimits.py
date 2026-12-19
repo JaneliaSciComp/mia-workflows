@@ -25,11 +25,12 @@ def used(count, minutes, share, hours_ago=1.0, transfers=1):
     return slots, rows
 
 
-def limit(*uses, start=3, most=12):
-    """The limit learned from uses two hours apart (`used` arguments without `hours_ago`)."""
+def limit(*uses, start=3, most=12, apart=0.55):
+    """The limit learned from uses that began `apart` hours after each other, the first one last (`used`
+    arguments without `hours_ago`; a use is half an hour long at most)."""
     slots, rows = [], []
     for turn, use in enumerate(uses, 1):
-        more_slots, more_rows = used(*use, hours_ago=2 * turn)
+        more_slots, more_rows = used(*use, hours_ago=apart * turn)
         slots, rows = slots + more_slots, rows + more_rows
     return learned(levels(slots, rows, NOW), start, most)
 
@@ -46,13 +47,44 @@ def test_thirty_clean_minutes_at_the_limit_give_one_more_and_twenty_nine_do_not(
         "minutes": 29,
         "wait_share": 0,
         "full": None,
+        "again": False,
     }
 
 
 def test_a_full_level_holds_the_limit_one_below_it():
     clean = [(held, 30, 0.1) for held in range(3, 8)]
-    assert limit(*clean, (8, 62, 0.44)) == (7, "7: at 8 its jobs waited 44% of their time, over 62 minutes")
-    assert limit(*clean, (8, 62, 0.39))[0] == 9
+    why = "7: at 8 its jobs waited 44% of their time, over its last 30 minutes there"
+    assert limit(*clean, (8, 30, 0.44)) == (7, why)
+    assert limit(*clean, (8, 30, 0.39))[0] == 9
+
+
+def test_a_level_is_judged_by_its_newest_thirty_minutes():
+    assert limit((2, 30, 0.1), (2, 30, 0.9), (2, 30, 0.9))[0] == 3  # the host has stopped refusing
+    assert limit((2, 30, 0.9), *[(2, 30, 0.1)] * 9)[0] == 1  # and here it has begun to, after five clean hours
+    mixed = levels(*(sum(parts, []) for parts in zip(used(2, 10, 0.1, 1), used(2, 30, 0.9, 2), strict=True)), NOW)
+    assert (mixed[0]["minutes"], mixed[0]["full"]) == (40, True)  # ten clean minutes and the twenty before them
+
+
+def test_a_full_level_is_tried_again_six_hours_after_its_last_job():
+    clean = used(3, 30, 0.1, 1)
+
+    def after(*uses):
+        slots, rows = (sum(parts, []) for parts in zip(clean, *uses, strict=True))
+        return learned(levels(slots, rows, NOW), 3, 12)
+
+    assert after(used(4, 30, 0.9, 5.5))[0] == 3  # its last job at four ended five hours ago
+    tried = (4, "4: tried again, 6 hours after its jobs waited 90% of their time at 4")
+    assert after(used(4, 30, 0.9, 7)) == tried
+    assert after(used(4, 30, 0.9, 7), used(4, 10, 0.1, 0.5)) == (4, tried[1].replace("90%", "63%"))  # still on trial
+    assert after(used(4, 30, 0.9, 7), used(4, 30, 0.1, 0.5))[0] == 5  # thirty clean minutes: it goes on up
+    assert after(used(4, 30, 0.9, 7), used(4, 30, 0.8, 0.5))[0] == 3  # thirty full ones: down for six hours more
+    assert after(used(5, 30, 0.9, 7))[0] == 4  # a level on trial above the next one changes nothing
+
+
+def test_a_level_on_trial_is_listed_as_such():
+    assert [at["again"] for at in levels(*used(4, 30, 0.9, 7), NOW)] == [True]
+    assert [at["again"] for at in levels(*used(4, 30, 0.9, 5), NOW)] == [False]
+    assert [at["again"] for at in levels(*used(4, 30, 0.1, 7), NOW)] == [False]  # a clean level stays clean
 
 
 def test_the_lowest_full_level_decides():
