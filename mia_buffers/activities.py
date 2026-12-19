@@ -251,6 +251,7 @@ class Activities:
             self.sweep,
             self.paused,
             self.reserve,
+            self.slot_room,
             self.settle,
             self.assess_board,
             self.unregister_volumes,
@@ -365,15 +366,47 @@ class Activities:
         return await asyncio.to_thread(autonomy.paused, manifest_path())
 
     @activity.defn(name="reserve")
-    async def reserve(self, root: str, reservation_id: str, kind: str, usd: float) -> Reservation:
-        """Charge a job to its root before it launches; a refusal names the cap. A round from before the root
+    async def reserve(
+        self,
+        root: str,
+        reservation_id: str,
+        kind: str,
+        usd: float,
+        hosts: list[str] | None = None,
+        workspace: str = "",
+    ) -> Reservation:
+        """Charge a job to its root before it launches and take its slot on each of `hosts`, the hosts the job is
+        given, the package hosts aside: every job reads those, and they count for none. `workspace` gives the
+        address the job's record will have. A refusal names the cap or the host. A round from before the root
         pins (empty root) has no budget to check."""
         if not root:
             return Reservation(True, "no budget")
         caps = self.cfg.autonomy.caps()
-        out = await asyncio.to_thread(self.registry.reserve, root, reservation_id, kind, usd, caps)
+        packages = {host.lower() for host in self.cfg.network.package_hosts}
+        named = [host for host in hosts or [] if host.lower() not in packages]
+        record = (address(self.cfg.paths.work_root, workspace) or "") if workspace else ""
+        out = await asyncio.to_thread(self.registry.reserve, root, reservation_id, kind, usd, caps, named, record)
         ok = bool(out.get("ok"))
-        return Reservation(ok, "" if ok else str(out.get("reason", "")), wait=bool(out.get("wait")) and not ok)
+        if ok:
+            return Reservation(True)
+        return Reservation(False, str(out.get("reason", "")), wait=bool(out.get("wait")), host=str(out.get("host", "")))
+
+    @activity.defn(name="slot_room")
+    async def slot_room(
+        self,
+        root: str,
+        names: list[str],
+        waiting: dict[str, list[str]] | None = None,
+        renew: str = "",
+        gone: list[str] | None = None,
+    ) -> dict[str, int]:
+        """How many more jobs may start now under each of `names`: "" is the root's concurrency cap, any other
+        name a host's slots. A round that was told to wait reads this before it asks again; `waiting` are the
+        reservations that began to wait or wait for other hosts since its last look, each with the hosts it waits
+        for a slot on: the ledger notes them as waiting. It keeps as waiting every noted reservation whose name
+        begins with `renew`, the round's, and takes away the notes of `gone`, which wait no longer."""
+        caps = self.cfg.autonomy.caps()
+        return await asyncio.to_thread(self.registry.free, root, caps, names, waiting or {}, renew, gone or [])
 
     @activity.defn(name="settle")
     async def settle(self, root: str, reservation_id: str, usd: float | None = None, fetched_bytes: int = 0) -> None:
@@ -675,7 +708,6 @@ class Activities:
             cfg.service.page_url,
             poll_minutes=cfg.temporal.poll_minutes,
             max_tick_minutes=MAX_POLL_MINUTES,
-            per_source=cfg.sourcing.per_source,
         )
 
     # --- the issue ---------------------------------------------------------------------------

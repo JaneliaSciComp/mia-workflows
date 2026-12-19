@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from temporalio import activity
+from temporalio.api.enums.v1 import EventType
 from temporalio.client import WorkflowHistory
 from temporalio.exceptions import ApplicationError
 from temporalio.testing import WorkflowEnvironment
@@ -69,7 +70,10 @@ class Mocks:
         cut_offs=0,
         no_change="",
         exit_reason="",
+        slot_waits=0,
     ):
+        self.slot_waits = slot_waits  # how many submits are answered "a host has no slot free" before one goes through
+        self.await_issues: list[int] = []  # the issue each await_agent was given
         self.exit_reason = exit_reason  # LSF's own line when LSF ended the agent's job
         self.no_change = no_change  # the request id a first round with no commits answers "nothing to change" to
         self.cut_offs = cut_offs  # how many agent jobs lose their session before one runs to its end
@@ -104,6 +108,9 @@ class Mocks:
         @activity.defn(name="submit_agent")
         async def submit(a: SubmitInput) -> JobRef:
             self.calls.append(("submit", a))
+            if self.slot_waits:
+                self.slot_waits -= 1
+                return JobRef("", 0, waits="zenodo.org: 3 jobs hold a slot, its limit is 3")
             return JobRef(f"job-{a.round}", 60)
 
         @activity.defn(name="publish_round")
@@ -173,6 +180,7 @@ class Mocks:
         @activity.defn(name="await_agent")
         async def await_agent(a: AwaitInput) -> JobOutcome:
             self.calls.append(("await", a.job_id))
+            self.await_issues.append(a.issue)
             if self.await_failures:
                 self.await_failures -= 1
                 raise ApplicationError("worker died mid-await")
@@ -217,6 +225,22 @@ async def test_issue_to_merge(env):
     assert [r.round for r in m.of("prepare")] == [1] and m.of("prepare")[0].pr is None
     assert m.of("merge")[0].sha == "h1" and m.names().count("observe") == 2
     assert any("job-1" in c.body and c.number == 7 for c in m.of("comment"))
+
+
+async def test_a_round_whose_job_is_refused_a_host_slot_asks_again_after_five_minutes_then_less_often(env):
+    """Spec host-slots §5.3: a snippet job that finds a host full is not submitted, and its round asks again
+    after five minutes, then after twice as long each time up to twenty: a wait of weeks stays within the
+    round's history. The wait that follows names the issue, whose slots it frees when the job has ended."""
+    m = Mocks([snap(), snap(approved=True, checks="success")], slot_waits=4)
+    result, h = await start(env, m)
+    assert result == "merged" and len(m.of("submit")) == 5 and m.of("await") == ["job-1"]
+    assert m.await_issues == [7] and "report_failure" not in m.names()
+    timers = [
+        event.timer_started_event_attributes.start_to_fire_timeout.seconds
+        for event in (await h.fetch_history()).events
+        if event.event_type == EventType.EVENT_TYPE_TIMER_STARTED
+    ]
+    assert timers[:4] == [300, 600, 1200, 1200]
 
 
 async def test_existing_pr_is_resumed_not_redone(env):

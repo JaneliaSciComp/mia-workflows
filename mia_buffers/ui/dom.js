@@ -148,6 +148,8 @@ export const PILL_HELP = {
   "pending": "Not started yet; waits for a sourcing slot.",
   "waiting-dataset": "No approved binding yet; the preparation pipeline is working on the dataset.",
   "waiting-lock": "Another job holds the dataset's raw-cache lock; this one waits for it.",
+  "waiting-slot":
+    "A host its stage job reads takes no more jobs right now, or its budget runs as many jobs as it may. It holds nothing while it waits, and its row says which.",
   "blocked":
     "The raw cache is over its quota; the dataset is staged once the keeper frees space or the quota is raised.",
   "servable": "Its volumes are registered and the service can draw crops from them.",

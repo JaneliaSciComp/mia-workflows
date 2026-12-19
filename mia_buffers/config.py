@@ -179,7 +179,6 @@ class PathsCfg(mia_data_config.PathsCfg):
 
 class SourcingCfg(BaseModel):
     parallel: int = Field(default=20, ge=1)  # stage jobs in flight per buffer
-    per_source: int = Field(default=1, ge=1)  # of those, on any one host a dataset's files are on
     # must exist under <harness.dir>/tensorizers/; a round whose harness stages plane crops only gets muvit-2d
     tensorizer: str = "muvit-nd"
 

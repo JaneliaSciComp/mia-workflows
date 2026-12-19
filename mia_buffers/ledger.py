@@ -21,7 +21,7 @@ import sqlite3
 import threading
 import time
 import uuid
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -34,6 +34,7 @@ BOARD_STATUSES = (
     "pending",
     "waiting-dataset",
     "waiting-lock",
+    "waiting-slot",
     "waiting-drop",
     "blocked",
     "staging",
@@ -55,6 +56,7 @@ def head_of(subject: dict) -> str | None:
     return head if HEAD_RE.fullmatch(head) else None
 
 
+SLOT_ROW_DAYS = 30  # how long a freed host slot's row is kept; removed when the ledger is opened
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS buffers (id TEXT PRIMARY KEY, config TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS volumes (buffer TEXT, id TEXT, data TEXT NOT NULL, PRIMARY KEY (buffer, id));
@@ -100,6 +102,11 @@ CREATE TABLE IF NOT EXISTS transfers (host TEXT, minute INTEGER, job TEXT, servi
     connection_seconds REAL, peak INTEGER, bytes INTEGER, asked_wait_seconds REAL, backoff_seconds REAL,
     answers TEXT NOT NULL, recovered TEXT NOT NULL, final TEXT NOT NULL, PRIMARY KEY (host, minute, job));
 CREATE INDEX IF NOT EXISTS transfers_minute ON transfers (minute);
+CREATE TABLE IF NOT EXISTS host_slots (host TEXT, reservation TEXT, root TEXT, kind TEXT, record TEXT, taken REAL,
+    freed REAL, transfers INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (host, reservation));
+CREATE INDEX IF NOT EXISTS host_slots_record ON host_slots (record);
+CREATE TABLE IF NOT EXISTS host_waits (host TEXT, reservation TEXT, root TEXT, at REAL,
+    PRIMARY KEY (host, reservation));
 CREATE TABLE IF NOT EXISTS host_approvals (host TEXT, record TEXT, state TEXT, at TEXT, by TEXT, kind TEXT,
     number INTEGER, round TEXT, PRIMARY KEY (host, record));
 """
@@ -193,6 +200,10 @@ class Ledger:
             DELETE FROM kv WHERE key = 'cleaner';
             """
         )
+        # a freed slot and a wait note are kept SLOT_ROW_DAYS: a host's limit reads the last seven days
+        kept_since = time.time() - SLOT_ROW_DAYS * 86400
+        self._db.execute("DELETE FROM host_slots WHERE freed < ?", (kept_since,))
+        self._db.execute("DELETE FROM host_waits WHERE at < ?", (kept_since,))
 
     def close(self) -> None:
         with self._lock:
@@ -563,8 +574,11 @@ class Ledger:
     # --- transfers: what jobs asked of each host, per clock minute ---------------------------------
 
     def put_transfers(self, job: str, service: str, rows: list[dict]) -> int:
-        """Store a job's transfer rows; a row put again replaces itself. Returns how many were written."""
+        """Store a job's transfer rows; a row put again replaces itself. Returns how many were written. The
+        slots of the job (`job` is its record's address) note that its transfers arrived, also when it has none:
+        only then do the minutes it held a slot say anything about its hosts."""
         with self._transaction() as db:
+            db.execute("UPDATE host_slots SET transfers = 1 WHERE record = ?", (job,))
             db.executemany(
                 "INSERT OR REPLACE INTO transfers VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 [
@@ -1212,35 +1226,78 @@ class Ledger:
             return f"root {root}: {row['jobs']} jobs launched, max_jobs {_num(caps['max_jobs'])}", False
         return "", False
 
+    @staticmethod
+    def _full_host(db: sqlite3.Connection, hosts: list[str], limits: Mapping[str, int]) -> tuple[str, str]:
+        """The first of `hosts` that holds as many slots as its limit, as (host, reason); ('', '') when each has
+        room. A host that `limits` does not name has no limit."""
+        for host in hosts:
+            if host not in limits:
+                continue
+            (held,) = db.execute("SELECT COUNT(*) FROM host_slots WHERE host = ? AND freed IS NULL", (host,)).fetchone()
+            if held >= limits[host]:
+                jobs = "1 job holds" if held == 1 else f"{held} jobs hold"
+                return host, f"{host}: {jobs} a slot, its limit is {limits[host]}"
+        return "", ""
+
     def reserve(
-        self, root: str, reservation_id: str, kind: str, usd: float, caps: dict[str, float], now: float | None = None
+        self,
+        root: str,
+        reservation_id: str,
+        kind: str,
+        usd: float,
+        caps: dict[str, float],
+        now: float | None = None,
+        *,
+        hosts: Sequence[str] = (),
+        record: str = "",
+        limits: Mapping[str, int] | None = None,
     ) -> dict:
-        """Charge a job to its root before it launches: {ok, reason, wait, usage}. The check and the add are one
-        transaction; a known reservation id (a retry) answers ok without charging again. A root with nothing running
+        """Charge a job to its root before it launches and take its slot on each of `hosts`, the hosts the job is
+        given for its dataset: {ok, reason, wait, usage, host, hosts}. The checks and the adds are one transaction:
+        a job gets its place in the budget and every slot, or nothing. A known reservation id (a repeated call)
+        answers ok without charging or taking again. `hosts` are those the reservation has a slot on, as it was
+        taken: none of a refusal. A root with nothing running
         whose epoch is older than `max_days` starts a fresh one (counters reset): the caps bound an episode of work,
-        and a request busy for `max_days` straight is the runaway they stop. A job told to wait is noted in the row's
-        `waiting` with the time, until it is reserved or refused for good: its round has nothing else to show for
-        the wait."""
+        and a request busy for `max_days` straight is the runaway they stop. A host that holds as many slots as
+        `limits` gives it refuses with `wait`, as the concurrency cap does, and `host` names it. A job told to wait
+        is noted in the row's `waiting` with the time, and for a host in `host_waits`, until it is reserved or
+        refused for good: its round has nothing else to show for the wait. `record` is the address its job's
+        record will have, kept with the reservation and its slots."""
         now = time.time() if now is None else now
+        named = sorted({host.lower() for host in hosts})
         with self._transaction() as db:
             stored = db.execute("SELECT data FROM budgets WHERE root = ?", (root,)).fetchone()
             row = json.loads(stored[0]) if stored else self._fresh_budget(root, now)
             if reservation_id in row["open"] or reservation_id in row["closed"]:
-                return {"ok": True, "reason": "", "wait": False, "usage": row}
+                slots = "SELECT host FROM host_slots WHERE root = ? AND reservation = ? ORDER BY host"
+                took = [host for (host,) in db.execute(slots, (root, reservation_id)).fetchall()]
+                return {"ok": True, "reason": "", "wait": False, "usage": row, "host": "", "hosts": took}
             if "max_days" in caps and not row["open"] and (now - row["since"]) / 86400 > caps["max_days"]:
                 row = {**self._fresh_budget(root, now), "epochs": int(row.get("epochs", 1)) + 1}
             reason, wait = self._over_caps(row, usd, caps, now)
+            full = ""
+            if not reason:
+                full, reason = self._full_host(db, named, limits or {})
+                wait = bool(full)
             waiting = row.setdefault("waiting", {})  # a row written before the note has none
             waiting.pop(reservation_id, None)
+            db.execute("DELETE FROM host_waits WHERE root = ? AND reservation = ?", (root, reservation_id))
             if wait:
                 waiting[reservation_id] = now
+            if full:
+                db.execute("INSERT OR REPLACE INTO host_waits VALUES (?, ?, ?, ?)", (full, reservation_id, root, now))
             if not reason:
-                row["open"][reservation_id] = {"kind": kind, "usd": usd, "at": now}
+                row["open"][reservation_id] = {"kind": kind, "usd": usd, "at": now, "record": record}
                 row["reserved_usd"] += usd
                 row["jobs"] += 1
                 row["running"] += 1
+                db.executemany(
+                    "INSERT OR REPLACE INTO host_slots VALUES (?, ?, ?, ?, ?, ?, NULL, 0)",
+                    [(host, reservation_id, root, kind, record, now) for host in named],
+                )
             db.execute("INSERT OR REPLACE INTO budgets VALUES (?, ?, ?)", (root, json.dumps(row), now))
-        return {"ok": not reason, "reason": reason, "wait": wait, "usage": row}
+        took = [] if reason else named
+        return {"ok": not reason, "reason": reason, "wait": wait, "usage": row, "host": full, "hosts": took}
 
     def settle(
         self,
@@ -1252,9 +1309,13 @@ class Ledger:
         staged_bytes: int = 0,
     ) -> dict:
         """Close an open reservation with what the job cost (`usd` None: unknown, the reservation stands as the
-        cost) and moved; returns the budget row. A closed or unknown reservation changes nothing."""
+        cost) and moved, and free its host slots; returns the budget row. A closed or unknown reservation changes
+        nothing in the budget."""
         now = time.time()
         with self._transaction() as db:
+            held = (now, root, reservation_id)
+            db.execute("UPDATE host_slots SET freed = ? WHERE root = ? AND reservation = ? AND freed IS NULL", held)
+            db.execute("DELETE FROM host_waits WHERE root = ? AND reservation = ?", (root, reservation_id))
             stored = db.execute("SELECT data FROM budgets WHERE root = ?", (root,)).fetchone()
             row = json.loads(stored[0]) if stored else self._fresh_budget(root, now)
             opened = row["open"].pop(reservation_id, None)
@@ -1268,6 +1329,91 @@ class Ledger:
             row["closed"].append(reservation_id)
             db.execute("INSERT OR REPLACE INTO budgets VALUES (?, ?, ?)", (root, json.dumps(row), now))
         return row
+
+    # --- host slots: one per job and host it is given, open while the job's reservation is ---------
+
+    def room(
+        self,
+        root: str,
+        caps: Mapping[str, float],
+        limits: Mapping[str, int],
+        waiting: Mapping[str, Sequence[str]] | None = None,
+        now: float | None = None,
+        *,
+        renew: str = "",
+        gone: Sequence[str] = (),
+    ) -> dict:
+        """What is free now, for a round that was told to wait and looks before it asks again: {jobs, hosts}.
+        `jobs` is how many more jobs `root` may run at once under `caps` (None with no such cap), `hosts` how
+        many slots each host of `limits` has left of its limit. A count under zero says a limit fell below what
+        is held. Nothing is taken: a reservation asked for after a look can still be refused. `waiting` names
+        the reservations the look is for, each with the hosts it waits for a slot on: each is noted as waiting
+        at the time of the look (the row's `waiting`, a `host_waits` row per host), so a job that waits long
+        still reads as waiting, and so does one that never asked because its round knew the host to be full. A
+        reservation the root holds or has closed is no waiter, and a root with no budget row notes nothing. A
+        round with many waiters names each once: every note of the root whose reservation begins with `renew`
+        is a wait at the time of this look too, and the notes of `gone` are removed."""
+        now = time.time() if now is None else now
+        with self._transaction() as db:
+            stored = db.execute("SELECT data FROM budgets WHERE root = ?", (root,)).fetchone()
+            row = json.loads(stored[0]) if stored else {}
+            noted = {name: hosts for name, hosts in (waiting or {}).items() if stored and not self._known(row, name)}
+            if stored and (noted or renew or gone):
+                notes = row.setdefault("waiting", {})
+                for name in gone:
+                    notes.pop(name, None)
+                notes.update(dict.fromkeys(noted, now))
+                moved = [(root, name) for name in (*gone, *noted)]  # a wait is for the hosts last said
+                db.executemany("DELETE FROM host_waits WHERE root = ? AND reservation = ?", moved)
+                asked = [(host, name, root, now) for name, hosts in noted.items() for host in hosts]
+                db.executemany("INSERT OR REPLACE INTO host_waits VALUES (?, ?, ?, ?)", asked)
+                if renew:
+                    notes.update({name: now for name in notes if name.startswith(renew)})
+                    kept = (now, root, len(renew), renew)
+                    db.execute("UPDATE host_waits SET at = ? WHERE root = ? AND substr(reservation, 1, ?) = ?", kept)
+                db.execute("INSERT OR REPLACE INTO budgets VALUES (?, ?, ?)", (root, json.dumps(row), now))
+            slots = db.execute("SELECT host, COUNT(*) FROM host_slots WHERE freed IS NULL GROUP BY host").fetchall()
+        cap, held = caps.get("max_concurrent_jobs"), dict(slots)
+        jobs = None if cap is None else int(cap) - int(row.get("running", 0))
+        return {"jobs": jobs, "hosts": {host: limit - held.get(host, 0) for host, limit in limits.items()}}
+
+    @staticmethod
+    def _known(row: dict, reservation_id: str) -> bool:
+        """Whether the budget row holds the reservation or has closed it."""
+        return reservation_id in row["open"] or reservation_id in row["closed"]
+
+    def slots_held(self) -> dict[str, int]:
+        """How many slots are held on each host now; a host with none is left out."""
+        with self._lock:
+            rows = self._db.execute("SELECT host, COUNT(*) FROM host_slots WHERE freed IS NULL GROUP BY host")
+            return dict(rows.fetchall())
+
+    def host_slots(self, host: str | None = None, since: float | None = None) -> list[dict]:
+        """The slot rows (of one host when given) that are held or were freed at or after `since`, oldest first:
+        {host, reservation, root, kind, record, taken, freed (None while held), transfers (1 once the job's
+        transfers arrived)}."""
+        query = "SELECT * FROM host_slots WHERE 1"
+        arguments: list[str | float] = []
+        if host is not None:
+            query, arguments = query + " AND host = ?", [*arguments, host]
+        if since is not None:
+            query, arguments = query + " AND (freed IS NULL OR freed >= ?)", [*arguments, since]
+        with self._lock:
+            cursor = self._db.execute(query + " ORDER BY taken, reservation", arguments)
+            names = [column[0] for column in cursor.description]
+            return [dict(zip(names, row, strict=True)) for row in cursor.fetchall()]
+
+    def host_waits(self, host: str | None = None, now: float | None = None) -> list[dict]:
+        """The jobs that wait for a slot (on one host when given) and asked within the last hour, the one that
+        asked longest ago first: {host, reservation, root, at}. A job whose round ended stops asking."""
+        asked_since = (time.time() if now is None else now) - 3600
+        query = "SELECT host, reservation, root, at FROM host_waits WHERE at >= ?"
+        arguments: list[str | float] = [asked_since]
+        if host is not None:
+            query, arguments = query + " AND host = ?", [*arguments, host]
+        with self._lock:
+            found = self._db.execute(query + " ORDER BY at, reservation", arguments).fetchall()
+        return [dict(zip(("host", "reservation", "root", "at"), row, strict=True)) for row in found]
 
     def budget(self, root: str) -> dict | None:
         with self._lock:

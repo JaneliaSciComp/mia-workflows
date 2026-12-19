@@ -16,6 +16,8 @@ from temporalio.common import RetryPolicy
 from temporalio.exceptions import ActivityError
 
 with workflow.unsafe.imports_passed_through():
+    from mia_core.temporal import slot_wait
+
     from .decide import CLOSED, DONE, ESCALATE, MERGE, REVISE, WAIT, decide, escalation
     from .models import (
         KEY_RE,
@@ -155,9 +157,12 @@ class IssueWorkflow:
             seconds=600,
             result_type=Workspace,
         )
-        job = await self._act(
-            "submit_agent", SubmitInput(state.issue, state.key, state.round, workspace), result_type=JobRef
-        )
+        submit = SubmitInput(state.issue, state.key, state.round, workspace)
+        job, refused = await self._act("submit_agent", submit, result_type=JobRef), 0
+        while job.waits:  # a host the job is given has no slot free: nothing was submitted
+            self.phase = "WAITING"
+            await workflow.sleep(slot_wait(refused))  # five minutes, doubling up to twenty: a wait of weeks fits
+            job, refused = await self._act("submit_agent", submit, result_type=JobRef), refused + 1
         self.phase, self.job_id = "RUNNING", job.job_id
         await self._comment(
             state.pr or state.issue,
@@ -167,7 +172,7 @@ class IssueWorkflow:
         # Waiting on the job runs on its own task queue so long waits don't starve the short activities.
         outcome = await workflow.execute_activity(
             "await_agent",
-            AwaitInput(job.job_id, workspace),
+            AwaitInput(job.job_id, workspace, state.issue),
             result_type=JobOutcome,
             task_queue=workflow.info().task_queue + "-await",
             start_to_close_timeout=timedelta(minutes=job.walltime_min) + QUEUE_SLACK,

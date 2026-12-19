@@ -813,6 +813,14 @@ current versions. On a request this also repeats work for prepared records.</li>
   <a href="#docs/reference/automatic-approval">approval rules and exceptions</a> before acting.
 </p>
 <p>
+  A host also has a limit on how many jobs read from it at the same time, counted over every dataset and round.
+  The card's <b>jobs</b> column gives the jobs that read from the host now and the limit, for example
+  <code>3 of 3</code>. A job that finds no slot free waits and holds nothing meanwhile. The card says so beside
+  the host this dataset waits for, and the host's page lists the waiting jobs. Nothing needs to be done: the job
+  goes on when another job ends. The host's page also says which limit the host has learned from how long its
+  jobs had to wait, and why.
+</p>
+<p>
   Approval is a security decision. Every dataset's jobs can reach a host approved for all datasets, so
   prefer <b>For this dataset</b>. Check that the destination belongs to the archive or a documented storage
   provider. If you cannot account for a redirect, ask the operator before approving it.

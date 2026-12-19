@@ -324,6 +324,33 @@ async def test_a_jobs_transfers_go_to_its_record_and_to_the_sink(tmp_path, monke
     assert (await jobs.wait(job_id, str(ws), lambda state: None)).state == "DONE"  # a sink that raises
 
 
+async def test_a_job_with_no_transfers_delivers_an_empty_list(tmp_path):
+    """Spec host-slots §5.5: the ledger learns that a job's transfers arrived also when the job carried nothing,
+    so a minute in which it held a slot is not mistaken for one whose rows are still to come."""
+    root, ws = tmp_path / "work", tmp_path / "work" / "r1" / "judge-1"
+    ws.mkdir(parents=True)
+    jobs, given = CsubJobs("dep", tmp_path / "ids", client_factory=lambda: FakeCsub(), work_root=root), []
+    jobs.transfers_sink = lambda where, rows, service: given.append((where, rows, service))
+    job_id = await jobs.submit("k1", JobSpec("j", "true", str(ws), 10))
+    await jobs.wait(job_id, str(ws), lambda state: None)
+    assert given == [("r1/judge-1", [], "dep")]
+
+
+async def test_transfers_nobody_could_read_are_not_delivered_as_none(tmp_path, monkeypatch):
+    """A job whose transfer files could not be read was delivered as one that carried nothing, and the minutes
+    it held a host's slot counted as evidence that the host held up: a learned limit could rise on them."""
+    from mia_core import jobrecord
+
+    monkeypatch.setattr(jobrecord, "collect", lambda *args: 1 / 0)
+    root, ws = tmp_path / "work", tmp_path / "work" / "r1" / "stage-1"
+    ws.mkdir(parents=True)
+    jobs, given = CsubJobs("dep", tmp_path / "ids", client_factory=lambda: FakeCsub(), work_root=root), []
+    jobs.transfers_sink = lambda where, rows, service: given.append((where, rows, service))
+    job_id = await jobs.submit("k1", JobSpec("j", "true", str(ws), 10, allow_hosts=["a.org"]))
+    assert (await jobs.wait(job_id, str(ws), lambda state: None)).state == "DONE"
+    assert given == [] and _record(root, "r1/stage-1")["transfers_refused"]
+
+
 async def test_a_job_found_again_keeps_the_minutes_before_it_was_found(tmp_path, monkeypatch):
     root, ws = tmp_path / "work", tmp_path / "work" / "r1" / "stage-1"
     (ws / "transfers").mkdir(parents=True)

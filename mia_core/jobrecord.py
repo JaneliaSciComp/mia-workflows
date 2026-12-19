@@ -69,6 +69,11 @@ def record_path(work_root: Path, where: str) -> Path:
     return Path(work_root) / RECORDS_DIR / f"{where}.json.gz"
 
 
+def read_record(work_root: Path, where: str) -> dict:
+    """The record at address `where` as stored; {} when there is none or it cannot be read."""
+    return _load(record_path(work_root, where))
+
+
 def transferred_bytes(work_root: Path, workspace: str | Path) -> int:
     """The body bytes of the transfers in the record of the job that ran in `workspace`: what the job runner read
     from the job's transfer files when the job ended. 0 for a job with no record, or none of its transfers in it."""
@@ -194,16 +199,17 @@ def write_submitted(
 
 def write_finished(
     work_root: Path | None, workspace: str | Path, *, job_id: str, outcome: dict, usage: dict | None = None
-) -> list[dict]:
+) -> list[dict] | None:
     """The second half, when the wait saw the job end: how it ended, what LSF says it used (`usage_of`; left
     out when there is none), the ends of its stdout and stderr, and for an agent its prompt and reduced
     conversation. Without a first half (its write failed) it writes what it has. It also keeps the job's
     transfer rows (`mia_core.transfers.collect`), once: a record that holds them keeps them on a later end. It
-    returns the rows the stored record holds: none when it holds none or was not stored."""
+    returns the rows the stored record holds, none for a job that made no transfer, and None when nobody knows
+    what the job transferred: its transfer files could not be read, or the record was not stored."""
     try:
         where = address(work_root, workspace) if work_root else None
         if where is None or work_root is None:
-            return []
+            return None
         path, job_dir = record_path(work_root, where), Path(workspace)
         record = _load(path) or {"schema": SCHEMA, "job_id": str(job_id), "workspace": where}
         record["finished_at"], record["outcome"] = _now(), outcome
@@ -229,10 +235,10 @@ def write_finished(
                 log.warning("transfers of %s could not be read", workspace, exc_info=True)
                 record["transfers_refused"] = "the job's transfer files could not be read"
         _store(path, record)
-        return record.get("transfers", [])
+        return None if "transfers_refused" in record else record.get("transfers", [])
     except Exception:  # best effort: a record never fails a wait
         log.warning("job record of %s (end) was not written", workspace, exc_info=True)
-        return []
+        return None
 
 
 def _cut(value: Any, depth: int = 0) -> Any:

@@ -975,6 +975,7 @@ def test_meta_route(tmp_path):
         "quota": {},
         "keeper": {},
         "sourcing": {},
+        "host_slots": {},
         "auto_approve": False,
         "lines": {
             "dataset": ["new", "matching", "developing", "testing", "review", "merging", "done"],
@@ -990,7 +991,8 @@ def test_meta_route(tmp_path):
     assert set(meta) == set(empty) and meta["buffers_repo"] == cfg.github.buffers_repo
     assert (meta["datasets_repo"], meta["catalog_repo"]) == (cfg.github.datasets_repo, cfg.github.catalog_repo)
     assert meta["service_url"] == cfg.service.url
-    assert meta["sourcing"] == {"parallel": cfg.sourcing.parallel, "per_source": cfg.sourcing.per_source}
+    assert meta["sourcing"] == {"parallel": cfg.sourcing.parallel}
+    assert meta["host_slots"] == {"start": 3, "max": 12, "learn": False}
     assert meta["datasets_workflow_url"] is None
     cfg.temporal.ui_url = "https://temporal.example.org:8443/"
     repo = quote(cfg.github.datasets_repo, safe="")
@@ -1372,6 +1374,160 @@ def test_budget_routes(tmp_path):
     assert call(s, "GET", f"/budgets/{root}")[1]["spent_usd"] == 1.5 and call(s, "GET", "/budgets/nobody")[0] == 404
     assert [row["root"] for row in call(s, "GET", "/budgets")[1]["budgets"]] == ["o/buffers#7"]
     assert worker(s, "POST", f"/budgets/{root}/reserve", {"kind": "x"})[0] == 422
+
+
+def _reserve_on(s, name, hosts, record=""):
+    """Reserve `name` under one root for a job that is given `hosts`; the answer."""
+    body = {"reservation_id": name, "kind": "stage", "hosts": hosts, "record": record}
+    return worker(s, "POST", "/budgets/o%2Fbuffers%237/reserve", body)
+
+
+def test_a_reservation_names_its_hosts_and_is_refused_for_a_full_one(tmp_path):
+    """Spec host-slots §5.2: a host holds `network.host_slots.start` (3) jobs; the fourth is told to wait, and the
+    answer names the host. A settle frees the slot."""
+    s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t")
+    for name in ("job-1", "job-2", "job-3"):
+        assert _reserve_on(s, name, ["Files.Example.ORG"], f"r/{name}")[1]["ok"]
+    status, refused, _ = _reserve_on(s, "job-4", ["files.example.org", "mirror.example.org"])
+    assert status == 200 and (refused["ok"], refused["wait"], refused["host"]) == (False, True, "files.example.org")
+    assert refused["reason"] == "files.example.org: 3 jobs hold a slot, its limit is 3"
+    assert s.ledger.slots_held() == {"files.example.org": 3}  # nothing on the host that had room
+    worker(s, "POST", "/budgets/o%2Fbuffers%237/settle", {"reservation_id": "job-1"})
+    assert _reserve_on(s, "job-4", ["files.example.org", "mirror.example.org"])[1]["ok"]
+    assert s.ledger.slots_held() == {"files.example.org": 3, "mirror.example.org": 1}
+    assert s.ledger.budget("o/buffers#7")["open"]["job-2"]["record"] == "r/job-2"
+
+
+def test_the_room_route_says_what_is_free_and_takes_nothing(tmp_path):
+    """Spec host-slots §5.3: a round that was told to wait looks before one of its datasets asks again."""
+    s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t")
+    for name in ("job-1", "job-2"):
+        _reserve_on(s, name, ["files.example.org"])
+    asked = {"caps": {"max_concurrent_jobs": 5}, "hosts": ["Files.Example.org", "idle.example.org"]}
+    assert call(s, "POST", "/budgets/o%2Fbuffers%237/room", payload=asked)[0] == 401
+    status, room, _ = worker(s, "POST", "/budgets/o%2Fbuffers%237/room", asked)
+    assert status == 200 and room == {"jobs": 3, "hosts": {"files.example.org": 1, "idle.example.org": 3}}
+    assert worker(s, "POST", "/budgets/o%2Fbuffers%237/room", {"hosts": []})[1] == {"jobs": None, "hosts": {}}
+    assert worker(s, "POST", "/budgets/nobody/room", asked)[1]["jobs"] == 5  # a root with no budget yet
+    assert s.ledger.slots_held() == {"files.example.org": 2} and s.ledger.budget("nobody") is None
+
+
+def test_a_look_for_room_renews_the_wait_note_of_the_job_it_is_for(tmp_path, monkeypatch):
+    """Spec host-slots §5.3: a job that was told to wait asks again only when a look found room, so the look says
+    that it still waits; else the host's page would list nobody and the repair agent would read a hung round."""
+    s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t")
+    for name in ("job-1", "job-2", "job-3", "job-4"):
+        full = _reserve_on(s, name, ["files.example.org"])[1]
+    assert full["wait"] and full["host"] == "files.example.org"
+    asked = s.ledger.budget("o/buffers#7")["waiting"]["job-4"]
+    monkeypatch.setattr(api_module.time, "time", lambda: asked + 300)
+    on = ["Files.Example.org"]
+    look = {"hosts": ["files.example.org"], "waiting": {"job-4": on, "job-1": on, "never-asked": on, "capped": []}}
+    assert worker(s, "POST", "/budgets/o%2Fbuffers%237/room", look)[1]["hosts"] == {"files.example.org": 0}
+    # a job that holds a slot is no waiter; one whose round never let it ask is, and so is one the cap holds back
+    assert s.ledger.budget("o/buffers#7")["waiting"] == dict.fromkeys(("job-4", "never-asked", "capped"), asked + 300)
+    waits = s.ledger.host_waits("files.example.org", asked + 300)
+    assert [(wait["reservation"], wait["at"]) for wait in waits] == [
+        ("job-4", asked + 300),
+        ("never-asked", asked + 300),
+    ]
+    assert worker(s, "POST", "/budgets/nobody/room", look)[0] == 200 and s.ledger.budget("nobody") is None
+    assert s.ledger.slots_held() == {"files.example.org": 3}  # and still nothing taken
+
+
+def test_a_rounds_look_keeps_its_notes_by_their_names_and_says_each_waiter_once(tmp_path, monkeypatch):
+    """A buffer round with hundreds of waiters looked every five minutes for up to its day limit, and each look
+    named them all: its history would have passed Temporal's size limit. A look names a waiter once; after
+    that the round's notes stay by the beginning of their names, and the look names those that wait no longer."""
+    s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t")
+    for name in ("job-1", "job-2", "job-3"):
+        _reserve_on(s, name, ["files.example.org"])
+    start, on = api_module.time.time(), ["files.example.org"]
+    monkeypatch.setattr(api_module.time, "time", lambda: start)
+    look = lambda body: worker(s, "POST", "/budgets/o%2Fbuffers%237/room", {"hosts": on} | body)  # noqa: E731
+    look({"waiting": {"buf-7-r1-stage-a": on, "buf-7-r1-stage-b": on, "buf-7-r2-stage-c": on}, "renew": "buf-7-r1-"})
+    monkeypatch.setattr(api_module.time, "time", lambda: start + 300)
+    look({"renew": "buf-7-r1-", "gone": ["buf-7-r1-stage-b"]})
+    assert s.ledger.budget("o/buffers#7")["waiting"] == {"buf-7-r1-stage-a": start + 300, "buf-7-r2-stage-c": start}
+    waits = s.ledger.host_waits("files.example.org", start + 300)
+    assert [(wait["reservation"], wait["at"]) for wait in waits] == [
+        ("buf-7-r2-stage-c", start),
+        ("buf-7-r1-stage-a", start + 300),
+    ]
+    look({"waiting": {"buf-7-r1-stage-a": ["other.example.org"]}, "renew": "buf-7-r1-"})  # it waits for another now
+    assert [wait["reservation"] for wait in s.ledger.host_waits("files.example.org", start + 300)] == [
+        "buf-7-r2-stage-c"
+    ]
+    assert [wait["reservation"] for wait in s.ledger.host_waits("other.example.org", start + 300)] == [
+        "buf-7-r1-stage-a"
+    ]
+
+
+def test_a_host_under_a_pattern_the_job_also_names_takes_the_patterns_slot_alone(tmp_path):
+    """A job reads `abc.dl.files.example` under the approved `*.dl.files.example` and is given both names: it is
+    one job on one archive, so it takes one slot, where the pattern's limit is learned."""
+    s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t")
+    given = ["abc.dl.files.example", "*.dl.files.example", "dl.files.example", "other.example.org"]
+    assert _reserve_on(s, "job-1", given)[1]["ok"]
+    assert s.ledger.slots_held() == {"*.dl.files.example": 1, "dl.files.example": 1, "other.example.org": 1}
+
+
+def test_a_reservation_with_a_name_that_is_no_host_is_refused(tmp_path):
+    s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t")
+    for bad in (["not a host"], ["files.example.org", "../x"], "files.example.org"):
+        assert _reserve_on(s, "job-1", bad)[0] == 422
+    assert s.ledger.budget("o/buffers#7") is None and s.ledger.slots_held() == {}
+    assert _reserve_on(s, "job-1", ["*.dl.files.example"])[1]["ok"]  # a pattern is counted as it is given
+    assert s.ledger.slots_held() == {"*.dl.files.example": 1}
+
+
+def test_the_hosts_routes_say_slots_held_and_the_limit(tmp_path):
+    """Spec host-slots §5.8: the list and a host's own route say how many jobs hold a slot and the limit that
+    holds; the host's route also lists the jobs that wait for it."""
+    s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t")
+    for name in ("job-1", "job-2", "job-3"):
+        _reserve_on(s, name, ["files.example.org"])
+    _reserve_on(s, "job-4", ["files.example.org"])
+    listed = {entry["host"]: entry for entry in call(s, "GET", "/hosts")[1]["hosts"]}
+    # listed though it carried nothing yet
+    assert listed["files.example.org"]["slots"] == {"held": 3, "limit": 3, "learned": 3}
+    one = call(s, "GET", "/hosts/files.example.org")[1]
+    assert (one["slots"]["held"], one["slots"]["limit"]) == (3, 3)
+    assert [(wait["reservation"], wait["root"]) for wait in one["slots"]["waiting"]] == [("job-4", "o/buffers#7")]
+    idle = call(s, "GET", "/hosts/idle.example.org")[1]["slots"]
+    assert (idle["held"], idle["limit"], idle["waiting"]) == (0, 3, [])
+
+
+def test_the_learned_limit_is_shown_and_holds_only_with_learn(tmp_path, monkeypatch):
+    """Spec host-slots §5.5, §9: a host used at its limit for 30 minutes without waiting has learned one more job.
+    The limit is shown before it holds: only `network.host_slots.learn` makes a reservation go by it."""
+    from mia_data.config import HostSlotsCfg
+
+    s, host, root = BufferService(Ledger(tmp_path / "l.sqlite"), token="t"), "files.example.org", "o/buffers#7"
+    began = time.time() // 60 * 60 - 3600
+    for name in ("old-1", "old-2", "old-3"):
+        s.ledger.reserve(root, name, "stage", 0.0, {}, began, hosts=[host], record=f"r/{name}", limits={host: 3})
+    with monkeypatch.context() as clock:
+        clock.setattr(time, "time", lambda: began + 1800)
+        for name in ("old-1", "old-2", "old-3"):
+            s.ledger.settle(root, name)
+    read = {"host": host, "requests": 9, "connection_seconds": 54.0, "peak": 2, "bytes": 1000, "backoff_seconds": 2.0}
+    read |= {"asked_wait_seconds": 4.0, "answers": {"200": 9}, "recovered": {}, "final": {}}
+    s.ledger.put_transfers("r/old-1", "mia-buffers", [{**read, "minute": int(began // 60) + i} for i in range(30)])
+    for name in ("old-2", "old-3"):
+        s.ledger.put_transfers(f"r/{name}", "mia-buffers", [])  # a job that read nothing delivers that too
+    for name in ("job-1", "job-2", "job-3"):
+        assert _reserve_on(s, name, [host])[1]["ok"]
+    assert _reserve_on(s, "job-4", [host])[1]["wait"]  # the learned limit does not hold yet
+    slots = call(s, "GET", f"/hosts/{host}")[1]["slots"]
+    assert (slots["held"], slots["limit"], slots["learned"]) == (3, 3, 4)
+    assert slots["why"] == "4: not yet used at 4 for 30 minutes"
+    assert slots["levels"] == [{"level": 3, "minutes": 30, "wait_share": pytest.approx(0.1), "full": False}]
+    listed = {entry["host"]: entry["slots"] for entry in call(s, "GET", "/hosts")[1]["hosts"]}
+    assert listed[host] == {"held": 3, "limit": 3, "learned": 4}
+    monkeypatch.setattr(s, "_host_slots", lambda: HostSlotsCfg(learn=True))
+    assert _reserve_on(s, "job-4", [host])[1]["ok"]
+    assert call(s, "GET", f"/hosts/{host}")[1]["slots"]["limit"] == 4
 
 
 def test_volumes_routes_and_quarantined_status(tmp_path):
@@ -4077,6 +4233,46 @@ def test_a_start_that_approves_two_hosts_while_generation_fails_leaves_no_row(tm
     failing.clear()
     assert act(s, "/datasets/rec-g/actions", go)[0] == 202
     assert _pairs(s) == [("g.example.org", "rec-g"), (RAW_GITHUB, "rec-g")] and len(calls) == 2  # one generation
+
+
+def test_a_datasets_hosts_say_slots_and_whether_it_waits(tmp_path, _home):
+    """Spec host-slots §5.8: a dataset's Hosts card gives each host's slots held and its limit, and marks the host
+    a job for this dataset waits for: a job of its own round, or its stage job in a buffer round."""
+    from mia_buffers.models import job_key as stage_key
+    from mia_data.models import job_key
+
+    s, _ = _sharing(tmp_path)
+    s._approve(["data.example.org"], ["rec-a", "rec-b"], by="page", kind="dataset", number=None)
+    number = act(s, "/datasets/rec-a/actions", {"action": "go"})[1]["number"]
+    for name in ("job-1", "job-2", "job-3"):
+        _reserve_on(s, name, ["data.example.org"])
+    slots = lambda record: call(s, "GET", f"/datasets/{record}/hosts")[1]["needs"][0]["slots"]  # noqa: E731
+    assert slots("rec-a") == {"held": 3, "limit": 3, "waiting": False}
+    assert _reserve_on(s, job_key(number, f"i{number}-e1", "crop", 1), ["data.example.org"])[1]["wait"]
+    assert slots("rec-a")["waiting"] and not slots("rec-b")["waiting"]
+    assert _reserve_on(s, stage_key(7, "i7-e2", "rec-b"), ["data.example.org"])[1]["wait"]
+    assert slots("rec-b") == {"held": 3, "limit": 3, "waiting": True}
+    waits = call(s, "GET", "/hosts/data.example.org")[1]["slots"]["waiting"]
+    assert [wait["number"] for wait in waits] == [number, 7]  # the dataset, and the buffer whose round stages rec-b
+
+
+def test_a_datasets_host_under_an_approved_pattern_says_the_patterns_slots(tmp_path, _home):
+    """A job that reads a host under an approved pattern is given both names and takes the pattern's slot. The
+    dataset's Hosts card said that nobody held a slot on the host and that the dataset did not wait, while the
+    pattern was full and had refused the dataset's job."""
+    from mia_data.models import job_key
+
+    s, _ = _sharing(tmp_path)
+    worker(s, "PUT", "/datasets/rec-a/hosts", {"hosts": ["abc.dl.files.example"]})
+    s._approve(["*.dl.files.example"], None, by="page", kind="dataset", number=None)
+    number = act(s, "/datasets/rec-a/actions", {"action": "go"})[1]["number"]
+    given = ["abc.dl.files.example", "*.dl.files.example"]
+    for name in ("job-1", "job-2", "job-3"):
+        assert _reserve_on(s, name, given)[1]["ok"]
+    assert _reserve_on(s, job_key(number, f"i{number}-e1", "crop", 1), given)[1]["wait"]
+    needs = call(s, "GET", "/datasets/rec-a/hosts")[1]["needs"]
+    (entry,) = [entry for entry in needs if entry["host"] == "abc.dl.files.example"]
+    assert entry["slots"] == {"held": 3, "limit": 3, "waiting": True}
 
 
 @pytest.mark.parametrize("hosts, records", [([RAW_GITHUB], None), (["github.com"], ["rec-a"]), (["10.1.2.3"], None)])
