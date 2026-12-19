@@ -1,6 +1,7 @@
 """The offline script that moves an installation's directories to another layout (`scripts/move_share_layout.py`)."""
 
 import copy
+import gzip
 import hashlib
 import importlib.util
 import json
@@ -330,3 +331,95 @@ def test_an_undo_cut_off_is_finished_by_the_next(tmp_path, monkeypatch):
     monkeypatch.setattr(move, "_rename", real)
     assert sum(moved(tmp_path)) == len(MOVES) - 4
     assert run(tmp_path, "--undo") == 0 and moved(tmp_path) == [False] * len(MOVES)
+
+
+class FakeRegistry:
+    """The registry's two calls the check makes: the asset sync, and the raw rows by state."""
+
+    def __init__(self, rows):
+        self.rows, self.synced = rows, 0
+
+    def sync_assets(self):
+        self.synced += 1
+        return {"empty": [], "building": [], "skipped": []}
+
+    def assets(self, kind, state=None, record=None):
+        assert kind == "raw" and self.synced  # the rows are read after the sync answered
+        return {"kind": kind, "assets": [row for row in self.rows if state in (None, row["data"]["state"])]}
+
+
+def moved_share(tmp_path):
+    """A share after its move, as an installation that ran since holds it: a record of each kind, two rounds
+    with their pins, and the ledger's raw rows. Returns the new layouts and the registry."""
+    share(tmp_path)
+    assert run(tmp_path, "--apply") == 0
+    root = tmp_path / "share"
+    (root / "work/notes").rmdir()
+    for record in ("records/issue-1/r1/match-1", "records/repair/case-1/diagnose-1", "snippets/records/o__s/issue-5/k"):
+        (root / record).parent.mkdir(parents=True, exist_ok=True)
+        (root / f"{record}.json.gz").write_bytes(gzip.compress(json.dumps({"job": record}).encode()))
+    for service, round_id, pins in (
+        ("mia-data", "r1", {"snippets_commit": "abc"}),
+        ("mia-buffers", "b1", {"catalog_ref": "ref"}),
+    ):
+        (root / "state" / service / "rounds" / round_id).mkdir(parents=True)
+        (root / "state" / service / "rounds" / round_id / "pins.json").write_text(json.dumps(pins))
+    (root / "raw/rec-b/file.bin").write_bytes(b"x")
+    rows = [
+        {"key": "rec-a", "data": {"state": "ready", "path": str(root / "raw/rec-a")}},
+        {"key": "rec-b", "data": {"state": "ready", "path": str(root / "raw/rec-b")}},
+        {"key": "rec-c", "data": {"state": "evicted", "path": str(root / "work/_cache/rec-c")}},
+    ]
+    return move.layouts(tmp_path / "new.yaml"), FakeRegistry(rows)
+
+
+def test_the_check_holds_on_a_moved_share_and_lists_the_rows_that_keep_an_old_path(tmp_path, capsys):
+    layouts, registry = moved_share(tmp_path)
+    assert move.check(registry, layouts) == [] and registry.synced == 1
+    said = capsys.readouterr().out
+    assert "rec-c" in said and "evicted" in said  # listed apart, not counted as wrong
+
+
+def test_a_ready_raw_row_outside_the_raw_root_is_a_problem(tmp_path):
+    layouts, registry = moved_share(tmp_path)
+    registry.rows[0]["data"]["path"] = str(tmp_path / "share/work/_cache/rec-a")
+    problems = move.check(registry, layouts)
+    assert (
+        len(problems) == 2 and "rec-a" in problems[0] and "work/_cache/rec-a" in problems[0]
+    )  # and no row for the directory
+
+
+def test_a_raw_directory_with_no_row_and_a_row_with_no_directory_are_problems(tmp_path):
+    layouts, registry = moved_share(tmp_path)
+    (tmp_path / "share/raw/rec-z").mkdir()
+    (tmp_path / "share/raw/rec-b/file.bin").unlink()
+    (tmp_path / "share/raw/rec-b").rmdir()
+    problems = move.check(registry, layouts)
+    assert (
+        len(problems) == 2 and any("rec-z" in line for line in problems) and any("rec-b" in line for line in problems)
+    )
+
+
+def test_a_stray_name_in_the_work_root_is_a_problem(tmp_path):
+    layouts, registry = moved_share(tmp_path)
+    (tmp_path / "share/work/_cache").mkdir()  # a job that still wrote under the old name
+    assert move.check(registry, layouts) == [
+        f"{tmp_path / 'share/work/_cache'} is in the work root and is no tree of workspaces"
+    ]
+
+
+def test_a_round_whose_pinned_copy_is_missing_is_a_problem(tmp_path):
+    layouts, registry = moved_share(tmp_path)
+    (tmp_path / "share/inputs/catalog/ref").rmdir()
+    (tmp_path / "share/inputs/snippets/abc").rmdir()
+    problems = move.check(registry, layouts)
+    assert problems == [
+        f"{tmp_path / 'share/inputs/catalog/ref'} is missing: 1 round pins it",
+        f"{tmp_path / 'share/inputs/snippets/abc'} is missing: 1 round pins it",
+    ]
+
+
+def test_a_job_record_that_cannot_be_opened_is_a_problem(tmp_path):
+    layouts, registry = moved_share(tmp_path)
+    (tmp_path / "share/snippets/records/o__s/issue-5/k.json.gz").write_bytes(b"not gzip")
+    assert move.check(registry, layouts) == ["the job record o__s/issue-5/k of snippets cannot be read"]

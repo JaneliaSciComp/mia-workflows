@@ -3,11 +3,13 @@
 Run by the operator, with the installation's python, while the installation is down:
 
     python scripts/move_share_layout.py OLD.yaml NEW.yaml --live-jobs FILE [--apply | --undo]
+    python scripts/move_share_layout.py OLD.yaml NEW.yaml --check        # after the installation is up again
 
 Every move is a rename of a whole directory on one filesystem: no file is copied and none is read. Without
 `--apply` it prints what it would do. `--apply` writes the plan to a journal on the host-local root before the
 first rename and marks each move there as it is made, so a run that was cut off is finished by the next, and
-`--undo` reads the same journal backwards. No service imports this file and none runs it; it writes no ledger
+`--undo` reads the same journal backwards. `--check` asks the running installation to scan its caches and
+compares the ledger, the records and the rounds' pins with the disk. No service imports this file and none runs it; it writes no ledger
 row and no workflow state."""
 
 from __future__ import annotations
@@ -18,9 +20,11 @@ import json
 import os
 import re
 import sys
+from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import Any
 
 REPO = Path(__file__).resolve().parent.parent
 if str(REPO) not in sys.path:  # the script lies beside the packages, not in one
@@ -29,8 +33,10 @@ if str(REPO) not in sys.path:  # the script lies beside the packages, not in one
 from autodev.config import PathsCfg as AutodevPaths  # noqa: E402
 from mia_buffers.config import PathsCfg as BuffersPaths  # noqa: E402
 from mia_core.config import layouts_disagree, read_manifest, service_config  # noqa: E402
+from mia_core.jobrecord import read_record  # noqa: E402
 from mia_core.layout import ACCESS, INPUTS, Layout  # noqa: E402
 from mia_core.locks import LockDir  # noqa: E402
+from mia_core.registry import Registry, read_token  # noqa: E402
 from mia_core.untrusted import write_atomic  # noqa: E402
 from mia_data.config import PathsCfg as DataPaths  # noqa: E402
 
@@ -40,6 +46,7 @@ RETIRED = ("_buffers", "_judge-eval", "cleaner")  # what no setting names, in th
 SUBJECTS = re.compile(r"issue-\d+|repair|test-pr")  # the trees of job workspaces a work root holds
 FIXED = ("work_root", "staged_root", "storage_root", "state_dir", "local_root")  # what no setting can move
 MOVED = ("records_root", "raw_root", "evidence_root")  # the roots a setting and a rename move
+APART = ("missing", "evicted", "waiting-drop")  # raw rows that keep the path they were written with, or have none
 JOURNAL = "share-move.json"  # under the main service's host-local root: the plan of a run and how far it got
 
 
@@ -151,14 +158,9 @@ def delivered(moves: Sequence[Move]) -> list[Path]:
     for move in moves:
         cache = move.destination if move.made else move.source
         if move.name == "raw_root" and cache.is_dir():
-            found += [move.destination / record.name / "incoming" for record in sorted(cache.iterdir())]
-    return [place for place in found if (place if place.is_dir() else _back(moves, place)).is_dir()]
-
-
-def _back(moves: Sequence[Move], place: Path) -> Path:
-    """`place` under the raw cache's destination, as it is named before the move."""
-    move = next(move for move in moves if move.name == "raw_root")
-    return move.source / place.relative_to(move.destination)
+            waits = (record for record in sorted(cache.iterdir()) if (record / "incoming").is_dir())
+            found += [move.destination / record.name / "incoming" for record in waits]
+    return found
 
 
 def _device(path: Path) -> int:
@@ -305,6 +307,78 @@ def undo(journal: Path, head: dict, moves: Sequence[Move]) -> int:
     return undone
 
 
+def _a_record(layout: Layout, under: str) -> str | None:
+    """The address of one job record of `layout` whose address begins with `under`; None when it holds none."""
+    root = layout.record_dir()
+    tops = sorted(root.glob(f"{under}*")) if root.is_dir() else []
+    files = (file for top in tops for file in ([top] if top.is_file() else top.rglob("*.json.gz")))
+    found = next((file for file in files if file.name.endswith(".json.gz")), None)
+    return found.relative_to(root).as_posix().removesuffix(".json.gz") if found else None
+
+
+def check(registry: Any, found: dict[str, Layout]) -> list[str]:
+    """What does not hold of the installation `found` after a move, a line each; none when all does. It runs
+    the asset sync and waits for its answer, then compares the ledger's `ready` raw rows with the directories of
+    the raw cache, both ways; opens a job record of each kind by its address; looks for the copy of the
+    snippets commit and of the catalog ref that each round pins; and names what lies in the main work root
+    that is no tree of workspaces. Rows that keep an old path by design are printed, not counted."""
+    main = _main(found)
+    if main is None:
+        return [f"no {MAIN} service: nothing to check"]
+    problems = []
+    synced = registry.sync_assets()
+    rows = registry.assets("raw")["assets"]
+    ready = {
+        row["key"]: Path((row["data"] or {}).get("path") or "")
+        for row in rows
+        if (row["data"] or {}).get("state") == "ready"
+    }
+    for key, path in sorted(ready.items()):
+        if path.parent != main.raw_root:
+            problems.append(f"the raw cache of {key} is ready at {path}, which is not under {main.raw_root}")
+        elif not path.is_dir():
+            problems.append(f"the raw cache of {key} is ready at {path}, which is no directory")
+    unlisted = {Path(path) for name in ("empty", "building") for path in synced.get(name) or []}
+    for directory in sorted(main.raw_root.iterdir()) if main.raw_root.is_dir() else []:
+        held = directory.is_dir() and not directory.name.startswith(".") and directory not in unlisted
+        if held and ready.get(directory.name) != directory:
+            problems.append(f"{directory} has no ready row in the ledger")
+    for row in rows:
+        if (state := (row["data"] or {}).get("state")) in APART:
+            print(f"apart, not counted: the raw cache of {row['key']} is {state} at {(row['data'] or {}).get('path')}")
+    kinds = [("the rounds", main, "issue-"), ("the repair agent", main, "repair")]
+    kinds += [(name, layout, "") for name, layout in sorted(found.items()) if _app(layout) == "autodev"]
+    for whose, layout, under in kinds:
+        address = _a_record(layout, under)
+        if address is None:
+            print(f"no job record of {whose} to open")
+        elif not read_record(layout, address):
+            problems.append(f"the job record {address} of {whose} cannot be read")
+    pinned: Counter[Path] = Counter()
+    for layout in found.values():
+        rounds = layout.state("rounds")
+        for pins_file in sorted(rounds.glob("*/pins.json")) if rounds.is_dir() else []:
+            pins = json.loads(pins_file.read_text())
+            if sha := pins.get("snippets_commit"):
+                pinned[layout.snippets_snapshot(sha)] += 1
+            if ref := pins.get("catalog_ref"):
+                pinned[layout.catalog(ref)] += 1
+    for copy, rounds_count in sorted(pinned.items()):
+        if not copy.is_dir():
+            problems.append(f"{copy} is missing: {rounds_count} round{'s pin' if rounds_count > 1 else ' pins'} it")
+    for entry in sorted(main.work_root.iterdir()) if main.work_root.is_dir() else []:
+        if not SUBJECTS.fullmatch(entry.name):
+            problems.append(f"{entry} is in the work root and is no tree of workspaces")
+    return problems
+
+
+def _registry(config: Path) -> Registry:
+    """The registry client of the installation at `config`, with its worker token: the sync is a worker route."""
+    service = read_manifest(config).get("service") or {}
+    token_file = service.get("token_file")
+    return Registry(service["url"], read_token(Path(token_file).expanduser()) if token_file else None)
+
+
 def main(argv: Sequence[str] | None = None, running: Callable[[Path], list[str]] = running) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n")[0])
     parser.add_argument("old", type=Path, help="the mia.yaml the installation ran with")
@@ -313,12 +387,19 @@ def main(argv: Sequence[str] | None = None, running: Callable[[Path], list[str]]
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--apply", action="store_true", help="make the moves")
     action.add_argument("--undo", action="store_true", help="take back the moves the journal says were made")
+    action.add_argument("--check", action="store_true", help="after the move, with the installation up: compare")
     args = parser.parse_args(argv)
     try:
         old, new = layouts(args.old), layouts(args.new)
     except SystemExit as disagreement:
         print(disagreement)
         return 1
+    if args.check:
+        problems = check(_registry(args.new), new)
+        for line in problems:
+            print(f"wrong: {line}")
+        print(f"{len(problems)} problems" if problems else "the ledger, the records and the rounds agree with the disk")
+        return 1 if problems else 0
     main_new = _main(new)
     journal = main_new.local_root / JOURNAL if main_new and main_new.local_root else None
     head = {
