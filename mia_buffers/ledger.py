@@ -1229,13 +1229,18 @@ class Ledger:
 
     @staticmethod
     def _slots_for(db: sqlite3.Connection, root: str, host: str, limit: int, now: float) -> tuple[int, str]:
-        """How many slots of `host` the root could take now, and why no more: what the limit leaves, and of that
-        no more than puts the root one above the root that holds the fewest among the others that wait there.
-        So a root gets no further slot while one that holds fewer waits, and the one that holds the fewest
-        always may. A root waits while a job of it was noted on the host within `WAIT_FRESH_S`."""
-        query = "SELECT root, COUNT(*) FROM host_slots WHERE host = ? AND freed IS NULL GROUP BY root"
-        held = dict(db.execute(query, (host,)).fetchall())
-        taken, mine = sum(held.values()), held.get(root, 0)
+        """How many slots of `host` the root could take now, and why none: what the limit leaves, and none while
+        another root that waits there comes before it. A root comes before one that holds more slots on the
+        host, and of two that hold the same before the one that was given a slot there later. So the roots
+        that want a host take turns at it, whichever asks first or most often, and the root that comes first
+        among those that wait always may take one. A root waits while a job of it was noted on the host
+        within `WAIT_FRESH_S`."""
+        # ponytail: reads the host's slot rows of SLOT_ROW_DAYS at every ask; a table of each root's last
+        # slot per host when a busy host makes that slow
+        query = "SELECT root, COUNT(CASE WHEN freed IS NULL THEN 1 END), MAX(taken) FROM host_slots WHERE host = ?"
+        rows = db.execute(f"{query} GROUP BY root", (host,)).fetchall()
+        places = {name: (held, given or 0.0) for name, held, given in rows}  # (slots held, last given one)
+        taken, (mine, given) = sum(held for held, _ in places.values()), places.get(root, (0, 0.0))
         if taken >= limit:
             jobs = "1 job holds" if taken == 1 else f"{taken} jobs hold"
             return limit - taken, f"{host}: {jobs} a slot, its limit is {limit}"
@@ -1243,10 +1248,14 @@ class Ledger:
         others = [other for (other,) in db.execute(query, (host, root, now - WAIT_FRESH_S)).fetchall()]
         if not others:
             return limit - taken, ""
-        first = min(others, key=lambda other: (held.get(other, 0), other))
-        fewest = held.get(first, 0)
-        why = f"{host}: {first} waits for a slot and holds {fewest}, {root} holds {mine}"
-        return min(limit - taken, max(0, fewest - mine + 1)), why
+        first = min(others, key=lambda other: (*places.get(other, (0, 0.0)), other))
+        fewest, earlier = places.get(first, (0, 0.0))
+        if fewest < mine:
+            return 0, f"{host}: {first} waits for a slot and holds {fewest}, {root} holds {mine}"
+        if fewest == mine and earlier < given:
+            turn = f"was given its last one before {root}" if earlier else "has been given none yet"
+            return 0, f"{host}: {first} waits for a slot and {turn}; each holds {mine}"
+        return min(limit - taken, max(1, fewest - mine)), ""  # a slot it takes puts it behind those that hold as many
 
     @classmethod
     def _full_host(

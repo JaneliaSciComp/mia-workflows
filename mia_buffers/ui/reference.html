@@ -406,13 +406,14 @@ each host. Host names are lowercased, and a host named twice is one slot.</li>
 place in the budget and every slot, or nothing.</li>
 <li>A host that holds as many slots as its limit refuses with <code>wait</code>. The answer's <code>host</code>
 names it, and the reason says how many jobs hold a slot and what the limit is.</li>
-<li>A root gets no further slot on a host while another root that holds fewer slots there waits for one
-(<code>_slots_for</code> in <code>mia_buffers/ledger.py</code>). The answer is the same <code>wait</code>, and the
-reason names the root that waits and what each holds. So a buffer round and a preparation request that read one
-host of three slots settle at two and one, however many jobs each has waiting. A root waits for a host while one of
-its jobs was noted as waiting there within the last 25 minutes (<code>WAIT_FRESH_S</code>), which is longer than
-the longest time between two looks. Roots that hold the same number, and the jobs of one root, are served in the
-order they ask.</li>
+<li>A root gets no slot on a host while another root that waits there comes before it
+(<code>_slots_for</code> in <code>mia_buffers/ledger.py</code>). A root comes before one that holds more slots on
+the host, and of two that hold the same, before the one that was given a slot there later. The answer is the same
+<code>wait</code>, and the reason names the root that waits and what each holds. So the roots that read one host
+take turns at it, however many jobs each has waiting and however often each asks: two roots on a host of one slot
+alternate. A root waits for a host while one of its jobs was noted as waiting there within the last 25 minutes
+(<code>WAIT_FRESH_S</code>), which is longer than the longest time between two looks. The jobs of one root are
+served in the order they ask.</li>
 <li>A known reservation id answers <code>ok</code> and takes nothing. So a reservation is asked for last, with
 everything else the job needs in hand, and is only ever settled after that.</li>
 <li><code>settle</code> frees the slots, whether or not the budget still holds the reservation.</li>

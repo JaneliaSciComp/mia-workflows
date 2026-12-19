@@ -1171,11 +1171,44 @@ def test_a_root_that_holds_a_hosts_slots_gets_none_that_frees_while_a_root_with_
     assert led.room("buffer#1", {}, limits, now=111.0)["hosts"] == {"files.example.org": 0}  # the look says the same
     assert led.room("prep#2", {}, limits, now=111.0)["hosts"] == {"files.example.org": 1}
     assert _ask(led, "prep#2", "p-0", 112.0)["ok"]
-    led.settle("buffer#1", "b-2")  # each holds one now: whoever asks first
+    led.settle("buffer#1", "b-2")  # each holds one now, and the buffer was given its last slot before the request
     assert led.room("buffer#1", {}, limits, now=113.0)["hosts"] == {"files.example.org": 1}
     assert _ask(led, "buffer#1", "b-wait-0", 113.0)["ok"]
     held = {row["reservation"] for row in led.host_slots("files.example.org") if row["freed"] is None}
     assert held == {"b-3", "b-wait-0", "p-0"}
+
+
+def _contend(led, roots, limit, frees):
+    """Every root of `roots` always has a job to run on the one host and they ask in that order, the first
+    first, each time a slot frees: who was given each of the `frees` slots that freed."""
+    jobs, held, given, at = dict.fromkeys(roots, 0), [], [], 100.0
+
+    def ask_all():
+        for root in roots:
+            name = f"{root}-{jobs[root]}"
+            if _ask(led, root, name, at, limit)["ok"]:
+                jobs[root] += 1
+                held.append((root, name))
+                given.append(root)
+
+    ask_all()
+    del given[:]  # the first slots go to whoever asked first: nobody had waited
+    for _ in range(frees):
+        at += 60.0
+        led.settle(*held.pop(0))  # the job that has run longest ends
+        ask_all()
+    return given
+
+
+def test_roots_that_hold_the_same_take_turns_on_a_host_of_one_slot(tmp_path):
+    given = _contend(Ledger(tmp_path / "l.sqlite"), ["buffer#1", "prep#2"], 1, 12)
+    assert given == ["prep#2", "buffer#1"] * 6  # the buffer asks first each time, and gets every other slot
+
+
+def test_four_roots_on_a_host_of_three_slots_are_each_given_as_many(tmp_path):
+    roots = ["buffer#1", "buffer#2", "buffer#3", "prep#4"]
+    given = _contend(Ledger(tmp_path / "l.sqlite"), roots, 3, 12)
+    assert len(given) == 12 and {root: given.count(root) for root in roots} == dict.fromkeys(roots, 3)
 
 
 def test_a_wait_noted_over_twenty_five_minutes_ago_holds_no_root_back(tmp_path):
