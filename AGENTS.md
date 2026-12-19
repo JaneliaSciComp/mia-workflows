@@ -284,6 +284,12 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   same lock (`_stage_held`), and `register_dataset` renews the lease before and after it writes: a pyramid is
   never evicted between a round's look and its reference. Anything new that references a staged artifact holds
   the record's lock while it does.
+- **A copy that jobs read is given out by the function that makes it.** The snippets, their catalog, the harness
+  and the dataset catalog are extracted once per commit (`Layout.copies()` names the four directories). The
+  functions that return one (`snapshot`, `snippets.catalog`, `harness_snapshot`, `catalog_snapshot`) note the use
+  on the copy's directory (`kept` in `mia_data/jobspec.py`) and make a copy that is missing, and the keeper
+  removes one that was given to nothing for `COPY_DAYS`, under the commit's lock. So nothing mounts or reads a
+  copy by its path alone: anything new that needs one asks the function, each time it submits a job or reads.
 - **A staged artifact is saved by the worker's rename and never written again.** Stage jobs write
   `.building-<artifact>-<job key>`; a rebuild lands under the same id through the same rename. A rebuild may hold
   other crops than the build before it (its draws end at the job's byte cap), so an artifact has one list of

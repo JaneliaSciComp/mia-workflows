@@ -35,8 +35,8 @@ copy that is there or make it, one caller at a time under the lock `snapshot/<co
 ## 3. Design
 
 1. **Every use makes the copy when it is missing.** A job is given a copy by the function that makes it, never
-   by its path alone. Where code reads a copy by path today (an agent job's snippets copy and catalog, the look
-   at a job's hosts, a buffer round's read of a record from its catalog copy), it asks that function first.
+   by its path alone. Where code reads a copy by path today (an agent job's snippets copy, a buffer round's
+   read of a record from its catalog copy), it asks that function first. The look at a job's hosts reads no copy.
 2. **Every use is noted.** The function that returns a copy sets the copy directory's modification time to
    now. A copy's time is then when it was last given out, and for copies that exist today when they were made.
 3. **The keeper removes a copy that was not used for 30 days.** The buffers worker's keeper is the one that
@@ -73,7 +73,8 @@ A timeline entry or a job's workspace that links a copy links nothing once the c
 ## 6. Tests
 
 - A copy that is returned has the time of the call; one that is missing is made.
-- An agent job, the look at a job's hosts and a buffer's read of a record each work with every copy removed.
+- An agent job, a crop job, the look at a job's hosts and a buffer's read of a record each work with every copy
+  removed.
 - The keeper removes a copy older than 30 days and leaves a younger one, a hidden directory in the making
   (`.<commit>.tmp`) and everything outside the four directories; a dry run removes nothing and reports the same.
 - A copy that is used between the keeper's look and its rename is put back.

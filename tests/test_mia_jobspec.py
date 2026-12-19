@@ -409,3 +409,26 @@ def test_judge_job_is_read_only_and_short(tmp_path):
     assert f"--model {cfg.judge.model}" in s.command and f"--max-budget-usd {cfg.judge.max_budget_usd}" in s.command
     assert "harness smoke" not in s.command and "Bash" not in s.command.split("claude -p", 1)[1]
     assert s.env["MIA_HARNESS_CACHE_DIR"] == "" and "_snapshots" not in s.command
+
+
+def test_a_copy_that_was_given_out_since_the_keeper_looked_is_put_back(tmp_path):
+    cfg = make_cfg(tmp_path)
+    now = time.time()
+    copy = cfg.paths.snippets_snapshot("abc")
+    copy.mkdir(parents=True)
+    os.utime(copy, (now - 31 * 86400,) * 2)
+    assert jobspec.unused_copies(cfg, now) == [("snippets", copy)]
+    assert jobspec.kept(copy)  # a round is given the copy
+    assert not jobspec.drop_copy(cfg, copy, now)
+    assert [entry.name for entry in copy.parent.iterdir()] == ["abc"]
+
+
+def test_a_copy_that_nothing_was_given_is_dropped(tmp_path):
+    cfg = make_cfg(tmp_path)
+    now = time.time()
+    copy = cfg.paths.snippets_snapshot("abc")
+    (copy / "sub").mkdir(parents=True)
+    subprocess.run(["chmod", "-R", "a-w", str(copy)], check=True)
+    os.utime(copy, (now - 31 * 86400,) * 2)
+    assert jobspec.drop_copy(cfg, copy, now)
+    assert list(copy.parent.iterdir()) == []

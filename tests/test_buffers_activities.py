@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import sqlite3
+import subprocess
 import threading
 import time
 from datetime import UTC, datetime, timedelta
@@ -1682,6 +1683,52 @@ async def test_keep_reports_a_held_set_over_quota_and_writes_nothing_to_github(a
     assert dry.over_quota == {}
 
 
+def _copy(acts, kind: str, name: str, days: float) -> Path:
+    """A read-only copy of the kind, named `name`, that was last given out `days` ago."""
+    path = acts.cfg.paths.copies()[kind] / name
+    (path / "sub").mkdir(parents=True)
+    (path / "sub" / "file").write_text("x")
+    subprocess.run(["chmod", "-R", "a-w", str(path)], check=True)
+    stamp = time.time() - days * 86400
+    os.utime(path, (stamp, stamp))
+    return path
+
+
+async def test_keep_removes_the_copies_no_job_was_given_for_thirty_days(acts, keeper_server):
+    catalog_not_due(acts)
+    old = {kind: _copy(acts, kind, f"old{kind}", 31) for kind in acts.cfg.paths.copies()}
+    young = _copy(acts, "snippets", "young", 29)
+    making = _copy(acts, "snippets", ".making.tmp", 31)
+    outside = acts.cfg.paths.work_root / "issue-1"
+    outside.mkdir()
+    os.utime(outside, (0, 0))
+    named = sorted(f"{kind} old{kind}" for kind in old)
+
+    dry = await acts.keep(dry_run=True)
+    assert dry.removed_copies == named and all(path.is_dir() for path in old.values())
+    report = await acts.keep()
+    assert report.errors == [] and report.removed_copies == named
+    assert not any(path.exists() for path in old.values())
+    assert young.is_dir() and making.is_dir() and outside.is_dir()
+    assert [entry.name for entry in young.parent.iterdir() if entry.name.endswith(".gone")] == []
+
+
+async def test_keep_deletes_what_a_removal_that_was_cut_off_left_behind(acts, keeper_server):
+    catalog_not_due(acts)
+    left = _copy(acts, "harness", ".abc.gone", 0)
+    assert (await acts.keep(dry_run=True)).removed_copies == [] and left.is_dir()
+    report = await acts.keep()
+    assert report.errors == [] and report.removed_copies == [] and not left.exists()
+
+
+async def test_keep_out_of_time_removes_no_more_copies_and_reports_no_error(acts, keeper_server, monkeypatch):
+    catalog_not_due(acts)
+    old = _copy(acts, "catalog", "old", 31)
+    monkeypatch.setattr(acts_module, "COPY_PASS_S", 0)
+    report = await acts.keep()
+    assert report.errors == [] and report.removed_copies == [] and old.is_dir()
+
+
 async def test_keep_resets_stale_builds_and_removes_old_building_dirs(acts, keeper_server):
     import time
 
@@ -1737,6 +1784,7 @@ async def test_keep_reports_failed_steps_without_raising(acts):
         "stale builds",
         "evict staged",
         "evict raw",
+        "copies",
         "catalog sync",
     ]
     steps = [error.split(":")[0] for error in report.errors]

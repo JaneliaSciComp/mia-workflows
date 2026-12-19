@@ -135,7 +135,7 @@ class QuotaCheck:
 @dataclass
 class KeeperReport:
     """One pass of the cache keeper: the asset sync's counts, what it evicted, reset (`stale`, "<kind> <key>
-    <state>") and removed (`.building-*` paths, empty raw directories), the bytes each kind is still over quota by, the catalog it synced
+    <state>") and removed (`.building-*` paths, empty raw directories, unused copies that jobs read), the bytes each kind is still over quota by, the catalog it synced
     ("<ref> (<n> records)", "" when not due), the steps that failed, and the free assets spared because a stage
     holds their record's raw lock."""
 
@@ -151,6 +151,7 @@ class KeeperReport:
     errors: list[str] = field(default_factory=list)
     locked: list[str] = field(default_factory=list)  # "<kind> <key> (<lock owner>)": free, but a job holds its raw lock
     signalled: list[str] = field(default_factory=list)  # "<signal> <buffer>[ <records>]" sent to a buffer's workflow
+    removed_copies: list[str] = field(default_factory=list)  # "<kind> <commit>": copies jobs read, long unused
 
 
 @dataclass

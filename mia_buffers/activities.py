@@ -46,7 +46,18 @@ from mia_data.binding import hosts as job_hosts
 from mia_data.binding import missing_hosts, usable_hosts
 from mia_data.catalog import dataset_folder
 from mia_data.config import round_open
-from mia_data.jobspec import SHA_RE, check_hosts_allowed, harness_pin, harness_snapshot, lock_dir, snapshot
+from mia_data.jobspec import (
+    COPY_DAYS,
+    SHA_RE,
+    check_hosts_allowed,
+    drop_copy,
+    drop_left_copies,
+    harness_pin,
+    harness_snapshot,
+    lock_dir,
+    snapshot,
+    unused_copies,
+)
 from mia_data.models import RERUNNERS, JobDone, LockTaken, Reservation
 from mia_data.publish import prepared_row
 from mia_data.seed import ID_RE
@@ -147,6 +158,7 @@ STAGE_JSON_LIMIT = 64 << 20  # stage.json carries a 4,096-value sample per chann
 KEEPER = "keeper"  # the cache keeper's lock owner
 KEEPER_LOCK_TTL_S = 900
 KEEPER_HEARTBEAT_S = 60  # the keep activity heartbeats at least this often, whatever step it is in
+COPY_PASS_S = 600  # a keeper pass starts no removal of a copy after this long: the rest goes with the next passes
 # The stages whose write also writes the event of the round's version, under the same word (the buffer id is the
 # round id; spec buffer-states §3.1). `retired` is retire_buffer's: a version a newer round left serving is
 # retired with no stage write.
@@ -1680,8 +1692,9 @@ class Activities:
         sync datasets and assets; signal the workflows of serving and staged buffers (degraded, revoked, retire);
         the catalog when `keeper.catalog_sync_hours` have passed; rows building under an ended job reset;
         `.building-*` directories and empty raw directories older than `quota.hold_hours` removed; free assets
-        evicted per kind until under quota, and the report says by how much a kind stays over. With `dry_run` the
-        resets, removals and evictions are only reported. The catalog sync runs last, so a slow one never
+        evicted per kind until under quota, and the report says by how much a kind stays over; the copies jobs
+        read that none was given for COPY_DAYS removed. With `dry_run` the resets, removals and evictions are
+        only reported. The catalog sync runs last, so a slow one never
         holds up an eviction; a background task heartbeats through any single long step."""
         report, registry, quota, now = KeeperReport(), self.registry, self.cfg.quota, time.time()
         roots = (self.cfg.paths.raw_root, self.cfg.paths.staged_root)
@@ -1718,6 +1731,7 @@ class Activities:
                 await step("empty", self._keeper_empty(report, Path(path), roots, hold_s, now, dry_run))
             for kind in ("staged", "raw"):
                 await step(f"evict {kind}", self._keeper_evict(report, kind, roots, hold_s, now, dry_run))
+            await step("copies", self._keeper_copies(report, now, dry_run))
             await step("catalog sync", self._keeper_catalog(report, now))
         finally:
             beating.cancel()
@@ -1731,6 +1745,27 @@ class Activities:
         from .sweep import run_sweep
 
         return await run_sweep(self)
+
+    async def _keeper_copies(self, report: KeeperReport, now: float, dry_run: bool) -> None:
+        """Remove the copies that jobs read (snippets, snippet catalogs, harness, catalog) which nothing was given
+        for COPY_DAYS: whatever needs one again makes it (`mia_data.jobspec.kept`). One at a time and none started
+        after COPY_PASS_S, so the rest goes with the next passes; a copy that fails is an error entry."""
+        started = time.monotonic()
+        if not dry_run:
+            await asyncio.to_thread(drop_left_copies, self.cfg)
+        for kind, copy in await asyncio.to_thread(unused_copies, self.cfg, now):
+            if not dry_run:
+                if time.monotonic() - started >= COPY_PASS_S:
+                    return
+                try:
+                    if not await asyncio.to_thread(drop_copy, self.cfg, copy, now):
+                        continue  # given out since the look
+                except Exception as error:  # one copy's failure must not keep the others
+                    log.warning("keeper: copy %s not removed: %s", copy, error)
+                    report.errors.append(text(f"copies: {copy.name}: {error}", 500))
+                    continue
+                log.info("keeper: removed the %s copy %s, given to nothing for %d days", kind, copy.name, COPY_DAYS)
+            report.removed_copies.append(f"{kind} {copy.name}")
 
     async def _keeper_catalog(self, report: KeeperReport, now: float) -> None:
         """Sync the catalog's main head when the last sync is `keeper.catalog_sync_hours` old (or never ran)."""
