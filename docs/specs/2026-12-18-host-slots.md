@@ -1,7 +1,9 @@
 # MIA: one limit per host for every job, learned from what the host does — Spec
 
-**Status:** v0.9 · 2026-12-19 · approved 2026-12-18 with the defaults of §10; built on the branch
-`host-slots-spec` (§12 says what the build settled). v0.9: roots that hold the same take turns (§5.2; a
+**Status:** v0.10 · 2026-12-19 · approved 2026-12-18 with the defaults of §10; built on the branch
+`host-slots-spec` (§12 says what the build settled). v0.10: a level is judged by its newest evidence and a
+full level is tried again after six hours, so a limit rises as readily as it falls (§5.5; the check on dev,
+§12, and the user's go 2026-12-19). v0.9: roots that hold the same take turns (§5.2; a
 review of v0.8 showed a root kept waiting on a host of one slot, and among four roots on three slots).
 v0.8: a root gets no further slot on a host while a root
 that holds fewer there waits (§5.2, §5.3; what the check on dev found, §12, and the user's go 2026-12-19).
@@ -269,11 +271,21 @@ count. Missing evidence therefore never raises a limit.
 Both wait totals are measured by the harness: the seconds a host asked a job to wait, and the seconds a job
 waited by itself after a failed attempt. Neither says which answer caused the wait.
 
-A level counts once the host has 30 minutes of evidence at it (*call*). Such a level is **full** when its wait
+A level counts once the host has 30 minutes of evidence at it (*call*). Its wait share is taken over its
+newest 30 minutes of evidence, whatever came before them in the seven days: a host that begins to refuse, and
+one that has stopped, shows it after 30 minutes of jobs at the level. Such a level is **full** when its wait
 share is over 40% (*call*, §10), and **clean** otherwise.
 
-    limit = (the lowest full level) - 1                             when a level is full
-          = the larger of start and (the highest clean level) + 1   otherwise
+**A full level is tried again after six hours** (*call*). With the limit held below it no job runs at a full
+level, so nothing new is learned there, and what filled the host may have gone: another installation's jobs
+from the same address, an hour of the archive's own trouble. A full level whose newest evidence is over six
+hours old is **on trial**: it no longer holds the limit down, and it stays on trial until 30 minutes of
+evidence have come in at it with no pause of six hours among them, which then say full or clean. A clean
+level stays clean for the seven days.
+
+    limit = (the lowest full level that is not on trial) - 1        when there is one
+          = the larger of start and (the highest clean level) + 1   otherwise,
+            and no more than the lowest level on trial
 
 and never under 1 or over `max`.
 
@@ -281,9 +293,11 @@ Read as behaviour:
 
 - A host that is used at its limit for 30 minutes without waiting gets one more job.
 - A host whose jobs wait more than 40% of their time at some level is held one below that level.
-- Evidence is seven days old at most. A host held below a full level is tried there again once that evidence
-  has aged out: 30 minutes a week at one job too many.
+- Six hours after its last job at that level the host is given one job more, up to that level. Thirty minutes
+  of jobs there send it back down for another six hours, or let it go on up, one level at a time.
 - A host with little traffic never has 30 minutes at a level and stays at `start`.
+- A host that is used at a level for a few minutes a day, and refuses each time, never has 30 minutes there
+  without a pause: the level stays on trial and the limit is not held below it.
 
 With the figures of §2, taking jobs reading in a minute as the level (slot history does not exist yet): Zenodo
 is full at eight, so its limit is seven, where its throughput peaks. The EBI host is clean at every level and
@@ -341,7 +355,8 @@ A learned limit is a number nobody typed, so it is shown wherever a host is (the
 - **It sees only waiting.** A host that answers every request and merely gets slower per connection is not
   seen as full, and goes to `max`.
 - **Learning overshoots.** Finding a ceiling means 30 minutes above it, with refused requests asked again and
-  now and then one that fails.
+  now and then one that fails, and a host that stays full is tried above its ceiling for 30 minutes every
+  six hours.
 - **Learning lags.** Evidence arrives when jobs end. A host whose jobs run for two hours shows what a level
   did two hours later.
 - **Other load from the same address is invisible.** A second installation, or a person downloading by hand,
@@ -374,7 +389,9 @@ A learned limit is a number nobody typed, so it is shown wherever a host is (the
 ## 8. Tests and the check on the installation
 
 - The limit as a function of rows: a host with no rows; clean at its limit for 30 minutes and for 29; full at
-  one level and clean above it; evidence older than seven days; `max`; a minute with a job still running, a
+  one level and clean above it; evidence older than seven days; `max`; 30 clean minutes after a long time full
+  and 30 full minutes after a long time clean; a full level five and seven hours after its last job; a level
+  on trial with ten new minutes, with 30 clean ones and with 30 full ones; a minute with a job still running, a
   minute nobody read in and a job whose transfers never arrived raise nothing; a handover within a minute
   makes no level above the limit; the figures of §2 as fixtures.
 - The reservation: a slot per host; all or none for a job on two hosts; a refusal that names the host and
@@ -507,5 +524,13 @@ within a minute of each other, with the limit 3.
 - **Three faults of the page**, not yet fixed: a package host shows slots though no job takes one there; a
   dataset whose job waits for a slot still names its stage's work in its top line; a waiting dataset's reason
   keeps the count of the moment it was refused.
+
+- **Both rounds got slots and nothing was left behind.** When the last job ended the archive held no slot,
+  nobody waited, and neither root had an open reservation.
+- **The learned limit moved, from 3 to 1**: at two jobs they waited 90% of their time, and as much with one
+  job running. Another installation read the same archive from the same address that day (§5.9). A limit
+  learned on such a day has to rise again when the day is over, which v0.10 is for: with the seven days
+  pooled, 58 full minutes at a level needed 75 clean ones to be outweighed, and with `learn` on no job would
+  have run at that level to deliver them.
 
 Owed: what §5.3 only counts, the events a look costs.
