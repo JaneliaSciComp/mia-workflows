@@ -2918,9 +2918,9 @@ class BufferService:
 
     def _slot_limit(self, host: str) -> int:
         """How many jobs may hold a slot on the host at once: the limit learned for it with
-        `network.host_slots.learn`, else `network.host_slots.start`."""
+        `network.host_slots.adaptive`, else `network.host_slots.start`."""
         slots = self._host_slots()
-        return self._learned(host)["learned"] if slots.learn else slots.start
+        return self._learned(host)["learned"] if slots.adaptive else slots.start
 
     def _learned(self, host: str) -> dict:
         """The limit the host's slots and transfers of the last seven days give it (`hostlimits`): {learned, why,

@@ -109,7 +109,7 @@ Claude Code reports for it (<code>JobDone.cost_usd</code>, list price). Both amo
 <p>Every job that reads a dataset's files holds a slot on each host it is given. <code>start</code> (3) is a host's
 limit, and <code>max</code> (12) is the most any host gets. buffer-api learns a limit for each host from how long
 its jobs waited at each number of jobs, and shows it on the host's page. The learned limit holds only with
-<code>learn: true</code>. Until then every host's limit is <code>start</code>. The Reference says how slots are
+<code>adaptive: true</code>. Until then every host's limit is <code>start</code>. The Reference says how slots are
 taken (Host slots) and how a limit is learned (A host's limit).</p></li>
 <li><p><b>A worker's own limits are in <code>temporal</code>.</b></p>
 <p>The number of activities a worker runs at once on its main queue is <code>max_activities</code>. The number of
