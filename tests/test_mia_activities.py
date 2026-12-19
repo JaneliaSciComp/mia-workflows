@@ -2472,3 +2472,19 @@ async def test_autodev_look_reads_the_issue_its_pr_and_autodevs_last_comment(tmp
         body = f"### snippets: round 5 made no commits\n\n**Nothing needs changing.**\n\n<!-- snippets: round x-5 -->\n<!-- snippets: no-change {request} -->"
         t.snip.comments[80].append({"created_at": at, "user": {"login": "bot"}, "body": body})
     assert (await t.a.autodev_look(72, 80)).no_change == "i1-e11:t1#2"  # the newest
+
+
+def test_a_fix_names_no_directory_and_no_host_of_any_root(tmp_path):
+    """Spec share-layout §5.1: what a public pull request may not name is every directory of the layout and the
+    host of every root's url, also of a root that lies outside the work root."""
+    roots = ("raw_root", "records_root", "inputs_root", "evidence_root")
+    apart = {
+        name: {"path": str(tmp_path / name), "url": f"https://{name.replace('_', '-')}.example.org/x"} for name in roots
+    }
+    cfg = make_cfg(tmp_path, paths=apart)
+    private = Activities._private(SimpleNamespace(cfg=cfg), "i1-e98")
+    for name, path in cfg.paths.directories().items():
+        assert str(path) in private, name
+    for name in roots:
+        assert f"{name.replace('_', '-')}.example.org" in private
+    assert str(cfg.harness.dir) in private and "i1-e98" in private

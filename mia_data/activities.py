@@ -1247,8 +1247,9 @@ class Activities:
     def _private(self, round_id: str) -> list[str]:
         """What a public pull request may not name: this installation's directories, its hosts and the round."""
         paths, service = self.cfg.paths, self.cfg.service
-        places = [paths.state_dir, paths.work_root, paths.storage_root, paths.local_root, self.cfg.harness.dir]
-        urls = [paths.work_root_url, paths.storage_root_url, *((service.url, service.public_url) if service else ())]
+        places = [*paths.directories().values(), self.cfg.harness.dir]
+        urls = [getattr(paths, f"{root}_url") for root in paths.ROOTS]
+        urls += [service.url, service.public_url] if service else []
         hosts = [urlsplit(url).hostname for url in urls if url]
         return [str(name) for name in (*places, Path.home(), *hosts, socket.gethostname(), round_id) if name]
 
