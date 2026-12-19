@@ -77,10 +77,10 @@ paths:
   #   url: https://fileglancer.example.org/browse/TBD/mia/work/_cache
   staged_root:
     path: /shared/TBD/mia/staged
+    url: https://fileglancer.example.org/browse/TBD/mia/staged
   # records_root: /shared/TBD/mia/records
   # inputs_root: /shared/TBD/mia/inputs
   # evidence_root: /shared/TBD/mia/evidence
-    url: https://fileglancer.example.org/browse/TBD/mia/staged
 
 # The mia-snippets checkout the jobs run (`harness`). A round pins its commit and pixi.lock digest at admission.
 # `dir` is a path, or {path, url} with the Fileglancer (or other browser) URL of that checkout, so a job's page

@@ -470,9 +470,11 @@ host-local root cannot be moved this way: running rounds and handed-out descript
 <li>Run <code>mia down</code> with no service named, which stops Temporal too, and keep a copy of
 <code>mia.yaml</code>: this is <code>OLD.yaml</code>.</li>
 <li>Wait until the installation has no job left on the cluster, and write the list of its live jobs to a file: it
-must be empty. A running job mounts the old names, and a stopped installation starts no new one.</li>
+must be empty. A running job mounts the old names, and a stopped installation starts no new one: the stop lasts as
+long as the longest job in flight, so choose a time when the cluster holds none.</li>
 <li>Write the new settings into <code>mia.yaml</code> and keep a copy of that too: <code>NEW.yaml</code>. A service
-with a work root of its own names its own <code>records_root</code>. Add the new directories to the
+with a work root of its own names its own <code>records_root</code>, and one that sets
+<code>agent.evidence_dir</code> names the new evidence root there or drops the line. Add the new directories to the
 <code>allowed_roots</code> of the csub base policy.</li>
 <li>On the installation's host, run <code>python scripts/move_share_layout.py OLD.yaml NEW.yaml --live-jobs
 FILE</code> with the installation's python. It prints each move, what it leaves in the work root because it does not know it, and the
