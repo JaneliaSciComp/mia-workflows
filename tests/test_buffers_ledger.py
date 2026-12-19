@@ -669,6 +669,30 @@ def test_a_job_refused_a_slot_is_noted_as_waiting_until_it_gets_one(tmp_path):
     assert led.budget("r")["waiting"] == {}
 
 
+def test_a_first_reservation_refused_for_the_disk_is_noted_as_waiting(tmp_path):
+    """Spec share-layout §5.4: the wait is the ledger's, so the repair agent reads a wait and never a hung round."""
+    led = Ledger(tmp_path / "l.sqlite")
+    short = "work_root has 1 B free"
+    answer = led.reserve("r", "job-1", "crop", 0.0, {}, now=5.0, hosts=["files.example.org"], short=short)
+    assert (answer["ok"], answer["wait"], answer["host"], answer["hosts"]) == (False, True, "", [])
+    assert answer["reason"] == short
+    row = led.budget("r")
+    assert row["waiting"] == {"job-1": 5.0} and row["open"] == {} and led.slots_held() == {}
+    assert led.host_waits("files.example.org", 5.0) == []  # it waits for the disk, not for the host
+    assert led.reserve("r", "job-1", "crop", 0.0, {}, now=6.0, hosts=["files.example.org"])["ok"]
+    assert led.budget("r")["waiting"] == {}
+
+
+def test_a_reservation_already_given_answers_ok_while_the_share_is_short(tmp_path):
+    led = Ledger(tmp_path / "l.sqlite")
+    caps = {"max_jobs": 1}
+    assert led.reserve("r", "job-1", "crop", 0.0, caps, now=1.0, hosts=["files.example.org"])["ok"]
+    again = led.reserve("r", "job-1", "crop", 0.0, caps, now=2.0, hosts=["files.example.org"], short="short")
+    assert again["ok"] and again["hosts"] == ["files.example.org"]
+    over = led.reserve("r", "job-2", "crop", 0.0, caps, now=3.0, short="short")  # a cap ends the round as before
+    assert not over["ok"] and over["wait"] is False and "max_jobs" in over["reason"]
+
+
 def test_an_idle_root_past_max_days_starts_a_new_epoch(tmp_path):
     led = Ledger(tmp_path / "l.sqlite")
     caps = {"max_days": 14, "max_jobs": 2}

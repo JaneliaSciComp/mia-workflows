@@ -1283,6 +1283,7 @@ class Ledger:
         hosts: Sequence[str] = (),
         record: str = "",
         limits: Mapping[str, int] | None = None,
+        short: str = "",
     ) -> dict:
         """Charge a job to its root before it launches and take its slot on each of `hosts`, the hosts the job is
         given for its dataset: {ok, reason, wait, usage, host, hosts}. The checks and the adds are one transaction:
@@ -1295,7 +1296,9 @@ class Ledger:
         on which another root that holds fewer slots waits for one (`_slots_for`). A job told to wait
         is noted in the row's `waiting` with the time, and for a host in `host_waits`, until it is reserved or
         refused for good: its round has nothing else to show for the wait. `record` is the address its job's
-        record will have, kept with the reservation and its slots."""
+        record will have, kept with the reservation and its slots. `short` is why no job may start now (the
+        share is short of room): a job the caps allow is told to wait with it as the reason, whatever its hosts
+        hold, and is noted as waiting like one a full host refuses."""
         now = time.time() if now is None else now
         named = sorted({host.lower() for host in hosts})
         with self._transaction() as db:
@@ -1309,7 +1312,9 @@ class Ledger:
                 row = {**self._fresh_budget(root, now), "epochs": int(row.get("epochs", 1)) + 1}
             reason, wait = self._over_caps(row, usd, caps, now)
             full = ""
-            if not reason:
+            if not reason and short:
+                reason, wait = short, True
+            elif not reason:
                 full, reason = self._full_host(db, root, named, limits or {}, now)
                 wait = bool(full)
             waiting = row.setdefault("waiting", {})  # a row written before the note has none

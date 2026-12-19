@@ -299,8 +299,8 @@ What this does not do:
   keeper evicts as it does today.
 - **It is a margin, not a promise.** Jobs that run keep writing after the reading, and so do the share's other
   writers.
-- **Two kinds of job take no reservation** and are not held: a snippet developer's and the repair agent's
-  diagnosis. Their workspaces are small.
+- **Two more kinds of job are not held:** a snippet developer's and the repair agent's diagnosis. Their
+  reservations are answered as with room: their workspaces are small.
 - **A root that cannot be read holds nothing.** The figure says that it could not be read.
 
 The quotas stay. They cap what the installation itself takes of a disk it shares; a floor on the free space

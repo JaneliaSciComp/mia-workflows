@@ -1,5 +1,6 @@
 """buffer-api: spec v0.5 §5 routes over the ledger, through handle() and once over a real socket."""
 
+import collections
 import dataclasses
 import gzip
 import json
@@ -7,6 +8,7 @@ import re
 import shutil
 import threading
 import time
+from pathlib import Path
 from urllib.parse import quote
 
 import httpx
@@ -998,6 +1000,7 @@ def test_meta_route(tmp_path):
         "keeper": {},
         "sourcing": {},
         "host_slots": {},
+        "disk": {"free": 0, "total": 0, "root": "", "error": "", "short": False},
         "auto_approve": False,
         "lines": {
             "dataset": ["new", "matching", "developing", "testing", "review", "merging", "done"],
@@ -1010,7 +1013,7 @@ def test_meta_route(tmp_path):
     cfg = make_cfg(tmp_path, paths={"staged_root": {"path": str(tmp_path / "staged"), "url": "https://fg/staged"}})
     linked = make_cfg(tmp_path, harness={"dir": {"path": str(tmp_path / "harness"), "url": "https://fg/snippets"}})
     meta = page_meta(cfg)
-    assert set(meta) == set(empty) and meta["buffers_repo"] == cfg.github.buffers_repo
+    assert set(meta) | {"disk"} == set(empty) and meta["buffers_repo"] == cfg.github.buffers_repo
     assert (meta["datasets_repo"], meta["catalog_repo"]) == (cfg.github.datasets_repo, cfg.github.catalog_repo)
     assert meta["service_url"] == cfg.service.url
     assert meta["sourcing"] == {"parallel": cfg.sourcing.parallel}
@@ -1042,7 +1045,9 @@ def test_meta_route(tmp_path):
     assert meta["root_paths"]["staged_root"] == str(tmp_path / "staged")
     assert meta["quota"] == {"raw_bytes": 0, "staged_bytes": 0, "headroom_bytes": 200e9, "hold_hours": 48}
     assert meta["keeper"] == {"minutes": 30, "catalog_sync_hours": 24}
-    assert call(BufferService(Ledger(tmp_path / "m.sqlite"), meta=meta), "GET", "/meta")[1] == meta
+    # the room of the share is read when the route is asked, never kept with what mia.yaml says
+    served = call(BufferService(Ledger(tmp_path / "m.sqlite"), meta=meta), "GET", "/meta")[1]
+    assert served == {**meta, "disk": empty["disk"]}
 
 
 def test_usage_live_and_materialised(tmp_path, monkeypatch):
@@ -1506,6 +1511,102 @@ def test_a_host_under_a_pattern_the_job_also_names_takes_the_patterns_slot_alone
     given = ["abc.dl.files.example", "*.dl.files.example", "dl.files.example", "other.example.org"]
     assert _reserve_on(s, "job-1", given)[1]["ok"]
     assert s.ledger.slots_held() == {"*.dl.files.example": 1, "dl.files.example": 1, "other.example.org": 1}
+
+
+Reading = collections.namedtuple("Reading", "total used free")
+SHORT_DISK = {"free": 50e9, "total": 1000e9, "root": "work_root", "error": "", "short": True}
+
+
+def _disk_service(tmp_path, usage, **paths):
+    """A service that keeps 200 GB of the share free and reads the share's free space through `usage`."""
+    work = tmp_path / "work"
+    for name in ("", "_jobs", "_cache", "_evidence"):
+        (work / name).mkdir(parents=True, exist_ok=True)
+    layout = layout_of(work).model_copy(update=paths)
+    return BufferService(
+        Ledger(tmp_path / "l.sqlite"), token="t", layout=layout, headroom_bytes=200e9, disk_usage=usage
+    )
+
+
+def test_a_reservation_waits_while_the_share_is_short_of_room(tmp_path, monkeypatch):
+    """Spec share-layout §5.4: no job is started while the share has less than `quota.headroom_bytes` free; the
+    job is noted as waiting, each look renews the note and finds no room, and the job is reserved once the
+    space is back."""
+    monkeypatch.setattr(api_module, "DISK_READ_S", 0)
+    free = [50e9]
+    s = _disk_service(tmp_path, lambda path: Reading(1000e9, 0, free[0]))
+    status, answer, _ = _reserve_on(s, "job-1", ["files.example.org"])
+    assert status == 200 and (answer["ok"], answer["wait"], answer["host"]) == (False, True, "")
+    assert answer["reason"] == "work_root has 50.0 GB free, under quota.headroom_bytes (200.0 GB)"
+    assert s.ledger.slots_held() == {}
+    asked = s.ledger.budget("o/buffers#7")["waiting"]["job-1"]
+    monkeypatch.setattr(api_module.time, "time", lambda: asked + 300)
+    look = {"caps": {"max_concurrent_jobs": 5}, "hosts": ["files.example.org"], "waiting": {"job-1": []}}
+    room = worker(s, "POST", "/budgets/o%2Fbuffers%237/room", look)[1]
+    assert room == {"jobs": 0, "hosts": {"files.example.org": 0}}
+    assert worker(s, "POST", "/budgets/o%2Fbuffers%237/room", {"waiting": {"job-1": []}})[1]["jobs"] == 0  # no cap
+    assert s.ledger.budget("o/buffers#7")["waiting"] == {"job-1": asked + 300}
+    assert call(s, "GET", "/meta")[1]["disk"] == SHORT_DISK
+    free[0] = 300e9
+    assert worker(s, "POST", "/budgets/o%2Fbuffers%237/room", look)[1] == {"jobs": 5, "hosts": {"files.example.org": 3}}
+    assert _reserve_on(s, "job-1", ["files.example.org"])[1]["ok"]
+    assert call(s, "GET", "/meta")[1]["disk"] == {**SHORT_DISK, "free": 300e9, "short": False}
+
+
+def test_the_share_is_read_at_most_every_thirty_seconds(tmp_path):
+    read = []
+    s = _disk_service(tmp_path, lambda path: read.append(path) or Reading(1000e9, 0, 300e9))
+    for name in ("job-1", "job-2", "job-3"):
+        assert _reserve_on(s, name, [])[1]["ok"]
+    assert len(read) == 1 and api_module.DISK_READ_S == 30
+
+
+@pytest.mark.parametrize("kind", ["verify", "snippet", "diagnose"])
+def test_three_kinds_of_job_are_never_told_to_wait_for_the_disk(tmp_path, kind):
+    """Spec share-layout §5.4: a verify job follows its crop job with the raw lock in hand, and a wait would let
+    the lock lapse; a snippet developer's job and the repair agent's diagnosis write little."""
+    s = _disk_service(tmp_path, lambda path: Reading(1000e9, 0, 0))
+    body = {"reservation_id": f"{kind}-1", "kind": kind}
+    assert worker(s, "POST", "/budgets/o%2Fbuffers%237/reserve", body)[1]["ok"]
+    assert _reserve_on(s, "job-1", [])[1]["wait"]
+
+
+def test_a_read_of_the_share_that_hangs_holds_one_request_and_no_other(tmp_path):
+    """A file server that does not answer parks the one thread that asked it: every other request goes on with
+    the reading it has, and with none holds no job."""
+    asked, answer = threading.Event(), threading.Event()
+
+    def usage(path):
+        asked.set()
+        answer.wait(10)
+        return Reading(1000e9, 0, 0)
+
+    s = _disk_service(tmp_path, usage)
+    first = threading.Thread(target=s._disk)
+    first.start()
+    assert asked.wait(10)
+    assert _reserve_on(s, "job-1", [])[1]["ok"] and call(s, "GET", "/meta")[1]["disk"]["total"] == 0
+    answer.set()
+    first.join(10)
+    assert _reserve_on(s, "job-2", [])[1]["wait"]  # the reading is in
+
+
+def test_the_host_local_root_is_not_asked_for_room(tmp_path):
+    """A host disk smaller than the headroom must not stop an installation: only the roots jobs fill are read."""
+    local = Path("/proc")  # a filesystem of its own, which reads as full here
+    usage = lambda path: Reading(1000e9, 0, 0 if path == local else 300e9)  # noqa: E731
+    s = _disk_service(tmp_path, usage, local_root=local, state_dir=local)
+    assert _reserve_on(s, "job-1", [])[1]["ok"]
+
+
+def test_a_root_that_cannot_be_read_holds_no_job(tmp_path):
+    def usage(path):
+        raise OSError("stale file handle")
+
+    s = _disk_service(tmp_path, usage)
+    assert _reserve_on(s, "job-1", [])[1]["ok"]
+    disk = call(s, "GET", "/meta")[1]["disk"]
+    assert (disk["free"], disk["total"], disk["short"]) == (0, 0, False) and "work_root" in disk["error"]
 
 
 def test_a_reservation_with_a_name_that_is_no_host_is_refused(tmp_path):

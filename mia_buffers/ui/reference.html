@@ -339,7 +339,8 @@ Jobs are charged to their root request. The routes are:</p>
 <code>{ok, reason, wait, usage, host}</code>. It is atomic
 against the caps <code>max_days</code>, <code>max_usd</code>, <code>max_fetch_bytes</code>,
 <code>max_concurrent_jobs</code> and <code>max_jobs</code>. A known reservation id answers <code>ok</code> without
-charging again. The same call takes the job's host slots (Host slots, below).</li>
+charging again. The same call takes the job's host slots (Host slots, below). While the share is short of room,
+a job the caps allow is told to wait (<a href="#reference-room-on-the-share">Room on the share</a>).</li>
 <li><code>POST /budgets/&lt;root&gt;/settle</code> is a worker route. It takes
 <code>{reservation_id, usd, fetched_bytes, staged_bytes}</code>. A closed or unknown reservation is a no-op.</li>
 <li><code>POST /budgets/&lt;root&gt;/room</code> is a worker route. It takes
@@ -349,7 +350,7 @@ the root could take now, which is what a reservation would answer (Host slots, b
 each is noted as waiting at the time of the look, in the budget row and with a <code>host_waits</code> row per host.
 A reservation the root holds or has closed is no waiter. Every note of the root whose reservation begins with
 <code>renew</code> is a wait at the time of the look too, and the notes of the reservations in <code>gone</code>
-are removed.</li>
+are removed. While the share is short of room, every count above zero is answered as 0.</li>
 <li><code>GET /budgets/&lt;root&gt;</code> and <code>GET /budgets</code> are read routes.</li>
 </ul>
 <p>A budget row is
@@ -526,6 +527,31 @@ each host's learned limit as <code>slots.learned</code>. <code>GET /hosts/&lt;ho
 why (<code>slots.why</code>) and the levels it was read from (<code>slots.levels</code>: per level the minutes of
 evidence, the wait share of the newest 30 or, of a level on trial, the one it was full by, whether it is full,
 which is null under 30 minutes, and as <code>again</code> whether a full level is on trial).</p>
+<h3 id="reference-room-on-the-share">Room on the share</h3>
+<p>No job is started while the share has less than <code>quota.headroom_bytes</code> free. buffer-api reads the
+free space of the roots that jobs fill: work, records, raw, staged, storage, inputs and evidence
+(<code>paths.shared()</code>). It reads each filesystem once (<code>mia_core/disk.py</code>), at most every 30
+seconds, and the filesystem with the least free space counts. The state directory and the host-local root are
+not read: a host disk smaller than the headroom stops nothing.</p>
+<ul>
+<li>A reservation answers <code>wait</code> with the reason and an empty <code>host</code>, and takes nothing.
+The job is noted as waiting, as one that a full host refuses.</li>
+<li>A known reservation id answers <code>ok</code> whatever the share reads. The caps are checked first, so a job
+that a cap refuses ends its round as it does with room.</li>
+<li>Three kinds of job are never told to wait for the share (<code>NEVER_SHORT</code>). A verify job follows its
+crop job with the record's lock in hand, and a wait would let the lock lapse. A snippet developer's job and the
+repair agent's diagnosis write little. A verify job that already waits for a slot when the share runs short
+waits on, because a look finds no room.</li>
+<li>A look (<code>POST /budgets/&lt;root&gt;/room</code>) answers 0 for every count above zero and renews the
+notes of the jobs it is for.</li>
+<li>A root that cannot be read, or whose filesystem reports no size, is left out. When none can be read, no job
+waits for the share. One request reads at a time, and the others answer from the last reading.</li>
+<li><code>GET /meta</code> answers the reading as <code>disk</code>: <code>{free, total, root, error, short}</code>.
+<code>root</code> names the first root on the filesystem that counts, <code>error</code> the roots that could not
+be read, and <code>short</code> is true while the share has less free than the headroom.</li>
+</ul>
+<p>Nothing frees space by itself: the jobs wait until the share has room again. The limit holds whatever the
+quotas are, unlimited ones included, and <code>quota.headroom_bytes: 0</code> turns it off.</p>
 <h3 id="reference-a-rounds-wait">A round's wait for a slot</h3>
 <p>A job that is told to wait holds nothing while it waits, and its round looks before it asks again. A look is
 <code>POST /budgets/&lt;root&gt;/room</code> (the activity <code>slot_room</code>). It reserves nothing, so the
@@ -573,7 +599,7 @@ after five minutes, then after twice as long each time, up to twenty. <code>awai
 So its datasets do not each ask again for a slot. The round looks once for all of them:</p>
 <ul>
 <li>A reservation that is told to wait marks its host as full for the round. A refusal by
-<code>max_concurrent_jobs</code> marks the root.</li>
+<code>max_concurrent_jobs</code>, or for want of room on the share, marks the root.</li>
 <li>While something is marked, the round looks at the marked names. A look that found a slot is followed by one
 five minutes later; one that found none, by one after twice the last interval, up to twenty minutes.</li>
 <li>Each free slot the look finds lets one waiting dataset go on to its stage slot, its lock and its reservation.
@@ -1470,7 +1496,7 @@ pyramid.</li>
 the record nothing.</p></li>
 <li><p><b>Room.</b> A dataset whose job would be told to wait for a slot does not ask. It waits until the round's
 look finds a slot free on each of its hosts and under the root's <code>max_concurrent_jobs</code> (A round's wait
-for a slot). It holds no stage slot and no lock meanwhile, and is <code>waiting-slot</code> with the reason: its
+for a slot), which it does not while the share is short of room. It holds no stage slot and no lock meanwhile, and is <code>waiting-slot</code> with the reason: its
 job's refusal, or what the round's last look found.</p></li>
 <li><p><b>Stage slot.</b> The dataset takes one of <code>sourcing.parallel</code> (<code>StageSlots</code> in
 <code>mia_buffers/workflows.py</code>).</p></li>
@@ -1816,8 +1842,9 @@ the status of a dataset as a subject.</p>
 <code>waiting-lock</code>, <code>waiting-slot</code>, <code>staging</code>, <code>blocked</code> (quota),
 <code>waiting-drop</code>, <code>servable</code>, <code>failed</code> and <code>dropped</code>.</p>
 <p><code>pending</code> is a dataset that waits for one of the round's own stage slots.
-<code>waiting-slot</code> is one that waits for a slot on a host its stage job reads, or under its root's
-<code>max_concurrent_jobs</code>: jobs of other rounds may hold those, so the dataset has no job, holds nothing,
+<code>waiting-slot</code> is one that waits for a slot on a host its stage job reads, under its root's
+<code>max_concurrent_jobs</code>, or for room on the share (the Cache tab shows the share's free space): jobs of
+other rounds may hold those, so the dataset has no job, holds nothing,
 and the staged gate opens over it as over a dataset that waits for a lock.</p>
 <p>The round drops a <code>blocked</code>, <code>waiting-drop</code> or <code>waiting-slot</code> dataset at
 <code>sourcing.dataset_timeout_days</code>, and a new go abandons one. It does not drop a
@@ -2855,10 +2882,11 @@ it a place and a browser URL. A finished job that printed nothing says so.</p>
 <p>A record holds what a job printed, so all of it is text: the view reads none of it as HTML or as markdown. A job
 without a record is a 404, and the view says so. No tab lists jobs.</p>
 <h3 id="reference-cache">Cache</h3>
-<p>The Cache tab shows what the raw cache and the staged pyramids hold against their quotas, what the keeper did in its
-last pass, and which workers hold locks.</p>
-<p>Cache reads <code>/assets/raw|staged</code>, <code>/locks</code>, <code>/keeper</code> and the quotas from
-<code>/meta</code>.</p>
+<p>The Cache tab shows what the raw cache and the staged pyramids hold against their quotas, how much of the
+share is used and free, what the keeper did in its last pass, and which workers hold locks. The share's meter is
+marked while it has less free than the headroom, which is while jobs wait for room.</p>
+<p>Cache reads <code>/assets/raw|staged</code>, <code>/locks</code>, <code>/keeper</code> and <code>/meta</code>,
+which it loads again each time for the quotas and the share's reading (<code>disk</code>).</p>
 <h3 id="reference-page-hosts">Hosts</h3>
 <p>On the Hosts tab a person sees which hosts the datasets' jobs ask for, and approves or withdraws them.</p>
 <p>Hosts reads <code>/hosts</code>. Its first line says whether hosts are approved automatically
