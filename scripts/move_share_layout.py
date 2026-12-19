@@ -36,7 +36,7 @@ from mia_core.config import layouts_disagree, read_manifest, service_config  # n
 from mia_core.jobrecord import read_record  # noqa: E402
 from mia_core.layout import ACCESS, INPUTS, Layout  # noqa: E402
 from mia_core.locks import LockDir  # noqa: E402
-from mia_core.registry import Registry, read_token  # noqa: E402
+from mia_core.registry import Registry, RegistryError, read_token  # noqa: E402
 from mia_core.untrusted import write_atomic  # noqa: E402
 from mia_data.config import PathsCfg as DataPaths  # noqa: E402
 
@@ -53,7 +53,8 @@ JOURNAL = "share-move.json"  # under the main service's host-local root: the pla
 @dataclass
 class Move:
     """One rename: `source` becomes `destination`. `device` and `inode` are the source directory's when the
-    plan was written to the journal, and `made` says the rename happened."""
+    plan was written to the journal: the inode says which directory a run finds, the device is kept as a note (a
+    network filesystem is numbered anew at each mount). `made` says the rename happened."""
 
     name: str
     source: Path
@@ -200,6 +201,16 @@ def refusals(
         lines.append(
             f"{count} job{' is' if count == 1 else 's are'} alive on the cluster: its mounts name the old places"
         )
+    places_of: dict[Path, list[str]] = {}
+    for move in moves:
+        for place in (move.source, move.destination):
+            places_of.setdefault(place, []).append(move.name)
+    for place, names in places_of.items():
+        if len(names) > 1:
+            lines.append(f"{place} is named by {' and '.join(names)}: each move needs a place of its own")
+        lines += [
+            f"{place} lies inside {other}, which another move names" for other in places_of if other in place.parents
+        ]
     for move in moves:
         for place in (move.source, move.destination):
             if place.is_symlink():
@@ -247,13 +258,18 @@ def _identity(path: Path) -> tuple[int, int] | None:
     return found.st_dev, found.st_ino
 
 
+def _inode(path: Path) -> int | None:
+    found = _identity(path)
+    return found[1] if found else None
+
+
 def state_of(move: Move) -> str:
     """`not made` (the source is the journal's directory and there is no destination), `made` (the reverse), or
     a sentence that says what else is there: a state no run goes on from."""
-    source, destination, journals = _identity(move.source), _identity(move.destination), (move.device, move.inode)
-    if source == journals and destination is None:
+    source, destination = _inode(move.source), _inode(move.destination)
+    if source == move.inode and destination is None:
         return "not made"
-    if source is None and destination == journals:
+    if source is None and destination == move.inode:
         return "made"
     if source is not None and destination is not None:
         return f"{move.name}: both {move.source} and {move.destination} exist"
@@ -321,31 +337,40 @@ def check(registry: Any, found: dict[str, Layout]) -> list[str]:
     the asset sync and waits for its answer, then compares the ledger's `ready` raw rows with the directories of
     the raw cache, both ways; opens a job record of each kind by its address; looks for the copy of the
     snippets commit and of the catalog ref that each round pins; and names what lies in the main work root
-    that is no tree of workspaces. Rows that keep an old path by design are printed, not counted."""
+    that is neither a tree of workspaces nor a directory the config names. Rows that keep an old path by design
+    are printed, not counted, and a raw directory with such a row is explained by it."""
     main = _main(found)
     if main is None:
         return [f"no {MAIN} service: nothing to check"]
     problems = []
-    synced = registry.sync_assets()
+    try:
+        synced = registry.sync_assets()
+    except RegistryError as refused:
+        return [f"buffer-api did not scan the caches ({refused}): run the check again"]
     rows = registry.assets("raw")["assets"]
+    states = {row["key"]: (row["data"] or {}).get("state") for row in rows}
+    # the ledger holds a path with its links followed, the config may name it through one
+    raw_root = Path(os.path.realpath(main.raw_root))
     ready = {
-        row["key"]: Path((row["data"] or {}).get("path") or "")
+        row["key"]: Path(os.path.realpath((row["data"] or {}).get("path") or ""))
         for row in rows
-        if (row["data"] or {}).get("state") == "ready"
+        if states[row["key"]] == "ready"
     }
     for key, path in sorted(ready.items()):
-        if path.parent != main.raw_root:
-            problems.append(f"the raw cache of {key} is ready at {path}, which is not under {main.raw_root}")
+        if path.parent != raw_root:
+            problems.append(f"the raw cache of {key} is ready at {path}, which is not under {raw_root}")
         elif not path.is_dir():
             problems.append(f"the raw cache of {key} is ready at {path}, which is no directory")
-    unlisted = {Path(path) for name in ("empty", "building") for path in synced.get(name) or []}
-    for directory in sorted(main.raw_root.iterdir()) if main.raw_root.is_dir() else []:
-        held = directory.is_dir() and not directory.name.startswith(".") and directory not in unlisted
+    unlisted = {os.path.realpath(path) for name in ("empty", "building") for path in synced.get(name) or []}
+    for directory in sorted(raw_root.iterdir()) if raw_root.is_dir() else []:
+        explained = str(directory) in unlisted or states.get(directory.name) in APART
+        held = directory.is_dir() and not directory.name.startswith(".") and not explained
         if held and ready.get(directory.name) != directory:
             problems.append(f"{directory} has no ready row in the ledger")
     for row in rows:
-        if (state := (row["data"] or {}).get("state")) in APART:
-            print(f"apart, not counted: the raw cache of {row['key']} is {state} at {(row['data'] or {}).get('path')}")
+        if states[row["key"]] in APART:
+            kept = (row["data"] or {}).get("path")
+            print(f"apart, not counted: the raw cache of {row['key']} is {states[row['key']]} at {kept}")
     kinds = [("the rounds", main, "issue-"), ("the repair agent", main, "repair")]
     kinds += [(name, layout, "") for name, layout in sorted(found.items()) if _app(layout) == "autodev"]
     for whose, layout, under in kinds:
@@ -366,8 +391,9 @@ def check(registry: Any, found: dict[str, Layout]) -> list[str]:
     for copy, rounds_count in sorted(pinned.items()):
         if not copy.is_dir():
             problems.append(f"{copy} is missing: {rounds_count} round{'s pin' if rounds_count > 1 else ' pins'} it")
+    named = _named(found, found) | {main.raw_root.parent / "retired"}
     for entry in sorted(main.work_root.iterdir()) if main.work_root.is_dir() else []:
-        if not SUBJECTS.fullmatch(entry.name):
+        if not SUBJECTS.fullmatch(entry.name) and entry not in named:
             problems.append(f"{entry} is in the work root and is no tree of workspaces")
     return problems
 
@@ -408,6 +434,8 @@ def main(argv: Sequence[str] | None = None, running: Callable[[Path], list[str]]
         "new_sha256": hashlib.sha256(args.new.read_bytes()).hexdigest(),
     }
     lines = [] if journal else [f"no {MAIN} service with a paths.local_root: there is no place for the journal"]
+    if journal and not journal.parent.is_dir():  # the services and their locks are seen on their own host alone
+        lines.append(f"{journal.parent} is no directory on this host: run this on the installation's host")
     fresh = journal is None or not journal.exists()
     if journal is None or fresh:
         moves = plan(old, new)

@@ -5,6 +5,7 @@ import gzip
 import hashlib
 import importlib.util
 import json
+import shutil
 import sys
 from pathlib import Path
 
@@ -12,6 +13,7 @@ import pytest
 import yaml
 
 from mia_core.locks import LockDir
+from mia_core.registry import RegistryError
 
 SCRIPT = Path(__file__).parent.parent / "scripts" / "move_share_layout.py"
 _spec = importlib.util.spec_from_file_location("move_share_layout", SCRIPT)
@@ -227,6 +229,28 @@ def test_a_fresh_run_needs_every_source_and_no_destination(tmp_path, capsys):
     refused(tmp_path, capsys, f"{tmp_path / 'share/work/_evidence'} does not exist")
 
 
+def test_two_moves_that_name_one_place_are_refused(tmp_path, capsys):
+    def inherited(old, new):  # the snippets service names no records root of its own and takes the shared one
+        del new["services"]["snippets"]["paths"]["records_root"]
+
+    share(tmp_path, inherited)
+    refused(tmp_path, capsys, f"{tmp_path / 'share/records'} is named by records_root and snippets records_root")
+
+
+def test_a_place_inside_another_move_is_refused(tmp_path, capsys):
+    def nested(old, new):
+        new["paths"]["raw_root"] = str(tmp_path / "share/records/raw")
+
+    share(tmp_path, nested)
+    refused(tmp_path, capsys, f"{tmp_path / 'share/records/raw'} lies inside {tmp_path / 'share/records'}")
+
+
+def test_a_host_without_the_host_local_root_is_refused(tmp_path, capsys):
+    share(tmp_path)
+    shutil.rmtree(tmp_path / "local")  # another host than the installation's: its services cannot be seen from here
+    refused(tmp_path, capsys, f"{tmp_path / 'local'} is no directory on this host")
+
+
 def journal(tmp_path) -> dict:
     return json.loads((tmp_path / "local/share-move.json").read_text())
 
@@ -284,6 +308,14 @@ def test_a_run_cut_off_is_finished_by_the_next(tmp_path, monkeypatch, capsys):
     assert moved(tmp_path) == [True] * len(MOVES) and all(made["made"] for made in journal(tmp_path)["moves"])
 
 
+def test_a_recovery_goes_on_after_the_filesystem_got_another_device_number(tmp_path, monkeypatch):
+    written = cut_off(tmp_path, monkeypatch)
+    for row in written["moves"]:  # a network filesystem is numbered anew when it is mounted again
+        row["device"] += 1
+    (tmp_path / "local/share-move.json").write_text(json.dumps(written))
+    assert run(tmp_path, "--apply") == 0 and moved(tmp_path) == [True] * len(MOVES)
+
+
 def test_a_recovery_under_another_config_is_refused(tmp_path, monkeypatch, capsys):
     cut_off(tmp_path, monkeypatch)
     (tmp_path / "new.yaml").write_text((tmp_path / "new.yaml").read_text() + "\n# edited since\n")
@@ -337,11 +369,13 @@ class FakeRegistry:
     """The registry's two calls the check makes: the asset sync, and the raw rows by state."""
 
     def __init__(self, rows):
-        self.rows, self.synced = rows, 0
+        self.rows, self.synced, self.empty, self.busy = rows, 0, [], False
 
     def sync_assets(self):
+        if self.busy:
+            raise RegistryError(409, "a sync is running")
         self.synced += 1
-        return {"empty": [], "building": [], "skipped": []}
+        return {"empty": self.empty, "building": [], "skipped": []}
 
     def assets(self, kind, state=None, record=None):
         assert kind == "raw" and self.synced  # the rows are read after the sync answered
@@ -423,3 +457,42 @@ def test_a_job_record_that_cannot_be_opened_is_a_problem(tmp_path):
     layouts, registry = moved_share(tmp_path)
     (tmp_path / "share/snippets/records/o__s/issue-5/k.json.gz").write_bytes(b"not gzip")
     assert move.check(registry, layouts) == ["the job record o__s/issue-5/k of snippets cannot be read"]
+
+
+def test_the_check_holds_where_only_the_raw_cache_moved(tmp_path):
+    def only_raw(old, new):
+        for name in ("records_root", "inputs_root", "evidence_root"):
+            del new["paths"][name]
+        del new["services"]["snippets"]["paths"]["records_root"]
+
+    share(tmp_path, only_raw)
+    assert run(tmp_path, "--apply") == 0
+    root = tmp_path / "share"
+    (root / "work/notes").rmdir()
+    rows = [{"key": key, "data": {"state": "ready", "path": str(root / "raw" / key)}} for key in ("rec-a", "rec-b")]
+    assert move.check(FakeRegistry(rows), move.layouts(tmp_path / "new.yaml")) == []  # `_jobs` and the rest are named
+
+
+def test_a_raw_directory_the_ledger_explains_is_no_problem(tmp_path):
+    layouts, registry = moved_share(tmp_path)
+    root = tmp_path / "share"
+    (root / "raw/rec-d/incoming").mkdir(parents=True)  # files a person delivers, not all there yet
+    registry.rows.append({"key": "rec-d", "data": {"state": "waiting-drop", "path": None}})
+    (root / "raw/rec-e").mkdir()  # the scan found it empty and says so
+    registry.empty = [str(root / "raw/rec-e")]
+    assert move.check(registry, layouts) == []
+
+
+def test_the_check_compares_places_with_their_links_followed(tmp_path):
+    layouts, registry = moved_share(tmp_path)
+    (tmp_path / "alias").symlink_to(tmp_path / "share")
+    for row in registry.rows[:2]:  # the config names the share through a link, the ledger holds where it leads
+        row["data"]["path"] = row["data"]["path"].replace(str(tmp_path / "share"), str(tmp_path / "alias"))
+    assert move.check(registry, layouts) == []
+
+
+def test_a_scan_that_buffer_api_refuses_is_a_problem_and_ends_the_check(tmp_path):
+    layouts, registry = moved_share(tmp_path)
+    registry.busy = True
+    problems = move.check(registry, layouts)
+    assert len(problems) == 1 and "a sync is running" in problems[0] and "again" in problems[0]

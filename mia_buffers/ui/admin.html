@@ -461,30 +461,38 @@ installation ran with and the one it will run with. It copies no file, so it tak
 the filesystem it was on. The work root, the staged root, the storage root, the state directories and the
 host-local root cannot be moved this way: running rounds and handed-out descriptors hold their paths.</p>
 <ol>
-<li>Wait until the installation has no job on the cluster, and write the list of its live jobs to a file: it must
-be empty. A running job mounts the old names.</li>
 <li>Run <code>mia down</code> with no service named, which stops Temporal too, and keep a copy of
-<code>mia.yaml</code>.</li>
-<li>Write the new settings into <code>mia.yaml</code>. A service with a work root of its own names its own
-<code>records_root</code>. Add the new directories to the <code>allowed_roots</code> of the csub base policy.</li>
-<li>Run <code>python scripts/move_share_layout.py OLD.yaml mia.yaml --live-jobs FILE</code> with the
-installation's python. It prints each move, what it leaves in the work root because it does not know it, and the
+<code>mia.yaml</code>: this is <code>OLD.yaml</code>.</li>
+<li>Wait until the installation has no job left on the cluster, and write the list of its live jobs to a file: it
+must be empty. A running job mounts the old names, and a stopped installation starts no new one.</li>
+<li>Write the new settings into <code>mia.yaml</code> and keep a copy of that too: <code>NEW.yaml</code>. A service
+with a work root of its own names its own <code>records_root</code>. Add the new directories to the
+<code>allowed_roots</code> of the csub base policy.</li>
+<li>On the installation's host, run <code>python scripts/move_share_layout.py OLD.yaml NEW.yaml --live-jobs
+FILE</code> with the installation's python. It prints each move, what it leaves in the work root because it does not know it, and the
 <code>incoming</code> directories where a person delivers a dataset's files under their new names: pass those on
 to whoever was asked for the files. It moves <code>_buffers</code>, <code>_judge-eval</code> and
 <code>cleaner</code>, which no setting names, to <code>retired/</code> beside the raw cache. It refuses, and says
-why, while a service or Temporal runs, a lock is held, a job is alive, or a source or destination is a link, on
-another filesystem, missing or already there.</li>
+why, while a service or Temporal runs, a lock is held, a job is alive, two moves name one place or one lies inside
+another, or a source or destination is a link, on another filesystem, missing or already there. A lock that a
+stopped worker left lapses after fifteen minutes. A directory the installation never made, such as the snippet
+catalogs of one that ran no snippet round, is made empty by hand.</li>
 <li>Run it again with <code>--apply</code>. It writes its plan to <code>share-move.json</code> under
 <code>paths.local_root</code> before the first rename and marks each move there. If it is cut off, the same
-command finishes it; it stops, changing nothing, where the disk is in a state the journal does not explain.</li>
+command with the same two files finishes it; it stops, changing nothing, where the disk is in a state the
+journal does not explain.</li>
 <li>Run <code>mia up</code>, then the script with <code>--check</code> in place of <code>--apply</code>. It has
 buffer-api scan the caches and names every raw cache whose row and directory disagree, a job record that cannot
 be read, a copy that a round pins and that is missing, and anything in the work root that is no tree of
-workspaces. Run <code>--check</code> once before the move too: what it names then, other than the old names in
-the work root, was so before.</li>
+workspaces nor a directory the config names. Run <code>--check</code> once before the move too, with the running
+<code>mia.yaml</code> as both files: what it names then, other than the old names in the work root, was so
+before.</li>
 </ol>
-<p>The way back is <code>mia down</code> with no service named, the script with <code>--undo</code>, the old
-<code>mia.yaml</code>, and <code>mia up</code>. The same release reads either layout.</p>
+<p>The way back is <code>mia down</code> with no service named, an empty job list, the script with
+<code>--undo</code> and the two files as <code>--apply</code> got them, the old <code>mia.yaml</code>, and
+<code>mia up</code>. The script takes back only what its journal names under those two files, byte for byte, and
+<code>mia pause</code> rewrites <code>mia.yaml</code>: hence the copies. The same release reads either layout.
+Once the move is kept, remove <code>share-move.json</code>: a later move starts with none.</p>
 <p>Installing, the relay, a release and what a change owes an installation by hand are in the repository's
 <a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/docs/deployment.md">deployment and release procedures</a>.
 They also say where to look when the page is slow.</p>
