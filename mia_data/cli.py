@@ -253,7 +253,7 @@ async def run_test_pr(activities: Activities, pr: int, binding_file: Path, recor
 
     Used by `mia-data test-pr` for snippets developed by hand, outside a dataset round."""
     from . import catalog
-    from .activities import visible_snippets, write_atomic
+    from .activities import write_atomic
     from .binding import check_binding, https
     from .crop_test import judge, run_crop_test
     from .jobspec import SHA_RE, harness_pin
@@ -299,7 +299,7 @@ async def run_test_pr(activities: Activities, pr: int, binding_file: Path, recor
             raise ValueError(f"{record_id}: no record on the catalog's main")
         record = await catalog.record(gh_catalog, path, record_commit)
         pins = Pins(record_id, record_commit, head, *harness_pin(cfg))
-        if errors := check_binding(binding, record, set(visible_snippets(await activities._snapshot(head))), pins=pins):
+        if errors := check_binding(binding, record, set((await activities._names(head)).offered), pins=pins):
             print("binding check failed:", *errors, sep="\n  ")
             await activities.set_crop_status(head, "failure", None, "binding check failed")
             return 1

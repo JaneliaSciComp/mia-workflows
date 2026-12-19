@@ -3438,6 +3438,23 @@ defect.</p>
 <p>If a snippet is given a param that its file does not fit, the snippet says what the file offers. It says so in
 the error of <code>harness smoke</code>. When the snippet does not, the agent looks at
 <code>harness describe</code>.</p>
+<h3 id="reference-a-commit-of-snippets-has-one-catalog">A commit of snippets has one catalog</h3>
+<p>A match is offered the snippets of its round's commit that are neither withdrawn nor superseded by a snippet
+that is not withdrawn. A binding that was tested, a reader's example, may also name a superseded snippet.</p>
+<p>The worker reads a commit's snippets once (<code>mia_data/snippets.py</code>) and keeps the result beside the
+commit's snapshot, read-only:</p>
+<ul>
+<li><code>&lt;work_root&gt;/_snippet_catalogs/&lt;commit&gt;/catalog/&lt;name&gt;.yaml</code>: the
+<code>snippet.yaml</code> of each offered snippet. The job of a match agent or a debugger copies this directory to
+<code>catalog/</code> in its workspace; the worker writes no description for a round.</li>
+<li><code>names.json</code>: the offered names, the names a tested binding may use, the withdrawn names with their
+reasons, and for each superseded snippet the snippets that supersede it. Every check of a binding's snippets reads
+it.</li>
+</ul>
+<p>A catalog is complete or absent. A file of the snapshot that cannot be read fails the build, and the activity
+runs again. The step that submits an agent's job builds the catalog where there is none.</p>
+<p>A snippets issue that asks for a reader to be superseded names the offered snippets that descend from it, where
+it has any, and asks for those to be superseded (<code>Names.newest</code>).</p>
 <h3 id="reference-a-new-snippet-is-named-after-its-issue">A new snippet is named after its issue</h3>
 <p>One pull request, for one issue of mia-snippets, adds each snippet that a round asks for. The snippet takes its name
 from that issue.</p>
