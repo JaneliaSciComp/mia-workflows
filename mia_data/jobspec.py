@@ -142,8 +142,8 @@ def unused_copies(cfg: Config, now: float) -> list[tuple[str, Path]]:
         if not directory.is_dir():
             continue
         for entry in os.scandir(directory):
-            if entry.name.startswith(".") or not entry.is_dir(follow_symlinks=False):
-                continue  # one in the making, or one the keeper is deleting
+            if not SHA_RE.fullmatch(entry.name) or not entry.is_dir(follow_symlinks=False):
+                continue  # one in the making, one the keeper is deleting, or no commit's copy at all
             if entry.stat(follow_symlinks=False).st_mtime < now - COPY_DAYS * 86400:
                 found.append((kind, Path(entry.path)))
     return sorted(found)
@@ -155,24 +155,40 @@ def _delete(tree: Path) -> None:
 
 
 def drop_copy(cfg: Config, copy: Path, now: float) -> bool:
-    """Delete a copy that `unused_copies` named. False, with the copy at its place, when it was given out since:
-    under the commit's lock the copy gets a hidden name and its time is read again. A use that finds no copy
-    meanwhile waits for the lock and makes one; the hidden directory is deleted once the lock is given back."""
-    aside = copy.with_name(f".{copy.name}{GONE}")
-    with _snapshot_lock(cfg, copy.name):
+    """Delete a copy that `unused_copies` named. False, with the copy at its place, when it was given out since or
+    when the commit's lock is held (a copy of the commit is being made): the next pass looks again. Under the
+    lock the copy's time is read again, the copy gets a hidden name and its time is read once more, since a use
+    notes itself without the lock. A use that finds no copy waits for the lock and makes one; the hidden
+    directory is deleted once the lock is given back."""
+    locks, old = lock_dir(cfg), now - COPY_DAYS * 86400
+    owner = f"{cfg.deployment} keeper pid {os.getpid()} thread {threading.get_ident()}"
+    if not locks.take("snapshot", copy.name, owner, SNAPSHOT_LOCK_TTL_S):
+        return False
+    try:
+        if copy.stat().st_mtime >= old:
+            return False
+        aside = copy.with_name(f".{copy.name}{GONE}")
         copy.rename(aside)
-        if aside.stat().st_mtime >= now - COPY_DAYS * 86400:
+        if aside.stat().st_mtime >= old:
             aside.rename(copy)
             return False
+    finally:
+        locks.release("snapshot", copy.name, owner)
     _delete(aside)
     return True
 
 
-def drop_left_copies(cfg: Config) -> None:
-    """Delete the hidden directories that a removal which was cut off left behind."""
+def drop_left_copies(cfg: Config) -> list[str]:
+    """Delete the hidden directories that a removal which was cut off left behind. Returns those that could not
+    be deleted, each as "<name>: <error>": the next pass tries them again."""
+    failed = []
     for directory in cfg.paths.copies().values():
         for left in directory.glob(f".*{GONE}"):
-            _delete(left)
+            try:
+                _delete(left)
+            except (OSError, subprocess.CalledProcessError) as error:
+                failed.append(f"{left.name}: {error}")
+    return failed
 
 
 def snapshot(cfg: Config, sha: str, tokens: Callable[[], str | None] = lambda: None) -> Path:

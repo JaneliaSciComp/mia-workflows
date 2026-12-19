@@ -1,6 +1,7 @@
 """mia_buffers.activities against fake GitHub clients, the fixture catalog as the catalog snapshot, and a live
 buffer-api for registration."""
 
+import asyncio
 import dataclasses
 import hashlib
 import json
@@ -1683,6 +1684,9 @@ async def test_keep_reports_a_held_set_over_quota_and_writes_nothing_to_github(a
     assert dry.over_quota == {}
 
 
+OLD_COPY, YOUNG_COPY = "a" * 40, "b" * 40  # copies are named after their commit
+
+
 def _copy(acts, kind: str, name: str, days: float) -> Path:
     """A read-only copy of the kind, named `name`, that was last given out `days` ago."""
     path = acts.cfg.paths.copies()[kind] / name
@@ -1694,28 +1698,53 @@ def _copy(acts, kind: str, name: str, days: float) -> Path:
     return path
 
 
+def copies_noted(acts, days: float = 31) -> Path:
+    """The keeper has been running with the noting of uses for `days`: the mark it removes copies by."""
+    mark = acts.cfg.paths.state_dir / "keeper" / "copies-noted-since"
+    mark.parent.mkdir(parents=True, exist_ok=True)
+    mark.write_text(str(int(time.time() - days * 86400)))
+    return mark
+
+
 async def test_keep_removes_the_copies_no_job_was_given_for_thirty_days(acts, keeper_server):
     catalog_not_due(acts)
-    old = {kind: _copy(acts, kind, f"old{kind}", 31) for kind in acts.cfg.paths.copies()}
-    young = _copy(acts, "snippets", "young", 29)
-    making = _copy(acts, "snippets", ".making.tmp", 31)
+    copies_noted(acts)
+    old = {kind: _copy(acts, kind, OLD_COPY, 31) for kind in acts.cfg.paths.copies()}
+    young = _copy(acts, "snippets", YOUNG_COPY, 29)
+    making = _copy(acts, "snippets", f".{OLD_COPY}.tmp", 31)
+    other = _copy(acts, "snippets", "notes", 31)  # no commit's copy: somebody's directory
     outside = acts.cfg.paths.work_root / "issue-1"
     outside.mkdir()
     os.utime(outside, (0, 0))
-    named = sorted(f"{kind} old{kind}" for kind in old)
+    named = sorted(f"{kind} {OLD_COPY}" for kind in old)
 
     dry = await acts.keep(dry_run=True)
     assert dry.removed_copies == named and all(path.is_dir() for path in old.values())
     report = await acts.keep()
     assert report.errors == [] and report.removed_copies == named
     assert not any(path.exists() for path in old.values())
-    assert young.is_dir() and making.is_dir() and outside.is_dir()
+    assert young.is_dir() and making.is_dir() and other.is_dir() and outside.is_dir()
     assert [entry.name for entry in young.parent.iterdir() if entry.name.endswith(".gone")] == []
+
+
+async def test_keep_removes_no_copy_until_uses_were_noted_for_thirty_days(acts, keeper_server):
+    """A copy made before uses were noted has the time it was made, whatever job reads it since."""
+    catalog_not_due(acts)
+    old = _copy(acts, "snippets", OLD_COPY, 31)
+    mark = acts.cfg.paths.state_dir / "keeper" / "copies-noted-since"
+    assert (await acts.keep(dry_run=True)).removed_copies == [] and not mark.exists()
+    report = await acts.keep()  # the first pass only says since when
+    assert report.removed_copies == [] and time.time() - float(mark.read_text()) < 60
+    copies_noted(acts, 29)
+    assert (await acts.keep()).removed_copies == [] and old.is_dir()
+    copies_noted(acts, 31)
+    assert (await acts.keep()).removed_copies == [f"snippets {OLD_COPY}"] and not old.exists()
 
 
 async def test_keep_deletes_what_a_removal_that_was_cut_off_left_behind(acts, keeper_server):
     catalog_not_due(acts)
-    left = _copy(acts, "harness", ".abc.gone", 0)
+    copies_noted(acts)
+    left = _copy(acts, "harness", f".{OLD_COPY}.gone", 0)
     assert (await acts.keep(dry_run=True)).removed_copies == [] and left.is_dir()
     report = await acts.keep()
     assert report.errors == [] and report.removed_copies == [] and not left.exists()
@@ -1723,10 +1752,56 @@ async def test_keep_deletes_what_a_removal_that_was_cut_off_left_behind(acts, ke
 
 async def test_keep_out_of_time_removes_no_more_copies_and_reports_no_error(acts, keeper_server, monkeypatch):
     catalog_not_due(acts)
-    old = _copy(acts, "catalog", "old", 31)
+    copies_noted(acts)
+    old = _copy(acts, "catalog", OLD_COPY, 31)
     monkeypatch.setattr(acts_module, "COPY_PASS_S", 0)
     report = await acts.keep()
     assert report.errors == [] and report.removed_copies == [] and old.is_dir()
+
+
+async def test_keep_goes_on_after_a_copy_that_fails_and_names_only_what_it_removed(acts, keeper_server, monkeypatch):
+    catalog_not_due(acts)
+    copies_noted(acts)
+    failing, used, unused = (_copy(acts, "snippets", letter * 40, 31) for letter in "cde")
+    left = _copy(acts, "snippets", f".{'f' * 40}.gone", 0)
+    from mia_data import jobspec as data_jobspec
+
+    real_delete = data_jobspec._delete
+
+    def delete(tree: Path) -> None:  # the share refuses two deletions
+        if tree in (left, failing.with_name(f".{failing.name}.gone")):
+            raise OSError(f"cannot delete {tree.name}")
+        real_delete(tree)
+
+    def drop(cfg, copy: Path, now: float) -> bool:
+        if copy == used:
+            return False  # given out since the look
+        return real_drop(cfg, copy, now)
+
+    real_drop = acts_module.drop_copy
+    monkeypatch.setattr(data_jobspec, "_delete", delete)
+    monkeypatch.setattr(acts_module, "drop_copy", drop)
+    report = await acts.keep()
+    assert report.removed_copies == [f"snippets {unused.name}"] and not unused.exists() and used.is_dir()
+    assert [error.split(":")[0] for error in report.errors] == ["copies", "copies"]
+    assert left.name in report.errors[0] and failing.name in report.errors[1]
+
+
+async def test_a_round_reads_a_record_off_the_workers_loop(acts, monkeypatch):
+    """Reading a record may make its catalog copy again: a fetch and an extract, which must not hold the loop."""
+    await acts.plan(7, ROUND, await admitted(acts))
+    real, loops = acts_module.catalog_snapshot, []
+
+    def snapshot(*args):
+        try:
+            loops.append(asyncio.get_running_loop())
+        except RuntimeError:
+            pass  # a thread of its own
+        return real(*args)
+
+    monkeypatch.setattr(acts_module, "catalog_snapshot", snapshot)
+    await acts.read_binding(ROUND, U937)
+    assert loops == []
 
 
 async def test_keep_resets_stale_builds_and_removes_old_building_dirs(acts, keeper_server):

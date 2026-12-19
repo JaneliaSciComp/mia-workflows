@@ -288,7 +288,8 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   and the dataset catalog are extracted once per commit (`Layout.copies()` names the four directories). The
   functions that return one (`snapshot`, `snippets.catalog`, `harness_snapshot`, `catalog_snapshot`) note the use
   on the copy's directory (`kept` in `mia_data/jobspec.py`) and make a copy that is missing, and the keeper
-  removes one that was given to nothing for `COPY_DAYS`, under the commit's lock. So nothing mounts or reads a
+  removes one that was given to nothing for `COPY_DAYS`, under the commit's lock, and none before uses were
+  noted for that long. So nothing mounts or reads a
   copy by its path alone: anything new that needs one asks the function, each time it submits a job or reads.
 - **A staged artifact is saved by the worker's rename and never written again.** Stage jobs write
   `.building-<artifact>-<job key>`; a rebuild lands under the same id through the same rename. A rebuild may hold

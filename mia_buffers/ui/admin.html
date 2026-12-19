@@ -247,7 +247,8 @@ can bring usage above it.</li>
 </ul>
 <p>The raw cache is <code>raw_root</code>. It holds source files that a reader took whole or a person placed. The
 staged cache is <code>staged_root</code>. It holds the pyramids that buffers serve.</p>
-<p>The keeper is the only code that deletes under the two roots and among the copies jobs read. What the caches hold and how a round uses them is in
+<p>The keeper is the only code that deletes under the two roots, and the only one that removes a copy jobs read.
+What the caches hold and how a round uses them is in
 the <a href="#docs/reference/6">Reference, The cache</a>.</p>
 <p><b>The keeper.</b> <code>MiaCacheKeeper</code> runs on the schedule <code>&lt;deployment&gt;-keeper</code> every
 <code>keeper.minutes</code>. <code>mia-buffers schedule apply</code> applies the schedule, and <code>mia up</code> runs
@@ -272,9 +273,11 @@ the oldest <code>last_used</code> first, and free assets only. A free asset meet
 </ul>
 <p>An evicted row keeps <code>state: evicted</code>, <code>bytes: 0</code>. The keeper renames a directory to
 <code>.building-evicted-*</code> before it removes it, so a half-removed artifact is never reused.</p></li>
-<li><p>It removes the copies jobs read (<code>inputs_root</code>) that no job was given for 30 days. A copy holds
-one commit of the snippets, of their catalog, of the harness or of the dataset catalog. Whatever needs one again
-makes it, so nothing is lost with a removal but the time to make it.</p>
+<li><p>It removes the copies jobs read that no job was given for 30 days. A copy holds one commit of the snippets,
+of their catalog, of the harness or of the dataset catalog, in a directory named after the commit. Whatever needs
+one again makes it, so nothing is lost with a removal but the time to make it.</p>
+<p>A copy's time says when it was last given out. The keeper's first pass writes down since when that holds
+(<code>&lt;state_dir&gt;/keeper/copies-noted-since</code>), and no pass removes a copy until 30 days later.</p>
 <p>A pass starts no removal after ten minutes. What is left goes with the next passes.</p></li>
 <li>It syncs the catalog of <code>main</code> when the last sync is older than
 <code>keeper.catalog_sync_hours</code>. The mark file is <code>&lt;state_dir&gt;/keeper/catalog-synced-at</code>.</li>

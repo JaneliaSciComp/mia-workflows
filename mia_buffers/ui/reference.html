@@ -1635,7 +1635,8 @@ for quota holds no lock.</li>
 between a round's look and its reference. Whichever takes the lock first decides. If a round finds the pyramid gone,
 the round stages it.</p>
 <p>Fetching and extracting the snapshot of a commit takes the lock <code>snapshot/&lt;sha&gt;</code>. So one process
-at a time does it for a commit, and the keeper takes the same lock while it removes a commit's copy.
+at a time does it for a commit. The keeper takes the same lock while it removes a commit's copy, and leaves the copy
+for its next pass when the lock is held.
 <code>GET /locks</code> lists the holders.</p>
 <p>A worker that waits for a lock, or for quota, polls after <code>poll_minutes</code>. It doubles the wait with each
 try, up to 30 minutes. If a buffer round finds the lock held, it gives its stage slot back until its next try.</p>
@@ -1877,8 +1878,8 @@ rows carry <code>files</code>. A revoked staged row carries <code>quarantined</c
 </ul>
 <p><code>raw_ready</code> and a reusable staged find touch <code>last_used</code>.</p>
 <h3 id="reference-the-keeper">The keeper</h3>
-<p>The keeper (<code>MiaCacheKeeper</code>) is the only code that deletes under the two roots and among the copies
-jobs read. Its pass, its quotas
+<p>The keeper (<code>MiaCacheKeeper</code>) is the only code that deletes under the two roots, and the only one that
+removes a copy jobs read. Its pass, its quotas
 and the commands that run one by hand are in the <a href="#docs/admin/5">Administrator guide</a>. So is how to read a
 raw cache by hand.</p>
 <h2 id="chapter-reference-7">7. While it serves</h2>

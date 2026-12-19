@@ -411,24 +411,51 @@ def test_judge_job_is_read_only_and_short(tmp_path):
     assert s.env["MIA_HARNESS_CACHE_DIR"] == "" and "_snapshots" not in s.command
 
 
-def test_a_copy_that_was_given_out_since_the_keeper_looked_is_put_back(tmp_path):
-    cfg = make_cfg(tmp_path)
-    now = time.time()
-    copy = cfg.paths.snippets_snapshot("abc")
-    copy.mkdir(parents=True)
-    os.utime(copy, (now - 31 * 86400,) * 2)
-    assert jobspec.unused_copies(cfg, now) == [("snippets", copy)]
-    assert jobspec.kept(copy)  # a round is given the copy
-    assert not jobspec.drop_copy(cfg, copy, now)
-    assert [entry.name for entry in copy.parent.iterdir()] == ["abc"]
+COMMIT = "a" * 40
 
 
-def test_a_copy_that_nothing_was_given_is_dropped(tmp_path):
-    cfg = make_cfg(tmp_path)
-    now = time.time()
-    copy = cfg.paths.snippets_snapshot("abc")
+def _old_copy(cfg, now: float) -> Path:
+    copy = cfg.paths.snippets_snapshot(COMMIT)
     (copy / "sub").mkdir(parents=True)
     subprocess.run(["chmod", "-R", "a-w", str(copy)], check=True)
     os.utime(copy, (now - 31 * 86400,) * 2)
+    return copy
+
+
+def test_a_copy_that_was_given_out_since_the_keeper_looked_stays(tmp_path):
+    cfg, now = make_cfg(tmp_path), time.time()
+    copy = _old_copy(cfg, now)
+    assert jobspec.unused_copies(cfg, now) == [("snippets", copy)]
+    assert jobspec.kept(copy)  # a round is given the copy
+    assert not jobspec.drop_copy(cfg, copy, now)
+    assert [entry.name for entry in copy.parent.iterdir()] == [COMMIT]
+
+
+def test_a_copy_that_is_given_out_while_the_keeper_holds_it_is_put_back(tmp_path, monkeypatch):
+    cfg, now = make_cfg(tmp_path), time.time()
+    copy = _old_copy(cfg, now)
+    rename = Path.rename
+
+    def given_out_first(path: Path, target: Path) -> Path:
+        if path == copy:
+            assert jobspec.kept(copy)  # between the keeper's look under the lock and its rename
+        return rename(path, target)
+
+    monkeypatch.setattr(Path, "rename", given_out_first)
+    assert not jobspec.drop_copy(cfg, copy, now)
+    assert [entry.name for entry in copy.parent.iterdir()] == [COMMIT]
+
+
+def test_a_copy_whose_lock_is_held_is_left_for_the_next_pass(tmp_path):
+    cfg, now = make_cfg(tmp_path), time.time()
+    copy = _old_copy(cfg, now)
+    assert jobspec.lock_dir(cfg).take("snapshot", COMMIT, "a round making the commit's catalog", 900)
+    assert not jobspec.drop_copy(cfg, copy, now) and copy.is_dir()  # and it did not wait
+
+
+def test_a_copy_that_nothing_was_given_is_dropped(tmp_path):
+    cfg, now = make_cfg(tmp_path), time.time()
+    copy = _old_copy(cfg, now)
     assert jobspec.drop_copy(cfg, copy, now)
     assert list(copy.parent.iterdir()) == []
+    assert jobspec.lock_dir(cfg).holder("snapshot", COMMIT) is None
