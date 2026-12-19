@@ -15,6 +15,7 @@ import math
 import os
 import random
 import re
+import shutil
 import threading
 import time
 from collections import deque
@@ -32,6 +33,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from autodev.config import RAW_GITHUB
 from mia_core.assets import ASSET_STATES
 from mia_core.checkout import code_version
+from mia_core.disk import Room, room
 from mia_core.fs import require_local_dir
 from mia_core.hosts import (
     HOST_RE,
@@ -80,7 +82,7 @@ from .jobspec import levels_key
 from .ledger import BOARD_STATUSES, EVENT_KINDS, Ledger, head_of
 from .models import job_of, subject_of
 from .peek import Peeker, PeekFailed
-from .plan import bound_access, bound_labels, bound_scales, bound_shapes, build_plan, crop_text
+from .plan import bound_access, bound_labels, bound_scales, bound_shapes, build_plan, crop_text, human_bytes
 from .repair import CATALOG, WORK_DIR
 from .sampler import Level, Volume, capacity, draw, draw_frozen, fits, misplaced, of_dims, servable
 from .spec import DIMS, SpecError, load_prep_text, load_spec_text, shape_errors, spec_text_hash
@@ -90,6 +92,7 @@ from .sync import scan_assets, scan_storage
 from .throughput import by_level, by_minute, summary
 
 RETRY_AFTER_S = 30
+DISK_READ_S = 30  # the share's free space is read this often at most
 DEFAULT_SPLIT_SIZE = 256
 MAX_N = 1024  # descriptors per request; consumers are untrusted (§7)
 # no row = unprepared; `revoked`: withdrawn (spec autonomous-gates §6)
@@ -833,8 +836,14 @@ class BufferService:
         hosts: HostCheck | None = None,
         peeker: Any = None,
         job_bytes: float | None = None,
+        headroom_bytes: float = 0.0,
+        disk_usage: Callable[[Path], Any] = shutil.disk_usage,
     ):
         self.ledger = ledger
+        # quota.headroom_bytes: no job is reserved while the roots jobs fill have less free (0: never held)
+        self.headroom_bytes = headroom_bytes
+        self.disk_usage = disk_usage  # what reads a filesystem's free space (a test's stand-in)
+        self._disk_kept: tuple[float, Room] | None = None  # (when it was read, the reading)
         self.peeker = peeker  # draws a peek's crop (`peek.Peeker`, or a test's stand-in); None: no harness, no peek
         self._peek_lock = threading.Lock()  # one harness process at a time, however many pages ask
         self.hosts = hosts  # which hosts a run needs that the csub policy lacks; None cannot say
@@ -2930,18 +2939,43 @@ class BufferService:
         self._limits[host] = (minute, {"learned": limit, "why": why, "levels": found})
         return self._limits[host][1]
 
+    def _disk(self) -> Room:
+        """The room of the roots jobs fill (the layout's shared roots: never the state directory or the
+        host-local root), read at most every DISK_READ_S seconds."""
+        now = time.monotonic()
+        if self._disk_kept is None or now - self._disk_kept[0] >= DISK_READ_S:
+            self._disk_kept = (now, room(self.layout.shared() if self.layout else {}, self.disk_usage))
+        return self._disk_kept[1]
+
+    def _short(self, kind: str = "") -> str:
+        """Why a job of `kind` may not start now for want of room on the share, "" when it may: the share has
+        less than `quota.headroom_bytes` free. A verify job is never held (it follows its crop job with the
+        record's lock in hand), and neither is any job while the share cannot be read."""
+        found = self._disk()
+        if kind == "verify" or not found.total or found.free >= self.headroom_bytes:
+            return ""
+        limit = human_bytes(int(self.headroom_bytes))
+        return f"{found.root} has {human_bytes(found.free)} free, under quota.headroom_bytes ({limit})"
+
     def _room(self, root: str, *, query: dict[str, str], body: bytes) -> Response:
         """How many more jobs the root may run at once and how many slots each named host has free: what a round
         that was told to wait reads before it asks again. It reserves nothing, and it notes the reservations it is
         for as waiting, each for the hosts it names; a round that looks for many says each once, keeps them
-        noted by the beginning of their names (`renew`) and names those that wait no longer (`gone`)."""
+        noted by the beginning of their names (`renew`) and names those that wait no longer (`gone`). While the
+        share is short of room nothing is free: a reservation would be told to wait."""
         parsed = _parse(RoomBody, body)
         limits = {host: self._slot_limit(host) for host in sorted({host.lower() for host in parsed.hosts})}
         waiting = {
             name: [host.lower() for host in hosts if is_host_or_pattern(host.lower())]
             for name, hosts in parsed.waiting.items()
         }
-        return 200, self.ledger.room(root, parsed.caps, limits, waiting, renew=parsed.renew, gone=parsed.gone), {}
+        free = self.ledger.room(root, parsed.caps, limits, waiting, renew=parsed.renew, gone=parsed.gone)
+        if self._short():
+            free = {
+                "jobs": min(free["jobs"] or 0, 0),
+                "hosts": {host: min(slots, 0) for host, slots in free["hosts"].items()},
+            }
+        return 200, free, {}
 
     def _reserve(self, root: str, *, query: dict[str, str], body: bytes) -> Response:
         """Charge a job to its root and take its slot on each host it names, each within the host's limit. A
@@ -2963,6 +2997,7 @@ class BufferService:
             hosts=hosts,
             record=parsed.record,
             limits=limits,
+            short=self._short(parsed.kind),
         )
         return 200, answer, {}
 
@@ -3473,8 +3508,11 @@ class BufferService:
         return 200, path.read_bytes(), {"Content-Type": content_type, "Cache-Control": "no-cache"}
 
     def _meta(self, *, query: dict[str, str], body: bytes) -> Response:
+        """What the page reads from mia.yaml, and with the quotas the room of the share as it was last read
+        (`disk`: `short` while jobs wait for it)."""
+        disk = {**asdict(self._disk()), "short": bool(self._short())}
         if self.meta is not None:
-            return 200, self.meta, {}
+            return 200, {**self.meta, "disk": disk}, {}
         names = (
             "buffers_repo",
             "datasets_repo",
@@ -3493,7 +3531,7 @@ class BufferService:
             "sourcing": {},
             "host_slots": {},
         }
-        return 200, {**dict.fromkeys(names), **empty, "auto_approve": False, "lines": LINES}, {}
+        return 200, {**dict.fromkeys(names), **empty, "disk": disk, "auto_approve": False, "lines": LINES}, {}
 
     def _usage(self, buffer: str, *, query: dict[str, str], body: bytes) -> Response:
         config = self._config(buffer)
@@ -3750,6 +3788,7 @@ def serve(cfg: Config) -> None:
         archive_dir=cfg.paths.state("archive"),
         meta=page_meta(cfg),
         job_bytes=cfg.limits.job_bytes,
+        headroom_bytes=cfg.quota.headroom_bytes,
         ui_dir=Path(__file__).parent / "ui",
         dispatcher=dispatcher_for(cfg),
         hosts=check,

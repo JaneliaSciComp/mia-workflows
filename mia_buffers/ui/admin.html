@@ -279,6 +279,10 @@ the oldest <code>last_used</code> first, and free assets only. A free asset meet
 registry (<code>PUT /keeper</code>) and the Cache tab shows it.</p>
 <p><code>quota.*_bytes: 0</code> means unlimited (the default). When nothing is evictable and a root is still over
 quota, the report says by how much.</p>
+<p><code>quota.headroom_bytes</code> is also the room the share itself keeps. While the filesystem of a root that
+jobs fill has less free, buffer-api starts no dataset job and no stage job: each waits, and the Cache tab marks
+the share's meter. Nothing frees the space by itself. Free some, or lower a quota so that the keeper evicts
+(<a href="#docs/reference/room-on-the-share">Reference, Room on the share</a>).</p>
 <p>Only the buffers worker's keeper deletes under the roots. buffer-api never does.</p>
 <p>Keep <code>quota.hold_hours</code> above the queue wait plus the stage walltime, for a build whose row write was
 lost.</p>
