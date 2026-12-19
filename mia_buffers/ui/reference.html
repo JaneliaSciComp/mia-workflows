@@ -477,7 +477,7 @@ and when it last asked. A job that has not asked for an hour is no longer listed
 <ul>
 <li><code>host_slots.start</code> (3) is a host's limit before the ledger says more.</li>
 <li><code>host_slots.max</code> (12) is the most jobs any host gets. It is not under <code>start</code>.</li>
-<li><code>host_slots.learn</code> (false) says whether a host's learned limit is the one that holds. Off, every
+<li><code>host_slots.adaptive</code> (false) says whether a host's learned limit is the one that holds. Off, every
 host's limit is <code>start</code>, and the learned limit is only shown.</li>
 </ul>
 <p>The reserve route names the job's hosts and the address of its record. buffer-api gives the ledger each

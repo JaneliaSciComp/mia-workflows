@@ -1017,7 +1017,7 @@ def test_meta_route(tmp_path):
     assert (meta["datasets_repo"], meta["catalog_repo"]) == (cfg.github.datasets_repo, cfg.github.catalog_repo)
     assert meta["service_url"] == cfg.service.url
     assert meta["sourcing"] == {"parallel": cfg.sourcing.parallel}
-    assert meta["host_slots"] == {"start": 3, "max": 12, "learn": False}
+    assert meta["host_slots"] == {"start": 3, "max": 12, "adaptive": False}
     assert meta["datasets_workflow_url"] is None
     cfg.temporal.ui_url = "https://temporal.example.org:8443/"
     repo = quote(cfg.github.datasets_repo, safe="")
@@ -1635,9 +1635,9 @@ def test_the_hosts_routes_say_slots_held_and_the_limit(tmp_path):
     assert (idle["held"], idle["limit"], idle["waiting"]) == (0, 3, [])
 
 
-def test_the_learned_limit_is_shown_and_holds_only_with_learn(tmp_path, monkeypatch):
+def test_the_learned_limit_is_shown_and_holds_only_where_limits_are_adaptive(tmp_path, monkeypatch):
     """Spec host-slots §5.5, §9: a host used at its limit for 30 minutes without waiting has learned one more job.
-    The limit is shown before it holds: only `network.host_slots.learn` makes a reservation go by it."""
+    The limit is shown before it holds: only `network.host_slots.adaptive` makes a reservation go by it."""
     from mia_data.config import HostSlotsCfg
 
     s, host, root = BufferService(Ledger(tmp_path / "l.sqlite"), token="t"), "files.example.org", "o/buffers#7"
@@ -1663,7 +1663,7 @@ def test_the_learned_limit_is_shown_and_holds_only_with_learn(tmp_path, monkeypa
     assert slots["levels"] == [level]
     listed = {entry["host"]: entry["slots"] for entry in call(s, "GET", "/hosts")[1]["hosts"]}
     assert listed[host] == {"held": 3, "limit": 3, "learned": 4}
-    monkeypatch.setattr(s, "_host_slots", lambda: HostSlotsCfg(learn=True))
+    monkeypatch.setattr(s, "_host_slots", lambda: HostSlotsCfg(adaptive=True))
     assert _reserve_on(s, "job-4", [host])[1]["ok"]
     assert call(s, "GET", f"/hosts/{host}")[1]["slots"]["limit"] == 4
 

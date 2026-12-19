@@ -244,7 +244,7 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   each look says which jobs wait for which hosts, which the ledger notes as waiting (a buffer round names a job
   once and then keeps its round's notes by their prefix): the repair
   agent reads those notes, and a round with a fresh one waits and is not quiet. A job is given no host its
-  reservation holds no slot on (`JobArgs.slot_hosts`). A host's limit is `network.host_slots.start` until `learn` is on; the learned
+  reservation holds no slot on (`JobArgs.slot_hosts`). A host's limit is `network.host_slots.start` until `adaptive` is on; the learned
   limit (`mia_buffers/hostlimits.py`) is computed from the slots and the transfers and stored nowhere. The repair
   agent closes a reservation left open by the record it names, and one whose record has no end once the cluster
   no longer knows its job (`_left_slots`). Anything new that submits a job

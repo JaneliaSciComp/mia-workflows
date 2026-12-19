@@ -210,7 +210,7 @@ class HostSlotsCfg(BaseModel):
 
     start: int = Field(default=3, ge=1)  # a host's limit before the ledger says more
     max: int = Field(default=12, ge=1)  # no host gets more jobs than this
-    learn: bool = False  # true: a host's learned limit is the one enforced; false: it is shown, and `start` holds
+    adaptive: bool = False  # true: a host is held to the limit learned for it; false: to `start`
 
     @model_validator(mode="after")
     def _max_is_not_under_start(self) -> HostSlotsCfg:

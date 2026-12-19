@@ -1,7 +1,9 @@
 # MIA: one limit per host for every job, learned from what the host does — Spec
 
-**Status:** v0.11 · 2026-12-19 · approved 2026-12-18 with the defaults of §10; built on the branch
-`host-slots-spec` (§12 says what the build settled). v0.11: what a trial is and how several levels decide
+**Status:** v0.12 · 2026-12-19 · approved 2026-12-18 with the defaults of §10; built on the branch
+`host-slots-spec` (§12 says what the build settled). v0.12: the setting that makes the learned limit hold is
+`adaptive`, not `learn`: a limit is learned either way (§5.7, §9, §10; the user's, 2026-12-19). v0.11: what a
+trial is and how several levels decide
 one limit (§5.5; a review of v0.10's build, §12, the design and the figures kept on the user's word). v0.10: a level is judged by its newest evidence and a
 full level is tried again after six hours, so a limit rises as readily as it falls (§5.5; the check on dev,
 §12, and the user's go 2026-12-19). v0.9: roots that hold the same take turns (§5.2; a
@@ -345,7 +347,7 @@ The limit is computed when it is asked for. It is not written anywhere.
       host_slots:
         start: 3      # a host's limit before the ledger says more
         max: 12       # no host gets more jobs than this
-        learn: false  # true: a host's learned limit is the one enforced; false: it is shown, and start holds
+        adaptive: false  # true: a host is held to the limit learned for it; false: to start, and that limit is shown
 
 `sourcing.per_source` is removed. `sourcing.parallel` stays: it bounds a round's jobs on the cluster and the
 shared storage, which is another matter than a host. `max_concurrent_jobs` stays for the same reason.
@@ -442,11 +444,11 @@ A learned limit is a number nobody typed, so it is shown wherever a host is (the
 1. **The count.** Reservations name hosts, slot history is kept from the first day, and every host has the
    limit `start`. This ends the overload of §2.
 2. **The learned limit, shown.** The limit of §5.5 is computed and is on the Hosts page beside the one that
-   holds. `learn` is false.
+   holds. `adaptive` is false.
 3. **The comparison.** The learned limits are read against what the hosts did. With every host held at
    `start`, no level above it is ever seen, so for this `start` is raised for a while on an installation whose
    busiest archive has a known ceiling (§2: Zenodo, between 7 and 8).
-4. **The learned limit, enforced.** `learn: true`.
+4. **The learned limit, enforced.** `adaptive: true`.
 
 Left to the builder:
 
@@ -472,7 +474,7 @@ Left to the builder:
    the queue.
 6. **A limit set by a person for one host.** **No: the learned limit and `max` are all there is** / a row on
    the Hosts page that caps a host, for an archive whose operators ask us to slow down.
-7. **The names.** **`network.host_slots.start`, `.max` and `.learn`** / others.
+7. **The names.** **`network.host_slots.start`, `.max` and `.adaptive`** / others.
 8. **How much evidence.** **30 minutes at a level, within seven days** / other figures.
 9. **Shown before enforced.** **Yes, in the steps of §9** / enforce the learned limit from the first release.
 
@@ -555,7 +557,7 @@ within a minute of each other, with the limit 3.
 - **The learned limit moved, from 3 to 1**: at two jobs they waited 90% of their time, and as much with one
   job running. Another installation read the same archive from the same address that day (§5.9). A limit
   learned on such a day has to rise again when the day is over, which v0.10 is for: with the seven days
-  pooled, 58 full minutes at a level needed 75 clean ones to be outweighed, and with `learn` on no job would
+  pooled, 58 full minutes at a level needed 75 clean ones to be outweighed, and with `adaptive` on no job would
   have run at that level to deliver them.
 
 A review of v0.10's build (2026-12-19) reported two defects of the learned limit, each reproduced as a test
