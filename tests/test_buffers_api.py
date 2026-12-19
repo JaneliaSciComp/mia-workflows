@@ -12,6 +12,7 @@ from urllib.parse import quote
 import httpx
 import pytest
 import yaml
+from layout_helpers import layout_of
 
 from autodev.config import RAW_GITHUB
 from mia_buffers import api as api_module
@@ -23,7 +24,6 @@ from mia_buffers.ledger import Ledger
 from mia_buffers.plan import NO_LABELS, load_records
 from mia_buffers.repair import APPROVED_SINCE, sighting
 from mia_core.hosts import IMPORTED_KEY, allowed_patterns, covered, generate_policy, missing_hosts, pattern_domain
-from mia_core.jobrecord import record_path
 from mia_core.locks import LockDir
 from mia_data.config import NetworkCfg
 from mia_data.models import LabelEvent
@@ -483,7 +483,7 @@ def test_gallery_png_route_serves_a_rounds_crops_from_its_workspace(tmp_path):
     (round_dir / f"verify-{sha}-2" / "preview").mkdir(parents=True)  # the second attempt drew nothing for c1
     (round_dir / f"crop-{sha}-2" / "crops" / "c2").symlink_to(round_dir / f"crop-{sha}-1" / "crops" / "c1")
     (round_dir / f"crop-{sha}-3").symlink_to(round_dir / f"crop-{sha}-1")  # no workspace of the round's
-    s = BufferService(Ledger(tmp_path / "l.sqlite"), work_root=tmp_path / "work")
+    s = BufferService(Ledger(tmp_path / "l.sqlite"), layout=layout_of(tmp_path / "work"))
     status, body, headers = s.handle("GET", f"/gallery/{round_id}/{sha}/c1/raw.png", {}, b"")
     assert (status, body, headers["Content-Type"]) == (200, b"new", "image/png")
     assert s.handle("GET", f"/gallery/{round_id}/{sha}/c1/overlay.png", {}, b"")[1] == b"overlay"
@@ -517,18 +517,38 @@ def test_crop_png_route_serves_storage_root_only(tmp_path):
     assert BufferService(Ledger(tmp_path / "l2.sqlite")).handle("GET", "/crops/a/b/raw.png", {}, b"")[0] == 503
 
 
+def test_a_job_address_that_leaves_the_records_root_is_refused(tmp_path):
+    """With the records in a root of their own, a record is served from there, and an address still cannot name
+    a file beside that root or in the work root."""
+    from mia_core.layout import Layout
+
+    work, where = tmp_path / "work", "issue-12/i12-e345/match-1"
+    layout = Layout(work_root=work, state_dir=tmp_path / "state", records_root=tmp_path / "records")
+    path = layout.record_file(where)
+    assert path == tmp_path / "records" / f"{where}.json.gz"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(gzip.compress(b"{}"))
+    (tmp_path / "x.json.gz").write_bytes(path.read_bytes())  # beside the records root
+    (work / "issue-12").mkdir(parents=True)
+    (work / "issue-12" / "x.json.gz").write_bytes(path.read_bytes())  # in the work root, where no record is
+    s = BufferService(Ledger(tmp_path / "l.sqlite"), layout=layout)
+    assert s.handle("GET", f"/jobs/{where}", {}, b"")[0] == 200
+    for missing in ("/jobs/../x", "/jobs/%2E%2E/x", "/jobs/issue-12/..%2F..%2Fx", "/jobs/issue-12/x"):
+        assert s.handle("GET", missing, {}, b"")[0] == 404, missing
+
+
 def test_job_record_route_serves_the_file_as_it_is_and_nothing_outside_the_records(tmp_path, monkeypatch):
     """A job's record goes out as the gzip on disk, under the address of its workspace; an address that leaves the
     records directory, names a symlink or names nothing is a 404."""
     work, where = tmp_path / "work", "issue-12/i12-e345/match-1"
     record = {"schema": 1, "request": {"name": "match", "command": "claude -p …"}, "outcome": {"state": "DONE"}}
-    path = record_path(work, where)
+    path = layout_of(work).record_file(where)
     path.parent.mkdir(parents=True)
     path.write_bytes(gzip.compress(json.dumps(record).encode()))
     path.with_name("linked.json.gz").symlink_to(path)
     (work / "secret.json.gz").write_bytes(path.read_bytes())  # beside the records, not among them
     (work / "_jobs" / "out").symlink_to(work)  # a directory that leads out of the records
-    s = BufferService(Ledger(tmp_path / "l.sqlite"), work_root=work)
+    s = BufferService(Ledger(tmp_path / "l.sqlite"), layout=layout_of(work))
     status, body, headers = s.handle("GET", f"/jobs/{where}", {}, b"")
     assert status == 200 and body == path.read_bytes() and json.loads(gzip.decompress(body)) == record
     assert headers == {"Content-Type": "application/json", "Content-Encoding": "gzip", "Cache-Control": "no-cache"}
@@ -970,6 +990,8 @@ def test_meta_route(tmp_path):
         "service_url": None,
         "datasets_workflow_url": None,
         "version": None,
+        "address_pattern": None,
+        "snippet_address_pattern": None,
         "roots": {},
         "root_paths": {},
         "quota": {},
@@ -1003,10 +1025,16 @@ def test_meta_route(tmp_path):
         "work_root": None,
         "storage_root": None,
         "raw_root": None,
+        "records_root": None,
+        "evidence_root": None,
         "staged_root": "https://fg/staged",
         "harness_dir": None,
     }
-    places = {root: str(getattr(cfg.paths, root)) for root in cfg.paths.ROOTS}
+    assert (meta["address_pattern"], meta["snippet_address_pattern"]) == (
+        r"^issue-(\d+)/",
+        r"^[^/]+__[^/]+/issue-(\d+)/",
+    )
+    places = {root: str(path) for root, path in cfg.paths.shared().items()}
     assert meta["root_paths"] == {**places, "harness_dir": str(tmp_path / "harness")}
     # `harness.dir` as {path, url}: the checkout is where it was, and the page gets its URL
     assert linked.harness.dir == cfg.harness.dir and page_meta(linked)["roots"]["harness_dir"] == "https://fg/snippets"
@@ -1167,7 +1195,7 @@ def jobs_by_key(s):
 def test_the_case_list_looks_up_no_job_records(tmp_path, monkeypatch):
     """Spec page-responsiveness §5.4: the records of a case's jobs are found on disk, a directory listing per
     case, so the list leaves them out and the one case's route gives them."""
-    s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t", work_root=tmp_path / "work")
+    s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t", layout=layout_of(tmp_path / "work"))
     case = worker(s, "POST", "/cases", {"kind": "dataset", "number": 223, "key": "rec-a", "rule": "diagnosis"})[1]
     assert call(s, "GET", f"/cases/{case['id']}")[:2] == (200, {**case, "jobs": []})
     assert call(s, "GET", "/cases/999")[0] == 404
@@ -1179,19 +1207,21 @@ def test_a_case_lists_the_records_of_its_rounds_jobs_and_of_its_own(tmp_path):
     """`GET /cases/<id>` gives the case the addresses of the job records it is about: those of the round it saw,
     then those of the repair agent's own jobs for it. A symlink or a name the page could not address is left out."""
     work = tmp_path / "work"
-    s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t", work_root=work)
+    s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t", layout=layout_of(work))
     seen = {"kind": "dataset", "number": 223, "key": "rec-a", "rule": "diagnosis", "data": {"round": "i223-e1"}}
     case = worker(s, "POST", "/cases", seen)[1]
     worker(s, "POST", "/cases", {"kind": "snippets", "key": "issue-41", "rule": "left-over snippet work"})
     assert jobs_by_key(s) == {"rec-a": [], "issue-41": []}  # no record yet
     for where in ("issue-223/i223-e1/match-1", "issue-223/i223-e1/crops-1", f"repair/case-{case['id']}/diagnose-0"):
-        path = record_path(work, where)
+        path = layout_of(work).record_file(where)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"record")
-    record_path(work, "issue-223/i223-e0/match-1").parent.mkdir()  # another round's
-    record_path(work, "issue-223/i223-e0/match-1").write_bytes(b"record")
-    record_path(work, "issue-223/i223-e1/linked").symlink_to(record_path(work, "issue-223/i223-e1/match-1"))
-    record_path(work, "issue-223/i223-e1/.hidden").write_bytes(b"record")
+    layout_of(work).record_file("issue-223/i223-e0/match-1").parent.mkdir()  # another round's
+    layout_of(work).record_file("issue-223/i223-e0/match-1").write_bytes(b"record")
+    layout_of(work).record_file("issue-223/i223-e1/linked").symlink_to(
+        layout_of(work).record_file("issue-223/i223-e1/match-1")
+    )
+    layout_of(work).record_file("issue-223/i223-e1/.hidden").write_bytes(b"record")
     jobs = jobs_by_key(s)
     assert jobs == {
         "rec-a": ["issue-223/i223-e1/crops-1", "issue-223/i223-e1/match-1", f"repair/case-{case['id']}/diagnose-0"],
@@ -1200,7 +1230,7 @@ def test_a_case_lists_the_records_of_its_rounds_jobs_and_of_its_own(tmp_path):
     for address in jobs["rec-a"]:
         assert s.handle("GET", f"/jobs/{address}", {}, b"")[0] == 200
     # a case whose diagnosis ran under `cleaner/` has its record there: nothing moves a record
-    earlier = record_path(work, f"cleaner/case-{case['id']}/diagnose-1")
+    earlier = layout_of(work).record_file(f"cleaner/case-{case['id']}/diagnose-1")
     earlier.parent.mkdir(parents=True)
     earlier.write_bytes(b"record")
     listed = jobs_by_key(s)["rec-a"]
@@ -1214,7 +1244,11 @@ def test_the_snippets_services_job_records_are_served_and_listed_on_the_cases_th
     snippets issue it is about (a dataset's `party`, a left-over issue's key) after its round's."""
     work, snips = tmp_path / "work", tmp_path / "snips"
     s = BufferService(
-        Ledger(tmp_path / "l.sqlite"), token="t", work_root=work, snippets_work_root=snips, snippets_repo="o/s"
+        Ledger(tmp_path / "l.sqlite"),
+        token="t",
+        layout=layout_of(work),
+        snippets_layout=layout_of(snips),
+        snippets_repo="o/s",
     )
     for root, where in (
         (work, "issue-223/i223-e1/match-1"),
@@ -1223,7 +1257,7 @@ def test_the_snippets_services_job_records_are_served_and_listed_on_the_cases_th
         (snips, "o__s/issue-41/01a0/round-2"),
         (snips, "o__s/issue-50/01a2/round-1"),  # no case is about it
     ):
-        path = record_path(root, where)
+        path = layout_of(root).record_file(where)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(where.encode())
     data = {"round": "i223-e1", "party": {"issue": 49, "pr": None}}
@@ -1240,7 +1274,9 @@ def test_the_snippets_services_job_records_are_served_and_listed_on_the_cases_th
         assert s.handle("GET", f"/jobs/{address}", {}, b"")[:2] == (200, address.encode())
     assert s.handle("GET", "/jobs/o__s/issue-49/01a1/round-9", {}, b"")[0] == 404
     assert s.handle("GET", "/jobs/o__s/issue-49/../../../secret", {}, b"")[0] == 404
-    only = BufferService(Ledger(tmp_path / "m.sqlite"), work_root=work)  # no snippets service: the rounds' alone
+    only = BufferService(
+        Ledger(tmp_path / "m.sqlite"), layout=layout_of(work)
+    )  # no snippets service: the rounds' alone
     assert only.handle("GET", "/jobs/o__s/issue-49/01a1/round-1", {}, b"")[0] == 404
 
 

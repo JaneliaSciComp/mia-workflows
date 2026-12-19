@@ -22,6 +22,7 @@ import httpx
 from autodev.auth import bot_login
 from autodev.cli import _client, _setup_logging, apply_schedule, run_checks
 from mia_core.fs import require_local_dir, require_secret_file
+from mia_core.layout import mounts
 from mia_core.registry import Registry, RegistryError, read_token, report_worker
 from mia_core.temporal import job_workers, until_stopped
 from mia_data.cli import _gh, _github_clients
@@ -150,7 +151,7 @@ async def cmd_worker(cfg: Config, args: argparse.Namespace | None = None) -> int
     activities = Activities(
         cfg,
         *clients,
-        jobs=CsubJobs(cfg.deployment, cfg.paths.state_dir / "jobs", work_root=cfg.paths.work_root),
+        jobs=CsubJobs(cfg.deployment, cfg.paths.state("jobs"), paths=cfg.paths),
         bot=bot,
         client=client,
     )
@@ -171,7 +172,7 @@ async def cmd_worker(cfg: Config, args: argparse.Namespace | None = None) -> int
         f"worker up as {bot}: {cfg.temporal.address} ns={cfg.temporal.namespace} queues {cfg.task_queue}, {cfg.await_queue}, {cfg.mirror_queue}"
     )
     # the code this worker's activities were loaded from: the repair agent says when a restart is owed
-    report = asyncio.create_task(report_worker(activities.registry, cfg.task_queue, log, work_root=cfg.paths.work_root))
+    report = asyncio.create_task(report_worker(activities.registry, cfg.task_queue, log, paths=cfg.paths))
     try:
         async with main_worker, await_worker, mirror_passes:
             await until_stopped(main_worker, await_worker, mirror_passes)
@@ -304,19 +305,23 @@ async def cmd_check(cfg: Config, args: argparse.Namespace | None = None) -> int:
         return f"{cfg.temporal.address} ns={cfg.temporal.namespace}"
 
     async def dirs():
-        paths = cfg.paths
-        written = (paths.state_dir, paths.work_root, paths.raw_root, paths.staged_root)
+        # the work root holds what lies in it; a root with a place of its own is probed there
+        paths, used = cfg.paths, mounts("mia_buffers", cfg.paths)
+        written = [paths.state_dir, paths.work_root, *(path for flag, path in used if flag == "--rw")]
+        read = [path for flag, path in used if flag == "--ro"]
         for directory in written:
             write_probe(directory)
-        if not os.access(paths.storage_root, os.R_OK):
-            raise RuntimeError(f"{paths.storage_root} is not readable")
-        return ", ".join(str(directory) for directory in (*written, paths.storage_root))
+        for directory in read:
+            if not os.access(directory, os.R_OK):
+                raise RuntimeError(f"{directory} is not readable")
+        return ", ".join(str(directory) for directory in (*written, *read))
 
     async def local_root():
         if cfg.paths.local_root is None:
             raise RuntimeError("set paths.local_root in mia.yaml (host-local disk)")
         require_local_dir(cfg.paths.local_root)
-        write_probe(cfg.paths.local_root / "locks")
+        assert cfg.paths.locks is not None  # it has a local root
+        write_probe(cfg.paths.locks)
         return str(cfg.paths.local_root)
 
     async def service_token():
@@ -403,7 +408,7 @@ async def cmd_assets_sync(cfg: Config, args: argparse.Namespace) -> int:
 
     from .activities import Activities
 
-    locks = cfg.paths.local_root / "locks" if cfg.paths.local_root else None
+    locks = cfg.paths.locks
     if not args.dry_run and not (locks and locks.is_dir()):
         print(
             f"refusing to evict on {socket.gethostname()}: {locks or 'paths.local_root/locks'} does not exist, so the "
@@ -418,7 +423,7 @@ async def cmd_assets_sync(cfg: Config, args: argparse.Namespace) -> int:
         activities = Activities(
             cfg,
             *clients,
-            jobs=CsubJobs(cfg.deployment, cfg.paths.state_dir / "jobs", work_root=cfg.paths.work_root),
+            jobs=CsubJobs(cfg.deployment, cfg.paths.state("jobs"), paths=cfg.paths),
             bot=await bot_login(cfg),
         )
         report = await activities.keep(dry_run=args.dry_run)

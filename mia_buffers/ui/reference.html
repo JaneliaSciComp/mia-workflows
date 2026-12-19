@@ -210,6 +210,48 @@ jobs. A request's one pass is <code>requested</code>.</p>
 </ul>
 <p>All of it is behind <code>workflow.patched(&quot;stage-results&quot;)</code>. If a run takes the patch mid-round,
 it has no pass open. It writes plain stage entries until its next pass starts.</p>
+<h3 id="reference-directories">Directories</h3>
+<p>Every directory an installation writes is a setting of the <code>paths</code> block. One module names them all
+(<code>mia_core/layout.py</code>): a service's <code>cfg.paths</code> is its <code>Layout</code>, which answers for a
+directory by its name or by the id that names it, and no other module joins a name onto a root. A setting that is
+left out has the default of this table.</p>
+<table><thead><tr><th>Setting (<code>paths.</code>)</th><th>Holds</th><th>Default</th></tr></thead><tbody>
+<tr><td><code>work_root</code></td><td>job workspaces: <code>issue-&lt;n&gt;/&lt;round&gt;/&lt;job&gt;/</code>, <code>repair/case-&lt;id&gt;/&lt;job&gt;/</code>, <code>test-pr/&lt;pr&gt;/&lt;commit&gt;/</code>, and autodev's <code>&lt;owner&gt;__&lt;repo&gt;/issue-&lt;n&gt;/&lt;key&gt;/round-&lt;n&gt;/</code></td><td>required</td></tr>
+<tr><td><code>records_root</code></td><td>job records, <code>&lt;address&gt;.json.gz</code></td><td><code>&lt;work_root&gt;/_jobs</code></td></tr>
+<tr><td><code>raw_root</code></td><td>the raw cache, <code>&lt;record&gt;/</code></td><td><code>&lt;work_root&gt;/_cache</code></td></tr>
+<tr><td><code>staged_root</code></td><td>the staged pyramids</td><td>required by mia-buffers</td></tr>
+<tr><td><code>storage_root</code></td><td>the saved crops of prepared datasets</td><td>required by mia-data and mia-buffers</td></tr>
+<tr><td><code>inputs_root</code></td><td>the copies jobs read: <code>snippets/&lt;commit&gt;/</code>, <code>snippet-catalogs/&lt;commit&gt;/</code>, <code>harness/&lt;commit&gt;/</code>, <code>catalog/&lt;ref&gt;/</code></td><td>unset: <code>_snapshots</code>, <code>_snippet_catalogs</code>, <code>_harness</code> and <code>_catalog</code> in the work root</td></tr>
+<tr><td><code>evidence_root</code></td><td>what a crop judge saw, <code>issue-&lt;snippets issue&gt;/</code></td><td><code>&lt;work_root&gt;/_evidence</code></td></tr>
+<tr><td><code>state_dir</code></td><td>what no job mounts: <code>rounds</code>, <code>jobs</code>, <code>mirror</code>, <code>logs</code>, <code>backups</code>, <code>keeper</code>, <code>archive</code></td><td><code>&lt;state_root&gt;/&lt;service&gt;</code></td></tr>
+<tr><td><code>local_root</code></td><td>host-local disk: <code>locks/</code> and the ledger, <code>service/buffers.sqlite</code></td><td>required by mia-data and mia-buffers</td></tr>
+</tbody></table>
+<ul>
+<li>Every root but <code>state_dir</code> and <code>local_root</code> takes a path, or <code>{path, url}</code> where
+the url is where a browser shows the folder. A root at its default takes its url from the work root's.</li>
+<li>Services that share a directory must name the same one: <code>raw_root</code>, <code>storage_root</code>,
+<code>inputs_root</code>, <code>evidence_root</code> and <code>records_root</code> between mia-data and mia-buffers,
+and <code>evidence_root</code> between mia-data and an autodev service that names one. <code>mia up</code> refuses a
+<code>mia.yaml</code> whose services disagree (<code>layouts_disagree</code>).</li>
+<li>An autodev service's <code>agent.evidence_dir</code> is another name of its <code>paths.evidence_root</code>.
+The two may not name two directories.</li>
+<li>A worker's sandbox binds its work root and each root its application uses that lies outside it
+(<code>ACCESS</code> and <code>mounts</code>): mia-data writes the raw cache, the records, the copies, the evidence
+and the saved crops; mia-buffers writes the raw cache, the staged pyramids, the records and the copies and reads the
+saved crops; autodev writes its records. The lock directory is bound, never the host-local root whole.</li>
+<li>A service's <code>check</code> probes the state directory, the work root and each root outside it.</li>
+<li>A test reads every module of the packages and fails on a name joined onto a root outside the layout
+(<code>test_only_the_layout_joins_a_name_onto_a_root</code>).</li>
+</ul>
+<p>Three places are stored as absolute paths, so a setting alone cannot move them:</p>
+<ul>
+<li><code>work_root</code>: the workspaces of open rounds are in workflow state.</li>
+<li><code>staged_root</code>: the ledger holds each pyramid's path and hands it to trainers.</li>
+<li><code>state_dir</code>: a round's binding path is in workflow state.</li>
+</ul>
+<p>The address of a job's record is its workspace relative to the work root. buffer-api serves the two patterns by
+which the page reads whose job an address is (<code>address_pattern</code>, <code>snippet_address_pattern</code> of
+<code>/meta</code>).</p>
 <h2 id="chapter-reference-2">2. The registry</h2>
 <p>The registry is the state that both pipelines read and write.</p>
 <p>mia-data prepares datasets, and mia-buffers builds buffers from them. buffer-api keeps the registry in its ledger
@@ -795,8 +837,8 @@ their weights.</p>
 <ul>
 <li>The pins are in <code>state_dir/rounds/&lt;round&gt;/</code>, as <code>spec.yaml</code> and
 <code>pins.json</code>.</li>
-<li>The worker archives the catalog at <code>catalog.ref</code> under
-<code>work_root/_catalog/&lt;ref&gt;/</code>. When the registry has never seen the round's catalog ref, the activity
+<li>The worker archives the catalog at <code>catalog.ref</code> in the layout's catalog copy of that ref
+(<a href="#reference-directories">Directories</a>). When the registry has never seen the round's catalog ref, the activity
 syncs it first.</li>
 <li>The worker builds the plan from the catalog's records and the registry's prepared datasets. So the plan, the page
 and the worker agree on &quot;prepared&quot;.</li>
@@ -2790,7 +2832,7 @@ markers are:</p>
 its own.</p>
 <p>The view is at <code>#job/&lt;address&gt;</code> and reads <code>/jobs/&lt;address&gt;</code>. The address is the
 job's workspace relative to <code>paths.work_root</code>, slashes included.</p>
-<p>buffer-api answers with the file <code>&lt;work_root&gt;/_jobs/&lt;address&gt;.json.gz</code> as it is on disk. It
+<p>buffer-api answers with the file <code>&lt;records_root&gt;/&lt;address&gt;.json.gz</code> as it is on disk. It
 sends <code>Content-Encoding: gzip</code>, and the browser inflates the file.</p>
 <p>Every segment of the address is a plain name. buffer-api follows no symlink and refuses a file over 16 MB.</p>
 <p>The view shows:</p>
@@ -3465,7 +3507,8 @@ that is not withdrawn. A binding that was tested, a reader's example, may also n
 <p>The worker reads a commit's snippets once (<code>mia_data/snippets.py</code>) and keeps the result beside the
 commit's snapshot, read-only:</p>
 <ul>
-<li><code>&lt;work_root&gt;/_snippet_catalogs/&lt;commit&gt;/catalog/&lt;name&gt;.yaml</code>: the
+<li><code>catalog/&lt;name&gt;.yaml</code> in the commit's snippet catalog (the layout's
+<code>snippet_catalog</code>; <a href="#reference-directories">Directories</a>): the
 <code>snippet.yaml</code> of each offered snippet. The job of a match agent or a debugger copies this directory to
 <code>catalog/</code> in its workspace; the worker writes no description for a round.</li>
 <li><code>names.json</code>: the offered names, the names a tested binding may use, the withdrawn names with their
@@ -3567,8 +3610,8 @@ on the snippet PR.</p>
 (<code>crop_test.rework_request</code>). They go as a snippets issue that supersedes the binding's reader, or as
 <code>/revise</code> on the pull request.</p>
 <p><code>share_evidence</code> copies the judge's evidence to
-<code>&lt;work_root&gt;/_evidence/issue-&lt;snippets issue&gt;/</code>. autodev mounts that directory read-only into
-that issue's agent job (<code>agent.evidence_dir</code>).</p>
+<code>&lt;evidence_root&gt;/issue-&lt;snippets issue&gt;/</code>. autodev mounts that directory read-only into
+that issue's agent job (its <code>paths.evidence_root</code>).</p>
 <p>The judge sends a dataset's sets back <code>judge.crops.max_reworks</code> times since a person last acted. The
 default is 1. After that a doubted set waits at <code>review</code>.</p>
 <p>Each of these leaves the set to a person:</p>
@@ -3688,9 +3731,9 @@ record.</aside>
 leaves a record, reports what it asked of each host, and is charged to a budget.</p>
 <h3 id="reference-every-job-leaves-a-record">Job records and their limits</h3>
 <p>A job record is one compressed JSON file. It holds what was asked of the job and how it ended.</p>
-<p><code>CsubJobs</code>, given the service's <code>work_root</code>, writes
-<code>&lt;work_root&gt;/_jobs/&lt;workspace relative to work_root&gt;.json.gz</code>
-(<code>mia_core/jobrecord.py</code>).</p>
+<p><code>CsubJobs</code>, given the service's layout, writes
+<code>&lt;records_root&gt;/&lt;workspace relative to work_root&gt;.json.gz</code>
+(<code>mia_core/jobrecord.py</code>; <a href="#reference-directories">Directories</a>).</p>
 <p>At submit, it writes the request, with <code>env</code> as names only, and csub's answer. When the wait sees the
 job end, it writes:</p>
 <ul>
@@ -3705,13 +3748,13 @@ them out when csub has none.</p>
 <p>The agent commands print <code>--output-format stream-json --verbose</code> to <code>claude.jsonl</code>.
 <code>keep_result</code> copies the stream's last line, the result object, to the file the result is read from.</p>
 <p>Writing a record is best effort. A job whose workspace is not under <code>work_root</code> leaves none.
-<code>CsubJobs</code> refuses a job that would get <code>_jobs</code> writable. Nothing deletes a record.</p>
+<code>CsubJobs</code> refuses a job that would get the records root writable. Nothing deletes a record.</p>
 <p>buffer-api serves the file as it is, with the gzip passed through (<code>GET /jobs/&lt;address&gt;</code>). The
 page renders it at <code>#job/&lt;address&gt;</code>.</p>
-<p>buffer-api looks under its own <code>work_root</code> first. It then looks under the root of the service that runs
-autodev on the snippets repo.</p>
-<p>That second root is <code>snippets_work_root</code>. The <code>mia.yaml</code> loader fills it when that service has
-a root of its own. Addresses under it begin with <code>&lt;owner&gt;__&lt;repo&gt;/</code>.</p>
+<p>buffer-api looks among its own records first. It then looks among those of the service that runs autodev on the
+snippets repo.</p>
+<p>That service's layout is <code>snippets_paths</code>. The <code>mia.yaml</code> loader fills it when that service
+has a work root of its own. Addresses under it begin with <code>&lt;owner&gt;__&lt;repo&gt;/</code>.</p>
 <h3 id="reference-what-an-ended-job-keeps">What an ended job keeps</h3>
 <p>A job's workspace stays as the job left it, except for what the harness downloaded into it. When the wait sees
 the job end, <code>CsubJobs</code> removes two kinds of directory, wherever under the workspace the harness ran

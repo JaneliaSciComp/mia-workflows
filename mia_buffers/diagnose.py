@@ -173,7 +173,7 @@ or line numbers, and without repeating one in the other.
 
 def case_dir(cfg: Config, case_id: int) -> Path:
     """A case's directory under the work root: its diagnosis workspaces and what it kept when it opened."""
-    return cfg.paths.work_root / WORK_DIR / f"case-{int(case_id)}"
+    return cfg.paths.repair_case(case_id, WORK_DIR)
 
 
 def workspace_of(cfg: Config, case_id: int, attempt: int) -> Path:

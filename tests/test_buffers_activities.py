@@ -15,6 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 import yaml
+from layout_helpers import layout_of
 from mia_helpers import FakeGH
 from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment
@@ -46,7 +47,7 @@ from mia_buffers.plan import load_records, plan_hash
 from mia_buffers.register import volume_bodies
 from mia_buffers.spec import load_spec
 from mia_buffers.status import render_plan_comment, render_ready, render_staged
-from mia_core.jobrecord import record_path, write_submitted
+from mia_core.jobrecord import write_submitted
 from mia_core.registry import Registry, RegistryError
 from mia_core.untrusted import texts
 from mia_data.catalog import dataset_folder
@@ -1126,7 +1127,7 @@ async def test_a_datasets_entry_links_the_records_of_its_jobs(acts):
     left no record."""
     root = acts.cfg.paths.work_root
     staged = root / "issue-7" / ROUND / "stage-u937"
-    write_submitted(root, staged, service="mia-buffers", key="k", job_id="5", request={})
+    write_submitted(layout_of(root), staged, service="mia-buffers", key="k", job_id="5", request={})
     await acts.comment(7, "`u937` failed: stage job 5 exited with code 1", "dataset r u937 failed", [str(staged)])
     await acts.comment(7, "`bcss` is servable", "dataset r bcss servable")
     failed, servable = posted(acts)
@@ -1140,7 +1141,9 @@ async def test_a_stage_pass_of_a_buffer_writes_its_start_and_its_result(acts):
     is written by the result of the pass that ended there."""
     root = acts.cfg.paths.work_root
     staged = root / "issue-7" / ROUND / "stage-u937"
-    write_submitted(root, staged, service="mia-buffers", key="k", job_id="5", request={})  # this job left a record
+    write_submitted(
+        layout_of(root), staged, service="mia-buffers", key="k", job_id="5", request={}
+    )  # this job left a record
     state = BufferState(7, round_id=ROUND)
     await acts.set_stage(7, "sourcing", state)
     state.passes, state.pass_stage = {"sourcing": 1}, "sourcing"  # what the workflow keeps after the write
@@ -1963,8 +1966,8 @@ async def test_mark_dataset_and_retire(acts, server):
     work_root = acts.cfg.paths.work_root
     await acts.mark_dataset(ROUND, U937, "failed", job=str(work_root / "issue-7" / "stage-gone"))
     assert acts.registry.buffer_datasets(ROUND)[0]["job"] is None  # that job left no record: nothing to link
-    record_path(work_root, "issue-7/stage-u937").parent.mkdir(parents=True)
-    record_path(work_root, "issue-7/stage-u937").touch()
+    layout_of(work_root).record_file("issue-7/stage-u937").parent.mkdir(parents=True)
+    layout_of(work_root).record_file("issue-7/stage-u937").touch()
     await acts.mark_dataset(ROUND, U937, "servable", job=str(work_root / "issue-7" / "stage-u937"))
     await acts.mark_dataset(ROUND, U937, "exploded")  # refused by the service: logged, not raised
     assert [(row["record"], row["status"], row["job"]) for row in acts.registry.buffer_datasets(ROUND)] == [
@@ -1999,8 +2002,8 @@ async def test_mark_board_writes_every_row_and_loses_a_tie_with_a_rows_own_write
     await admitted(acts)
     await acts.create_buffer(ROUND, ROUND)
     work_root = acts.cfg.paths.work_root
-    record_path(work_root, "issue-7/stage-u937").parent.mkdir(parents=True)
-    record_path(work_root, "issue-7/stage-u937").touch()
+    layout_of(work_root).record_file("issue-7/stage-u937").parent.mkdir(parents=True)
+    layout_of(work_root).record_file("issue-7/stage-u937").touch()
     await acts.mark_dataset(ROUND, U937, "staging")  # the row the board holds wrongly
     later = datetime.now(UTC) + timedelta(seconds=10)
     env = ActivityEnvironment()

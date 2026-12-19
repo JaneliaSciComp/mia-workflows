@@ -343,8 +343,12 @@ const CAUSE_WORDS = {
 };
 const causeWords = cause => CAUSE_WORDS[cause] || cause;
 const stepWords = step => STEP_WORDS[step.do] || step.do;
-// a job's record under its job's name; one of autodev's on a snippets issue (`<owner>__<repo>/issue-<n>/…`) says so
-const jobName = where => where.replace(/^[^/]+__[^/]+\/issue-(\d+)\/.*\//, "snippets #$1 ").replace(/^.*\//, "");
+// a job's record under its job's name; one of autodev's on a snippets issue (`<owner>__<repo>/issue-<n>/…`, by the
+// pattern `/meta` serves) says so
+export function jobName(where, meta = S.meta || {}) {
+  const snippet = new RegExp(meta.snippet_address_pattern || "^[^/]+__[^/]+/issue-(\\d+)/").exec(where);
+  return (snippet ? `snippets #${snippet[1]} ` : "") + where.replace(/^.*\//, "");
+}
 const jobLink = where => ({ href: "#job/" + where, name: jobName(where) });
 export function caseRows(cases) {
   // a case as the page shows it. The row: what it is about, the problem in a few words, a status and how far the

@@ -28,6 +28,7 @@ from autodev.auth import bot_login, repo_token_fn, token_fn
 from autodev.cli import _client, _setup_logging, apply_schedule, run_checks
 from autodev.github import GitHub
 from mia_core.fs import require_local_dir, require_secret_file
+from mia_core.layout import mounts
 from mia_core.registry import report_worker
 from mia_core.temporal import job_workers, until_stopped
 from mia_core.transfers import TRANSFERS_ENV
@@ -102,7 +103,7 @@ def _csub_problems(cfg: Config, probe: Any, lsf_queues: set[str] | None) -> list
 def _mount_problems(cfg: Config, probe: Any) -> list[str]:
     """The directories every job mounts must be under the policy's allowed_roots and away from $HOME, which
     csub never mounts."""
-    mounted = [cfg.harness.dir, cfg.paths.work_root, cfg.paths.storage_root]
+    mounted = [cfg.harness.dir, *(path for name, path in cfg.paths.shared().items() if name != "records_root")]
     problems = []
     if outside := [
         str(directory)
@@ -169,11 +170,13 @@ async def cmd_check(cfg: Config, args: argparse.Namespace) -> int:
         return f"broker user {probe.user}, {len(_wanted_hosts(cfg))} hosts ok"
 
     async def dirs():
-        for directory in (cfg.paths.state_dir, cfg.paths.work_root, cfg.paths.storage_root):
+        # the work root holds what lies in it; a root with a place of its own is probed there
+        written = [cfg.paths.state_dir, cfg.paths.work_root, *(path for _, path in mounts("mia_data", cfg.paths))]
+        for directory in written:
             probe_file = directory / ".write-test"
             probe_file.touch()
             probe_file.unlink()
-        return f"{cfg.paths.state_dir}, {cfg.paths.work_root}, {cfg.paths.storage_root}"
+        return ", ".join(str(directory) for directory in written)
 
     async def pin():
         commit, digest = harness_pin(cfg)
@@ -374,7 +377,7 @@ async def cmd_test_pr(cfg: Config, args: argparse.Namespace) -> int:
         activities = Activities(
             cfg,
             *clients,
-            jobs=CsubJobs(cfg.deployment, cfg.paths.state_dir / "jobs", work_root=cfg.paths.work_root),
+            jobs=CsubJobs(cfg.deployment, cfg.paths.state("jobs"), paths=cfg.paths),
             bot=await bot_login(cfg),
         )
         return await run_test_pr(activities, args.pr, Path(args.binding), args.record)
@@ -399,7 +402,7 @@ async def cmd_worker(cfg: Config, args: argparse.Namespace) -> int:
     activities = Activities(
         cfg,
         *clients,
-        jobs=CsubJobs(cfg.deployment, cfg.paths.state_dir / "jobs", work_root=cfg.paths.work_root),
+        jobs=CsubJobs(cfg.deployment, cfg.paths.state("jobs"), paths=cfg.paths),
         bot=bot,
         client=client,
         catalog_writer=writer,
@@ -427,7 +430,7 @@ async def cmd_worker(cfg: Config, args: argparse.Namespace) -> int:
         cfg.mirror_queue,
     )
     # the code this worker's activities were loaded from: the repair agent says when a restart is owed
-    report = asyncio.create_task(report_worker(activities.registry, cfg.task_queue, log, work_root=cfg.paths.work_root))
+    report = asyncio.create_task(report_worker(activities.registry, cfg.task_queue, log, paths=cfg.paths))
     try:
         async with main_worker, await_worker, mirror_passes:
             await until_stopped(main_worker, await_worker, mirror_passes)
@@ -493,10 +496,10 @@ async def cmd_collect_judge_set(cfg: Config, args: argparse.Namespace) -> int:
         if not issue_match or len(sha12) != 12:
             print(f"skipped {ref}: not a round's crop set")
             continue
-        round_ws = cfg.paths.work_root / f"issue-{int(issue_match.group(1))}" / round_id
+        round_ws = cfg.paths.round(int(issue_match.group(1)), round_id)
         crop_ws = next(iter(sorted(round_ws.glob(f"crop-{sha12}*-1"))), None)
         verify_ws = next(iter(sorted(round_ws.glob(f"verify-{sha12}*-1"))), None)
-        record_file = cfg.paths.state_dir / "rounds" / round_id / "record.yaml"
+        record_file = cfg.paths.state("rounds") / round_id / "record.yaml"
         if not (crop_ws and verify_ws and record_file.is_file()):
             print(f"skipped {ref}: workspaces or record not on disk under {round_ws}")
             continue

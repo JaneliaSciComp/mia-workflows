@@ -23,9 +23,10 @@ from typing import Any
 from urllib.parse import urlparse
 
 from autodev.config import PROJECT_DIR
-from mia_core.config import CsubCfg
+from mia_core.config import CsubCfg, layouts_disagree, read_manifest
 from mia_core.fs import require_local_dir, require_secret_file
 from mia_core.hosts import PolicyError, approved_hosts, generate_policy, ledger_hosts, placement_problem
+from mia_core.layout import mounts as layout_mounts
 
 from .manifest import Manifest
 
@@ -182,18 +183,13 @@ class App:
         return importlib.import_module(f"{self.package}.config").load_config(path, service=service)
 
     def extra_mounts(self, cfg: Any) -> list[tuple[str, Path]]:
-        mounts: list[tuple[str, Path]] = []
-        if self.package == "mia_data":
-            mounts = [("--ro", cfg.harness.dir), ("--rw", cfg.paths.storage_root)]
-        if self.package == "mia_buffers":  # bindings are read from mia-data's storage_root; the caches are written
-            mounts = [
-                ("--ro", cfg.harness.dir),
-                ("--ro", cfg.paths.storage_root),
-                ("--rw", cfg.paths.raw_root),
-                ("--rw", cfg.paths.staged_root),
-            ]
-        if self.has_local_root and cfg.paths.local_root:
-            mounts.append(("--rw", cfg.paths.local_root / "locks"))
+        """What the worker's sandbox binds beside its work root: the roots its application uses (the layout's
+        `ACCESS`), the harness checkout, and the lock directory, never the host-local root whole."""
+        mounts = layout_mounts(self.package, cfg.paths)
+        if self.has_local_root:
+            mounts.insert(0, ("--ro", cfg.harness.dir))
+            if cfg.paths.locks:
+                mounts.append(("--rw", cfg.paths.locks))
         return mounts
 
     def api_endpoint(self, cfg: Any) -> tuple[str, int] | None:
@@ -275,6 +271,9 @@ class Stack:
             else:
                 cfg = app.load_config(manifest.path, service=name)
                 self.services[name] = Service(name, app, manifest.path, cfg, run_dir=run_dir)
+        # a service's `paths` block may override the shared one: two that share a directory must name the same
+        if manifest.path is not None and (lines := layouts_disagree(read_manifest(manifest.path))):
+            sys.exit("mia: " + "\nmia: ".join(lines))
         addresses = {s.cfg.temporal.address for s in self.services.values()}
         if len(addresses) != 1:
             sys.exit(f"mia: services disagree on temporal.address: {sorted(addresses)}")
@@ -417,10 +416,10 @@ def ensure_policy(stack: Stack) -> Path:
     if problem := placement_problem(csub.base_policy, csub.policy_dir, writable):
         sys.exit(f"mia: csub.policy_dir: {problem} (the base policy is csub.base_policy)")
     buffers = next((svc for svc in stack.services.values() if svc.app.package == "mia_buffers"), None)
-    local_root = buffers.cfg.paths.local_root if buffers else None
-    if buffers is None or local_root is None:
+    ledger_file = buffers.cfg.paths.ledger_file if buffers else None
+    if buffers is None or ledger_file is None:
         return _generate(csub, writable, None)
-    ledger_dir = local_root / "service"
+    ledger_dir = ledger_file.parent
     for mount in writable:
         if ledger_dir.resolve().is_relative_to(mount.resolve()) or mount.resolve().is_relative_to(ledger_dir.resolve()):
             sys.exit(f"mia: paths.local_root: {ledger_dir} overlaps {mount}, which a worker sandbox binds read-write")
@@ -558,7 +557,7 @@ def service_up(svc: Service, stack: Stack, temporal: Temporal) -> int:
                 require_local_dir(local_root)
             except RuntimeError as error:
                 sys.exit(f"{svc.name}: {error}")
-            for d in (local_root / "locks", local_root / "service"):
+            for d in (cfg.paths.locks, cfg.paths.ledger_file.parent):
                 d.mkdir(parents=True, exist_ok=True)
     token_file = svc.token_file
     if svc.app.package == "mia_buffers" and token_file is None and not svc.legacy:

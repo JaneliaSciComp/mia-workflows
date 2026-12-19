@@ -45,8 +45,8 @@ from mia_core.hosts import (
     pattern_domain,
     placement_problem,
 )
-from mia_core.jobrecord import RECORDS_DIR
 from mia_core.judge.policy import GATES, SUBJECT_KINDS, VERDICTS
+from mia_core.layout import Layout
 from mia_core.locks import LockDir
 from mia_core.registry import read_token
 from mia_core.transfers import MAX_ROWS, reduce_row
@@ -820,8 +820,8 @@ class BufferService:
         *,
         token: str | None = None,
         storage_root: Path | None = None,
-        work_root: Path | None = None,
-        snippets_work_root: Path | None = None,
+        layout: Layout | None = None,
+        snippets_layout: Layout | None = None,
         snippets_repo: str | None = None,
         raw_root: Path | None = None,
         staged_root: Path | None = None,
@@ -843,10 +843,12 @@ class BufferService:
         self.token = token  # None disables the worker check (tests, a dev service)
         self.stale_s = stale_s
         self.storage_root = storage_root  # mia-data's published datasets; None disables the datasets sync
-        self.work_root = work_root  # the rounds' job workspaces, for a round's crops before it publishes; None: none
+        # where the rounds' jobs work and leave their records, for a round's crops before they are saved and for
+        # the records the page shows; None: neither is served
+        self.layout = layout
         # where autodev's jobs on the snippets repo leave their records, and the directory they are under there
         # (`<owner>__<repo>`, autodev's `repo_slug`); None: that service's records are not served
-        self.snippets_work_root = snippets_work_root if snippets_repo else None
+        self.snippets_layout = snippets_layout if snippets_repo else None
         self.snippets_slug = (snippets_repo or "").replace("/", "__")
         self._limits: dict[str, tuple[int, dict]] = {}  # host -> (the minute it was computed in, `_learned`'s answer)
         self.raw_root, self.staged_root = raw_root, staged_root  # the assets sync scans these; None skips one
@@ -2750,18 +2752,18 @@ class BufferService:
         round_id, issue = data.get("round"), (data.get("party") or {}).get("issue")
         if case["kind"] == "snippets" and (named := re.fullmatch(r"issue-(\d+)", case["key"])):
             issue = int(named.group(1))
-        places: list[tuple[Path | None, str, str]] = []  # (work root, directory of addresses, the records in it)
-        if case["number"] is not None and isinstance(round_id, str) and UI_NAME_RE.fullmatch(round_id):
-            places.append((self.work_root, f"issue-{case['number']}/{round_id}", "*.json.gz"))
+        places: list[tuple[Layout | None, str, str]] = []  # (whose records, directory of addresses, the records in it)
+        if case["number"] is not None and isinstance(round_id, str) and UI_NAME_RE.fullmatch(round_id) and self.layout:
+            places.append((self.layout, self.layout.subject_address(case["number"], round_id), "*.json.gz"))
         if isinstance(issue, int) and not isinstance(issue, bool):  # one directory per run of autodev on the issue
-            places.append((self.snippets_work_root, f"{self.snippets_slug}/issue-{issue}", "*/*.json.gz"))
+            places.append((self.snippets_layout, f"{self.snippets_slug}/issue-{issue}", "*/*.json.gz"))
         # its diagnoses: under `repair/`, and under `cleaner/` for a case whose diagnosis ran there
-        places += [(self.work_root, f"{name}/case-{case['id']}", "*.json.gz") for name in (WORK_DIR, "cleaner")]
+        places += [(self.layout, f"{name}/case-{case['id']}", "*.json.gz") for name in (WORK_DIR, "cleaner")]
         found = []
-        for root, directory, pattern in places:
-            if root is None:
+        for layout, directory, pattern in places:
+            if layout is None:
                 continue
-            records = root / RECORDS_DIR / directory
+            records = layout.record_dir(directory)
             for path in sorted(records.glob(pattern)):
                 where = path.relative_to(records).as_posix().removesuffix(".json.gz")
                 plain = all(UI_NAME_RE.fullmatch(segment) for segment in where.split("/"))
@@ -3028,16 +3030,15 @@ class BufferService:
         """A crop picture of a dataset round, as its crops table names it, from the round's workspace
         under work_root: raw.png as its crop job at snippets commit `sha` wrote it, overlay.png as its verify job
         drew it, each from the newest attempt that has the file. The page shows them in the round's timeline."""
-        if self.work_root is None:
+        if self.layout is None:
             raise HttpError(503, "the service has no work_root")
         if not UI_NAME_RE.match(crop_id):
             raise HttpError(404, "no such crop")
-        round_rel = f"issue-{int(issue)}/i{issue}-e{event}"
         job, rel = (
             ("crop", f"crops/{crop_id}/raw.png") if name == "raw" else ("verify", f"preview/{crop_id}/overlay.png")
         )
         attempts = sorted(
-            (self.work_root / round_rel).glob(f"{job}-{sha}-*"),
+            self.layout.round(int(issue), f"i{issue}-e{event}").glob(f"{job}-{sha}-*"),
             key=lambda path: (len(path.name), path.name),
             reverse=True,
         )
@@ -3050,16 +3051,16 @@ class BufferService:
     def _job_record(self, where: str, *, query: dict[str, str], body: bytes) -> Response:
         """A job's record (`mia_core.jobrecord`) as its file is on disk, gzip passed through: `where` is the record's
         address, the job's workspace relative to work_root. Every segment of it is a plain name (none empty, none
-        starting with a dot, so no `.` or `..`), and the file is a regular file inside the records directory:
-        a symlink is not followed to one, nor out of the directory. Nothing here writes or deletes a record."""
-        roots = [root for root in (self.work_root, self.snippets_work_root) if root is not None]
-        if not roots:
+        starting with a dot, so no `.` or `..`), and the file is a regular file inside the records root:
+        a symlink is not followed to one, nor out of the root. Nothing here writes or deletes a record."""
+        layouts = [layout for layout in (self.layout, self.snippets_layout) if layout is not None]
+        if not layouts:
             raise HttpError(503, "the service has no work_root")
         if not all(UI_NAME_RE.fullmatch(segment) for segment in where.split("/")):
             raise HttpError(404, "no record for this job")
         data = None
-        for root in roots:  # the rounds' records, then those of autodev's jobs on the snippets repo
-            data = read_untrusted(root / RECORDS_DIR, f"{where}.json.gz", JOB_RECORD_LIMIT + 1, binary=True)
+        for layout in layouts:  # the rounds' records, then those of autodev's jobs on the snippets repo
+            data = read_untrusted(layout.record_dir(), f"{where}.json.gz", JOB_RECORD_LIMIT + 1, binary=True)
             if data is not None:
                 break
         if data is None:
@@ -3481,6 +3482,8 @@ class BufferService:
             "service_url",
             "datasets_workflow_url",
             "version",
+            "address_pattern",
+            "snippet_address_pattern",
         )
         empty: dict[str, dict] = {
             "roots": {},
@@ -3607,9 +3610,9 @@ def make_server(
 
 def ledger_path(cfg: Config) -> Path:
     """Where buffer-api keeps its SQLite file: host-local disk, never the shared state directory."""
-    if cfg.paths.local_root is None:
+    if (path := cfg.paths.ledger_file) is None:
         raise RuntimeError("set paths.local_root in mia.yaml: buffer-api keeps its SQLite file on host-local disk")
-    return cfg.paths.local_root / "service" / "buffers.sqlite"
+    return path
 
 
 def open_ledger(cfg: Config) -> Ledger:
@@ -3618,7 +3621,7 @@ def open_ledger(cfg: Config) -> Ledger:
     path = ledger_path(cfg)
     require_local_dir(path.parent)
     if not path.exists():
-        backups = sorted((cfg.paths.state_dir / "backups").glob("buffers-*.sqlite"))
+        backups = sorted(cfg.paths.state("backups").glob("buffers-*.sqlite"))
         if backups:
             raise RuntimeError(
                 f"the ledger {path} is missing but backups exist; the newest is {backups[-1]}: "
@@ -3652,6 +3655,7 @@ def page_meta(cfg: Config) -> dict:
     automatically (`network.auto_approve`), each kind's lifecycle line and the code this process started on
     (`mia_core.checkout.code_version`)."""
     github, paths, ui_url = cfg.github, cfg.paths, cfg.temporal.ui_url
+    places = paths.shared()  # each root the installation has, by its setting
     # ponytail: mia-data's namespace is its default; read services.mia-data.temporal.namespace when a deployment renames it
     workflow_prefix = quote(f"mia-data/{github.datasets_repo}/issue-", safe="")
     return {
@@ -3663,11 +3667,10 @@ def page_meta(cfg: Config) -> dict:
         if ui_url
         else None,
         "version": code_version(),
-        "roots": {**{root: getattr(paths, f"{root}_url") for root in paths.ROOTS}, "harness_dir": cfg.harness.dir_url},
-        "root_paths": {
-            **{root: str(getattr(paths, root)) for root in paths.ROOTS},
-            "harness_dir": str(cfg.harness.dir),
-        },
+        "roots": {**{root: getattr(paths, f"{root}_url") for root in places}, "harness_dir": cfg.harness.dir_url},
+        "root_paths": {**{root: str(path) for root, path in places.items()}, "harness_dir": str(cfg.harness.dir)},
+        "address_pattern": paths.ADDRESS_RE,
+        "snippet_address_pattern": paths.SNIPPET_ADDRESS_RE,
         "quota": cfg.quota.model_dump(),
         "keeper": cfg.keeper.model_dump(),
         "sourcing": {"parallel": cfg.sourcing.parallel},
@@ -3724,7 +3727,7 @@ def serve(cfg: Config) -> None:
     if cfg.service.token_file is None:
         raise SystemExit("set service.token_file in mia.yaml and run `mia init-token`")
     token = read_token(cfg.service.token_file)
-    if cfg.paths.local_root is None:
+    if (locks := cfg.paths.locks) is None:
         raise SystemExit("set paths.local_root in mia.yaml")
     try:
         ledger = open_ledger(cfg)
@@ -3738,13 +3741,13 @@ def serve(cfg: Config) -> None:
         ledger,
         token=token,
         storage_root=cfg.paths.storage_root,
-        work_root=cfg.paths.work_root,
-        snippets_work_root=cfg.snippets_work_root,
+        layout=cfg.paths,
+        snippets_layout=cfg.snippets_paths,
         snippets_repo=cfg.github.snippets_repo,
         raw_root=cfg.paths.raw_root,
         staged_root=cfg.paths.staged_root,
-        locks=LockDir(cfg.paths.local_root / "locks"),
-        archive_dir=cfg.paths.state_dir / "archive",
+        locks=LockDir(locks),
+        archive_dir=cfg.paths.state("archive"),
         meta=page_meta(cfg),
         job_bytes=cfg.limits.job_bytes,
         ui_dir=Path(__file__).parent / "ui",
@@ -3757,7 +3760,7 @@ def serve(cfg: Config) -> None:
     threading.Thread(target=service.recheck_resting, daemon=True).start()
     threading.Thread(target=service.write_boards, daemon=True).start()  # what a board write that never arrived left
     server = make_server(service, url.hostname or "127.0.0.1", url.port)
-    backups = cfg.paths.state_dir / "backups"
+    backups = cfg.paths.state("backups")
     stop = threading.Event()
     threading.Thread(target=backup_forever, args=(ledger, backups, cfg.keeper.minutes, stop), daemon=True).start()
     host_name, port_number = server.server_address[0], server.server_address[1]

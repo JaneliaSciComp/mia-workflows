@@ -3,6 +3,7 @@ import logging
 
 import httpx
 import pytest
+from layout_helpers import layout_of
 
 from mia_core import jobrecord
 from mia_core.registry import Registry, RegistryError, best_effort, put_transfers_again, read_token, report_worker
@@ -354,18 +355,18 @@ def test_put_transfers():
 
 
 def _records_with_transfers(root):
-    jobrecord._store(jobrecord.record_path(root, "r1/a"), {"service": "dep", "finished_at": "x", "transfers": [ROW]})
-    jobrecord._store(jobrecord.record_path(root, "r1/b"), {"service": "dep", "finished_at": "x"})
+    jobrecord._store(layout_of(root).record_file("r1/a"), {"service": "dep", "finished_at": "x", "transfers": [ROW]})
+    jobrecord._store(layout_of(root).record_file("r1/b"), {"service": "dep", "finished_at": "x"})
 
 
 async def test_a_starting_worker_puts_its_records_transfers_again(tmp_path):
     root, seen = tmp_path / "work", []
     _records_with_transfers(root)
     reg = Registry("http://svc", "t", transport=transport(seen, body={}))
-    assert await put_transfers_again(reg, root, logging.getLogger("t")) == 1
+    assert await put_transfers_again(reg, layout_of(root), logging.getLogger("t")) == 1
     assert seen[0].url.path == "/transfers/r1/a" and json.loads(seen[0].read()) == {"service": "dep", "rows": [ROW]}
     down = Registry("http://svc", "t", transport=transport([], status=503))
-    assert await put_transfers_again(down, root, logging.getLogger("t")) == 0  # logged, not raised
+    assert await put_transfers_again(down, layout_of(root), logging.getLogger("t")) == 0  # logged, not raised
 
 
 async def test_a_walk_that_fails_ends_the_put_again_with_what_it_delivered(tmp_path, monkeypatch, caplog):
@@ -376,7 +377,7 @@ async def test_a_walk_that_fails_ends_the_put_again_with_what_it_delivered(tmp_p
     monkeypatch.setattr(jobrecord, "ended_since", ended_then_broken)
     seen = []
     reg = Registry("http://svc", "t", transport=transport(seen, body={}))
-    assert await put_transfers_again(reg, tmp_path, logging.getLogger("t")) == 1
+    assert await put_transfers_again(reg, layout_of(tmp_path), logging.getLogger("t")) == 1
     assert [request.url.path for request in seen] == ["/transfers/r1/a"] and "planted" in caplog.text
 
 
@@ -384,6 +385,6 @@ async def test_the_start_up_report_puts_transfers_again_once_the_commit_is_writt
     root, seen = tmp_path / "work", []
     _records_with_transfers(root)
     reg = Registry("http://svc", "t", transport=transport(seen, body={}))
-    await report_worker(reg, "dep", logging.getLogger("t"), work_root=root)
+    await report_worker(reg, "dep", logging.getLogger("t"), paths=layout_of(root))
     assert [request.url.path for request in seen][-1] == "/transfers/r1/a"
     assert seen[0].url.path.startswith("/workers") and len(seen) == 2

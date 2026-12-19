@@ -1,9 +1,10 @@
 """The record every cluster job leaves: what was sent, what the cluster answered, how the job ended and what it
 used, and for an agent its prompt and its conversation with every tool output dropped.
 
-One gzipped JSON file per job, `<work_root>/_jobs/<workspace relative to work_root>.json.gz`, written by the job
-runner in two halves (at submit, at the end of the wait) and by nothing else. No job mounts `_jobs`. Writing is
-best effort: a record that cannot be written is logged and never fails a submit or a wait."""
+One gzipped JSON file per job, `<records_root>/<workspace relative to work_root>.json.gz` (the layout's
+`record_file`), written by the job runner in two halves (at submit, at the end of the wait) and by nothing else.
+No job mounts the records root. Writing is best effort: a record that cannot be written is logged and never
+fails a submit or a wait."""
 
 from __future__ import annotations
 
@@ -11,7 +12,6 @@ import dataclasses
 import gzip
 import json
 import logging
-import os
 import re
 import time
 from collections.abc import Iterator
@@ -19,12 +19,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from .layout import Layout
 from .transfers import collect
 from .untrusted import SECRET_RE, read_untrusted, write_atomic
 
 log = logging.getLogger(__name__)
 
-RECORDS_DIR = "_jobs"
 SCHEMA = 1
 LOG_BYTES = 64 << 10  # the end of a job's stdout and of its stderr
 PROMPT_BYTES = 1 << 20
@@ -52,33 +52,19 @@ def keep_result(result_file: str, stream_file: str = TRANSCRIPT_FILE) -> str:
     return f'rc=$?\ntail -n 1 {stream_file} > {result_file}\n(exit "$rc")'
 
 
-def address(work_root: Path, workspace: str | Path) -> str | None:
-    """A record's address: its job's workspace relative to `work_root`. None for a workspace that is not under
-    `work_root`, is `work_root` itself or lies in the records directory: such a job leaves no record."""
+def read_record(paths: Layout, where: str) -> dict:
+    """The record at address `where` as stored; {} when there is none, it cannot be read or `where` is no address."""
     try:
-        relative = Path(os.path.realpath(workspace)).relative_to(os.path.realpath(work_root))
+        return _load(paths.record_file(where))
     except ValueError:
-        return None
-    if not relative.parts or relative.parts[0] == RECORDS_DIR:
-        return None
-    return relative.as_posix()
+        return {}
 
 
-def record_path(work_root: Path, where: str) -> Path:
-    """The file of the record at address `where`."""
-    return Path(work_root) / RECORDS_DIR / f"{where}.json.gz"
-
-
-def read_record(work_root: Path, where: str) -> dict:
-    """The record at address `where` as stored; {} when there is none or it cannot be read."""
-    return _load(record_path(work_root, where))
-
-
-def transferred_bytes(work_root: Path, workspace: str | Path) -> int:
+def transferred_bytes(paths: Layout, workspace: str | Path) -> int:
     """The body bytes of the transfers in the record of the job that ran in `workspace`: what the job runner read
     from the job's transfer files when the job ended. 0 for a job with no record, or none of its transfers in it."""
-    where = address(work_root, workspace)
-    rows = _load(record_path(work_root, where)).get("transfers") if where else None
+    where = paths.address(workspace)
+    rows = _load(paths.record_file(where)).get("transfers") if where else None
     counts = [row.get("bytes") for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
     return sum(count for count in counts if type(count) is int and count >= 0)
 
@@ -88,20 +74,20 @@ def job_link(page_url: str, where: str) -> str:
     return f"{page_url.rstrip('/')}/#job/{where}"
 
 
-def round_records(work_root: Path, under: str) -> dict[str, dict]:
-    """The records at the addresses under `under` (a round's workspace relative to `work_root`): address ->
+def round_records(paths: Layout, under: str) -> dict[str, dict]:
+    """The records at the addresses under `under` (a round's workspace relative to the work root): address ->
     record as stored."""
-    directory = Path(work_root) / RECORDS_DIR / under
+    directory = paths.record_dir(under)
     found = {
         f"{under}/{path.name.removesuffix('.json.gz')}": _load(path) for path in sorted(directory.glob("*.json.gz"))
     }
     return {address: record for address, record in found.items() if record}
 
 
-def ended_since(work_root: Path, since: float) -> Iterator[tuple[str, dict]]:
-    """(address, record) of each record under `work_root` last written at or after `since` (a time.time() value;
-    a record is written last when its job ends) that has a `finished_at`."""
-    directory = Path(work_root) / RECORDS_DIR
+def ended_since(paths: Layout, since: float) -> Iterator[tuple[str, dict]]:
+    """(address, record) of each record of `paths` last written at or after `since` (a time.time() value; a
+    record is written last when its job ends) that has a `finished_at`."""
+    directory = paths.record_dir()
     # ponytail: stats every record ever written, and nothing deletes one, so the walk grows without end; skip a
     # round's directory whose own modification time is older than `since` once a worker's start feels it.
     for path in sorted(directory.rglob("*.json.gz")):
@@ -115,10 +101,10 @@ def ended_since(work_root: Path, since: float) -> Iterator[tuple[str, dict]]:
             yield path.relative_to(directory).as_posix().removesuffix(".json.gz"), record
 
 
-def open_records(work_root: Path, under: str) -> list[dict]:
+def open_records(paths: Layout, under: str) -> list[dict]:
     """The records of that round that have no end: jobs whose wait never saw them finish. Each as stored, with
     its `address`."""
-    records = round_records(work_root, under)
+    records = round_records(paths, under)
     return [{**record, "address": address} for address, record in records.items() if "finished_at" not in record]
 
 
@@ -160,7 +146,7 @@ def _store(path: Path, record: dict) -> None:
 
 
 def write_submitted(
-    work_root: Path | None,
+    paths: Layout | None,
     workspace: str | Path,
     *,
     service: str,
@@ -175,8 +161,8 @@ def write_submitted(
     can be an API key) and csub's answer. `prompt_file` and `transcript_file` name, relative to the workspace,
     an agent's prompt and its stream; the second half reads them."""
     try:
-        where = address(work_root, workspace) if work_root else None
-        if where is None or work_root is None:
+        where = paths.address(workspace) if paths else None
+        if where is None or paths is None:
             return
         sent = {name: value for name, value in request.items() if name not in ("env", "shell", "session", "cwd")}
         sent["env"] = sorted(request.get("env") or {})
@@ -192,13 +178,13 @@ def write_submitted(
             "prompt_file": prompt_file,
             "transcript_file": transcript_file,
         }
-        _store(record_path(work_root, where), record)
+        _store(paths.record_file(where), record)
     except Exception:  # best effort: a record never fails a submit
         log.warning("job record of %s (submit) was not written", workspace, exc_info=True)
 
 
 def write_finished(
-    work_root: Path | None, workspace: str | Path, *, job_id: str, outcome: dict, usage: dict | None = None
+    paths: Layout | None, workspace: str | Path, *, job_id: str, outcome: dict, usage: dict | None = None
 ) -> list[dict] | None:
     """The second half, when the wait saw the job end: how it ended, what LSF says it used (`usage_of`; left
     out when there is none), the ends of its stdout and stderr, and for an agent its prompt and reduced
@@ -207,10 +193,10 @@ def write_finished(
     returns the rows the stored record holds, none for a job that made no transfer, and None when nobody knows
     what the job transferred: its transfer files could not be read, or the record was not stored."""
     try:
-        where = address(work_root, workspace) if work_root else None
-        if where is None or work_root is None:
+        where = paths.address(workspace) if paths else None
+        if where is None or paths is None:
             return None
-        path, job_dir = record_path(work_root, where), Path(workspace)
+        path, job_dir = paths.record_file(where), Path(workspace)
         record = _load(path) or {"schema": SCHEMA, "job_id": str(job_id), "workspace": where}
         record["finished_at"], record["outcome"] = _now(), outcome
         if usage:

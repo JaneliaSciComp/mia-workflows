@@ -127,7 +127,7 @@ def stage_version(snapshot: Path) -> str:
 
 
 def catalog_snapshot(cfg: Config, ref: str, tokens: Callable[[], str | None] = lambda: None) -> Path:
-    """`datasets/` of the catalog repo at commit `ref`, read-only, at work_root/_catalog/<ref>."""
+    """`datasets/` of the catalog repo at commit `ref`, read-only, at the layout's `catalog(ref)`."""
     github = cfg.github
     return archive_snapshot(
         cfg,
@@ -135,7 +135,7 @@ def catalog_snapshot(cfg: Config, ref: str, tokens: Callable[[], str | None] = l
         git_url=getattr(github, "catalog_git_url", None) or f"https://github.com/{github.catalog_repo}.git",
         sha=ref,
         paths=["datasets"],
-        dest=cfg.paths.work_root / "_catalog" / ref,
+        dest=cfg.paths.catalog(ref),
         tokens=tokens,
     )
 

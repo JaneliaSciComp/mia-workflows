@@ -35,7 +35,7 @@ from mia_core import autonomy
 from mia_core.assets import cache_key, cache_missing, raw_asset, read_files_json
 from mia_core.config import manifest_path
 from mia_core.fs import dir_bytes
-from mia_core.jobrecord import address, job_link, record_path
+from mia_core.jobrecord import job_link
 from mia_core.judge import policy
 from mia_core.locks import LockLost, heartbeat_through, release_or_log, take_or_holder
 from mia_core.registry import Registry, RegistryError, best_effort
@@ -384,7 +384,7 @@ class Activities:
         caps = self.cfg.autonomy.caps()
         packages = {host.lower() for host in self.cfg.network.package_hosts}
         named = [host for host in hosts or [] if host.lower() not in packages]
-        record = (address(self.cfg.paths.work_root, workspace) or "") if workspace else ""
+        record = (self.cfg.paths.address(workspace) or "") if workspace else ""
         out = await asyncio.to_thread(self.registry.reserve, root, reservation_id, kind, usd, caps, named, record)
         ok = bool(out.get("ok"))
         if ok:
@@ -468,10 +468,10 @@ class Activities:
     def _round_dir(self, round_id: str) -> Path:
         if not ROUND_RE.fullmatch(round_id):
             raise ValueError(f"bad round id {round_id!r}")
-        return self.cfg.paths.state_dir / "rounds" / round_id
+        return self.cfg.paths.state("rounds") / round_id
 
     def _round_workspace(self, issue: int, round_id: str) -> Path:
-        return self.cfg.paths.work_root / f"issue-{int(issue)}" / self._round_dir(round_id).name
+        return self.cfg.paths.round(issue, self._round_dir(round_id).name)
 
     def _pins(self, round_id: str) -> BufferPins:
         return BufferPins(**json.loads((self._round_dir(round_id) / "pins.json").read_text()))
@@ -492,12 +492,7 @@ class Activities:
 
     def _record(self, round_id: str, record: str) -> dict:
         """The catalog record, from the round's catalog snapshot (the path the plan saw it at)."""
-        path = (
-            self.cfg.paths.work_root
-            / "_catalog"
-            / self._pins(round_id).catalog_ref
-            / self._row(round_id, record)["path"]
-        )
+        path = self.cfg.paths.catalog(self._pins(round_id).catalog_ref) / self._row(round_id, record)["path"]
         return yaml.safe_load(path.read_text()) or {}
 
     def _binding_path(self, round_id: str, record: str) -> Path:
@@ -775,8 +770,8 @@ class Activities:
         listed); empty when there is none."""
         links = {}
         for workspace in workspaces:
-            where = address(self.cfg.paths.work_root, workspace)
-            if where and record_path(self.cfg.paths.work_root, where).is_file():
+            where = self.cfg.paths.address(workspace)
+            if where and self.cfg.paths.record_file(where).is_file():
                 links[Path(workspace).name] = job_link(self.cfg.service.page_url, where)
         return render_jobs(links)
 
@@ -1566,9 +1561,8 @@ class Activities:
         """Put one row on the buffer's status board. `job`: the workspace of the dataset's last job; the row
         names its record's address, if it left one. A write buffer-api refuses is logged and dropped; one that
         does not reach it is raised, so Temporal runs the activity again, which keeps its scheduled time."""
-        work_root = self.cfg.paths.work_root
-        where = address(work_root, job) if job else None
-        if where and not record_path(work_root, where).is_file():
+        where = self.cfg.paths.address(job) if job else None
+        if where and not self.cfg.paths.record_file(where).is_file():
             where = None
         try:
             self.registry.put_buffer_dataset(buffer, record, status, reason, where, at)
@@ -1740,7 +1734,7 @@ class Activities:
         """Sync the catalog's main head when the last sync is `keeper.catalog_sync_hours` old (or never ran)."""
         from .cli import catalog_sync  # the `catalog sync` command's body; imported here, not with the activities
 
-        mark = self.cfg.paths.state_dir / "keeper" / "catalog-synced-at"
+        mark = self.cfg.paths.state("keeper") / "catalog-synced-at"
         try:
             last = float(mark.read_text())
         except (OSError, ValueError):

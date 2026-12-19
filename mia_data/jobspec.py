@@ -108,7 +108,7 @@ class HostsNotAllowed(RuntimeError):
 
 def snapshot_path(cfg: Config, sha: str) -> Path:
     """Where the snapshot of mia-snippets at `sha` is, once `snapshot` made it."""
-    return cfg.paths.work_root / "_snapshots" / sha
+    return cfg.paths.snippets_snapshot(sha)
 
 
 OFFERED_DIR = "catalog"  # in a commit's catalog directory and in an agent's workspace: one <name>.yaml per snippet
@@ -116,12 +116,12 @@ OFFERED_DIR = "catalog"  # in a commit's catalog directory and in an agent's wor
 
 def snippet_catalog_dir(cfg: Config, sha: str) -> Path:
     """Where the catalog of snippets commit `sha` is kept (`snippets.catalog` builds it)."""
-    return cfg.paths.work_root / "_snippet_catalogs" / sha
+    return cfg.paths.snippet_catalog(sha)
 
 
 def snapshot(cfg: Config, sha: str, tokens: Callable[[], str | None] = lambda: None) -> Path:
     """`snippets/`, `WITHDRAWN.yaml` and `SPEC.md` of mia-snippets at `sha`, extracted once and read-only, at
-    `work_root/_snapshots/<sha>`. The bare mirror in `state_dir` is fetched only when it lacks `sha`."""
+    the layout's `snippets_snapshot(sha)`. The bare mirror in `state_dir` is fetched only when it lacks `sha`."""
     github = cfg.github
     return archive_snapshot(
         cfg,
@@ -156,7 +156,7 @@ def archive_snapshot(
     with _snapshot_lock(cfg, sha):  # one fetch + extract per sha at a time
         if dest.exists():
             return dest
-        repo = Mirror(cfg.paths.state_dir / "mirror" / mirror, git_url, tokens)
+        repo = Mirror(cfg.paths.state("mirror") / mirror, git_url, tokens)
         if (
             not (repo.path / "HEAD").exists()
             or subprocess.run(
@@ -206,9 +206,9 @@ def lock_dir(cfg: Config) -> LockDir:
     """The lock files on this host's local disk: `<paths.local_root>/locks/<kind>/<key>`. `mia up` makes the
     directory and binds it into each worker's sandbox; a worker that finds none refuses, because one it made
     itself would hold locks no other worker sees."""
-    if cfg.paths.local_root is None:
+    if (locks := cfg.paths.locks) is None:
         raise RuntimeError("paths.local_root is not set: locks need host-local disk")
-    if not (locks := cfg.paths.local_root / "locks").is_dir():
+    if not locks.is_dir():
         raise RuntimeError(f"{locks} does not exist here: `mia up` makes it and binds it into the worker's sandbox")
     return LockDir(locks)
 
@@ -232,12 +232,12 @@ def harness_pin(cfg: Config) -> tuple[str, str]:
 
 
 def _harness_snapshot_dir(cfg: Config, commit: str) -> Path:
-    return cfg.paths.work_root / "_harness" / commit
+    return cfg.paths.harness_snapshot(commit)
 
 
 def harness_snapshot(cfg: Config, commit: str) -> Path:
     """`harness/src` of the `harness.dir` checkout at `commit`, extracted once and read-only, at
-    `work_root/_harness/<commit>/src`. Taken at admission, so later commits in the checkout don't reach the round."""
+    `src` of the layout's `harness_snapshot(commit)`. Taken at admission, so later commits in the checkout don't reach the round."""
     if not SHA_RE.fullmatch(commit):
         raise ValueError(f"not a full commit SHA: {commit!r}")
     dest = _harness_snapshot_dir(cfg, commit)
@@ -410,7 +410,7 @@ def _spec(
     if record is not None:  # the dataset cache
         if not (isinstance(record, str) and ID_RE.fullmatch(record)):
             raise ValueError(f"bad record id {record!r}")
-        cache = cfg.paths.work_root / "_cache" / record
+        cache = cfg.paths.raw(record)
         cache.mkdir(parents=True, exist_ok=True)  # a read-only mount must exist
         (rw_mounts if writable else ro_mounts).append(str(cache))
         env.update(MIA_HARNESS_CACHE_DIR=str(cache), MIA_HARNESS_CACHE_WRITABLE="1" if writable else "0")

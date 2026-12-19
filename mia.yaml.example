@@ -59,7 +59,10 @@ github:
 # snapshots, inside the csub policy's allowed_roots. `storage_root`: saved crops; mia-buffers reads each
 # dataset's binding.yaml there. `raw_root`: the shared raw cache, raw_root/<record id>/, where humans drop files
 # under incoming/; defaults to <work_root>/_cache. `staged_root`: one NGFF pyramid per volume,
-# staged_root/<levels key>/<record id>/.
+# staged_root/<levels key>/<record id>/. Optional, each in the work root when left out: `records_root` (the job
+# records, default <work_root>/_jobs), `inputs_root` (the copies of the snippets, the harness and the catalog that
+# jobs read) and `evidence_root` (what a judge leaves for a developer, default <work_root>/_evidence); a set
+# `inputs_root` or `evidence_root` is inside the csub policy's allowed_roots.
 paths:
   state_root: ~/.local/state/mia
   local_root: /scratch/mia
@@ -74,6 +77,9 @@ paths:
   #   url: https://fileglancer.example.org/browse/TBD/mia/work/_cache
   staged_root:
     path: /shared/TBD/mia/staged
+  # records_root: /shared/TBD/mia/records
+  # inputs_root: /shared/TBD/mia/inputs
+  # evidence_root: /shared/TBD/mia/evidence
     url: https://fileglancer.example.org/browse/TBD/mia/staged
 
 # The mia-snippets checkout the jobs run (`harness`). A round pins its commit and pixi.lock digest at admission.
@@ -255,15 +261,15 @@ services:
   snippets:
     app: autodev
     temporal: {namespace: default}
-    paths: {work_root: /shared/TBD/autodev-snippets/work}
+    paths:
+      work_root: /shared/TBD/autodev-snippets/work
+      # where mia-data leaves what a developer should look at (the crops its judge doubted):
+      # `<evidence_root>/issue-<n>/` is mounted read-only into the agent job of snippets issue n
+      evidence_root: /path/to/mia/work/_evidence        # = mia-data's paths.evidence_root
     github:
       repo: JaneliaSciComp/mia-snippets
       base_branch: main
       protected_paths: [".github/"]
-    agent:
-      # where mia-data leaves what a developer should look at (the crops its judge doubted):
-      # `<evidence_dir>/issue-<n>/` is mounted read-only into the agent job of snippets issue n
-      evidence_dir: /path/to/mia/work/_evidence        # = mia-data paths.work_root + /_evidence
 
   # mia-data: dataset to saved crops. `data_repo` names the dataset workflows (its name is in their ids and budget
   # roots); nothing is written there (datasets are started and steered from the buffers page, which shows a

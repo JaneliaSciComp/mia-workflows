@@ -14,6 +14,7 @@ from typing import Any, ClassVar, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
+from autodev.config import PathsCfg as AutodevPathsCfg
 from autodev.config import TemporalCfg
 from mia_core.config import CsubCfg, KeeperCfg, QuotaCfg, ServiceCfg
 from mia_data import config as mia_data_config
@@ -156,25 +157,10 @@ class GitHubCfg(mia_data_config.GitHubCfg):
 class PathsCfg(mia_data_config.PathsCfg):
     """mia-data's roots plus the raw cache and the staged pyramids; each takes a path or `{path, url}`."""
 
-    ROOTS: ClassVar[tuple[str, ...]] = ("work_root", "storage_root", "raw_root", "staged_root")
+    ROOTS: ClassVar[tuple[str, ...]] = (*mia_data_config.PathsCfg.ROOTS, "staged_root")
 
-    raw_root: Path  # unset: mia-data's cache, <work_root>/_cache, so a file a reader took whole is cached once for both
-    raw_root_url: str | None = None
-    staged_root: Path
+    staged_root: Path  # the staged pyramids
     staged_root_url: str | None = None
-
-    @model_validator(mode="before")
-    @classmethod
-    def _default_raw_root(cls, data):
-        if isinstance(data, dict) and not data.get("raw_root") and data.get("work_root"):
-            work = data["work_root"]
-            url = work.get("url") if isinstance(work, dict) else data.get("work_root_url")  # before or after _flatten
-            work = work.get("path") if isinstance(work, dict) else work
-            if isinstance(work, str):
-                data = {**data, "raw_root": str(Path(work) / "_cache")}
-                if url and not data.get("raw_root_url"):  # browsable wherever work_root is
-                    data["raw_root_url"] = str(url).rstrip("/") + "/_cache"
-        return data
 
 
 class SourcingCfg(BaseModel):
@@ -219,9 +205,9 @@ class Config(mia_data_config.Config):
     datasets_pipeline: PipelineCfg = PipelineCfg(namespace="mia-data", task_queue="mia-data")
     # every service of mia.yaml, task queue (the service's name) -> namespace: the workers /health watches
     workers: dict[str, str] = {}
-    # the work root of the service that runs autodev on the snippets repo (the mia.yaml loader fills it when that
-    # service has a root of its own): buffer-api serves its job records beside the rounds'
-    snippets_work_root: Path | None = None
+    # the layout of the service that runs autodev on the snippets repo (the mia.yaml loader fills it when that
+    # service has a work root of its own): buffer-api serves its job records beside the rounds'
+    snippets_paths: AutodevPathsCfg | None = None
     paths: PathsCfg
     service: ServiceCfg
     quota: QuotaCfg = QuotaCfg()

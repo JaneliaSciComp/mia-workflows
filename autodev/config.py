@@ -20,6 +20,7 @@ from mia_core.config import PROJECT_DIR as PROJECT_DIR
 from mia_core.config import JudgeCfg, ServiceCfg, load_service_config, manifest_path
 from mia_core.config import TemporalCfg as TemporalCfg
 from mia_core.config import load_dotenv as load_dotenv
+from mia_core.layout import Layout
 
 # environment variable -> the YAML key path it overrides
 _ENV_OVERRIDES = {
@@ -65,9 +66,11 @@ class GitHubCfg(BaseModel):
     required_checks: list[str] = []  # status contexts / check-run names that must be present and green before merge
 
 
-class PathsCfg(BaseModel):
+class PathsCfg(Layout):
+    """The layout of an autodev service. Its work root holds the rounds' workspaces and must be under the csub
+    policy's allowed_roots."""
+
     state_dir: Path = Path("~/.local/state/autodev")  # trusted: mirror, job ids, logs; never mounted into jobs
-    work_root: Path  # per-round workspaces; must be under the csub policy's allowed_roots
 
 
 class AgentCfg(BaseModel):
@@ -83,7 +86,7 @@ class AgentCfg(BaseModel):
     api_key_env: str | None = None  # bill the API with this env var's key instead of the broker account's login
     # where whoever asks for a fix leaves what the agent should look at: `<evidence_dir>/issue-<n>/` is mounted
     # read-only into the job of issue n when it exists (mia-data's judged crops, spec judge-decides §4.1)
-    evidence_dir: Path | None = None
+    evidence_dir: Path | None = None  # the older name of `paths.evidence_root`
 
 
 class GitHubAuth(Protocol):
@@ -108,6 +111,7 @@ class GitHubAuth(Protocol):
 class StatePaths(Protocol):
     @property
     def state_dir(self) -> Path: ...
+    def state(self, name: str) -> Path: ...
 
 
 class Deployment(Protocol):
@@ -136,6 +140,26 @@ class Config(BaseModel):
     judge: JudgeCfg = JudgeCfg()
     service: ServiceCfg | None = None  # buffer-api, where the judge's assessments go (spec autonomous-gates §5)
 
+    @model_validator(mode="before")
+    @classmethod
+    def _evidence_dir(cls, data):
+        """`agent.evidence_dir` is the older name of `paths.evidence_root`: either names the directory for both,
+        and the two may not name two. An autodev that names neither looks for no evidence."""
+        agent, paths = (data.get(key) for key in ("agent", "paths")) if isinstance(data, dict) else (None, None)
+        if not isinstance(paths, dict) or not isinstance(agent, dict | None):
+            return data
+        old, new = (agent or {}).get("evidence_dir"), paths.get("evidence_root")
+        new = new.get("path") if isinstance(new, dict) else new
+        if old and new and Path(new) != Path(old):
+            raise ValueError(f"agent.evidence_dir is {old} and paths.evidence_root is {new}: name one directory")
+        if not (old or new):
+            return data
+        return {
+            **data,
+            "agent": {**(agent or {}), "evidence_dir": old or new},
+            "paths": {**paths, "evidence_root": paths.get("evidence_root") or old},
+        }
+
     @model_validator(mode="after")
     def _finish(self) -> Config:
         """Cross-field checks and path normalization that pydantic's per-field validation cannot do."""
@@ -163,8 +187,9 @@ class Config(BaseModel):
     def _resolve_paths(self) -> None:
         """Paths are made canonical because csub rejects non-canonical mounts, and round dirs (under work_root)
         are mounted into jobs."""
-        self.paths.state_dir = self.paths.state_dir.expanduser().resolve()
-        self.paths.work_root = self.paths.work_root.expanduser().resolve()
+        for name, value in vars(self.paths).items():
+            if isinstance(value, Path):
+                setattr(self.paths, name, value.expanduser().resolve())
 
     def _check_agent(self) -> None:
         if self.agent.max_budget_usd is not None and self.agent.max_budget_usd <= 0:
@@ -179,12 +204,12 @@ class Config(BaseModel):
         secrets = [self.paths.state_dir, self.github.token_file, self.github.private_key_path]
         if (evidence := self.agent.evidence_dir) is not None:
             if not evidence.is_absolute():
-                raise ValueError(f"agent.evidence_dir: {str(evidence)!r} must be an absolute path")
+                raise ValueError(f"paths.evidence_root: {str(evidence)!r} must be an absolute path")
             self.agent.evidence_dir = evidence = evidence.resolve()
             for secret in filter(None, secrets):
                 secret = Path(secret).resolve()
                 if evidence == secret or evidence in secret.parents or secret in evidence.parents:
-                    raise ValueError(f"agent.evidence_dir overlaps {secret}, which the agent must not see")
+                    raise ValueError(f"paths.evidence_root overlaps {secret}, which the agent must not see")
         for index, mount in enumerate(self.agent.extra_mounts):
             if not mount.endswith(":ro"):
                 raise ValueError(f"agent.extra_mounts: {mount!r} must end with ':ro'")
