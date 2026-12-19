@@ -2974,10 +2974,11 @@ HOST_FULL = Reservation(
 )
 
 
-async def test_a_job_told_to_wait_looks_every_five_minutes_and_asks_when_a_slot_is_free(env):
+async def test_a_job_told_to_wait_looks_after_five_minutes_then_ten_and_asks_when_a_slot_is_free(env):
     """Spec host-slots §5.2, §5.3: a job's reservation carries the job, whose hosts it takes a slot on. Told to
-    wait, the round looks every five minutes whether the host has a slot free, one activity a look, and asks
-    again once it has."""
+    wait, the round looks whether the host has a slot free, one activity a look, and asks again once it has. It
+    looks after five minutes and then at twice the interval, up to twenty: a round that looked every five
+    minutes for sixteen days passed Temporal's limit on a history."""
     took = Reservation(True, hosts=["files.example.org"])
     m = Mocks(reservations={"match": [HOST_FULL, took]}, rooms=[{"files.example.org": 0}, {}])
     async with started(env, m) as h:
@@ -2988,6 +2989,9 @@ async def test_a_job_told_to_wait_looks_every_five_minutes_and_asks_when_a_slot_
         await until(lambda: len(m.of("slot_room")) == 1)
         await settled(h, m)
         assert len(m.of("reserve")) == 1  # still full: nothing asked
+        await env.sleep(timedelta(minutes=5))
+        await settled(h, m)
+        assert len(m.of("slot_room")) == 1  # the next look is ten minutes after the first
         await env.sleep(timedelta(minutes=5))
         await idle(h, m, "review")
     assert m.of("slot_room") == [(["files.example.org"],)] * 2

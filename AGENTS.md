@@ -229,7 +229,9 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   lock back (`_crop` in `mia_data/workflows.py`), a buffer round's dataset its lock and its stage slot
   (`_source_slot_first`) and is `waiting-slot` from then on, which every gate reads as a dataset with no job, and
   a snippet round submits nothing (`JobRef.waits`). A round looks for room before it asks
-  again (`POST /budgets/<root>/room`, every five minutes; a buffer round looks once for all its datasets), and
+  again (`POST /budgets/<root>/room`, after five minutes and then less often, up to every twenty: `slot_wait`
+  in `mia_core/temporal.py`, which keeps a wait of weeks within the round's history; a buffer round looks once
+  for all its datasets), and
   each look says which jobs wait for which hosts, which the ledger notes as waiting (a buffer round names a job
   once and then keeps its round's notes by their prefix): the repair
   agent reads those notes, and a round with a fresh one waits and is not quiet. A job is given no host its

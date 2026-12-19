@@ -1,8 +1,8 @@
 # MIA: one limit per host for every job, learned from what the host does — Spec
 
-**Status:** v0.6 · 2026-12-19 · approved 2026-12-18 with the defaults of §10; built on the branch
-`host-slots-spec` (§12 says what the build settled). v0.6 takes in a second review of the branch (§5.3, §5.4,
-§12). v0.4 took in what the plan
+**Status:** v0.7 · 2026-12-19 · approved 2026-12-18 with the defaults of §10; built on the branch
+`host-slots-spec` (§12 says what the build settled). v0.7: the time between looks grows (§5.3, the user's go
+2026-12-19). v0.6 takes in a second review of the branch (§5.3, §5.4, §12). v0.4 took in what the plan
 (`docs/plans/2026-12-18-host-slots.md`) settled in §5.3 and §5.8. v0.2 took in a review of v0.1, whose seven
 findings were each checked against the code and hold (§5.1 to §5.5, §9). v0.3 says where a limit is shown (§5.8,
 the user's). The direction is the user's (2026-12-18): preparation and staging share a single limit per host, and
@@ -159,11 +159,17 @@ it ends. The reservation now names the job's hosts and the address its job's rec
   the concurrency cap's wait too, which is the same answer to the same call.
   A job that follows another under the same lock (the verify job after a trusted crop job) is given no host,
   so no host refuses it; its wait for the concurrency cap is as it was.
-- **Every waiter looks at the same steady interval** (*call*: five minutes, no doubling), so a job that just
-  arrived has no advantage over one that has waited an hour. A slot goes to whoever asks next (§10, 5).
+- **A waiter looks after five minutes, and then less often.** Each look that finds nothing free doubles the
+  time to the next, up to twenty minutes. A look is a timer and an activity, about 11 events of the round's
+  history, and Temporal ends a workflow at 51,200: at a steady five minutes a dataset round that waits 16 days
+  is ended, and a buffer round that looks for its 14 days comes to some 44,000. At twenty minutes a day of
+  waiting is about 800 events. Twenty minutes stays under the 30 after which the repair agent reads a round
+  with no fresh note as quiet. The cost: a job that just arrived looks sooner than one that has waited an
+  hour, and a slot that frees while one job waits for it can stay unused for up to twenty minutes. A slot goes
+  to whoever asks next (§10, 5).
   A look is `POST /budgets/<root>/room`: it says how many slots the names have free and reserves nothing, and
   a round asks again only when it found one. A snippet round's submit answers that its job waits, and the
-  round submits again after five minutes.
+  round submits again at the same growing interval.
 - **A look says that its job still waits.** A waiting job no longer asks, so the look names the reservations
   it is for, each with the hosts it waits for, and the ledger notes them as waiting at the time of the look.
   A buffer round's look is for every dataset that waits, also one that never asked because the round knew its
@@ -172,12 +178,13 @@ it ends. The reservation now names the job's hosts and the address its job's rec
   host's page lists a job that has
   waited for hours, and the repair agent, which reads a round with no job and no activity as hung, reads a
   fresh note as a wait, for a dataset round and a buffer round alike.
-- **A buffer round's waiting costs one activity every five minutes, whatever waits.** A buffer round runs its
+- **A buffer round's waiting costs one activity a look, whatever waits.** A buffer round runs its
   datasets in one workflow, whose history holds every activity, and a refused try of a dataset is six of them
   (lock, binding, workspace, pause, reservation, release). So its datasets do not each ask again. A refusal
   marks the host, or the root for the concurrency cap, as full for the round; while something is marked, the
-  round reads from buffer-api every five minutes how many slots the marked names have free
-  (`POST /budgets/<root>/room`, which takes nothing); each free slot lets one waiting dataset go on to its
+  round reads from buffer-api how many slots the marked names have free
+  (`POST /budgets/<root>/room`, which takes nothing), five minutes after a look that found one and at the
+  growing interval after one that found none; each free slot lets one waiting dataset go on to its
   stage slot, its lock and its reservation. A dataset that goes on can still be refused, by a job of another
   round that asked first, and waits again. A round with 120 datasets on one archive writes one activity at
   each tick. A dataset round is a workflow of its own and looks for itself, one activity a look.
@@ -449,4 +456,5 @@ after what it holds:
   on a host are no evidence for the learned limit.
 - **A dataset's Hosts card shows the pattern's slots** for a host under a pattern approved for the dataset.
 
-Owed: the check of §8 on the installation, after the merge.
+Owed: the check of §8 on the installation, after the merge. It also measures what §5.3 only counts: the
+events a look costs.

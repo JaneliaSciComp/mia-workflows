@@ -32,7 +32,7 @@ from temporalio.exceptions import ActivityError, CancelledError
 
 with workflow.unsafe.imports_passed_through():
     from autodev.workflows import QUEUE_SLACK, RETRY_MAX_INTERVAL, error_message
-    from mia_core.temporal import BEAT_TIMEOUT
+    from mia_core.temporal import BEAT_TIMEOUT, slot_wait
     from mia_data.models import JobDone, LabelEvent, LockTaken, Reservation
 
     from .config import CANCELLABLE, PREP_STAGE_ACTIONS, stage_pass, stage_word
@@ -129,9 +129,6 @@ def settled_word(word: str) -> str:
 
 
 NEW_ROUND = "Ended: a new round was started."  # the result of a pass a new round found still open
-
-
-SLOT_WAIT = timedelta(minutes=5)  # how often a round that was told to wait for a slot looks for room
 
 
 class StageSlots:
@@ -1469,15 +1466,16 @@ class MiaBuffer:
             self._looker = asyncio.create_task(self._look_for_room())
 
     async def _look_for_room(self) -> None:
-        """While a name has nothing free: one look every SLOT_WAIT for the whole round, at how many slots each
-        such name has free now. So a round's wait costs one activity a look, however many datasets wait. Each
+        """While a name has nothing free: one look for the whole round, at how many slots each such name has
+        free now. It looks after five minutes, and at twice the interval, up to twenty, after each look that
+        found nothing free (`slot_wait`): a look that found a slot is followed by one five minutes later. So a round's wait costs one activity a look, however many datasets wait. Each
         look renews the ledger's note of every job of the round that waits: the repair agent reads a wait, never
         a round that hangs. A look names only the jobs whose wait the ledger does not hold as it is now, and
         those that wait no longer: a round of hundreds of waiters stays within its history."""
         assert self.state.pins
-        renew = round_prefix(self.state.issue, self.state.round_id or "")
+        renew, quiet = round_prefix(self.state.issue, self.state.round_id or ""), 0
         while any(free <= 0 for free in self.room.values()):
-            await workflow.sleep(SLOT_WAIT)
+            await workflow.sleep(slot_wait(quiet))
             full = sorted(name for name, free in self.room.items() if free <= 0)
             waits = dict(sorted(self.slot_waits.values()))
             fresh = {key: hosts for key, hosts in waits.items() if self.noted.get(key) != hosts}
@@ -1492,6 +1490,7 @@ class MiaBuffer:
                 self.noted.pop(key, None)
             self.noted.update(fresh)
             self.room.update(found)
+            quiet = 0 if any(free > 0 for free in found.values()) else quiet + 1
 
     async def _room(self, dataset: DatasetStatus, hosts: list[str]) -> bool:
         """Before a dataset takes its stage slot and its lock: wait until nothing says that its job would be told

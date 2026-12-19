@@ -28,7 +28,7 @@ from temporalio.exceptions import ActivityError, ApplicationError, CancelledErro
 with workflow.unsafe.imports_passed_through():
     from autodev.activities import NO_COMMITS
     from autodev.workflows import QUEUE_SLACK, RETRY_MAX_INTERVAL, error_message
-    from mia_core.temporal import BEAT_TIMEOUT
+    from mia_core.temporal import BEAT_TIMEOUT, slot_wait
 
     from .config import round_open, stage_word
     from .crop_test import describe_failure, job_succeeded, judge, review_request, rework_request
@@ -120,9 +120,6 @@ STOPPED = ("failed", "blocked")  # a round that stopped
 BLOCKING = ("Conflict", "HostsNotAllowed", "NoReachableFiles")
 HOST_ERRORS = ("HostsNotAllowed", "NoReachableFiles")  # activity errors whose details are the hosts they are about
 MATCH_AGAIN = 2  # how often a round matches again because its job was refused hosts approved for its dataset by now
-
-
-SLOT_WAIT = timedelta(minutes=5)  # how often a round that was told to wait for a slot looks for room
 
 
 class SlotWait(Exception):
@@ -942,7 +939,7 @@ class MiaDataDataset:
         """Submit a job (at most once per key) and wait for it on the await queue.
 
         In a run with `host-slots` the job's reservation takes its slot on each host the job is given, and a
-        job told to wait looks for room every SLOT_WAIT. `give_back`: the caller took `lock` for this job and
+        job told to wait looks for room (`_free`). `give_back`: the caller took `lock` for this job and
         gives it back when the job is told to wait (SlotWait, before anything is submitted).
 
         The wait is its own activity on a separate queue so a worker restart reattaches to the running job.
@@ -1012,8 +1009,8 @@ class MiaDataDataset:
         cap alone is a wait: poll_minutes, doubling up to 30 minutes, then ask again.
 
         With the job's `args` (`host-slots`) the reservation also takes the job's host slots, and a job told to
-        wait, for a host or for the root's jobs at once, looks every SLOT_WAIT whether a slot is free and asks
-        again when one is (`_free`). `give_back`: SlotWait instead, so that the caller gives its lock back first.
+        wait, for a host or for the root's jobs at once, looks whether a slot is free and asks again when one
+        is (`_free`). `give_back`: SlotWait instead, so that the caller gives its lock back first.
         It returns the hosts the reservation holds a slot on, None for a job that takes none."""
         state, tries = self.state, 0
         assert state.pins
@@ -1037,16 +1034,19 @@ class MiaDataDataset:
 
     async def _free(self, name: str, key: str) -> None:
         """After the job `key` was told to wait under `name` (a host, or "" for the root's jobs at once): look
-        every SLOT_WAIT until a slot is free. A look is one activity and reserves nothing, so a round that waits
-        for days stays within its history, and the reservation asked for next can still be refused. Each look
-        renews the ledger's note that the job waits: the repair agent reads a wait, never a round that hangs."""
+        until a slot is free, after five minutes and then at twice the interval each time, up to twenty
+        (`slot_wait`). A look is one activity and reserves nothing, so a round that waits for weeks stays within
+        its history, and the reservation asked for next can still be refused. Each look renews the ledger's note
+        that the job waits: the repair agent reads a wait, never a round that hangs."""
         assert self.state.pins
+        quiet = 0  # looks that found nothing free
         while True:
-            await workflow.sleep(SLOT_WAIT)
+            await workflow.sleep(slot_wait(quiet))
             look = ("slot_room", self.state.pins.root, [name], {key: [name] if name else []})
             free = await self._act(*look, result_type=dict[str, int])
             if free.get(name, 1) > 0:
                 return
+            quiet += 1
 
     async def _settle(self, key: str, fetched_bytes: int = 0, usd: float | None = None) -> None:
         """Close the job's reservation with what it cost (None when nobody knows: a job that never ended, or no

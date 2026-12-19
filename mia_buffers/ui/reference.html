@@ -466,8 +466,15 @@ why (<code>slots.why</code>) and the levels it was read from (<code>slots.levels
 evidence, the wait share and whether it is full, which is null under 30 minutes).</p>
 <h3 id="reference-a-rounds-wait">A round's wait for a slot</h3>
 <p>A job that is told to wait holds nothing while it waits, and its round looks before it asks again. A look is
-<code>POST /budgets/&lt;root&gt;/room</code> (the activity <code>slot_room</code>), every five minutes
-(<code>SLOT_WAIT</code>). It reserves nothing, so the reservation that follows can still be refused.</p>
+<code>POST /budgets/&lt;root&gt;/room</code> (the activity <code>slot_room</code>). It reserves nothing, so the
+reservation that follows can still be refused.</p>
+<p>The first look comes five minutes after the refusal (<code>SLOT_WAIT</code>). Each look that finds nothing free
+doubles the time to the next, up to twenty minutes (<code>SLOT_WAIT_MAX</code>; <code>slot_wait</code> in
+<code>mia_core/temporal.py</code>). A look is a timer and an activity in the round's history, and Temporal ends a
+workflow whose history passes 51,200 events: a round that waits for weeks on a host that stays full stays well
+within that. Twenty minutes is under the 30 after which the repair agent reads a round with no fresh note as
+quiet. A job that begins to wait looks sooner than one that has waited long, and a slot goes to whoever asks
+next.</p>
 <p>A look names the reservations it is for, each with the hosts it waits for a slot on, and the ledger notes each
 as waiting at the time of the look. A buffer round's look is for every dataset that is <code>waiting-slot</code>,
 also one that never asked because the round knew its host to be full. It names a reservation once, when it begins
@@ -497,20 +504,21 @@ minutes and only a running job's wait renews it, so no lock is held through a wa
 <code>&lt;snippets repo&gt;#&lt;issue&gt;</code> with no caps, and its id is the address of the job's record
 (<code>Activities._slots</code> in <code>autodev/activities.py</code>). If a host has no slot free,
 <code>submit_agent</code> submits nothing and answers why (<code>JobRef.waits</code>), and the round asks again
-after five minutes. <code>await_agent</code> frees the slots when the job has ended. An autodev with no
+after five minutes, then after twice as long each time, up to twenty. <code>await_agent</code> frees the slots when the job has ended. An autodev with no
 <code>service</code> block reserves nothing.</p>
 <p>A buffer round runs many datasets in one workflow, and every activity it starts is kept in the workflow's history.
 So its datasets do not each ask again for a slot. The round looks once for all of them:</p>
 <ul>
 <li>A reservation that is told to wait marks its host as full for the round. A refusal by
 <code>max_concurrent_jobs</code> marks the root.</li>
-<li>While something is marked, the round looks every five minutes at the marked names.</li>
+<li>While something is marked, the round looks at the marked names. A look that found a slot is followed by one
+five minutes later; one that found none, by one after twice the last interval, up to twenty minutes.</li>
 <li>Each free slot the look finds lets one waiting dataset go on to its stage slot, its lock and its reservation.
 The others wait for the next look.</li>
 <li>A look takes nothing. A dataset that goes on can still be refused, when a job of another round took the slot
 first. It then waits again.</li>
 </ul>
-<p>The wait costs the round one activity every five minutes, however many datasets wait and on however many hosts
+<p>The wait costs the round one activity a look, however many datasets wait and on however many hosts
 (<code>_look_for_room</code> and <code>_room</code> in <code>mia_buffers/workflows.py</code>).</p>
 <h3 id="reference-subjects">Subjects</h3>
 <p>A dataset, a buffer spec and a preparation request are each a <b>subject</b>:
@@ -3725,7 +3733,7 @@ The root is pinned at admission.</p>
 <p>A refusal names the root, the cap and the usage. In mia-data it ends the round, and in mia-buffers it fails that
 dataset alone.</p>
 <p>Two refusals make the job wait and ask again: the concurrency cap and a host with no slot free (Host slots). The
-round then looks every five minutes whether a slot is free, and asks again once one is (A round's wait for a slot).
+round then looks whether a slot is free, and asks again once one is (A round's wait for a slot).
 The budget row notes the job in <code>waiting</code>, with the time of the refusal, until the job is reserved.</p>
 <p>The caps bound an episode of work. If a root has nothing running and its budget is older than
 <code>max_days</code>, it starts a fresh epoch at its next job. The caps stop a root that is busy for

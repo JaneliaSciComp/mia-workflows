@@ -227,19 +227,20 @@ async def test_issue_to_merge(env):
     assert any("job-1" in c.body and c.number == 7 for c in m.of("comment"))
 
 
-async def test_a_round_whose_job_is_refused_a_host_slot_asks_again_every_five_minutes(env):
+async def test_a_round_whose_job_is_refused_a_host_slot_asks_again_after_five_minutes_then_less_often(env):
     """Spec host-slots §5.3: a snippet job that finds a host full is not submitted, and its round asks again
-    after five minutes. The wait that follows names the issue, whose slots it frees when the job has ended."""
-    m = Mocks([snap(), snap(approved=True, checks="success")], slot_waits=2)
+    after five minutes, then after twice as long each time up to twenty: a wait of weeks stays within the
+    round's history. The wait that follows names the issue, whose slots it frees when the job has ended."""
+    m = Mocks([snap(), snap(approved=True, checks="success")], slot_waits=4)
     result, h = await start(env, m)
-    assert result == "merged" and len(m.of("submit")) == 3 and m.of("await") == ["job-1"]
+    assert result == "merged" and len(m.of("submit")) == 5 and m.of("await") == ["job-1"]
     assert m.await_issues == [7] and "report_failure" not in m.names()
     timers = [
         event.timer_started_event_attributes.start_to_fire_timeout.seconds
         for event in (await h.fetch_history()).events
         if event.event_type == EventType.EVENT_TYPE_TIMER_STARTED
     ]
-    assert timers[:2] == [300, 300]
+    assert timers[:4] == [300, 600, 1200, 1200]
 
 
 async def test_existing_pr_is_resumed_not_redone(env):

@@ -1664,6 +1664,31 @@ async def test_a_dataset_refused_a_host_gives_back_its_lock_and_its_slot_and_ask
     assert [args[1] for args in m.of("settle")] == [key]
 
 
+async def test_a_look_that_found_nothing_free_is_followed_by_one_after_twice_as_long(env):
+    """A round whose host stays full looked every five minutes for up to its day limit, some 44,000 events of a
+    history Temporal ends at 51,200. Each look that finds nothing free doubles the time to the next, up to
+    twenty minutes."""
+    full = {"zenodo.org": 0}
+    m = Mocks(
+        plan=ONLY_U937,
+        reservations={"stage": [ZENODO_FULL, Reservation(True)]},
+        rooms=[full, full, full, {"zenodo.org": 1}],
+    )
+    async with started(env, m, signal="go") as h:
+        await until(lambda: m.of("release_lock"), m=m)
+        await settled(h, m)
+        await env.sleep(timedelta(minutes=55))  # looks after 5, 15, 35 and 55 minutes
+        await idle(h, m, "staged")
+        timers = [
+            event.timer_started_event_attributes.start_to_fire_timeout.seconds
+            for event in (await h.fetch_history()).events
+            if event.event_type == EventType.EVENT_TYPE_TIMER_STARTED
+        ]
+    assert len(m.of("slot_room")) == 4 and len(m.of("submit")) == 1
+    # the look that found a slot is followed by one five minutes later: the dataset took the slot it found
+    assert [seconds for seconds in timers if seconds < 3600] == [300, 600, 1200, 1200, 300]
+
+
 async def test_one_look_serves_every_dataset_that_waits_and_only_as_many_ask_as_it_found_room_for(env):
     """Spec host-slots §5.3: a round's wait costs one look every five minutes, however many of its datasets
     wait for a host, and no dataset asks for a slot the look did not find."""

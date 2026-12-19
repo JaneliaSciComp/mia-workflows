@@ -16,6 +16,8 @@ from temporalio.common import RetryPolicy
 from temporalio.exceptions import ActivityError
 
 with workflow.unsafe.imports_passed_through():
+    from mia_core.temporal import slot_wait
+
     from .decide import CLOSED, DONE, ESCALATE, MERGE, REVISE, WAIT, decide, escalation
     from .models import (
         KEY_RE,
@@ -44,7 +46,6 @@ with workflow.unsafe.imports_passed_through():
 ROUND_DONE_LOG = "issue #%d round %d: job %s ended %s"
 MAX_POLLS_PER_EXECUTION = 500
 RETRY_MAX_INTERVAL = timedelta(minutes=5)
-SLOT_WAIT = timedelta(minutes=5)  # how often a round whose job was refused a host slot asks again
 CUT_OFF_WAIT = timedelta(minutes=5)  # before a round whose agent was cut off runs again: a service comes back
 QUEUE_SLACK = timedelta(hours=12)  # ponytail: covers LSF pending time; use schedule-to-start metrics if it bites
 
@@ -157,11 +158,11 @@ class IssueWorkflow:
             result_type=Workspace,
         )
         submit = SubmitInput(state.issue, state.key, state.round, workspace)
-        job = await self._act("submit_agent", submit, result_type=JobRef)
+        job, refused = await self._act("submit_agent", submit, result_type=JobRef), 0
         while job.waits:  # a host the job is given has no slot free: nothing was submitted
             self.phase = "WAITING"
-            await workflow.sleep(SLOT_WAIT)
-            job = await self._act("submit_agent", submit, result_type=JobRef)
+            await workflow.sleep(slot_wait(refused))  # five minutes, doubling up to twenty: a wait of weeks fits
+            job, refused = await self._act("submit_agent", submit, result_type=JobRef), refused + 1
         self.phase, self.job_id = "RUNNING", job.job_id
         await self._comment(
             state.pr or state.issue,
