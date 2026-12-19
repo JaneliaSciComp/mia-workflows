@@ -28,7 +28,7 @@ from autodev.jobs import STATUS_IDS
 from mia_core import autonomy
 from mia_core.checkout import code_digest
 from mia_core.config import manifest_path
-from mia_core.jobrecord import JOB_ID_RE, address, job_link, open_records, read_record, round_records
+from mia_core.jobrecord import JOB_ID_RE, job_link, open_records, read_record, round_records
 from mia_core.judge.evidence import read_claude_json
 from mia_core.registry import RegistryError
 from mia_core.untrusted import neutralize, write_atomic
@@ -354,10 +354,10 @@ class Sweep:
         that ended before then is an earlier job's in the same workspace."""
         cfg, record = self.cfg, {}
         if where := held.get("record"):
-            roots = [root for root in (cfg.paths.work_root, cfg.snippets_work_root) if root is not None]
-            record = next((found for root in roots if (found := read_record(root, where))), {})
+            layouts = [layout for layout in (cfg.paths, cfg.snippets_paths) if layout is not None]
+            record = next((found for layout in layouts if (found := read_record(layout, where))), {})
         elif named := KEY_RE.match(key):
-            records = round_records(cfg.paths.work_root, f"issue-{named[1]}/{named[2]}")
+            records = round_records(cfg.paths, cfg.paths.subject_address(int(named[1]), named[2]))
             record = next((record for record in records.values() if record.get("key") == key), {})
         ended = _epoch(record.get("finished_at"))  # a record's times are whole seconds
         return {} if ended and ended + 1 <= held["at"] else record
@@ -367,7 +367,8 @@ class Sweep:
         job the cluster cannot be asked about counts as alive."""
         if not round_id or self.activities.jobs is None:
             return []
-        records = await asyncio.to_thread(open_records, self.cfg.paths.work_root, f"issue-{number}/{round_id}")
+        under = self.cfg.paths.subject_address(number, round_id)
+        records = await asyncio.to_thread(open_records, self.cfg.paths, under)
         jobs = []
         for record in records:
             job_id, state, live = str(record.get("job_id")), "UNKNOWN", True
@@ -574,7 +575,8 @@ class Sweep:
         earlier = self._cases_of("dataset", subject["number"])
         if any(case["data"].get("job") == row["job"] for case in earlier):
             return
-        records = await asyncio.to_thread(round_records, self.cfg.paths.work_root, f"issue-{spec}/{version['id']}")
+        under = self.cfg.paths.subject_address(spec, version["id"])
+        records = await asyncio.to_thread(round_records, self.cfg.paths, under)
         job = records.get(row["job"])
         if job is None:
             return
@@ -1017,8 +1019,8 @@ class Sweep:
             item = await self._evidence(timeline, set())
             # what the diagnosis asks for is about the round and the run it was shown
             data["round"], data["run_id"] = item["round"], (item.get("run") or {}).get("run_id")
-            under = f"issue-{case['number']}/{item['round']}"
-            records = await asyncio.to_thread(round_records, self.cfg.paths.work_root, under) if item["round"] else {}
+            under = self.cfg.paths.subject_address(case["number"], item["round"] or "")
+            records = await asyncio.to_thread(round_records, self.cfg.paths, under) if item["round"] else {}
             question = QUESTION if stage_evidence is None else STAGE_QUESTION
             findings = self.report["findings"]
             await asyncio.to_thread(write_evidence, workspace, case, item, findings, records, question=question)
@@ -1046,7 +1048,7 @@ class Sweep:
         stage_case = case["rule"] == STAGE_FAILED
         kept = reduce_stage_outcome(outcome) if stage_case else reduce_outcome(outcome, case["kind"], data.get("party"))
         plan = kept.pop("plan")
-        record = address(self.cfg.paths.work_root, job["workspace"])
+        record = self.cfg.paths.address(job["workspace"])
         data["diagnosis"], data["diagnosed"] = {**kept, "job": record}, True
         text = kept["needs"] or "the diagnosis proposes no remedy"
         said = f"Diagnosis ({kept['cause']}): {kept['diagnosis']}"
@@ -1091,7 +1093,7 @@ class Sweep:
         case opened (else the one the round holds), the binding and plan row the round holds, the dataset's row and
         the record's other boards. Refused when the worker no longer holds the round's files."""
         data, record = case["data"], case["key"]
-        records = await asyncio.to_thread(round_records, self.cfg.paths.work_root, data["job"].rsplit("/", 1)[0])
+        records = await asyncio.to_thread(round_records, self.cfg.paths, data["job"].rsplit("/", 1)[0])
         job = records.get(data["job"])
         held = job and await asyncio.to_thread(self.activities.failed_stage, data["buffer"], record, job["key"])
         if not held:

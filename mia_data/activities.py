@@ -38,7 +38,7 @@ from mia_core import autonomy
 from mia_core.assets import raw_asset
 from mia_core.config import manifest_path
 from mia_core.hosts import covered, csub_hosts, is_host_or_pattern, missing_hosts
-from mia_core.jobrecord import address, job_link, record_path, transferred_bytes
+from mia_core.jobrecord import job_link, transferred_bytes
 from mia_core.judge.evidence import build as build_evidence
 from mia_core.judge.evidence import evidence_digest, read_claude_json
 from mia_core.judge.policy import POLICY_VERSION, authorized, new_assessment
@@ -50,6 +50,7 @@ from mia_core.judge.schema import (
     prompt_version,
     worst_finding,
 )
+from mia_core.layout import Layout
 from mia_core.locks import LockLost, heartbeat_through, release_or_log, take_or_holder
 from mia_core.registry import Registry, RegistryError, best_effort
 from mia_core.temporal import heartbeats
@@ -241,12 +242,12 @@ def _job_json(workspace: str | Path, rel: str) -> Any:
     return _loads(read_untrusted(Path(workspace), rel, 1 << 20))
 
 
-def _bytes_fetched(work_root: Path, workspace: str) -> int:
+def _bytes_fetched(paths: Layout, workspace: str) -> int:
     """What the crop job of `workspace` downloaded: the count in its `crops/report.json`. A job that ended before
     it wrote one (LSF killed it) has none: for it, the bytes of the transfers its job record holds."""
     report = _job_json(workspace, "crops/report.json")
     fetched = report.get("bytes_fetched") if isinstance(report, dict) else None
-    return fetched if type(fetched) is int and fetched >= 0 else transferred_bytes(work_root, workspace)
+    return fetched if type(fetched) is int and fetched >= 0 else transferred_bytes(paths, workspace)
 
 
 def _action(event_id: str | None) -> int | None:
@@ -447,7 +448,7 @@ class Activities:
         """state_dir/rounds/<round_id>: the round's record, downloads entry, pins and bindings (never mounted)."""
         if not ROUND_RE.fullmatch(round_id):
             raise ValueError(f"bad round id {round_id!r}")
-        return self.cfg.paths.state_dir / "rounds" / round_id
+        return self.cfg.paths.state("rounds") / round_id
 
     def _pins(self, round_id: str) -> Pins:
         return Pins(**json.loads((self._round_dir(round_id) / "pins.json").read_text()))
@@ -475,8 +476,8 @@ class Activities:
         work_root/test-pr/<pr>/<head>."""
         round_dir = self._round_dir(round_id)
         if match := TEST_PR_RE.fullmatch(round_id):
-            return self.cfg.paths.work_root / "test-pr" / match.group(1) / self._pins(round_id).snippets_commit
-        return self.cfg.paths.work_root / f"issue-{int(issue)}" / round_dir.name
+            return self.cfg.paths.test_pr(match.group(1), self._pins(round_id).snippets_commit)
+        return self.cfg.paths.round(issue, round_dir.name)
 
     def _make_workspace(self, issue: int, round_id: str, kind: str, attempt: int) -> Path:
         """Create (if needed) and return the workspace for one job: <round workspace>/<kind>-<attempt>."""
@@ -836,7 +837,7 @@ class Activities:
             return Reservation(True, "no budget")
         caps, paid = self.cfg.autonomy.caps(), usd * self.cfg.autonomy.price_factor
         given = await self._slot_hosts(kind, args) if args else []
-        record = (address(self.cfg.paths.work_root, args.workspace) or "") if args else ""
+        record = (self.cfg.paths.address(args.workspace) or "") if args else ""
         out = await asyncio.to_thread(self.registry.reserve, root, reservation_id, kind, paid, caps, given, record)
         if out.get("ok"):  # a reservation taken by an earlier try holds what that try was given
             return Reservation(True, hosts=[str(host) for host in out.get("hosts", given)] if args else None)
@@ -932,8 +933,8 @@ class Activities:
         """Each job's name and the page's link to its record; a job that left no record is not listed."""
         links = {}
         for workspace in workspaces:
-            where = address(self.cfg.paths.work_root, workspace)
-            if where and record_path(self.cfg.paths.work_root, where).is_file():
+            where = self.cfg.paths.address(workspace)
+            if where and self.cfg.paths.record_file(where).is_file():
                 links[Path(workspace).name] = job_link(self.page_url, where)
         return links
 
@@ -983,11 +984,11 @@ class Activities:
     @mia_permanent_errors
     async def share_evidence(self, issue: int, round_id: str, workspace: str, snippet_issue: int, name: str) -> None:
         """Copy what the crop judge saw (`<workspace>/evidence/`: the crops as PNGs, the record, the binding, the
-        verify report) to `<work_root>/_evidence/issue-<snippet_issue>/<name>/`, where autodev's agent for that
+        verify report) to `<evidence_root>/issue-<snippet_issue>/<name>/`, where autodev's agent for that
         snippets issue reads it (spec judge-decides §4.1). Regular files only, each read as a job's output is
         read; a copy that exists is replaced."""
         source = self._job_workspace(issue, round_id, workspace) / "evidence"
-        folder = self.cfg.paths.work_root / "_evidence" / f"issue-{int(snippet_issue)}"
+        folder = self.cfg.paths.evidence(snippet_issue)
         target = folder / re.sub(r"[^A-Za-z0-9._-]", "-", name)
 
         def copy() -> None:
@@ -1464,7 +1465,7 @@ class Activities:
             outcome = await self.jobs.wait(job_id, workspace, heartbeat)
         except LockLost as error:  # the runner killed the job; the round fails for good rather than retrying the wait
             raise ApplicationError(str(error), type="LockLost", non_retryable=True) from error
-        fetched = await asyncio.to_thread(_bytes_fetched, self.cfg.paths.work_root, workspace)
+        fetched = await asyncio.to_thread(_bytes_fetched, self.cfg.paths, workspace)
         cost = (await asyncio.to_thread(read_claude_json, Path(workspace)))[1]
         known = cost is not None and math.isfinite(cost) and cost >= 0  # the job's own file: a real cost or nothing
         return JobDone(
@@ -1586,7 +1587,7 @@ class Activities:
         if not ID_RE.fullmatch(record):
             raise ValueError(f"bad record id {record!r}")
         registry = self.registry
-        row = {**raw_asset(self.cfg.paths.work_root / "_cache" / record), "last_used": time.time()}
+        row = {**raw_asset(self.cfg.paths.raw(record)), "last_used": time.time()}
         best_effort(lambda: registry.put_asset("raw", record, row), f"raw asset {record}", log)
 
     @activity.defn(name="read_smoke")
@@ -1665,8 +1666,7 @@ class Activities:
             value = crop_report.get(key)
             return value if type(value) is int and value >= 0 else None
 
-        work_root = self.cfg.paths.work_root
-        fetched = await asyncio.to_thread(_bytes_fetched, work_root, crop_workspace) if crop_workspace else 0
+        fetched = await asyncio.to_thread(_bytes_fetched, self.cfg.paths, crop_workspace) if crop_workspace else 0
         return VerifyResult(
             len(verified),
             n_crops,

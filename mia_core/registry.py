@@ -17,6 +17,7 @@ import httpx
 from mia_core import jobrecord
 from mia_core.checkout import code_digest, head_commit
 from mia_core.config import ServiceCfg
+from mia_core.layout import Layout
 
 SYNC_TIMEOUT_S = 600.0  # a sync walks a whole root (du, stage.json reads): minutes, not the 30 s of a lookup
 BUFFERS_PAGE = 200  # the largest page `GET /buffers` gives (mia_buffers.explore.PAGE_LIMIT)
@@ -434,17 +435,17 @@ def best_effort(action: Callable[[], Any], what: str, log: logging.Logger) -> bo
     return True
 
 
-async def put_transfers_again(registry: Registry, work_root: Path, log: logging.Logger, days: float = 7.0) -> int:
-    """Put to the ledger the transfer rows of every record under `work_root` that ended in the last `days` days
+async def put_transfers_again(registry: Registry, paths: Layout, log: logging.Logger, days: float = 7.0) -> int:
+    """Put to the ledger the transfer rows of every record of `paths` that ended in the last `days` days
     (a put replaces, so rows already there stay as they are). One record per thread hop, so a cancel lands
     between records; a put that fails is logged and the rest go on, a walk that fails is logged and ends the pass.
     The number of records delivered."""
-    delivered, ended = 0, jobrecord.ended_since(work_root, time.time() - days * 86400)
+    delivered, ended = 0, jobrecord.ended_since(paths, time.time() - days * 86400)
     while True:
         try:
             found = await asyncio.to_thread(next, ended, None)
         except OSError as error:
-            log.warning("the walk of job records under %s stopped: %s", work_root, error)
+            log.warning("the walk of job records under %s stopped: %s", paths.records_root, error)
             return delivered
         if found is None:
             return delivered
@@ -459,13 +460,13 @@ async def report_worker(
     service: str,
     log: logging.Logger,
     retry_s: float = 30.0,
-    work_root: Path | None = None,
+    paths: Layout | None = None,
 ) -> None:
     """Tell the registry what code this worker loaded (read now, when it starts), again until it is written:
     buffer-api may come up after the worker does, and the repair agent compares the last report it has. Once that is
-    written, with a `work_root`, the transfer rows of its recent job records are put again."""
+    written, with `paths`, the transfer rows of its recent job records are put again."""
     started_on = (service, head_commit(), code_digest())
     while not await asyncio.to_thread(best_effort, lambda: registry.put_worker(*started_on), "worker commit", log):
         await asyncio.sleep(retry_s)
-    if work_root is not None:
-        await put_transfers_again(registry, work_root, log)
+    if paths is not None:
+        await put_transfers_again(registry, paths, log)

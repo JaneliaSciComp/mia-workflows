@@ -1,5 +1,6 @@
 """The layout: one class names every directory of an installation, and each setting moves one of them."""
 
+import ast
 import copy
 from pathlib import Path
 
@@ -8,7 +9,7 @@ import pytest
 from autodev.config import PathsCfg as AutodevPaths
 from mia_buffers.config import PathsCfg as BuffersPaths
 from mia_core.config import layouts_disagree, service_config
-from mia_core.layout import Layout
+from mia_core.layout import Layout, mounts
 from mia_data.config import PathsCfg as DataPaths
 
 
@@ -58,6 +59,9 @@ def test_a_root_given_with_a_url_gives_its_defaults_a_url():
 
 def test_an_address_never_leaves_its_root():
     p = paths()
+    assert p.record_dir("issue-1/i1-e2") == Path("/w/_jobs/issue-1/i1-e2") and p.record_dir() == Path("/w/_jobs")
+    with pytest.raises(ValueError):
+        p.record_dir("issue-1/../..")
     assert p.address("/w/issue-1/i1-e2/match-1") == "issue-1/i1-e2/match-1" and p.address("/x/y") is None
     with pytest.raises(ValueError):
         p.record_file("../etc/passwd")
@@ -149,3 +153,36 @@ def test_each_services_paths_are_a_layout_with_its_own_roots():
     assert AutodevPaths(work_root="/w").record_file("o__r/issue-1/k/round-1") == Path(
         "/w/_jobs/o__r/issue-1/k/round-1.json.gz"
     )
+
+
+PACKAGES = ("mia_core", "autodev", "mia_data", "mia_buffers", "mia_ops")
+
+
+def test_only_the_layout_joins_a_name_onto_a_root():
+    """No module but the layout puts a name under a root, a state directory or an evidence directory: a
+    directory built somewhere else is one no setting moves."""
+    repo, found = Path(__file__).parent.parent, []
+    for package in PACKAGES:
+        for module in sorted((repo / package).rglob("*.py")):
+            if module == repo / "mia_core" / "layout.py":
+                continue
+            for node in ast.walk(ast.parse(module.read_text())):
+                if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+                    named = isinstance(node.right, ast.JoinedStr) or (
+                        isinstance(node.right, ast.Constant) and isinstance(node.right.value, str)
+                    )
+                    if named and ast.unparse(node.left).endswith(("_root", "state_dir", "evidence_dir")):
+                        found.append(f"{module.relative_to(repo)}:{node.lineno}: {ast.unparse(node)}")
+    assert not found, "\n".join(found)
+
+
+def test_a_worker_binds_each_root_it_uses():
+    apart = {name: f"/{name}" for name in ("raw_root", "records_root", "inputs_root", "evidence_root", "storage_root")}
+    apart |= {"work_root": "/w", "state_dir": "/s", "local_root": "/l"}
+    rw = [("--rw", Path(f"/{name}")) for name in ("raw_root", "records_root", "inputs_root", "evidence_root")]
+    assert mounts("mia_data", DataPaths(**apart)) == [*rw, ("--rw", Path("/storage_root"))]
+    buffers = mounts("mia_buffers", BuffersPaths(**apart, staged_root="/st"))
+    assert buffers == [*rw[:3], ("--ro", Path("/storage_root")), ("--rw", Path("/st"))]
+    assert mounts("autodev", AutodevPaths(work_root="/w", records_root="/rec")) == [("--rw", Path("/rec"))]
+    # what lies in the work root comes with it, and the host-local root is never bound whole
+    assert mounts("mia_data", DataPaths(work_root="/w", state_dir="/s", storage_root="/c")) == [("--rw", Path("/c"))]

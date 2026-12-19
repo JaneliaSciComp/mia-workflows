@@ -111,6 +111,7 @@ class GitHubAuth(Protocol):
 class StatePaths(Protocol):
     @property
     def state_dir(self) -> Path: ...
+    def state(self, name: str) -> Path: ...
 
 
 class Deployment(Protocol):

@@ -124,12 +124,19 @@ class Layout(BaseModel):
             return None
         return relative.as_posix()
 
+    def record_dir(self, under: str = "") -> Path:
+        """Where the records at the addresses under `under` lie; all of them with none. An address that would
+        leave the records root is refused."""
+        if Path(under).is_absolute() or ".." in Path(under).parts:
+            raise ValueError(f"not a job address: {under!r}")
+        return self.records_root / under
+
     def record_file(self, address: str) -> Path:
-        """The file of the record at `address`. An address that would leave the records root is refused."""
-        parts = Path(address).parts
-        if not parts or Path(address).is_absolute() or ".." in parts:
+        """The file of the record at `address`."""
+        if not Path(address).parts:
             raise ValueError(f"not a job address: {address!r}")
-        return self.records_root / f"{address}.json.gz"
+        directory = self.record_dir(address)
+        return directory.with_name(f"{directory.name}.json.gz")
 
     # ---- what lies under the state directory and the host-local root
 
@@ -166,3 +173,39 @@ class Layout(BaseModel):
                 rel = path.relative_to(root)
                 return url.rstrip("/") + ("" if rel == Path() else "/" + quote(rel.as_posix()))
         return None
+
+
+# What the worker of each application does with each root: "rw" for one it writes, "ro" for one it only reads.
+# `mia up` binds a worker's sandbox from this table and a service's check probes the same directories, so a root
+# that leaves the work root is still reached. A root left out is one that worker never opens.
+ACCESS: dict[str, dict[str, str]] = {
+    "mia_data": {
+        "work_root": "rw",
+        "raw_root": "rw",
+        "records_root": "rw",
+        "inputs_root": "rw",
+        "evidence_root": "rw",
+        "storage_root": "rw",
+    },
+    "mia_buffers": {
+        "work_root": "rw",
+        "raw_root": "rw",
+        "records_root": "rw",
+        "inputs_root": "rw",
+        "storage_root": "ro",
+        "staged_root": "rw",
+    },
+    "autodev": {"work_root": "rw", "records_root": "rw"},
+}
+
+
+def used(app: str, paths: Layout) -> list[tuple[str, Path]]:
+    """(`rw` or `ro`, directory) for each root the worker of application `app` uses, as `paths` has them."""
+    named = ((access, getattr(paths, name, None)) for name, access in ACCESS[app].items())
+    return [(access, path) for access, path in named if path is not None]
+
+
+def mounts(app: str, paths: Layout) -> list[tuple[str, Path]]:
+    """What a worker's sandbox binds beside its work root: (`--rw` or `--ro`, directory) for each root the worker
+    uses that does not lie in the work root, which is bound read-write whole."""
+    return [(f"--{access}", path) for access, path in used(app, paths) if not path.is_relative_to(paths.work_root)]

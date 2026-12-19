@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from layout_helpers import layout_of
 from temporalio.testing import ActivityEnvironment
 
 from autodev.github import GitHubError
@@ -20,7 +21,7 @@ from mia_buffers.diagnose import case_dir
 from mia_buffers.ledger import Ledger
 from mia_buffers.models import job_key as stage_key
 from mia_buffers.sweep import run_sweep
-from mia_core.jobrecord import address, write_finished, write_submitted
+from mia_core.jobrecord import write_finished, write_submitted
 from mia_core.registry import Registry
 from mia_data.models import job_key
 from tests.test_buffers_api import CFG, PREP_TEXT, REF_A, SHAPE, SPEC_TEXT, Gateway, act, call, worker
@@ -305,7 +306,7 @@ class World:
     def job(self, number, name="crops-1", job_id="901"):
         workspace = self.cfg.paths.work_root / f"issue-{number}" / f"i{number}-e1" / name
         workspace.mkdir(parents=True)
-        write_submitted(self.cfg.paths.work_root, workspace, service="mia-data", key=name, job_id=job_id, request={})
+        write_submitted(self.cfg.paths, workspace, service="mia-data", key=name, job_id=job_id, request={})
         self.csub.alive.add(job_id)
 
     def failed_row(self, record="rec-a", version_state="staged", outcome=None, held=None):
@@ -325,12 +326,14 @@ class World:
         workspace = work_root / f"issue-{spec}" / version / f"stage-{record}"
         workspace.mkdir(parents=True)
         key = f"stage-{record}-1"
-        write_submitted(work_root, workspace, service="mia-buffers", key=key, job_id="156179567", request={})
-        write_finished(work_root, workspace, job_id="156179567", outcome=outcome or {"state": "EXIT", "exit_code": 1})
+        write_submitted(layout_of(work_root), workspace, service="mia-buffers", key=key, job_id="156179567", request={})
+        write_finished(
+            layout_of(work_root), workspace, job_id="156179567", outcome=outcome or {"state": "EXIT", "exit_code": 1}
+        )
         row = {
             "status": "failed",
             "reason": "stage job 156179567 exited with code 1",
-            "job": address(work_root, workspace),
+            "job": layout_of(work_root).address(workspace),
         }
         assert worker(self.service, "PUT", f"/buffers/{version}/datasets/{record}", row)[0] == 200
         self.held[(version, record, key)] = held or {
@@ -564,11 +567,11 @@ def test_a_job_slot_still_held_after_its_job_ended_is_closed(world):
     assert ledger.reserve(root, key, "match", 0.5, {"max_concurrent_jobs": 1})["ok"]
     workspace = work_root / f"issue-{number}" / f"i{number}-e1" / "match-1"
     workspace.mkdir(parents=True)
-    write_submitted(work_root, workspace, service="mia-data", key=key, job_id="77", request={})
+    write_submitted(layout_of(work_root), workspace, service="mia-data", key=key, job_id="77", request={})
     world.csub.alive.add("77")
     world.sweep(0.5)  # the job has no end
     assert ledger.budget(root)["running"] == 1
-    write_finished(work_root, workspace, job_id="77", outcome={"state": "DONE", "exit_code": 0})
+    write_finished(layout_of(work_root), workspace, job_id="77", outcome={"state": "DONE", "exit_code": 0})
     world.sweep(0.1)  # it ended six minutes ago: its round may still close the slot itself
     assert ledger.budget(root)["running"] == 1
     report = world.sweep(0.5)
@@ -593,11 +596,11 @@ def test_a_left_reservation_of_a_stage_job_is_closed_by_the_record_it_names(worl
     ledger, work_root = world.service.ledger, world.cfg.paths.work_root
     key, workspace = _left(world, "issue-9/i9-e1/stage-rec-a")
     workspace.mkdir(parents=True)
-    write_submitted(work_root, workspace, service="mia-buffers", key=key, job_id="78", request={})
+    write_submitted(layout_of(work_root), workspace, service="mia-buffers", key=key, job_id="78", request={})
     world.csub.alive.add("78")
     world.sweep(0.6)  # the job has no end: it runs
     assert ledger.slots_held() == {"files.example.org": 1}
-    write_finished(work_root, workspace, job_id="78", outcome={"state": "DONE", "exit_code": 0})
+    write_finished(layout_of(work_root), workspace, job_id="78", outcome={"state": "DONE", "exit_code": 0})
     report = world.sweep(0.5)
     assert ledger.slots_held() == {} and ledger.budget("o/buffers#7")["running"] == 0
     assert report["did"] == [f"o/buffers#7: closed the job slot of `{key}`, whose job has ended"]
@@ -607,16 +610,18 @@ def test_a_left_reservation_of_a_snippet_job_is_closed(world, tmp_path):
     """Spec host-slots §5.5: a snippet job's record is under the snippets work root, and its reservation is
     under its issue's root, named by the record's address."""
     snippets_root, ledger = tmp_path / "snippets-work", world.service.ledger
-    world.activities.cfg = world.cfg.model_copy(update={"snippets_work_root": snippets_root})
+    world.activities.cfg = world.cfg.model_copy(update={"snippets_paths": layout_of(snippets_root)})
     where, root, limits = "o-snippets/issue-5/run-1/agent-0", "o/snippets#5", {"files.example.org": 3}
     assert ledger.reserve(root, where, "snippet", 0.0, {}, hosts=["files.example.org"], record=where, limits=limits)[
         "ok"
     ]
     (snippets_root / where).mkdir(parents=True)
     write_submitted(
-        snippets_root, snippets_root / where, service="snippets", key="autodev-5-0", job_id="79", request={}
+        layout_of(snippets_root), snippets_root / where, service="snippets", key="autodev-5-0", job_id="79", request={}
     )
-    write_finished(snippets_root, snippets_root / where, job_id="79", outcome={"state": "DONE", "exit_code": 0})
+    write_finished(
+        layout_of(snippets_root), snippets_root / where, job_id="79", outcome={"state": "DONE", "exit_code": 0}
+    )
     report = world.sweep(0.5)
     assert ledger.slots_held() == {}
     assert report["did"] == [f"{root}: closed the job slot of `{where}`, whose job has ended"]
@@ -629,7 +634,7 @@ def test_a_reservation_whose_run_was_stopped_is_closed_once_the_cluster_forgot_i
     ledger, work_root = world.service.ledger, world.cfg.paths.work_root
     key, workspace = _left(world, "issue-9/i9-e1/stage-rec-a")
     workspace.mkdir(parents=True)
-    write_submitted(work_root, workspace, service="mia-buffers", key=key, job_id="80", request={})
+    write_submitted(layout_of(work_root), workspace, service="mia-buffers", key=key, job_id="80", request={})
     world.csub.alive.add("80")
     world.sweep(0.6)
     assert ledger.slots_held() == {"files.example.org": 1}
@@ -649,8 +654,10 @@ def test_a_reservation_whose_job_was_never_submitted_is_closed_after_thirty_minu
     ledger, work_root = world.service.ledger, world.cfg.paths.work_root
     key, workspace = _left(world, "issue-9/i9-e1/stage-rec-a")
     workspace.mkdir(parents=True)
-    write_submitted(work_root, workspace, service="mia-buffers", key="the-build-before", job_id="70", request={})
-    write_finished(work_root, workspace, job_id="70", outcome={"state": "DONE", "exit_code": 0})
+    write_submitted(
+        layout_of(work_root), workspace, service="mia-buffers", key="the-build-before", job_id="70", request={}
+    )
+    write_finished(layout_of(work_root), workspace, job_id="70", outcome={"state": "DONE", "exit_code": 0})
     ledger.settle("o/buffers#7", key)
     key, _ = _left(world, "issue-9/i9-e1/stage-rec-a", "rebuild", time.time() + 60)
     world.sweep(0.4)  # 23 minutes: its submit may still come

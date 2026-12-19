@@ -13,6 +13,7 @@ import httpx
 import pytest
 import yaml
 from autodev_helpers import GIT_ID, run_git
+from layout_helpers import layout_of
 from mia_helpers import FakeGH, make_cfg, registry_for
 from temporalio.converter import DataConverter
 from temporalio.exceptions import ApplicationError
@@ -900,7 +901,9 @@ async def test_a_stage_pass_writes_its_start_and_its_result(tmp_path):
     t = _setup(tmp_path)
     root, pins = t.cfg.paths.work_root, await t.a.admit(1, "99")
     match = root / "issue-1" / ROUND / "match-1"
-    write_submitted(root, match, service="mia-data", key="k", job_id="5", request={})  # this job left a record
+    write_submitted(
+        layout_of(root), match, service="mia-data", key="k", job_id="5", request={}
+    )  # this job left a record
     state = DatasetState(1, round_id=ROUND, pins=pins)
     await t.a.set_stage(1, "matching", state)
     state.passes, state.pass_stage = {"matching": 1}, "matching"  # what the workflow keeps after the write
@@ -1718,8 +1721,8 @@ async def test_await_job_heartbeats_the_lock_it_is_given(tmp_path):
     rows = [{"minute": int(time.time() // 60), "host": host, "bytes": count} for host, count in sent]
     (killed / "transfers" / "1-1.jsonl").write_text("\n".join(json.dumps(row) for row in rows))
     request = {"allow_hosts": ["a.example.org", "b.example.org"]}
-    write_submitted(root, killed, service="mia-data", key="k", job_id="j6", request=request)
-    write_finished(root, killed, job_id="j6", outcome={"state": "EXIT", "exit_code": 130})
+    write_submitted(layout_of(root), killed, service="mia-data", key="k", job_id="j6", request=request)
+    write_finished(layout_of(root), killed, job_id="j6", outcome={"state": "EXIT", "exit_code": 130})
     assert (await env.run(t.a.await_job, "j6", str(killed))).bytes_fetched == 3096  # what its record's transfers say
     verify = tmp_path / "verify-ws"
     verify.mkdir()
@@ -2120,7 +2123,7 @@ async def test_read_judge_records_assessment_and_comment(tmp_path, token_server)
             "schema_version": 1,
         },
     )
-    write_submitted(t.cfg.paths.work_root, ws, service="mia-data", key="k", job_id="5", request={})  # its record
+    write_submitted(t.cfg.paths, ws, service="mia-data", key="k", job_id="5", request={})  # its record
     out = await t.a.read_judge(1, ROUND, str(ws), "crops", "crop_set", f"{ROUND}:t1", "shadow")
     assert (out.verdict, out.effective, out.confidence, out.cost_usd) == ("approve", "approve", 0.9, 0.31)
     assert out.assessment and out.findings[0]["note"] == "cells | nuclei &lt;!-- x -->"

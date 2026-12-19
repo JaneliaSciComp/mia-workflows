@@ -1,5 +1,5 @@
 """The catalog of a snippets commit: the description of every snippet a match is offered and the names a binding
-may use, read once from the commit's snapshot and kept beside it at `work_root/_snippet_catalogs/<sha>/`:
+may use, read once from the commit's snapshot and kept at the layout's `snippet_catalog(sha)`:
 `catalog/<name>.yaml`, which an agent's job copies into its workspace, and `names.json`, which the worker reads.
 
 A catalog is complete or absent. A file of the snapshot that cannot be read fails the build, so no catalog ever

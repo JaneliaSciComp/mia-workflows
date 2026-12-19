@@ -279,7 +279,6 @@ def service_config(manifest: dict, name: str) -> dict:
             theirs, paths = (other.get("github"), other.get("paths")) if isinstance(other, dict) else (None, None)
             if _app_of(other) == "autodev" and isinstance(theirs, dict) and isinstance(paths, dict):
                 if snippets_repo and theirs.get("repo") == snippets_repo and isinstance(paths.get("work_root"), str):
-                    result["snippets_work_root"] = paths["work_root"]
                     result["snippets_paths"] = service_config(manifest, _name_of(services, other))["paths"]
     paths = result.get("paths")
     if isinstance(paths, dict) and "state_root" in paths:

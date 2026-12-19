@@ -27,7 +27,6 @@ from temporalio.exceptions import ApplicationError, ApplicationErrorCategory
 from mia_core import autonomy
 from mia_core.config import manifest_path
 from mia_core.hosts import is_host_or_pattern
-from mia_core.jobrecord import address
 from mia_core.judge.comment import render_judge_comment
 from mia_core.judge.evidence import build as build_evidence
 from mia_core.judge.evidence import evidence_digest, fenced_text, read_claude_json
@@ -229,9 +228,7 @@ class Activities:
         return neutralize(text, self.gh.tokens())
 
     def _round_dir(self, issue: int, key: str, round_number: int) -> Path:
-        return (
-            self.cfg.paths.work_root / self.cfg.repo_slug / f"issue-{issue}" / check_key(key) / f"round-{round_number}"
-        )
+        return self.cfg.paths.snippet_round(self.cfg.repo_slug, issue, check_key(key), round_number)
 
     @activity.defn(name="set_stage")
     @permanent_errors
@@ -314,7 +311,7 @@ class Activities:
         "" when the job has its slots or needs none (no registry, no host, no record); else the reason of the
         host that has none free: nothing was taken. A repeated call for a job that has its slots takes nothing."""
         hosts = [host for host in (name.lower() for name in named) if is_host_or_pattern(host)]
-        where = address(self.cfg.paths.work_root, workspace.dir)
+        where = self.cfg.paths.address(workspace.dir)
         if self.registry is None or not hosts or not where:
             return ""
         root = f"{self.cfg.github.repo}#{issue}"
@@ -324,7 +321,7 @@ class Activities:
     async def _free_slots(self, issue: int, workspace: Workspace) -> None:
         """Give back the slots `_slots` took for the job in `workspace`; a job that took none changes nothing,
         and a write that fails is logged: the repair agent closes what is left."""
-        where = address(self.cfg.paths.work_root, workspace.dir)
+        where = self.cfg.paths.address(workspace.dir)
         if self.registry is None or not where:
             return
         registry, root = self.registry, f"{self.cfg.github.repo}#{issue}"

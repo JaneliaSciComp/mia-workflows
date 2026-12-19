@@ -1,4 +1,5 @@
 import pytest
+from layout_helpers import layout_of
 
 from autodev.cli import main, proxy_target
 
@@ -161,7 +162,7 @@ async def test_an_autodev_worker_says_what_code_it_started_on(tmp_path):
         def put_worker(self, service, commit, code):
             calls.append((service, commit, code))
 
-    report = report_code(Registry(), "snippets", tmp_path)
+    report = report_code(Registry(), "snippets", layout_of(tmp_path))
     assert isinstance(report, asyncio.Task)
     await report
     assert calls == [("snippets", head_commit(), code_digest())]
