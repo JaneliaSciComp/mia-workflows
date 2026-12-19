@@ -1,14 +1,15 @@
 # MIA: one place that names every directory, a share laid out to be read, and a disk that cannot fill unseen — Spec
 
-**Status:** v0.3 · 2026-12-19 · approved 2026-12-19 with the defaults of §9. v0.2 took in a review of v0.1,
-whose seven findings were each checked against the code and hold (§5.1, §5.3, §5.4, §5.5). The direction is the
-user's (2026-12-19): every part of the code takes its directories from the same settings, so that a directory
-can be moved; a one-time offline script reorganises the share, tested on dev and then run on prod; names say
-what a directory holds (`raw`, `staged`), and directories that exist once do not sit among directories that
-exist once per subject. What is marked *call* is the author's, and §9 lists the decisions that were the user's,
-as decided. Rests on the [job records](2026-11-14-job-records.md) spec (a job's address is its workspace
-relative to the work root) and the [stage on demand](2026-11-20-stage-on-demand.md) spec (the raw quota is where
-staging waits and the keeper evicts).
+**Status:** v0.3 · 2026-12-19 · approved 2026-12-19 with the defaults of §9. The plan is
+`docs/plans/2026-12-19-share-layout.md`; its last section says what it settled (the layout is the `paths` block
+itself). v0.2 took in a review of v0.1, whose seven findings were each checked against the code and hold (§5.1,
+§5.3, §5.4, §5.5). The direction is the user's (2026-12-19): every part of the code takes its directories from
+the same settings, so that a directory can be moved; a one-time offline script reorganises the share, tested on
+dev and then run on prod; names say what a directory holds (`raw`, `staged`), and directories that exist once do
+not sit among directories that exist once per subject. What is marked *call* is the author's, and §9 lists the
+decisions that were the user's, as decided. Rests on the [job records](2026-11-14-job-records.md) spec (a job's
+address is its workspace relative to the work root) and the [stage on demand](2026-11-20-stage-on-demand.md)
+spec (the raw quota is where staging waits and the keeper evicts).
 
 ## 1. Intent
 
