@@ -1260,6 +1260,27 @@ async def test_open_snippet_issue_with_a_binding_asks_to_supersede_its_snippets(
         await t.a.open_snippet_issue(1, "i1-e100", {}, None, str(other))  # another dataset's round
 
 
+async def test_a_rework_issue_names_the_newest_versions_of_the_bindings_reader(tmp_path):
+    """Most superseded snippets are still named by the bindings of prepared datasets. A rework that supersedes
+    such a reader again leaves it with two newest versions, so the issue asks for the offered ones."""
+    t = _setup(tmp_path)
+    await t.a.admit(1, "99")
+    snippets_dir = t.cfg.paths.work_root / "_snapshots" / SNIP_SHA / "snippets"
+    for name, superseded in (("tiff-zip-member-2", "tiff-zip-member"), ("tiff-zip-member-3", "tiff-zip-member-2")):
+        (snippets_dir / name).mkdir()
+        (snippets_dir / name / "snippet.yaml").write_text(f"name: {name}\nsupersedes: {superseded}\n")
+    binding = t.a._round_dir(ROUND) / "binding-1.yaml"
+    binding.write_text(yaml.safe_dump(BINDING))
+    await t.a.open_snippet_issue(1, ROUND, {"what_fails": "shifted"}, None, str(binding))
+    title, body, _ = t.snip.created[0]
+    assert title == "Fix the crops of rec-1: supersede tiff-zip-member-3"
+    assert "dataset `rec-1` is read by `tiff-zip-member`, but" in body
+    assert (
+        "`tiff-zip-member` already has a newer version: `tiff-zip-member-3`. Start from that one and supersede "
+        "it, not `tiff-zip-member`."
+    ) in body
+
+
 async def test_a_request_made_after_the_rounds_snippets_issue_was_closed_opens_a_new_issue(tmp_path):
     """Review finding: the developer answered "nothing needs changing", the issue was closed, the person rejected
     again. The round's marker must not find the closed issue, or the new comments reach nobody."""

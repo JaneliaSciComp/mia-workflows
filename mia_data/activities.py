@@ -1876,7 +1876,10 @@ class Activities:
 
         With `binding` (one of this dataset's rounds', from state_dir: this round's, or the binding a saved set
         was approved with when that set is rejected later), the request is to supersede the snippets that
-        binding names: a reviewer rejected its crops and `draft["what_fails"]` is their comments (spec §14)."""
+        binding names: a reviewer rejected its crops and `draft["what_fails"]` is their comments (spec §14). A
+        snippet of the binding that other snippets supersede at the round's pin is named with the offered ones
+        that descend from it, and those are what the issue asks to supersede: a new snippet beside them would
+        leave the reader with two newest versions."""
         gh, github_cfg, pins = self.gh_snippets, self.cfg.github, self._pins(round_id)
         if binding:
             rounds, given = self._round_dir(round_id).resolve().parent, Path(binding).resolve()
@@ -1937,6 +1940,16 @@ class Activities:
                 }
             )
             listed = ", ".join(f"`{name}`" for name in names) or "(none named)"
+            lineage = await self._names(pins.snippets_commit)
+            newest = {name: found_newer for name in names if (found_newer := lineage.newest(name))}
+            newer = [
+                f"`{name}` already has {'a newer version' if len(versions) == 1 else 'newer versions'}: "
+                f"{', '.join(f'`{version}`' for version in versions)}. Start from "
+                f"{'that one' if len(versions) == 1 else 'the one that reads this dataset best'} and supersede it, "
+                f"not `{name}`."
+                for name, versions in newest.items()
+            ]
+            targets = sorted({target for name in names for target in newest.get(name, [name])})
             parts = [
                 marker,
                 f"For {data_link}: dataset `{pins.record}` is read by {listed}, but a reviewer rejected the crops "
@@ -1946,13 +1959,14 @@ class Activities:
                 f"Read {spec_link} first. A merged snippet is never edited: add a new one that **supersedes** the "
                 f"one at fault (`supersedes: <name>` in its `snippet.yaml`, SPEC §1), and add the binding you test, "
                 f"using the new snippet, as `examples/{pins.record}.yaml`. {naming}",
+                *newer,
                 reach_line,
                 "**Record** (at `{pins.record_commit}`):".replace("{pins.record_commit}", pins.record_commit),
                 _fenced(self._clean(excerpt[:8000]), "yaml"),
                 "**The rejected binding:**",
                 _fenced(self._clean(yaml.safe_dump(bound, sort_keys=False)[:16000]), "yaml"),
             ]
-            title = f"Fix the crops of {self._clean(pins.record)}: supersede {self._clean(', '.join(names))}"
+            title = f"Fix the crops of {self._clean(pins.record)}: supersede {self._clean(', '.join(targets))}"
         else:
             parts = [
                 marker,
