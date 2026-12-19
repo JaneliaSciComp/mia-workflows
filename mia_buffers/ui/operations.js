@@ -86,20 +86,25 @@ export async function viewCache() {
     { label: "issue", cell: a => ghIcon(repo, a.issue) },
   ];
   const job = { key: "job", label: "job", cell: a => (data(a).job ? el("code", {}, data(a).job) : "") };
+  const rules = [
+    quota.hold_hours ? `A free asset is held ${num(quota.hold_hours)} h before the keeper may evict it.` : "",
+    quota.headroom_bytes
+      ? `The keeper starts evicting when a cache has less than ${fmtBytes(quota.headroom_bytes)} of headroom under its quota.`
+      : "",
+  ];
+  const totals = card(
+    "Totals against the quotas",
+    rules.filter(Boolean).join(" "),
+    meter("raw cache", raw?.bytes || 0, quota.raw_bytes),
+    meter("staged pyramids", staged?.bytes || 0, quota.staged_bytes),
+  );
+  const help = "How to check capacity and eviction";
+  totals.prepend(el("a", { class: "btn help", href: "#docs/admin/5", title: help, "aria-label": help }, "?"));
   root.replaceChildren(
     el(
       "section",
       { class: "grid2" },
-      card(
-        "Totals against the quotas",
-        quota.hold_hours ? `A free asset is held ${num(quota.hold_hours)} h before the keeper may evict it.` : null,
-        el("a", { href: "#docs/admin/5" }, "How to check capacity and eviction"),
-        meter("raw cache", raw?.bytes || 0, quota.raw_bytes),
-        meter("staged pyramids", staged?.bytes || 0, quota.staged_bytes),
-        quota.headroom_bytes
-          ? el("div", { class: "small" }, `headroom kept free: ${fmtBytes(quota.headroom_bytes)}`)
-          : null,
-      ),
+      totals,
       card(
         "The keeper's last pass",
         S.meta.keeper?.minutes
