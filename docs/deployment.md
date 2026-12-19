@@ -103,6 +103,10 @@ submit host) is the hardening that comes with the service account; `CSUB_BROKER_
 
 ## Releases
 
+Moving an installation's directories to other roots (the raw cache, the job records, the copies jobs read) is a
+hand step of its own, with `scripts/move_share_layout.py`: the administrator's guide in the page's Docs tab,
+Backup, recovery and releases.
+
 `mia release <tag>` runs on the installation being released to, from its `current` (or any `releases/<x>`):
 
 1. finds `<root>` from the checkout it runs in; any other layout is refused with a message saying what the layout is;
