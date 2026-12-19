@@ -1,10 +1,15 @@
 """The layout: one class names every directory of an installation, and each setting moves one of them."""
 
+import copy
 from pathlib import Path
 
 import pytest
 
+from autodev.config import PathsCfg as AutodevPaths
+from mia_buffers.config import PathsCfg as BuffersPaths
+from mia_core.config import layouts_disagree, service_config
 from mia_core.layout import Layout
+from mia_data.config import PathsCfg as DataPaths
 
 
 def paths(**given):
@@ -96,3 +101,51 @@ def test_the_roots_jobs_fill_leave_out_the_state_and_the_host_local_root():
         "evidence_root": Path("/w/_evidence"),
     }
     assert "inputs_root" not in paths().directories()
+
+
+MANIFEST = {
+    "github": {"auth": "token", "snippets_repo": "o/s"},
+    "paths": {"state_root": "/state", "work_root": "/w", "storage_root": "/c", "staged_root": "/st"},
+    "services": {
+        "mia-data": {"app": "mia-data"},
+        "buffers": {"app": "mia-buffers"},
+        "snippets": {"app": "autodev", "github": {"repo": "o/s"}, "paths": {"work_root": "/snips"}},
+    },
+}
+
+
+def manifest(**blocks):
+    """MANIFEST with `blocks` laid over its services' blocks."""
+    changed = copy.deepcopy(MANIFEST)
+    for name, block in blocks.items():
+        changed["services"][name].update(block)
+    return changed
+
+
+def test_services_that_share_a_directory_must_name_the_same_one():
+    assert layouts_disagree(MANIFEST) == []
+    lines = layouts_disagree(manifest(**{"mia-data": {"paths": {"raw_root": "/elsewhere"}}}))
+    assert len(lines) == 1 and all(word in lines[0] for word in ("raw_root", "mia-data", "buffers", "/elsewhere"))
+    assert len(layouts_disagree(manifest(buffers={"paths": {"storage_root": "/other"}}))) == 1
+
+
+def test_the_snippets_service_reads_the_evidence_where_mia_data_leaves_it():
+    assert layouts_disagree(manifest(snippets={"agent": {"evidence_dir": "/w/_evidence"}})) == []
+    lines = layouts_disagree(manifest(snippets={"agent": {"evidence_dir": "/other"}}))
+    assert len(lines) == 1 and all(word in lines[0] for word in ("evidence_root", "mia-data", "snippets"))
+
+
+def test_a_buffers_service_learns_the_paths_of_the_snippets_service():
+    theirs = service_config(MANIFEST, "buffers")["snippets_paths"]
+    assert (theirs["work_root"], theirs["state_dir"]) == ("/snips", "/state/snippets")
+    assert "snippets_paths" not in service_config(MANIFEST, "mia-data")
+
+
+def test_each_services_paths_are_a_layout_with_its_own_roots():
+    given = {"work_root": "/w", "state_dir": "/s", "storage_root": "/c"}
+    data, buffers = DataPaths(**given), BuffersPaths(**given, staged_root="/st")
+    assert data.shared()["storage_root"] == Path("/c") and data.raw("r") == Path("/w/_cache/r")
+    assert buffers.shared()["staged_root"] == Path("/st") and buffers.raw_root == Path("/w/_cache")
+    assert AutodevPaths(work_root="/w").record_file("o__r/issue-1/k/round-1") == Path(
+        "/w/_jobs/o__r/issue-1/k/round-1.json.gz"
+    )

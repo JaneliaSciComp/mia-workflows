@@ -23,7 +23,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from autodev.config import PROJECT_DIR
-from mia_core.config import CsubCfg
+from mia_core.config import CsubCfg, layouts_disagree, read_manifest
 from mia_core.fs import require_local_dir, require_secret_file
 from mia_core.hosts import PolicyError, approved_hosts, generate_policy, ledger_hosts, placement_problem
 
@@ -275,6 +275,9 @@ class Stack:
             else:
                 cfg = app.load_config(manifest.path, service=name)
                 self.services[name] = Service(name, app, manifest.path, cfg, run_dir=run_dir)
+        # a service's `paths` block may override the shared one: two that share a directory must name the same
+        if manifest.path is not None and (lines := layouts_disagree(read_manifest(manifest.path))):
+            sys.exit("mia: " + "\nmia: ".join(lines))
         addresses = {s.cfg.temporal.address for s in self.services.values()}
         if len(addresses) != 1:
             sys.exit(f"mia: services disagree on temporal.address: {sorted(addresses)}")

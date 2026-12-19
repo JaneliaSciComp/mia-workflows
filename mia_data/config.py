@@ -15,13 +15,13 @@ import sys
 from collections.abc import Mapping
 from pathlib import Path
 from typing import ClassVar, Literal
-from urllib.parse import quote
 
 import yaml
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from autodev.config import PROJECT_DIR, AgentCfg, TemporalCfg, is_github_host, load_dotenv
 from mia_core.config import AutonomyCfg, JudgeCfg, ServiceCfg, load_service_config, manifest_path
+from mia_core.layout import Layout
 
 _ENV_OVERRIDES = {
     "TEMPORAL_ADDRESS": ("temporal", "address"),
@@ -157,38 +157,14 @@ class GitHubCfg(BaseModel):
     api_url: str = "https://api.github.com"
 
 
-class PathsCfg(BaseModel):
-    """`work_root` and `storage_root` take a path, or `{path, url}` where `url` is where a browser (Fileglancer)
-    shows that folder; issue comments then link the folders they mention."""
+class PathsCfg(Layout):
+    """The layout of a mia-data service: the shared roots and where the prepared datasets are saved."""
 
-    ROOTS: ClassVar[tuple[str, ...]] = ("work_root", "storage_root")  # the roots that take `{path, url}`
+    ROOTS: ClassVar[tuple[str, ...]] = (*Layout.ROOTS, "storage_root")
 
     state_dir: Path = Path("~/.local/state/mia-data")
-    work_root: Path
-    work_root_url: str | None = None
-    storage_root: Path
+    storage_root: Path  # prepared datasets
     storage_root_url: str | None = None
-    local_root: Path | None = None  # a host-local directory; no `url`, so it is not one of ROOTS
-
-    @model_validator(mode="before")
-    @classmethod
-    def _flatten(cls, data):
-        """Accept `{path, url}` for a root and split it into the `<root>` and `<root>_url` fields."""
-        if isinstance(data, dict):
-            data = dict(data)
-            for key in cls.ROOTS:
-                if isinstance(value := data.get(key), dict):
-                    data[key], data[f"{key}_url"] = value.get("path"), value.get("url")
-        return data
-
-    def link(self, path: Path) -> str | None:
-        """The browse URL of `path`, from the url of the root it is under; None when that root has none."""
-        for name in self.ROOTS:
-            root, url = getattr(self, name), getattr(self, f"{name}_url")
-            if url and path.is_relative_to(root):
-                rel = path.relative_to(root)
-                return url.rstrip("/") + ("" if rel == Path() else "/" + quote(rel.as_posix()))
-        return None
 
 
 class CropsCfg(BaseModel):
@@ -304,7 +280,7 @@ class Config(BaseModel):
                 if isinstance(value, Path):
                     value = value.expanduser()
                     setattr(section, name, Path(os.path.abspath(value)) if name == "local_root" else value.resolve())
-        for other in (paths.work_root, paths.storage_root):
+        for other in paths.shared().values():
             if paths.state_dir == other or paths.state_dir in other.parents or other in paths.state_dir.parents:
                 raise ValueError(f"paths.state_dir {paths.state_dir} overlaps {other}")
 
