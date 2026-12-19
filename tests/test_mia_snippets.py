@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -61,6 +63,13 @@ def test_a_catalog_is_built_once(tmp_path, monkeypatch):
     reads, read = [], snippets.read_snapshot
     monkeypatch.setattr(snippets, "read_snapshot", lambda path: (reads.append(path), read(path))[1])
     assert catalog(cfg, SHA) == catalog(cfg, SHA) and reads == [snap]
+
+
+def test_a_catalog_that_is_given_out_has_the_time_of_the_call(tmp_path):
+    cfg, snap = _snapshot(tmp_path)
+    built = catalog(cfg, SHA)
+    os.utime(built, (0, 0))  # built long ago, used never since
+    assert catalog(cfg, SHA) == built and time.time() - built.stat().st_mtime < 60
 
 
 def test_two_callers_that_find_no_catalog_share_one_build(tmp_path, monkeypatch):

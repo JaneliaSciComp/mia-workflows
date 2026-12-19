@@ -221,7 +221,7 @@ left out has the default of this table.</p>
 <tr><td><code>raw_root</code></td><td>the raw cache, <code>&lt;record&gt;/</code></td><td><code>&lt;work_root&gt;/_cache</code></td></tr>
 <tr><td><code>staged_root</code></td><td>the staged pyramids</td><td>required by mia-buffers</td></tr>
 <tr><td><code>storage_root</code></td><td>the saved crops of prepared datasets</td><td>required by mia-data and mia-buffers</td></tr>
-<tr><td><code>inputs_root</code></td><td>the copies jobs read: <code>snippets/&lt;commit&gt;/</code>, <code>snippet-catalogs/&lt;commit&gt;/</code>, <code>harness/&lt;commit&gt;/</code>, <code>catalog/&lt;ref&gt;/</code></td><td>unset: <code>_snapshots</code>, <code>_snippet_catalogs</code>, <code>_harness</code> and <code>_catalog</code> in the work root</td></tr>
+<tr><td><code>inputs_root</code></td><td>the copies jobs read: <code>snippets/&lt;commit&gt;/</code>, <code>snippet-catalogs/&lt;commit&gt;/</code>, <code>harness/&lt;commit&gt;/</code>, <code>catalog/&lt;ref&gt;/</code>. A copy is given out by the function that makes it, which sets the directory's time; the keeper removes one that was given to nothing for 30 days, and the next use makes it again</td><td>unset: <code>_snapshots</code>, <code>_snippet_catalogs</code>, <code>_harness</code> and <code>_catalog</code> in the work root</td></tr>
 <tr><td><code>evidence_root</code></td><td>what a crop judge saw, <code>issue-&lt;snippets issue&gt;/</code></td><td><code>&lt;work_root&gt;/_evidence</code></td></tr>
 <tr><td><code>state_dir</code></td><td>what no job mounts: <code>rounds</code>, <code>jobs</code>, <code>mirror</code>, <code>logs</code>, <code>backups</code>, <code>keeper</code>, <code>archive</code></td><td><code>&lt;state_root&gt;/&lt;service&gt;</code></td></tr>
 <tr><td><code>local_root</code></td><td>host-local disk: <code>locks/</code> and the ledger, <code>service/buffers.sqlite</code></td><td>required by mia-data and mia-buffers</td></tr>
@@ -1635,7 +1635,9 @@ for quota holds no lock.</li>
 between a round's look and its reference. Whichever takes the lock first decides. If a round finds the pyramid gone,
 the round stages it.</p>
 <p>Fetching and extracting the snapshot of a commit takes the lock <code>snapshot/&lt;sha&gt;</code>. So one process
-at a time does it for a commit. <code>GET /locks</code> lists the holders.</p>
+at a time does it for a commit. The keeper takes the same lock while it removes a commit's copy, and leaves the copy
+for its next pass when the lock is held.
+<code>GET /locks</code> lists the holders.</p>
 <p>A worker that waits for a lock, or for quota, polls after <code>poll_minutes</code>. It doubles the wait with each
 try, up to 30 minutes. If a buffer round finds the lock held, it gives its stage slot back until its next try.</p>
 <p>Hand-run harness commands bypass all of this. Run them only on records no round is touching.</p>
@@ -1876,7 +1878,8 @@ rows carry <code>files</code>. A revoked staged row carries <code>quarantined</c
 </ul>
 <p><code>raw_ready</code> and a reusable staged find touch <code>last_used</code>.</p>
 <h3 id="reference-the-keeper">The keeper</h3>
-<p>The keeper (<code>MiaCacheKeeper</code>) is the only code that deletes under the two roots. Its pass, its quotas
+<p>The keeper (<code>MiaCacheKeeper</code>) is the only code that deletes under the two roots, and the only one that
+removes a copy jobs read. Its pass, its quotas
 and the commands that run one by hand are in the <a href="#docs/admin/5">Administrator guide</a>. So is how to read a
 raw cache by hand.</p>
 <h2 id="chapter-reference-7">7. While it serves</h2>

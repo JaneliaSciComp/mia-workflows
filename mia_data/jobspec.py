@@ -119,6 +119,80 @@ def snippet_catalog_dir(cfg: Config, sha: str) -> Path:
     return cfg.paths.snippet_catalog(sha)
 
 
+COPY_DAYS = 30  # how long a copy that jobs read stays after its last use; no job runs a tenth as long
+
+
+def kept(dest: Path) -> bool:
+    """Whether the copy at `dest` is there, noting this use: its directory's time is then now. The keeper removes
+    a copy whose time is older than COPY_DAYS, and the caller makes one that is missing."""
+    try:
+        os.utime(dest)
+    except FileNotFoundError:
+        return False
+    return True
+
+
+GONE = ".gone"  # how the hidden name ends that a copy has while the keeper deletes it
+
+
+def unused_copies(cfg: Config, now: float) -> list[tuple[str, Path]]:
+    """(kind, directory) of each copy that jobs read which was last given out more than COPY_DAYS before `now`."""
+    found = []
+    for kind, directory in cfg.paths.copies().items():
+        if not directory.is_dir():
+            continue
+        for entry in os.scandir(directory):
+            if not SHA_RE.fullmatch(entry.name) or not entry.is_dir(follow_symlinks=False):
+                continue  # one in the making, one the keeper is deleting, or no commit's copy at all
+            if entry.stat(follow_symlinks=False).st_mtime < now - COPY_DAYS * 86400:
+                found.append((kind, Path(entry.path)))
+    return sorted(found)
+
+
+def _delete(tree: Path) -> None:
+    subprocess.run(["chmod", "-R", "u+w", str(tree)], check=True)  # a copy is read-only
+    shutil.rmtree(tree)
+
+
+def drop_copy(cfg: Config, copy: Path, now: float) -> bool:
+    """Delete a copy that `unused_copies` named. False, with the copy at its place, when it was given out since or
+    when the commit's lock is held (a copy of the commit is being made): the next pass looks again. Under the
+    lock the copy's time is read again, the copy gets a hidden name and its time is read once more, since a use
+    notes itself without the lock. A use that finds no copy waits for the lock and makes one; the hidden
+    directory is deleted once the lock is given back."""
+    locks, old = lock_dir(cfg), now - COPY_DAYS * 86400
+    owner = f"{cfg.deployment} keeper pid {os.getpid()} thread {threading.get_ident()}"
+    if not locks.take("snapshot", copy.name, owner, SNAPSHOT_LOCK_TTL_S):
+        return False
+    try:
+        if copy.stat().st_mtime >= old:
+            return False
+        aside = copy.with_name(f".{copy.name}{GONE}")
+        copy.rename(aside)
+        if aside.stat().st_mtime >= old:
+            aside.rename(copy)
+            return False
+    finally:
+        locks.release("snapshot", copy.name, owner)
+    _delete(aside)
+    return True
+
+
+def drop_left_copies(cfg: Config) -> list[str]:
+    """Delete the hidden directories that a removal which was cut off left behind. Returns those that could not
+    be deleted, each as "<name>: <error>": the next pass tries them again."""
+    failed = []
+    for directory in cfg.paths.copies().values():
+        for left in directory.glob(f".*{GONE}"):
+            if not SHA_RE.fullmatch(left.name[1 : -len(GONE)]) or left.is_symlink():
+                continue  # not the keeper's
+            try:
+                _delete(left)
+            except (OSError, subprocess.CalledProcessError) as error:
+                failed.append(f"{left.name}: {error}")
+    return failed
+
+
 def snapshot(cfg: Config, sha: str, tokens: Callable[[], str | None] = lambda: None) -> Path:
     """`snippets/`, `WITHDRAWN.yaml` and `SPEC.md` of mia-snippets at `sha`, extracted once and read-only, at
     the layout's `snippets_snapshot(sha)`. The bare mirror in `state_dir` is fetched only when it lacks `sha`."""
@@ -150,11 +224,11 @@ def archive_snapshot(
     extraction through a lock file on the local root. mia-buffers uses this for the catalog at a spec's `catalog.ref`."""
     if not SHA_RE.fullmatch(sha):
         raise ValueError(f"not a full commit SHA: {sha!r}")
-    if dest.exists():
+    if kept(dest):
         return dest
     dest.parent.mkdir(parents=True, exist_ok=True)
     with _snapshot_lock(cfg, sha):  # one fetch + extract per sha at a time
-        if dest.exists():
+        if kept(dest):
             return dest
         repo = Mirror(cfg.paths.state("mirror") / mirror, git_url, tokens)
         if (
@@ -241,11 +315,11 @@ def harness_snapshot(cfg: Config, commit: str) -> Path:
     if not SHA_RE.fullmatch(commit):
         raise ValueError(f"not a full commit SHA: {commit!r}")
     dest = _harness_snapshot_dir(cfg, commit)
-    if dest.exists():
+    if kept(dest):
         return dest
     dest.parent.mkdir(parents=True, exist_ok=True)
     with _snapshot_lock(cfg, commit):  # one extract per commit at a time
-        if dest.exists():
+        if kept(dest):
             return dest
         tmp = dest.with_name(f".{commit}.tmp")
         if tmp.exists():  # left by a crash; read-only, like a finished one

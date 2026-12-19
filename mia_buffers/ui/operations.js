@@ -138,6 +138,7 @@ export async function viewCache() {
               ["reset stale", list(k.stale)],
               ["removed building", list(k.removed_building)],
               ["removed empty", list(k.removed_empty)],
+              ["removed copies", k.removed_copies?.length > 20 ? num(k.removed_copies.length) : list(k.removed_copies)],
               ["spared (locked)", list(k.locked)],
               [
                 "over quota",

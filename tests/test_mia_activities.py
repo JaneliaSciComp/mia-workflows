@@ -29,6 +29,8 @@ from mia_buffers.hosts import HostCheck
 from mia_buffers.ledger import Ledger
 from mia_core.jobrecord import write_finished, write_submitted
 from mia_core.registry import Registry, RegistryError
+from mia_data import activities as activities_module
+from mia_data import snippets
 from mia_data.activities import Activities, history_text, mia_permanent_errors
 from mia_data.binding import record_gaps
 from mia_data.jobspec import (
@@ -673,6 +675,77 @@ async def test_submit_builds_the_catalog_its_job_copies_whichever_code_prepared_
         assert [path.name for path in (ws / "catalog").iterdir()] == ["tiff-zip-member.yaml"]  # withdrawn hidden
     assert (ws / "catalog" / "tiff-zip-member.yaml").read_text() == "name: tiff-zip-member\n"
     assert (ws / "snapshot").resolve() == t.cfg.paths.work_root / "_snapshots" / SNIP_SHA
+
+
+def _remove_copies(cfg, monkeypatch, kinds=("snippets", "snippet_catalog", "harness", "catalog")):
+    """The copies of these kinds are gone, as the keeper leaves a commit nothing used for a month. The snippets
+    copy is made again as an extract of its commit would be: the fixture has the copy, not the repository."""
+    kept = cfg.paths.work_root / "kept-snippets"
+    shutil.copytree(cfg.paths.snippets_snapshot(SNIP_SHA), kept)
+
+    def extract(cfg_, sha, tokens=None):
+        dest = cfg_.paths.snippets_snapshot(sha)
+        if not dest.exists():
+            shutil.copytree(kept, dest)
+        return dest
+
+    monkeypatch.setattr(activities_module, "snapshot", extract)
+    monkeypatch.setattr(snippets, "snapshot", extract)
+    for kind in kinds:
+        if (directory := cfg.paths.copies()[kind]).is_dir():
+            subprocess.run(["chmod", "-R", "u+w", str(directory)], check=True)
+            shutil.rmtree(directory)
+
+
+def _copies_mounted(cfg, job) -> list[Path]:
+    """The copies the submitted job mounts, each of which is there."""
+    mounted = [Path(mount["path"]) for mount in job["mounts"]]
+    copies = [path for path in mounted if any(path.is_relative_to(root) for root in cfg.paths.copies().values())]
+    assert copies and all(path.is_dir() for path in copies), mounted
+    return copies
+
+
+@pytest.mark.parametrize("kind", ["match", "debug", "crop"])
+async def test_submit_makes_every_copy_its_job_reads_that_is_missing(tmp_path, monkeypatch, kind):
+    t = _setup(tmp_path)
+    pins, ws = await _match_ws(t, None)
+    if kind == "debug":
+        ws = Path(await t.a.prepare_debug(1, ROUND, pins, "the crop job failed", None))
+    if kind == "crop":
+        ws = Path(await t.a.prepare_job(1, ROUND, "crop", 1, None))
+        (ws / "binding.yaml").write_text(yaml.safe_dump(BINDING))
+    _remove_copies(t.cfg, monkeypatch)
+    await t.a.submit(job_key(1, ROUND, kind, 1), kind, JobArgs(str(ws), ROUND, pins))
+    copies = _copies_mounted(t.cfg, t.csub.submitted[-1])
+    assert t.cfg.paths.snippets_snapshot(SNIP_SHA) in copies  # an agent job links it, a crop job runs from it
+    harness = t.cfg.paths.harness_snapshot(pins.harness_commit)
+    assert str(harness) not in t.csub.submitted[-1]["command"] or harness.is_dir()
+
+
+async def test_the_look_at_a_jobs_hosts_makes_the_copy_it_reads(tmp_path, monkeypatch):
+    t = _setup(tmp_path)
+    pins, _ = await _match_ws(t, None)
+    args = JobArgs(await t.a.prepare_job(1, ROUND, "crop", 1, None), ROUND, pins)
+    (Path(args.workspace) / "binding.yaml").write_text(yaml.safe_dump(BINDING))
+    before = await t.a.reserve("o/data#7", job_key(1, ROUND, "crop", 1), "crop", 5.0, args)
+    await t.a.settle("o/data#7", job_key(1, ROUND, "crop", 1))
+    _remove_copies(t.cfg, monkeypatch)
+    after = await t.a.reserve("o/data#7", job_key(1, ROUND, "crop", 2), "crop", 5.0, args)
+    assert after.ok and after.hosts == before.hosts  # the look reads the binding, no copy
+
+
+@pytest.mark.parametrize("kind", ["match", "debug"])
+async def test_an_agent_job_gets_the_snippets_copy_again_when_only_its_catalog_is_left(tmp_path, monkeypatch, kind):
+    """The two copies of a commit are used at different times, so the keeper may remove one and leave the other."""
+    t = _setup(tmp_path)
+    pins, ws = await _match_ws(t, None)
+    if kind == "debug":
+        ws = Path(await t.a.prepare_debug(1, ROUND, pins, "the crop job failed", None))
+    await t.a.submit(job_key(1, ROUND, kind, 1), kind, JobArgs(str(ws), ROUND, pins))  # builds the catalog
+    _remove_copies(t.cfg, monkeypatch, kinds=["snippets"])
+    assert t.cfg.paths.snippet_catalog(SNIP_SHA).is_dir()
+    await t.a.submit(job_key(1, ROUND, kind, 2), kind, JobArgs(str(ws), ROUND, pins))
+    assert t.cfg.paths.snippets_snapshot(SNIP_SHA) in _copies_mounted(t.cfg, t.csub.submitted[-1])
 
 
 async def test_submit_refuses_moved_harness(tmp_path):

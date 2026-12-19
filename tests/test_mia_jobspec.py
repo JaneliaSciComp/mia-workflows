@@ -1,6 +1,8 @@
+import os
 import stat
 import subprocess
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -140,6 +142,21 @@ def test_snapshot_concurrent_calls_extract_once(tmp_path, monkeypatch):
     with ThreadPoolExecutor(2) as ex:
         a, b = ex.map(lambda _: snapshot(cfg, sha), range(2))
     assert a == b and len(archives) == 1 and (a / "SPEC.md").read_text() == "spec\n" and _readonly(a)
+
+
+def test_a_snippets_copy_that_is_given_out_has_the_time_of_the_call(tmp_path):
+    origin, src = _origin(tmp_path)
+    cfg = make_cfg(tmp_path, github={"snippets_git_url": str(origin)})
+    made = snapshot(cfg, run_git("rev-parse", "HEAD", cwd=src))
+    os.utime(made, (0, 0))  # made long ago, used never since
+    assert snapshot(cfg, made.name) == made and time.time() - made.stat().st_mtime < 60
+
+
+def test_a_harness_copy_that_is_given_out_has_the_time_of_the_call(tmp_path):
+    cfg = _cfg(tmp_path)
+    made = harness_snapshot(cfg, harness_pin(cfg)[0])
+    os.utime(made, (0, 0))
+    assert harness_snapshot(cfg, made.name) == made and time.time() - made.stat().st_mtime < 60
 
 
 def test_snapshot_archive_error_names_stderr(tmp_path):
@@ -392,3 +409,65 @@ def test_judge_job_is_read_only_and_short(tmp_path):
     assert f"--model {cfg.judge.model}" in s.command and f"--max-budget-usd {cfg.judge.max_budget_usd}" in s.command
     assert "harness smoke" not in s.command and "Bash" not in s.command.split("claude -p", 1)[1]
     assert s.env["MIA_HARNESS_CACHE_DIR"] == "" and "_snapshots" not in s.command
+
+
+COMMIT = "a" * 40
+
+
+def _old_copy(cfg, now: float) -> Path:
+    copy = cfg.paths.snippets_snapshot(COMMIT)
+    (copy / "sub").mkdir(parents=True)
+    subprocess.run(["chmod", "-R", "a-w", str(copy)], check=True)
+    os.utime(copy, (now - 31 * 86400,) * 2)
+    return copy
+
+
+def test_a_copy_that_was_given_out_since_the_keeper_looked_stays(tmp_path):
+    cfg, now = make_cfg(tmp_path), time.time()
+    copy = _old_copy(cfg, now)
+    assert jobspec.unused_copies(cfg, now) == [("snippets", copy)]
+    assert jobspec.kept(copy)  # a round is given the copy
+    assert not jobspec.drop_copy(cfg, copy, now)
+    assert [entry.name for entry in copy.parent.iterdir()] == [COMMIT]
+
+
+def test_a_copy_that_is_given_out_while_the_keeper_holds_it_is_put_back(tmp_path, monkeypatch):
+    cfg, now = make_cfg(tmp_path), time.time()
+    copy = _old_copy(cfg, now)
+    rename = Path.rename
+
+    def given_out_first(path: Path, target: Path) -> Path:
+        if path == copy:
+            assert jobspec.kept(copy)  # between the keeper's look under the lock and its rename
+        return rename(path, target)
+
+    monkeypatch.setattr(Path, "rename", given_out_first)
+    assert not jobspec.drop_copy(cfg, copy, now)
+    assert [entry.name for entry in copy.parent.iterdir()] == [COMMIT]
+
+
+def test_a_copy_whose_lock_is_held_is_left_for_the_next_pass(tmp_path):
+    cfg, now = make_cfg(tmp_path), time.time()
+    copy = _old_copy(cfg, now)
+    assert jobspec.lock_dir(cfg).take("snapshot", COMMIT, "a round making the commit's catalog", 900)
+    assert not jobspec.drop_copy(cfg, copy, now) and copy.is_dir()  # and it did not wait
+
+
+def test_a_copy_that_nothing_was_given_is_dropped(tmp_path):
+    cfg, now = make_cfg(tmp_path), time.time()
+    copy = _old_copy(cfg, now)
+    assert jobspec.drop_copy(cfg, copy, now)
+    assert list(copy.parent.iterdir()) == []
+    assert jobspec.lock_dir(cfg).holder("snapshot", COMMIT) is None
+
+
+def test_only_a_commits_hidden_directory_is_what_a_cut_off_removal_left(tmp_path):
+    cfg = make_cfg(tmp_path)
+    directory = cfg.paths.copies()["snippets"]
+    left, notes, elsewhere = directory / f".{COMMIT}.gone", directory / ".notes.gone", tmp_path / "elsewhere"
+    for made in (left, notes, elsewhere):
+        made.mkdir(parents=True)
+    link = directory / f".{'b' * 40}.gone"
+    link.symlink_to(elsewhere)
+    assert jobspec.drop_left_copies(cfg) == []
+    assert not left.exists() and notes.is_dir() and link.is_symlink() and elsewhere.is_dir()

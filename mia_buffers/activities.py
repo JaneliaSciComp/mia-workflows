@@ -46,7 +46,18 @@ from mia_data.binding import hosts as job_hosts
 from mia_data.binding import missing_hosts, usable_hosts
 from mia_data.catalog import dataset_folder
 from mia_data.config import round_open
-from mia_data.jobspec import SHA_RE, check_hosts_allowed, harness_pin, harness_snapshot, lock_dir, snapshot
+from mia_data.jobspec import (
+    COPY_DAYS,
+    SHA_RE,
+    check_hosts_allowed,
+    drop_copy,
+    drop_left_copies,
+    harness_pin,
+    harness_snapshot,
+    lock_dir,
+    snapshot,
+    unused_copies,
+)
 from mia_data.models import RERUNNERS, JobDone, LockTaken, Reservation
 from mia_data.publish import prepared_row
 from mia_data.seed import ID_RE
@@ -147,6 +158,7 @@ STAGE_JSON_LIMIT = 64 << 20  # stage.json carries a 4,096-value sample per chann
 KEEPER = "keeper"  # the cache keeper's lock owner
 KEEPER_LOCK_TTL_S = 900
 KEEPER_HEARTBEAT_S = 60  # the keep activity heartbeats at least this often, whatever step it is in
+COPY_PASS_S = 600  # a keeper pass starts no removal of a copy after this long: the rest goes with the next passes
 # The stages whose write also writes the event of the round's version, under the same word (the buffer id is the
 # round id; spec buffer-states §3.1). `retired` is retire_buffer's: a version a newer round left serving is
 # retired with no stage write.
@@ -491,8 +503,10 @@ class Activities:
         return row
 
     def _record(self, round_id: str, record: str) -> dict:
-        """The catalog record, from the round's catalog snapshot (the path the plan saw it at)."""
-        path = self.cfg.paths.catalog(self._pins(round_id).catalog_ref) / self._row(round_id, record)["path"]
+        """The catalog record, from the round's catalog snapshot (the path the plan saw it at), which is made
+        again when the keeper removed it."""
+        snapshot = catalog_snapshot(self.cfg, self._pins(round_id).catalog_ref, self.gh_catalog.tokens)
+        path = snapshot / self._row(round_id, record)["path"]
         return yaml.safe_load(path.read_text()) or {}
 
     def _binding_path(self, round_id: str, record: str) -> Path:
@@ -836,7 +850,7 @@ class Activities:
         set waits at review, gets a `resume`, which keeps what its round has; where its stage takes none (its
         saved crops were revoked) it gets a `go`. `again`: every dataset gets a `go`, a round from scratch,
         also one that is done or at review."""
-        entry = self._record(round_id, record)
+        entry = await asyncio.to_thread(self._record, round_id, record)
         if gaps := start_gaps(entry):  # buffer-api refuses a go for it: say why, once, instead of asking
             raise ValueError(f"{record}: the record cannot be run: {'; '.join(gaps)}")
         registry, folder = self.registry, dataset_folder(entry, record)
@@ -1125,7 +1139,7 @@ class Activities:
         trusted; prepared means a manifest.json published for that binding), copied into the round dir. Hosts the
         stage job needs, or the files a human must drop when a host is not allowed to jobs or a URL is manual://."""
         try:
-            folder = dataset_folder(self._record(round_id, record), record)
+            folder = dataset_folder(await asyncio.to_thread(self._record, round_id, record), record)
         except ValueError as error:
             return BindingInfo(False, errors=[str(error)])
         dataset_dir = self.cfg.paths.storage_root / folder
@@ -1213,7 +1227,8 @@ class Activities:
         }
         workspace = self._round_workspace(issue, round_id) / (f"stage-{record}" + (f"-r{rebuild}" if rebuild else ""))
         workspace.mkdir(parents=True, exist_ok=True)
-        write_atomic(workspace / "record.yaml", yaml.safe_dump(self._record(round_id, record), sort_keys=False))
+        entry = await asyncio.to_thread(self._record, round_id, record)
+        write_atomic(workspace / "record.yaml", yaml.safe_dump(entry, sort_keys=False))
         shutil.copyfile(self._binding_path(round_id, record), workspace / "binding.yaml")
         write_atomic(workspace / PLAN_FILE, json.dumps(plan_rule, indent=2))
         write_atomic(workspace / VOXEL_FILE, json.dumps(voxel_size_json(row), indent=2))
@@ -1678,8 +1693,9 @@ class Activities:
         sync datasets and assets; signal the workflows of serving and staged buffers (degraded, revoked, retire);
         the catalog when `keeper.catalog_sync_hours` have passed; rows building under an ended job reset;
         `.building-*` directories and empty raw directories older than `quota.hold_hours` removed; free assets
-        evicted per kind until under quota, and the report says by how much a kind stays over. With `dry_run` the
-        resets, removals and evictions are only reported. The catalog sync runs last, so a slow one never
+        evicted per kind until under quota, and the report says by how much a kind stays over; the copies jobs
+        read that none was given for COPY_DAYS removed. With `dry_run` the resets, removals and evictions are
+        only reported. The catalog sync runs last, so a slow one never
         holds up an eviction; a background task heartbeats through any single long step."""
         report, registry, quota, now = KeeperReport(), self.registry, self.cfg.quota, time.time()
         roots = (self.cfg.paths.raw_root, self.cfg.paths.staged_root)
@@ -1716,6 +1732,7 @@ class Activities:
                 await step("empty", self._keeper_empty(report, Path(path), roots, hold_s, now, dry_run))
             for kind in ("staged", "raw"):
                 await step(f"evict {kind}", self._keeper_evict(report, kind, roots, hold_s, now, dry_run))
+            await step("copies", self._keeper_copies(report, now, dry_run))
             await step("catalog sync", self._keeper_catalog(report, now))
         finally:
             beating.cancel()
@@ -1729,6 +1746,38 @@ class Activities:
         from .sweep import run_sweep
 
         return await run_sweep(self)
+
+    async def _keeper_copies(self, report: KeeperReport, now: float, dry_run: bool) -> None:
+        """Remove the copies that jobs read (snippets, snippet catalogs, harness, catalog) which nothing was given
+        for COPY_DAYS: whatever needs one again makes it (`mia_data.jobspec.kept`). A copy's time says when it was
+        last given out only since uses are noted, so the first pass writes down when that was and no pass removes
+        a copy until COPY_DAYS later. One copy at a time and none started after COPY_PASS_S, so the rest goes with
+        the next passes; a copy that fails is an error entry, and the next is still tried."""
+        started, mark = time.monotonic(), self.cfg.paths.state("keeper") / "copies-noted-since"
+        try:
+            noted_since = float(mark.read_text())
+        except (OSError, ValueError):
+            if not dry_run:
+                write_atomic(mark, str(int(now)))
+            return
+        if now - noted_since < COPY_DAYS * 86400:
+            return
+        if not dry_run:
+            for failed in await asyncio.to_thread(drop_left_copies, self.cfg):
+                report.errors.append(text(f"copies: {failed}", 500))
+        for kind, copy in await asyncio.to_thread(unused_copies, self.cfg, now):
+            if not dry_run:
+                if time.monotonic() - started >= COPY_PASS_S:
+                    return
+                try:
+                    if not await asyncio.to_thread(drop_copy, self.cfg, copy, now):
+                        continue  # given out since the look, or a copy of its commit is being made
+                except Exception as error:  # one copy's failure must not keep the others
+                    log.warning("keeper: copy %s not removed: %s", copy, error)
+                    report.errors.append(text(f"copies: {copy.name}: {error}", 500))
+                    continue
+                log.info("keeper: removed the %s copy %s, given to nothing for %d days", kind, copy.name, COPY_DAYS)
+            report.removed_copies.append(f"{kind} {copy.name}")
 
     async def _keeper_catalog(self, report: KeeperReport, now: float) -> None:
         """Sync the catalog's main head when the last sync is `keeper.catalog_sync_hours` old (or never ran)."""
