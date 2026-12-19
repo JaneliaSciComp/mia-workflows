@@ -16,6 +16,7 @@ from autodev.agent import (
     agent_hosts,
     csub_client,
     cut_off,
+    evidence_folder,
     hosts_marker,
     issue_hosts,
     job_script,
@@ -191,6 +192,16 @@ async def test_an_agent_job_reads_the_evidence_folder_of_its_own_issue_and_no_ot
     assert fake.submitted[2]["mounts"] == [{"path": ws.dir, "mode": "rw"}]
     plain = _jobs(tmp_path, FakeCsub())  # no evidence_dir configured: nothing is looked for
     assert plain.cfg.agent.evidence_dir is None
+
+
+def test_evidence_is_looked_for_only_where_a_directory_is_named(tmp_path):
+    plain = make_cfg(tmp_path)
+    plain.paths.evidence(3).mkdir(parents=True)  # another service's evidence, under a work root the two share
+    assert evidence_folder(plain, 3) is None
+    paths = {"state_dir": str(tmp_path / "state"), "work_root": str(tmp_path / "work")}
+    named = make_cfg(tmp_path, paths={**paths, "evidence_root": str(tmp_path / "left")})
+    (tmp_path / "left" / "issue-3").mkdir(parents=True)
+    assert evidence_folder(named, 3) == (tmp_path / "left" / "issue-3").resolve()
 
 
 def test_the_prompt_names_the_evidence_folder_when_there_is_one(tmp_path):

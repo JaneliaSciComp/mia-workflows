@@ -143,17 +143,22 @@ class Config(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _evidence_dir(cls, data):
-        """`agent.evidence_dir` is the older name of `paths.evidence_root`: either names the directory, and the
-        two may not name two."""
+        """`agent.evidence_dir` is the older name of `paths.evidence_root`: either names the directory for both,
+        and the two may not name two. An autodev that names neither looks for no evidence."""
         agent, paths = (data.get(key) for key in ("agent", "paths")) if isinstance(data, dict) else (None, None)
-        old = agent.get("evidence_dir") if isinstance(agent, dict) else None
-        if not old or not isinstance(paths, dict):
+        if not isinstance(paths, dict) or not isinstance(agent, dict | None):
             return data
-        new = paths.get("evidence_root")
+        old, new = (agent or {}).get("evidence_dir"), paths.get("evidence_root")
         new = new.get("path") if isinstance(new, dict) else new
-        if new and Path(new) != Path(old):
+        if old and new and Path(new) != Path(old):
             raise ValueError(f"agent.evidence_dir is {old} and paths.evidence_root is {new}: name one directory")
-        return {**data, "paths": {**paths, "evidence_root": paths.get("evidence_root") or old}}
+        if not (old or new):
+            return data
+        return {
+            **data,
+            "agent": {**(agent or {}), "evidence_dir": old or new},
+            "paths": {**paths, "evidence_root": paths.get("evidence_root") or old},
+        }
 
     @model_validator(mode="after")
     def _finish(self) -> Config:
@@ -199,12 +204,12 @@ class Config(BaseModel):
         secrets = [self.paths.state_dir, self.github.token_file, self.github.private_key_path]
         if (evidence := self.agent.evidence_dir) is not None:
             if not evidence.is_absolute():
-                raise ValueError(f"agent.evidence_dir: {str(evidence)!r} must be an absolute path")
+                raise ValueError(f"paths.evidence_root: {str(evidence)!r} must be an absolute path")
             self.agent.evidence_dir = evidence = evidence.resolve()
             for secret in filter(None, secrets):
                 secret = Path(secret).resolve()
                 if evidence == secret or evidence in secret.parents or secret in evidence.parents:
-                    raise ValueError(f"agent.evidence_dir overlaps {secret}, which the agent must not see")
+                    raise ValueError(f"paths.evidence_root overlaps {secret}, which the agent must not see")
         for index, mount in enumerate(self.agent.extra_mounts):
             if not mount.endswith(":ro"):
                 raise ValueError(f"agent.extra_mounts: {mount!r} must end with ':ro'")

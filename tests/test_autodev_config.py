@@ -70,8 +70,11 @@ def test_agent_constraints_rejected(tmp_path, agent):
 @pytest.mark.parametrize("evidence", ["evidence", "{state}", "{state}/sub", "{tmp}"])
 def test_an_evidence_dir_is_absolute_and_apart_from_what_the_agent_must_not_see(tmp_path, evidence):
     evidence = evidence.format(state=str(tmp_path / "state"), tmp=str(tmp_path))
-    with pytest.raises(ValueError, match="evidence_dir"):
+    with pytest.raises(ValueError, match="evidence_root"):
         make_cfg(tmp_path, github={"token_file": str(tmp_path / "tok")}, agent={"evidence_dir": evidence})
+    paths = {"state_dir": str(tmp_path / "state"), "work_root": str(tmp_path / "work"), "evidence_root": evidence}
+    with pytest.raises(ValueError, match="evidence_root"):
+        make_cfg(tmp_path, github={"token_file": str(tmp_path / "tok")}, paths=paths)
 
 
 def test_agent_evidence_dir_is_the_old_name_of_evidence_root(tmp_path):

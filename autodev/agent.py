@@ -108,6 +108,8 @@ def render_prompt(
 def evidence_folder(cfg: Config, issue: int) -> Path | None:
     """The folder of evidence left for this issue under `paths.evidence_root`, when there is one: found by the
     issue's number, never by a path an issue or a comment names. A link is not a folder of evidence."""
+    if cfg.agent.evidence_dir is None:  # no directory is named: the layout's default is another service's
+        return None
     folder = cfg.paths.evidence(issue)
     return folder if folder.is_dir() and not folder.is_symlink() else None
 
