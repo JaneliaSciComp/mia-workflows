@@ -110,6 +110,14 @@ def _snapshot_dir(cfg: Config, sha: str) -> Path:
     return cfg.paths.work_root / "_snapshots" / sha
 
 
+OFFERED_DIR = "catalog"  # in a commit's catalog directory and in an agent's workspace: one <name>.yaml per snippet
+
+
+def snippet_catalog_dir(cfg: Config, sha: str) -> Path:
+    """Where the catalog of snippets commit `sha` is kept (`snippets.catalog` builds it)."""
+    return cfg.paths.work_root / "_snippet_catalogs" / sha
+
+
 def snapshot(cfg: Config, sha: str, tokens: Callable[[], str | None] = lambda: None) -> Path:
     """`snippets/`, `WITHDRAWN.yaml` and `SPEC.md` of mia-snippets at `sha`, extracted once and read-only, at
     `work_root/_snapshots/<sha>`. The bare mirror in `state_dir` is fetched only when it lacks `sha`."""
@@ -430,7 +438,7 @@ def match_job(cfg: Config, args: JobArgs) -> JobSpec:
     reading and writing in its workspace.
 
     The caller has written `prompt.md` (match_prompt), `record.yaml`, `downloads.json`, any `conversion.json`
-    / `manifest.json`, `catalog/` and `SPEC.md` into the workspace, and made the snapshot of
+    / `manifest.json` and `SPEC.md` into the workspace, and made the snapshot and the catalog of
     `pins.snippets_commit`. Anthropic hosts come from the csub policy's [agents] table, never from here."""
     return _agent_job(cfg, "match", args)
 
@@ -444,17 +452,20 @@ def debug_job(cfg: Config, args: JobArgs) -> JobSpec:
 
 
 def _agent_job(cfg: Config, kind: str, args: JobArgs) -> JobSpec:
-    """Claude Code over `prompt.md` in the workspace, with the snippets snapshot and the record's hosts. Only the
-    debugger's workspace holds a binding the worker checked; a match workspace's is the agent's own draft, whose
-    URLs open no host."""
+    """Claude Code over `prompt.md` in the workspace, with the snippets snapshot and the record's hosts. The job
+    copies the descriptions of its commit's snippets to `catalog/`, in place of whatever is there: its tools find
+    files, and nothing behind a link. Only the debugger's workspace holds a binding the worker checked; a match
+    workspace's is the agent's own draft, whose URLs open no host."""
     workspace, pins = Path(args.workspace), args.pins
     record = yaml.safe_load((workspace / RECORD_FILE).read_text()) or {}
     urls = record_urls(record)
     if kind == "debug" and (workspace / BINDING_FILE).is_file():
         urls = urls + _binding(workspace, BINDING_FILE)[1]
     snapshot_dir = _snapshot_dir(cfg, pins.snippets_commit)
+    catalog_dir = snippet_catalog_dir(cfg, pins.snippets_commit)
     body = (
-        f"ln -sfn {quote(str(snapshot_dir))} snapshot && \\\n"
+        f"ln -sfn {quote(str(snapshot_dir))} snapshot && rm -rf {OFFERED_DIR} && \\\n"
+        f"cp -r --no-preserve=mode {quote(str(catalog_dir / OFFERED_DIR))} {OFFERED_DIR} && \\\n"
         f'claude -p "$(cat prompt.md)" --model {quote(cfg.agent.model)} '
         f"--max-budget-usd {cfg.limits.agent_max_budget_usd} {STREAM_FLAGS} \\\n"
         f'  --allowedTools "{MATCH_TOOLS}" --tools "{MATCH_AVAILABLE}" --restricted --strict-mcp-config \\\n'
@@ -467,7 +478,7 @@ def _agent_job(cfg: Config, kind: str, args: JobArgs) -> JobSpec:
         pins,
         body,
         hosts(urls, cfg),
-        [snapshot_dir],
+        [snapshot_dir, catalog_dir],
         record=pins.record,
         agent="claude",
         cpus=cfg.agent.cpus,
