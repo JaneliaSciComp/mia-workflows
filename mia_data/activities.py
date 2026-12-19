@@ -37,7 +37,7 @@ from autodev.jobs import JobSpec
 from mia_core import autonomy
 from mia_core.assets import raw_asset
 from mia_core.config import manifest_path
-from mia_core.hosts import csub_hosts, is_host_or_pattern, missing_hosts
+from mia_core.hosts import covered, csub_hosts, is_host_or_pattern, missing_hosts
 from mia_core.jobrecord import address, job_link, record_path, transferred_bytes
 from mia_core.judge.evidence import build as build_evidence
 from mia_core.judge.evidence import evidence_digest, read_claude_json
@@ -857,16 +857,17 @@ class Activities:
         """Charge a job to its root before it launches; a refusal names the cap. `usd` is the most Claude Code
         may count for the job, booked as what that costs here (`autonomy.price_factor`). With the job's `args`
         the reservation also takes the job's slot on each host it is given (`_slot_hosts`) and names the address
-        its record will have; a host with no slot free refuses with `wait` and is named. Without a root there is
-        no budget to check."""
+        its record will have; a host with no slot free refuses with `wait` and is named. The answer names the
+        hosts the reservation holds a slot on, which `submit` keeps the job to. Without a root there is no budget
+        to check."""
         if not root:
             return Reservation(True, "no budget")
         caps, paid = self.cfg.autonomy.caps(), usd * self.cfg.autonomy.price_factor
         given = await self._slot_hosts(kind, args) if args else []
         record = (address(self.cfg.paths.work_root, args.workspace) or "") if args else ""
         out = await asyncio.to_thread(self.registry.reserve, root, reservation_id, kind, paid, caps, given, record)
-        if out.get("ok"):
-            return Reservation(True)
+        if out.get("ok"):  # a reservation taken by an earlier try holds what that try was given
+            return Reservation(True, hosts=[str(host) for host in out.get("hosts", given)] if args else None)
         return Reservation(False, str(out.get("reason", "")), wait=bool(out.get("wait")), host=str(out.get("host", "")))
 
     @activity.defn(name="slot_room")
@@ -1385,7 +1386,9 @@ class Activities:
     async def _given(self, kind: str, args: JobArgs, snapshot_dir: Path | None) -> JobSpec:
         """The job's spec with every host the job is given: its own, each of which must be approved for its
         dataset (`check_usable`, as buffer-api answers; HostsNotAllowed otherwise), and the dataset's other
-        usable hosts (`usable_hosts`). A job that reaches no host (a judge) stays offline."""
+        usable hosts (`usable_hosts`). A job that reaches no host (a judge) stays offline. A job whose
+        reservation took slots (`args.slot_hosts`) is given no host it holds no slot on: one approved since
+        then is left out, and a host of its own that was not approved then is refused as it was then."""
         spec = self._spec(kind, args, snapshot_dir)
         if spec.allow_hosts:
             package_hosts = self.cfg.network.package_hosts
@@ -1393,7 +1396,17 @@ class Activities:
             asked = [*(host for host in spec.allow_hosts if host not in package_hosts), RAW_GITHUB]
             noted = await asyncio.to_thread(self.registry.dataset_hosts, args.pins.record, asked)
             check_usable(spec, noted["usable"], package_hosts)  # before the usable patterns join the spec
-            spec = with_hosts(spec, usable_hosts(noted))
+            more = usable_hosts(noted)
+            if args.slot_hosts is not None:
+                held = {*args.slot_hosts, *package_hosts}
+
+                def slotted(host: str) -> bool:  # as buffer-api counts: a name under a pattern has the pattern's
+                    return host in held or any(covered(host, pattern) for pattern in args.slot_hosts or ())
+
+                if no_slot := [host for host in spec.allow_hosts if not slotted(host)]:
+                    raise HostsNotAllowed(no_slot)
+                more = [host for host in more if slotted(host)]
+            spec = with_hosts(spec, more)
         return spec
 
     async def _slot_hosts(self, kind: str, args: JobArgs) -> list[str]:

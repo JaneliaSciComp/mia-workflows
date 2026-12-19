@@ -59,6 +59,7 @@ with workflow.unsafe.imports_passed_through():
         StageJobArgs,
         StageResult,
         job_key,
+        round_prefix,
     )
     from .status import render_ready, render_staged
 
@@ -286,6 +287,8 @@ class MiaBuffer:
         self.slot_waits: dict[str, tuple[str, list[str]]] = {}
         # record → the names its job was told to wait under: a host its binding named only at the second read
         self.full_under: dict[str, set[str]] = {}
+        # reservation → the hosts the ledger was last told it waits for: a look says only what differs from this
+        self.noted: dict[str, list[str]] = {}
         self.rebuild: list[tuple[asyncio.Task, DatasetStatus]] = []  # degraded datasets staging again (d-lifecycle)
         self.rebuild_slots: StageSlots | None = None  # their stage slots
         self.degraded_records: set[str] = set()  # records of the degraded signals the running rebuild answers
@@ -1454,6 +1457,7 @@ class MiaBuffer:
         self.room.clear()
         self.slot_waits.clear()
         self.full_under.clear()
+        self.noted.clear()
         for task in (ticker, looker):
             if task is not None:
                 task.cancel()
@@ -1467,25 +1471,34 @@ class MiaBuffer:
     async def _look_for_room(self) -> None:
         """While a name has nothing free: one look every SLOT_WAIT for the whole round, at how many slots each
         such name has free now. So a round's wait costs one activity a look, however many datasets wait. Each
-        look renews the ledger's note of every job that waits: the repair agent reads a wait, never a round that
-        hangs."""
+        look renews the ledger's note of every job of the round that waits: the repair agent reads a wait, never
+        a round that hangs. A look names only the jobs whose wait the ledger does not hold as it is now, and
+        those that wait no longer: a round of hundreds of waiters stays within its history."""
         assert self.state.pins
+        renew = round_prefix(self.state.issue, self.state.round_id or "")
         while any(free <= 0 for free in self.room.values()):
             await workflow.sleep(SLOT_WAIT)
             full = sorted(name for name, free in self.room.items() if free <= 0)
-            look = ("slot_room", self.state.pins.root, full, dict(sorted(self.slot_waits.values())))
+            waits = dict(sorted(self.slot_waits.values()))
+            fresh = {key: hosts for key, hosts in waits.items() if self.noted.get(key) != hosts}
+            gone = sorted(key for key in self.noted if key not in waits)
+            look = ("slot_room", self.state.pins.root, full, fresh, renew, gone)
             try:
                 found = await self._act(*look, seconds=300, result_type=dict[str, int])
             except ActivityError as error:  # buffer-api did not answer: the next look asks again
                 workflow.logger.warning("issue #%d: no look for room: %s", self.state.issue, error_message(error))
                 continue
+            for key in gone:
+                self.noted.pop(key, None)
+            self.noted.update(fresh)
             self.room.update(found)
 
-    async def _room(self, dataset: DatasetStatus, hosts: list[str]) -> None:
+    async def _room(self, dataset: DatasetStatus, hosts: list[str]) -> bool:
         """Before a dataset takes its stage slot and its lock: wait until nothing says that its job would be told
         to wait, and take its place from what the last look found. A name no job was refused under is asked for
         without a look. While it waits the dataset is `waiting-slot`, with the reason of its job's refusal or what
-        the last look found, and the round's look renews the note of its job."""
+        the last look found, and the round's look renews the note of its job. False: the round's day limit had
+        fired, so the dataset was dropped where it would have begun to wait."""
         names = list(
             dict.fromkeys(["", *(host.lower() for host in hosts), *sorted(self.full_under.get(dataset.record, ()))])
         )
@@ -1494,10 +1507,14 @@ class MiaBuffer:
             return [name for name in names if self.room.get(name, 1) <= 0]
 
         while waits := full():  # one look wakes every waiter: the first take it
+            key = job_key(self.state.issue, self.state.round_id or "", dataset.record, dataset.rebuilds)
+            if self.timed_out:  # _drop_waiting has run: nothing would drop this one later
+                self.noted.setdefault(key, [])  # the ledger may hold its job's refusal: the next look takes it away
+                await self._drop(dataset, f"still waiting-slot after {self.state.timeout_days:g} days")
+                return False
             if dataset.status != "waiting-slot":
                 host = next((name for name in waits if name), "")
                 self._set(dataset, "waiting-slot", NO_HOST_SLOT.format(host=host) if host else NO_JOB_SLOT)
-            key = job_key(self.state.issue, self.state.round_id or "", dataset.record, dataset.rebuilds)
             self.slot_waits[dataset.record] = (key, [name for name in waits if name])
             await workflow.wait_condition(lambda: not full())
         if dataset.status == "waiting-slot":
@@ -1507,6 +1524,7 @@ class MiaBuffer:
                 self.room[name] -= 1
         if any(self.room.get(name, 1) <= 0 for name in names):
             self._watch_room()
+        return True
 
     async def _tick_forever(self, limits: SourcingLimits) -> None:
         """Tick while someone waits: poll_minutes, doubling while no dataset changed status, up to
@@ -1793,8 +1811,8 @@ class MiaBuffer:
         late_quota = False  # after a lock wait the quota is asked with the lock in hand: a try costs one activity
         slotted = workflow.patched("host-slots")
         while True:
-            if slotted and not reuse:
-                await self._room(dataset, binding.hosts if online else [])
+            if slotted and not reuse and not await self._room(dataset, binding.hosts if online else []):
+                return  # dropped
             if online and not reuse and not late_quota and not await self._quota(dataset, owner, locked=False):
                 return  # dropped
             wanted = [] if reuse else sources

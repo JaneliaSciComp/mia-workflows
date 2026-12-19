@@ -393,13 +393,20 @@ class Activities:
 
     @activity.defn(name="slot_room")
     async def slot_room(
-        self, root: str, names: list[str], waiting: dict[str, list[str]] | None = None
+        self,
+        root: str,
+        names: list[str],
+        waiting: dict[str, list[str]] | None = None,
+        renew: str = "",
+        gone: list[str] | None = None,
     ) -> dict[str, int]:
         """How many more jobs may start now under each of `names`: "" is the root's concurrency cap, any other
         name a host's slots. A round that was told to wait reads this before it asks again; `waiting` are the
-        reservations it looks for, each with the hosts it waits for a slot on: the ledger notes them as waiting."""
+        reservations that began to wait or wait for other hosts since its last look, each with the hosts it waits
+        for a slot on: the ledger notes them as waiting. It keeps as waiting every noted reservation whose name
+        begins with `renew`, the round's, and takes away the notes of `gone`, which wait no longer."""
         caps = self.cfg.autonomy.caps()
-        return await asyncio.to_thread(self.registry.free, root, caps, names, waiting or {})
+        return await asyncio.to_thread(self.registry.free, root, caps, names, waiting or {}, renew, gone or [])
 
     @activity.defn(name="settle")
     async def settle(self, root: str, reservation_id: str, usd: float | None = None, fetched_bytes: int = 0) -> None:

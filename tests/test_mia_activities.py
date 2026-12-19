@@ -1740,7 +1740,9 @@ async def test_a_jobs_reservation_names_the_hosts_the_job_is_given(tmp_path):
     await t.a.read_match(str(ws))  # notes the refused host for the dataset
     root, args = "o/data#7", JobArgs(str(ws), ROUND, pins)
     key = job_key(1, ROUND, "match", 1)
-    assert await t.a.reserve(root, key, "match", 5.0, args) == Reservation(True)
+    held = ["cdn.example.org", "data.example.org"]
+    assert await t.a.reserve(root, key, "match", 5.0, args) == Reservation(True, hosts=held)
+    assert await t.a.reserve(root, key, "match", 5.0, args) == Reservation(True, hosts=held)  # asked again: the same
     assert t.ledger.slots_held() == {"cdn.example.org": 1, "data.example.org": 1}
     await t.a.submit(key, "match", args)
     (job,) = t.csub.submitted
@@ -1756,6 +1758,25 @@ async def test_a_jobs_reservation_names_the_hosts_the_job_is_given(tmp_path):
     assert await t.a.slot_room(root, ["cdn.example.org", ""]) == {"cdn.example.org": 0, "": 16}
     await t.a.settle(root, key)
     assert await t.a.slot_room(root, ["cdn.example.org"]) == {"cdn.example.org": 1}
+
+
+async def test_a_job_is_given_no_host_that_became_usable_after_its_reservation(tmp_path):
+    """A host approved between a job's reservation and its submit was given to the job, which held no slot on
+    it: a host with every slot taken got one job more. The job is given what its reservation holds, and one
+    whose own host held no slot is refused as it was when it asked."""
+    t = _setup(tmp_path)  # the base policy allows *.example.org
+    pins, ws = await _match_ws(t, {"outcome": "blocked", "reason": "refused", "hosts": ["cdn.example.org"]})
+    root, args, key = "o/data#7", JobArgs(str(ws), ROUND, pins), job_key(1, ROUND, "match", 1)
+    reservation = await t.a.reserve(root, key, "match", 5.0, args)
+    assert reservation.hosts == ["data.example.org"] and t.ledger.slots_held() == {"data.example.org": 1}
+    await t.a.read_match(str(ws))  # the dataset is refused a host, which the base policy allows: usable from now
+    assert (await t.a.reserve(root, key, "match", 5.0, args)).hosts == ["data.example.org"]  # as it was taken
+    await t.a.submit(key, "match", dataclasses.replace(args, slot_hosts=reservation.hosts))
+    (job,) = t.csub.submitted
+    assert set(job["allow_hosts"]) - set(t.cfg.network.package_hosts) == {"data.example.org"}
+    with pytest.raises(ApplicationError) as refused:  # a reservation taken while its own host was not approved
+        await t.a.submit("match-2", "match", dataclasses.replace(args, slot_hosts=[]))
+    assert refused.value.type == "HostsNotAllowed" and len(t.csub.submitted) == 1
 
 
 async def test_a_reservation_of_a_job_that_will_be_refused_a_host_takes_no_slot(tmp_path):

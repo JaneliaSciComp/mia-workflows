@@ -365,11 +365,15 @@ class Registry:
         caps: dict[str, float],
         hosts: Sequence[str],
         waiting: Mapping[str, Sequence[str]] | None = None,
+        renew: str = "",
+        gone: Sequence[str] = (),
     ) -> dict:
         """What is free now: {jobs, hosts}. `jobs` is how many more jobs the root may run at once under `caps`
         (None with no such cap), `hosts` the free slots of each of `hosts`. It reserves nothing; the reservations
-        of `waiting` (each with the hosts it waits for a slot on) are noted as waiting."""
+        of `waiting` (each with the hosts it waits for a slot on) are noted as waiting, those already noted whose
+        name begins with `renew` stay so, and the notes of `gone` are taken away."""
         body = {"caps": caps, "hosts": list(hosts), "waiting": {name: list(on) for name, on in (waiting or {}).items()}}
+        body |= {"renew": renew, "gone": list(gone)}
         return self.request("POST", f"/budgets/{quote(root, safe='')}/room", json=body)
 
     def free(
@@ -378,11 +382,13 @@ class Registry:
         caps: dict[str, float],
         names: Sequence[str],
         waiting: Mapping[str, Sequence[str]] | None = None,
+        renew: str = "",
+        gone: Sequence[str] = (),
     ) -> dict[str, int]:
         """How many more jobs may start now under each of `names`: "" is the root's jobs at once (1 with no
         such cap: nothing to wait for), any other name a host's slots. A round that was told to wait reads this
-        before it asks again, for the reservations `waiting`."""
-        found = self.room(root, caps, [name for name in names if name], waiting)
+        before it asks again, for the reservations `waiting` (`renew` and `gone` as in `room`)."""
+        found = self.room(root, caps, [name for name in names if name], waiting, renew, gone)
         free = {str(host): int(slots) for host, slots in found["hosts"].items()}
         if "" in names:
             free[""] = 1 if found["jobs"] is None else int(found["jobs"])

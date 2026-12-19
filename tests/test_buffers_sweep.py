@@ -565,6 +565,7 @@ def test_a_job_slot_still_held_after_its_job_ended_is_closed(world):
     workspace = work_root / f"issue-{number}" / f"i{number}-e1" / "match-1"
     workspace.mkdir(parents=True)
     write_submitted(work_root, workspace, service="mia-data", key=key, job_id="77", request={})
+    world.csub.alive.add("77")
     world.sweep(0.5)  # the job has no end
     assert ledger.budget(root)["running"] == 1
     write_finished(work_root, workspace, job_id="77", outcome={"state": "DONE", "exit_code": 0})
@@ -593,6 +594,7 @@ def test_a_left_reservation_of_a_stage_job_is_closed_by_the_record_it_names(worl
     key, workspace = _left(world, "issue-9/i9-e1/stage-rec-a")
     workspace.mkdir(parents=True)
     write_submitted(work_root, workspace, service="mia-buffers", key=key, job_id="78", request={})
+    world.csub.alive.add("78")
     world.sweep(0.6)  # the job has no end: it runs
     assert ledger.slots_held() == {"files.example.org": 1}
     write_finished(work_root, workspace, job_id="78", outcome={"state": "DONE", "exit_code": 0})
@@ -618,6 +620,27 @@ def test_a_left_reservation_of_a_snippet_job_is_closed(world, tmp_path):
     report = world.sweep(0.5)
     assert ledger.slots_held() == {}
     assert report["did"] == [f"{root}: closed the job slot of `{where}`, whose job has ended"]
+
+
+def test_a_reservation_whose_run_was_stopped_is_closed_once_the_cluster_forgot_its_job(world):
+    """A run that is force stopped while it waits for a job never writes the end of the job's record, and its
+    reservation kept a slot of the host for good: three of them and no job of the installation reads that
+    host. A cluster that cannot be asked says nothing about the job."""
+    ledger, work_root = world.service.ledger, world.cfg.paths.work_root
+    key, workspace = _left(world, "issue-9/i9-e1/stage-rec-a")
+    workspace.mkdir(parents=True)
+    write_submitted(work_root, workspace, service="mia-buffers", key=key, job_id="80", request={})
+    world.csub.alive.add("80")
+    world.sweep(0.6)
+    assert ledger.slots_held() == {"files.example.org": 1}
+    world.csub.alive.clear()
+    world.csub.status = lambda job_ids: 1 / 0
+    world.sweep(0.6)
+    assert ledger.slots_held() == {"files.example.org": 1}
+    del world.csub.status
+    report = world.sweep(0.6)
+    assert ledger.slots_held() == {} and ledger.budget("o/buffers#7")["running"] == 0
+    assert report["did"] == [f"o/buffers#7: closed the job slot of `{key}`, whose job the cluster no longer knows"]
 
 
 def test_a_reservation_whose_job_was_never_submitted_is_closed_after_thirty_minutes(world):

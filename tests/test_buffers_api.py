@@ -1435,6 +1435,34 @@ def test_a_look_for_room_renews_the_wait_note_of_the_job_it_is_for(tmp_path, mon
     assert s.ledger.slots_held() == {"files.example.org": 3}  # and still nothing taken
 
 
+def test_a_rounds_look_keeps_its_notes_by_their_names_and_says_each_waiter_once(tmp_path, monkeypatch):
+    """A buffer round with hundreds of waiters looked every five minutes for up to its day limit, and each look
+    named them all: its history would have passed Temporal's size limit. A look names a waiter once; after
+    that the round's notes stay by the beginning of their names, and the look names those that wait no longer."""
+    s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t")
+    for name in ("job-1", "job-2", "job-3"):
+        _reserve_on(s, name, ["files.example.org"])
+    start, on = api_module.time.time(), ["files.example.org"]
+    monkeypatch.setattr(api_module.time, "time", lambda: start)
+    look = lambda body: worker(s, "POST", "/budgets/o%2Fbuffers%237/room", {"hosts": on} | body)  # noqa: E731
+    look({"waiting": {"buf-7-r1-stage-a": on, "buf-7-r1-stage-b": on, "buf-7-r2-stage-c": on}, "renew": "buf-7-r1-"})
+    monkeypatch.setattr(api_module.time, "time", lambda: start + 300)
+    look({"renew": "buf-7-r1-", "gone": ["buf-7-r1-stage-b"]})
+    assert s.ledger.budget("o/buffers#7")["waiting"] == {"buf-7-r1-stage-a": start + 300, "buf-7-r2-stage-c": start}
+    waits = s.ledger.host_waits("files.example.org", start + 300)
+    assert [(wait["reservation"], wait["at"]) for wait in waits] == [
+        ("buf-7-r2-stage-c", start),
+        ("buf-7-r1-stage-a", start + 300),
+    ]
+    look({"waiting": {"buf-7-r1-stage-a": ["other.example.org"]}, "renew": "buf-7-r1-"})  # it waits for another now
+    assert [wait["reservation"] for wait in s.ledger.host_waits("files.example.org", start + 300)] == [
+        "buf-7-r2-stage-c"
+    ]
+    assert [wait["reservation"] for wait in s.ledger.host_waits("other.example.org", start + 300)] == [
+        "buf-7-r1-stage-a"
+    ]
+
+
 def test_a_host_under_a_pattern_the_job_also_names_takes_the_patterns_slot_alone(tmp_path):
     """A job reads `abc.dl.files.example` under the approved `*.dl.files.example` and is given both names: it is
     one job on one archive, so it takes one slot, where the pattern's limit is learned."""
@@ -4226,6 +4254,25 @@ def test_a_datasets_hosts_say_slots_and_whether_it_waits(tmp_path, _home):
     assert slots("rec-b") == {"held": 3, "limit": 3, "waiting": True}
     waits = call(s, "GET", "/hosts/data.example.org")[1]["slots"]["waiting"]
     assert [wait["number"] for wait in waits] == [number, 7]  # the dataset, and the buffer whose round stages rec-b
+
+
+def test_a_datasets_host_under_an_approved_pattern_says_the_patterns_slots(tmp_path, _home):
+    """A job that reads a host under an approved pattern is given both names and takes the pattern's slot. The
+    dataset's Hosts card said that nobody held a slot on the host and that the dataset did not wait, while the
+    pattern was full and had refused the dataset's job."""
+    from mia_data.models import job_key
+
+    s, _ = _sharing(tmp_path)
+    worker(s, "PUT", "/datasets/rec-a/hosts", {"hosts": ["abc.dl.files.example"]})
+    s._approve(["*.dl.files.example"], None, by="page", kind="dataset", number=None)
+    number = act(s, "/datasets/rec-a/actions", {"action": "go"})[1]["number"]
+    given = ["abc.dl.files.example", "*.dl.files.example"]
+    for name in ("job-1", "job-2", "job-3"):
+        assert _reserve_on(s, name, given)[1]["ok"]
+    assert _reserve_on(s, job_key(number, f"i{number}-e1", "crop", 1), given)[1]["wait"]
+    needs = call(s, "GET", "/datasets/rec-a/hosts")[1]["needs"]
+    (entry,) = [entry for entry in needs if entry["host"] == "abc.dl.files.example"]
+    assert entry["slots"] == {"held": 3, "limit": 3, "waiting": True}
 
 
 @pytest.mark.parametrize("hosts, records", [([RAW_GITHUB], None), (["github.com"], ["rec-a"]), (["10.1.2.3"], None)])

@@ -24,10 +24,11 @@ from temporalio import activity
 
 from autodev.activities import NO_COMMITS
 from autodev.github import GitHubError
+from autodev.jobs import STATUS_IDS
 from mia_core import autonomy
 from mia_core.checkout import code_digest
 from mia_core.config import manifest_path
-from mia_core.jobrecord import address, job_link, open_records, read_record, round_records
+from mia_core.jobrecord import JOB_ID_RE, address, job_link, open_records, read_record, round_records
 from mia_core.judge.evidence import read_claude_json
 from mia_core.registry import RegistryError
 from mia_core.untrusted import neutralize, write_atomic
@@ -304,26 +305,47 @@ class Sweep:
         with a write it gives up on after ten minutes, and a reservation left open counts against its request's
         `max_concurrent_jobs` and holds a slot on each of its hosts from then on. One whose job's record ended
         SLOT_ENDED_S ago is closed with what the record says the job cost (none for a job that is no agent's:
-        the reservation stands as the cost); one that names a record no job wrote SLOT_NEVER_S after it was
-        taken is closed at no cost: its job was never submitted."""
-        # ponytail: closes no slot whose job's record has no end, and counts no bytes the job fetched against
-        # `max_fetch_bytes`; ask the cluster by job id, and read the record's transfers, once either is seen to
-        # matter.
+        the reservation stands as the cost). One whose record has no end is closed once the cluster no longer
+        knows its job: the run that waited for the job was stopped, and LSF forgets a job an hour after it
+        ended. One that names a record no job wrote SLOT_NEVER_S after it was taken is closed at no cost: its
+        job was never submitted."""
+        # ponytail: counts no bytes the job fetched against `max_fetch_bytes`; read the record's transfers once
+        # that is seen to matter.
         for budget in await self._budgets():
-            for key, held in budget["open"].items():
-                if self.now - held["at"] < SLOT_ENDED_S:
-                    continue
-                record = await asyncio.to_thread(self._slot_record, key, held)
-                ended = _epoch(record.get("finished_at"))
-                if record and (not ended or self.now - ended < SLOT_ENDED_S):
-                    continue  # its job runs, or ended so lately that its round may still close the slot itself
+            old = {key: held for key, held in budget["open"].items() if self.now - held["at"] >= SLOT_ENDED_S}
+            records = {key: await asyncio.to_thread(self._slot_record, key, held) for key, held in old.items()}
+            open_jobs = [str(record.get("job_id")) for record in records.values() if record and not _ended(record)]
+            forgotten = await self._forgotten(open_jobs)
+            for key, held in old.items():
+                record = records[key]
+                ended = _ended(record)
+                if record and not ended and str(record.get("job_id")) not in forgotten:
+                    continue  # its job runs, or ended within the hour: the run that waits for it closes the slot
+                if ended and self.now - ended < SLOT_ENDED_S:
+                    continue  # ended so lately that its round may still close the slot itself
                 if not record and not (held.get("record") and self.now - held["at"] >= SLOT_NEVER_S):
                     continue
-                cost = (record.get("agent") or {}).get("cost_usd") if record else 0.0
+                cost = (record.get("agent") or {}).get("cost_usd") if ended else None if record else 0.0
                 paid = None if cost is None else cost * self.cfg.autonomy.price_factor
                 await self._ask(self.registry.settle, budget["root"], key, usd=paid)
-                why = "whose job has ended" if record else "whose job was never submitted"
-                self.report["did"].append(f"{budget['root']}: closed the job slot of `{key}`, {why}")
+                why = "has ended" if ended else "the cluster no longer knows" if record else "was never submitted"
+                self.report["did"].append(f"{budget['root']}: closed the job slot of `{key}`, whose job {why}")
+
+    async def _forgotten(self, job_ids: list[str]) -> set[str]:
+        """Those of the jobs that the cluster no longer knows. None of them when it cannot be asked: a job
+        nobody can ask about counts as alive."""
+        ids = sorted({job_id for job_id in job_ids if JOB_ID_RE.fullmatch(job_id)})
+        if not ids or self.activities.jobs is None:
+            return set()
+        try:
+            known: set[str] = set()
+            for start in range(0, len(ids), STATUS_IDS):
+                found = await asyncio.to_thread(self.activities.jobs.client.status, ids[start : start + STATUS_IDS])
+                known |= {str(status.job_id) for status in found}
+        except Exception as error:
+            log.warning("repair agent: csub status of %d jobs failed: %s", len(ids), error)
+            return set()
+        return set(ids) - known
 
     def _slot_record(self, key: str, held: dict) -> dict:
         """The record of the job an open reservation is for: the one at the address the reservation names (among
@@ -1283,6 +1305,11 @@ def _epoch(stamp: str | None) -> float:
         return datetime.fromisoformat(stamp or "").timestamp()
     except ValueError:
         return 0.0
+
+
+def _ended(record: dict) -> float:
+    """When the job of a record ended, 0 for a record with no end."""
+    return _epoch(record.get("finished_at"))
 
 
 async def run_sweep(activities: Activities, now: float | None = None) -> dict:

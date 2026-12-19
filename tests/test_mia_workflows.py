@@ -2978,7 +2978,8 @@ async def test_a_job_told_to_wait_looks_every_five_minutes_and_asks_when_a_slot_
     """Spec host-slots §5.2, §5.3: a job's reservation carries the job, whose hosts it takes a slot on. Told to
     wait, the round looks every five minutes whether the host has a slot free, one activity a look, and asks
     again once it has."""
-    m = Mocks(reservations={"match": [HOST_FULL, Reservation(True)]}, rooms=[{"files.example.org": 0}, {}])
+    took = Reservation(True, hosts=["files.example.org"])
+    m = Mocks(reservations={"match": [HOST_FULL, took]}, rooms=[{"files.example.org": 0}, {}])
     async with started(env, m) as h:
         await until(lambda: m.of("reserve"))
         await settled(h, m)
@@ -2994,7 +2995,8 @@ async def test_a_job_told_to_wait_looks_every_five_minutes_and_asks_when_a_slot_
     key, args = m.asked[0]
     # each look is for the job that waits: the ledger notes that it still does
     assert m.looked == [{key: ["files.example.org"]}] * 2
-    assert key == m.of("submit")[0][0] and args == m.of("submit")[0][2]  # the job that is submitted, as it is
+    # the job that is submitted, kept to the hosts its reservation holds a slot on
+    assert key == m.of("submit")[0][0] and dataclasses.replace(args, slot_hosts=took.hosts) == m.of("submit")[0][2]
 
 
 async def test_a_job_over_the_roots_jobs_at_once_looks_for_room_too(env):

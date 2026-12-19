@@ -274,7 +274,9 @@ class CsubJobs:
             write_finished, self.work_root, workspace, job_id=job_id, outcome=ended, usage=usage_of(status)
         )
         where = address(self.work_root, workspace) if self.work_root else None
-        if where and self.transfers_sink:  # also with no rows: the ledger then knows the job carried nothing
+        # also with no rows: the ledger then knows the job carried nothing. With None nobody knows what it
+        # carried, and its minutes on a host are no evidence of how the host held up
+        if where and self.transfers_sink and rows is not None:
             try:
                 await asyncio.to_thread(self.transfers_sink, where, rows, self.session)
             except Exception:  # best effort: a delivery never fails a wait

@@ -137,6 +137,7 @@ class Mocks(Held):
     ):
         self.rooms = rooms  # slot_room's answers in turn (the last repeats); default: one free under every name
         self.looked: list[dict[str, list[str]]] = []  # each slot_room's reservations, with the hosts each waits for
+        self.left: list[tuple[str, list[str]]] = []  # each slot_room's (renew, gone)
         self.asked: list[tuple[str, list[str] | None, str]] = []  # (key, hosts, workspace) of each reserve
         self.lost = lost or {}  # record → whether register_dataset finds its lock lost, in turn (the last repeats)
         self.register_locks: list[list[str] | None] = []  # the lock each register_dataset was given
@@ -396,9 +397,16 @@ class Mocks(Held):
             return turn(self.reservations, kind, Reservation(True))
 
         @activity.defn(name="slot_room")
-        async def slot_room(root: str, names: list[str], waiting: dict[str, list[str]] | None = None) -> dict[str, int]:
+        async def slot_room(
+            root: str,
+            names: list[str],
+            waiting: dict[str, list[str]] | None = None,
+            renew: str = "",
+            gone: list[str] | None = None,
+        ) -> dict[str, int]:
             rec("slot_room", names)
             self.looked.append(waiting or {})
+            self.left.append((renew, gone or []))
             return turn({"rooms": self.rooms}, "rooms", None) or dict.fromkeys(names, 1)
 
         @activity.defn(name="settle")
@@ -1679,7 +1687,9 @@ async def test_one_look_serves_every_dataset_that_waits_and_only_as_many_ask_as_
         await idle(h, m, "staged")
     assert len(m.of("reserve")) == 10 and len(m.of("submit")) == 5
     assert m.of("slot_room") == [(["zenodo.org"],), (["zenodo.org"],)]
-    assert len(m.looked[1]) == 3  # the three that still wait, though none of them has asked since
+    # the three that still wait are said no second time: the ledger keeps the round's notes, less the two served
+    assert m.looked[1] == {} and [renew for renew, _ in m.left] == ["buf-7-i7-e11-"] * 2
+    assert m.left[0][1] == [] and len(m.left[1][1]) == 2 and not set(m.left[1][1]) - set(m.looked[0])
 
 
 async def test_a_dataset_refused_a_host_its_first_binding_did_not_name_waits_for_that_host(env):
@@ -1717,6 +1727,35 @@ async def test_the_staged_gate_opens_over_a_dataset_that_waits_for_a_host_slot(e
         await until(lambda: len(m.of("register_dataset")) == 2, m=m)
         await settled(h, m)
         assert {d.status for d in (await h.query(MiaBuffer.status)).datasets} == {"servable"}
+
+
+async def test_a_dataset_that_would_start_to_wait_for_a_slot_after_the_timeout_is_dropped(env):
+    """With one stage slot, one dataset waits for it (behind the other's stage job) past the timeout; its own
+    job is then refused a host. Nothing drops a waiter after the day limit, so it is dropped where it would
+    have begun to wait, and the round ends."""
+    two = [DatasetPlan("first", "TEM", 0.6, False), DatasetPlan("second", "TEM", 0.4, False)]
+    m = Mocks(
+        plan=PlanResult(True, [], two, 1, levels=[1], patch=64, timeout_days=SHORT_DAYS),
+        limits=SourcingLimits(1, 120, "http://svc:8765"),
+        reservations={"stage": [Reservation(True), ZENODO_FULL]},
+        gate=asyncio.Event(),  # the stage job that got the slot is held
+    )
+    async with started(env, m, signal="go") as h:
+        await until(lambda: m.of("await"), m=m)
+        for _ in range(400):  # until the day limit fired
+            if any(e.event_type == EventType.EVENT_TYPE_TIMER_FIRED for e in (await h.fetch_history()).events):
+                break
+            await asyncio.sleep(0.05)
+        m.gate.set()
+        await ready(h, m)
+        await until(lambda: len(m.of("release_lock")) == 2, m=m)
+        await settled(h, m)
+        state = await h.query(MiaBuffer.status)
+    assert sorted((d.status, d.reason) for d in state.datasets) == [
+        ("dropped", "still waiting-slot after 6e-05 days"),
+        ("servable", ""),
+    ]
+    assert len(m.of("reserve")) == 2 and len(m.of("submit")) == 1 and not m.of("slot_room")
 
 
 async def test_a_job_over_the_roots_jobs_at_once_waits_with_nothing_in_hand(env):

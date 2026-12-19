@@ -567,6 +567,8 @@ class RoomBody(_Strict):
     hosts: list[str] = []
     # the reservations the look is for, each with the hosts it waits for a slot on: noted as waiting at the look
     waiting: dict[str, list[str]] = {}
+    renew: str = ""  # every noted reservation whose name begins with this still waits: a round's own
+    gone: list[str] = []  # reservations that wait no longer
 
 
 class SettleBody(_Strict):
@@ -1327,18 +1329,26 @@ class BufferService:
                 record_hosts = list(self.hosts.for_records({record: catalog}))
                 needs = self.hosts.needs(record, record_hosts, refused, rows, base)
         if needs:
-            self._with_slots(record, needs)
+            self._with_slots(record, needs, rows)
         return 200, {"hosts": refused, "approved": approved, "usable": usable, "needs": needs}, {}
 
-    def _with_slots(self, record: str, needs: list[dict]) -> None:
+    def _with_slots(self, record: str, needs: list[dict], rows: list[dict]) -> None:
         """Give each entry of a dataset's `needs` its host's `slots`: how many jobs hold one, the limit that
-        holds, and whether a job for this dataset waits for one (`waiting`)."""
+        holds, and whether a job for this dataset waits for one (`waiting`). A host under a pattern that is
+        approved for the dataset has the pattern's: its job is given both names and takes the pattern's slot
+        (`_reserve`)."""
         # ponytail: a snippet round's job for the dataset is not counted as the dataset's; its reservation is
         # under the snippets issue. Read the dataset's snippets issue once a card that says nothing misleads.
         held, number = self.ledger.slots_held(), (self.ledger.subject("dataset", record) or {}).get("number")
         waits = {wait["host"] for wait in self.ledger.host_waits() if job_of(wait["reservation"], record, number)}
+        patterns = {
+            row["host"]
+            for row in rows
+            if row["state"] == "approved" and row["record"] in ("", record) and pattern_domain(row["host"]) is not None
+        }
         for entry in needs:
-            host = entry["host"]
+            over = sorted((name for name in patterns if covered(entry["host"], name)), key=len)
+            host = over[0] if over else entry["host"]  # the widest: a pattern under another takes the other's slot
             entry["slots"] = {"held": held.get(host, 0), "limit": self._slot_limit(host), "waiting": host in waits}
 
     def _auto_hosts(self, record: str) -> list[str]:
@@ -2921,14 +2931,15 @@ class BufferService:
     def _room(self, root: str, *, query: dict[str, str], body: bytes) -> Response:
         """How many more jobs the root may run at once and how many slots each named host has free: what a round
         that was told to wait reads before it asks again. It reserves nothing, and it notes the reservations it is
-        for as waiting, each for the hosts it names."""
+        for as waiting, each for the hosts it names; a round that looks for many says each once, keeps them
+        noted by the beginning of their names (`renew`) and names those that wait no longer (`gone`)."""
         parsed = _parse(RoomBody, body)
         limits = {host: self._slot_limit(host) for host in sorted({host.lower() for host in parsed.hosts})}
         waiting = {
             name: [host.lower() for host in hosts if is_host_or_pattern(host.lower())]
             for name, hosts in parsed.waiting.items()
         }
-        return 200, self.ledger.room(root, parsed.caps, limits, waiting), {}
+        return 200, self.ledger.room(root, parsed.caps, limits, waiting, renew=parsed.renew, gone=parsed.gone), {}
 
     def _reserve(self, root: str, *, query: dict[str, str], body: bytes) -> Response:
         """Charge a job to its root and take its slot on each host it names, each within the host's limit. A

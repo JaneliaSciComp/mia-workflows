@@ -960,7 +960,8 @@ class MiaDataDataset:
             agent = limits.agent_max_budget_usd
             usd = {"match": agent, "debug": agent, "judge": limits.judge_max_budget_usd}.get(kind, 0.0)
             if workflow.patched("host-slots"):
-                await self._reserve(key, kind, usd, args, give_back)
+                # the job is given the hosts its reservation holds a slot on, and no host approved since
+                args = dataclasses.replace(args, slot_hosts=await self._reserve(key, kind, usd, args, give_back))
             else:
                 await self._reserve(key, kind, usd)
         walltime = timedelta(minutes=limits.walltime_min)
@@ -1006,13 +1007,14 @@ class MiaDataDataset:
 
     async def _reserve(
         self, key: str, kind: str, usd: float, args: JobArgs | None = None, give_back: bool = False
-    ) -> None:
+    ) -> list[str] | None:
         """The pause, then the root budget (spec autonomous-gates §8). A cap refusal ends the round; the concurrency
         cap alone is a wait: poll_minutes, doubling up to 30 minutes, then ask again.
 
         With the job's `args` (`host-slots`) the reservation also takes the job's host slots, and a job told to
         wait, for a host or for the root's jobs at once, looks every SLOT_WAIT whether a slot is free and asks
-        again when one is (`_free`). `give_back`: SlotWait instead, so that the caller gives its lock back first."""
+        again when one is (`_free`). `give_back`: SlotWait instead, so that the caller gives its lock back first.
+        It returns the hosts the reservation holds a slot on, None for a job that takes none."""
         state, tries = self.state, 0
         assert state.pins
         while True:
@@ -1021,7 +1023,7 @@ class MiaDataDataset:
             job = [args] if args else []
             reservation = await self._act("reserve", state.pins.root, key, kind, usd, *job, result_type=Reservation)
             if reservation.ok:
-                return
+                return reservation.hosts
             if not reservation.wait:
                 raise RoundFailed(f"root budget: {reservation.reason}", blocked=True)
             if args:

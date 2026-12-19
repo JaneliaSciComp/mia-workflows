@@ -1,7 +1,8 @@
 # MIA: one limit per host for every job, learned from what the host does — Spec
 
-**Status:** v0.5 · 2026-12-18 · approved 2026-12-18 with the defaults of §10; built on the branch
-`host-slots-spec` (§12 says what the build settled). v0.4 took in what the plan
+**Status:** v0.6 · 2026-12-19 · approved 2026-12-18 with the defaults of §10; built on the branch
+`host-slots-spec` (§12 says what the build settled). v0.6 takes in a second review of the branch (§5.3, §5.4,
+§12). v0.4 took in what the plan
 (`docs/plans/2026-12-18-host-slots.md`) settled in §5.3 and §5.8. v0.2 took in a review of v0.1, whose seven
 findings were each checked against the code and hold (§5.1 to §5.5, §9). v0.3 says where a limit is shown (§5.8,
 the user's). The direction is the user's (2026-12-18): preparation and staging share a single limit per host, and
@@ -165,8 +166,10 @@ it ends. The reservation now names the job's hosts and the address its job's rec
   round submits again after five minutes.
 - **A look says that its job still waits.** A waiting job no longer asks, so the look names the reservations
   it is for, each with the hosts it waits for, and the ledger notes them as waiting at the time of the look.
-  A buffer round names every dataset that waits, also one that never asked because the round knew its host to
-  be full. The host's page lists a job that has
+  A buffer round's look is for every dataset that waits, also one that never asked because the round knew its
+  host to be full. It names a job once; after that it keeps the round's notes by the beginning of their names
+  and names the jobs that wait no longer, so a round with hundreds of waiters stays within its history. The
+  host's page lists a job that has
   waited for hours, and the repair agent, which reads a round with no job and no activity as hung, reads a
   fresh note as a wait, for a dataset round and a buffer round alike.
 - **A buffer round's waiting costs one activity every five minutes, whatever waits.** A buffer round runs its
@@ -194,13 +197,17 @@ against its host for good, and a few would close an archive. The repair agent cl
 kind of job, a dataset round's, a buffer round's or a snippet round's, by the record address it names:
 
 - **Its job's record ended 15 minutes ago.** Closed with what the record says the job cost, as today.
+- **Its job's record has no end, and the cluster no longer knows the job.** The run that waited for the job
+  was force stopped, so nothing writes the end. LSF forgets a job an hour after it ended; a run that still
+  waits has closed the reservation itself by then. Closed with the reservation as the cost.
 - **No record exists at that address 30 minutes after the reservation was given.** Its job was never
   submitted. It is closed. Should the job be submitted after all, it runs without a slot, which a limit of
   this kind can bear. A record that ended before the reservation was given is an earlier job's in the same
   workspace and counts as none.
 
 Today's rule finds a reservation's record by the shape of a dataset round's job key, and skips one with no
-ended record. Both go: the reservation says where its record is.
+ended record. Both go: the reservation says where its record is, and the cluster says whether a job with no
+end still exists.
 
 ### 5.5 A host's limit
 
@@ -426,5 +433,20 @@ Left to the builder:
 
 A review of the whole branch (2026-12-18) found the last three and that a look renewed only the notes of jobs
 that had been refused; each has a test named after what it holds.
+
+A second review (2026-12-19) reported six defects, each checked against the code and fixed, with a test named
+after what it holds:
+
+- **A reservation whose run was force stopped** kept its slot for good: its job's record never gets an end.
+  It is closed once the cluster no longer knows the job (§5.4).
+- **A dataset job is kept to the hosts its reservation holds a slot on.** The reservation answers with them
+  and `submit` gives the job no other, so a host approved between the two is not reached without a slot.
+- **A buffer round's dataset that would begin to wait for a slot after the round's day limit is dropped**,
+  as one that is blocked by the quota then: nothing drops a waiter after the limit.
+- **A buffer round's look names a waiter once** (§5.3): with every waiter in every look, 200 waiters over the
+  14 days of the day limit came to more than Temporal's 50 MB of history.
+- **A job whose transfers nobody could read delivers nothing**, where it delivered an empty list: its minutes
+  on a host are no evidence for the learned limit.
+- **A dataset's Hosts card shows the pattern's slots** for a host under a pattern approved for the dataset.
 
 Owed: the check of §8 on the installation, after the merge.

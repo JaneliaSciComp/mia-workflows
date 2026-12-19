@@ -209,6 +209,8 @@ def test_assessment_budget_and_volume_paths():
         "caps": {"max_concurrent_jobs": 5},
         "hosts": ["files.example.org"],
         "waiting": {"job-2": ["files.example.org"]},
+        "renew": "",
+        "gone": [],
     }
     assert json.loads(seen[5].content) == look
 

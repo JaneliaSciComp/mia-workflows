@@ -269,6 +269,9 @@ class JobArgs:
     trusted: bool = False  # crop: reviewed code, dataset cache read-write
     existing: bool = False  # crop/verify: --existing <dataset folder>/manifest.json, when there is one
     crop_workspace: str | None = None  # verify: the crop job's workspace
+    # the hosts the job's reservation holds a slot on (`Reservation.hosts`): the job reaches no other, the package
+    # hosts aside. None: the job takes no slots
+    slot_hosts: list[str] | None = None
 
 
 @dataclass
@@ -400,6 +403,9 @@ class Reservation:
     reason: str = ""
     wait: bool = False  # the refusal paces work (the concurrency cap, a full host): wait and ask again, never fail
     host: str = ""  # the host that had no free slot, when that is the refusal
+    # the hosts the reservation holds a slot on, of a dataset round's job that takes slots: its job is given no
+    # other. None: the job takes no slots
+    hosts: list[str] | None = None
 
 
 @dataclass

@@ -1253,9 +1253,10 @@ class Ledger:
         limits: Mapping[str, int] | None = None,
     ) -> dict:
         """Charge a job to its root before it launches and take its slot on each of `hosts`, the hosts the job is
-        given for its dataset: {ok, reason, wait, usage, host}. The checks and the adds are one transaction: a job
-        gets its place in the budget and every slot, or nothing. A known reservation id (a repeated call) answers ok
-        without charging or taking again. A root with nothing running
+        given for its dataset: {ok, reason, wait, usage, host, hosts}. The checks and the adds are one transaction:
+        a job gets its place in the budget and every slot, or nothing. A known reservation id (a repeated call)
+        answers ok without charging or taking again. `hosts` are those the reservation has a slot on, as it was
+        taken: none of a refusal. A root with nothing running
         whose epoch is older than `max_days` starts a fresh one (counters reset): the caps bound an episode of work,
         and a request busy for `max_days` straight is the runaway they stop. A host that holds as many slots as
         `limits` gives it refuses with `wait`, as the concurrency cap does, and `host` names it. A job told to wait
@@ -1268,7 +1269,9 @@ class Ledger:
             stored = db.execute("SELECT data FROM budgets WHERE root = ?", (root,)).fetchone()
             row = json.loads(stored[0]) if stored else self._fresh_budget(root, now)
             if reservation_id in row["open"] or reservation_id in row["closed"]:
-                return {"ok": True, "reason": "", "wait": False, "usage": row, "host": ""}
+                slots = "SELECT host FROM host_slots WHERE root = ? AND reservation = ? ORDER BY host"
+                took = [host for (host,) in db.execute(slots, (root, reservation_id)).fetchall()]
+                return {"ok": True, "reason": "", "wait": False, "usage": row, "host": "", "hosts": took}
             if "max_days" in caps and not row["open"] and (now - row["since"]) / 86400 > caps["max_days"]:
                 row = {**self._fresh_budget(root, now), "epochs": int(row.get("epochs", 1)) + 1}
             reason, wait = self._over_caps(row, usd, caps, now)
@@ -1293,7 +1296,8 @@ class Ledger:
                     [(host, reservation_id, root, kind, record, now) for host in named],
                 )
             db.execute("INSERT OR REPLACE INTO budgets VALUES (?, ?, ?)", (root, json.dumps(row), now))
-        return {"ok": not reason, "reason": reason, "wait": wait, "usage": row, "host": full}
+        took = [] if reason else named
+        return {"ok": not reason, "reason": reason, "wait": wait, "usage": row, "host": full, "hosts": took}
 
     def settle(
         self,
@@ -1335,6 +1339,9 @@ class Ledger:
         limits: Mapping[str, int],
         waiting: Mapping[str, Sequence[str]] | None = None,
         now: float | None = None,
+        *,
+        renew: str = "",
+        gone: Sequence[str] = (),
     ) -> dict:
         """What is free now, for a round that was told to wait and looks before it asks again: {jobs, hosts}.
         `jobs` is how many more jobs `root` may run at once under `caps` (None with no such cap), `hosts` how
@@ -1343,17 +1350,28 @@ class Ledger:
         the reservations the look is for, each with the hosts it waits for a slot on: each is noted as waiting
         at the time of the look (the row's `waiting`, a `host_waits` row per host), so a job that waits long
         still reads as waiting, and so does one that never asked because its round knew the host to be full. A
-        reservation the root holds or has closed is no waiter, and a root with no budget row notes nothing."""
+        reservation the root holds or has closed is no waiter, and a root with no budget row notes nothing. A
+        round with many waiters names each once: every note of the root whose reservation begins with `renew`
+        is a wait at the time of this look too, and the notes of `gone` are removed."""
         now = time.time() if now is None else now
         with self._transaction() as db:
             stored = db.execute("SELECT data FROM budgets WHERE root = ?", (root,)).fetchone()
             row = json.loads(stored[0]) if stored else {}
             noted = {name: hosts for name, hosts in (waiting or {}).items() if stored and not self._known(row, name)}
-            if noted:
-                row.setdefault("waiting", {}).update(dict.fromkeys(noted, now))
-                db.execute("INSERT OR REPLACE INTO budgets VALUES (?, ?, ?)", (root, json.dumps(row), now))
+            if stored and (noted or renew or gone):
+                notes = row.setdefault("waiting", {})
+                for name in gone:
+                    notes.pop(name, None)
+                notes.update(dict.fromkeys(noted, now))
+                moved = [(root, name) for name in (*gone, *noted)]  # a wait is for the hosts last said
+                db.executemany("DELETE FROM host_waits WHERE root = ? AND reservation = ?", moved)
                 asked = [(host, name, root, now) for name, hosts in noted.items() for host in hosts]
                 db.executemany("INSERT OR REPLACE INTO host_waits VALUES (?, ?, ?, ?)", asked)
+                if renew:
+                    notes.update({name: now for name in notes if name.startswith(renew)})
+                    kept = (now, root, len(renew), renew)
+                    db.execute("UPDATE host_waits SET at = ? WHERE root = ? AND substr(reservation, 1, ?) = ?", kept)
+                db.execute("INSERT OR REPLACE INTO budgets VALUES (?, ?, ?)", (root, json.dumps(row), now))
             slots = db.execute("SELECT host, COUNT(*) FROM host_slots WHERE freed IS NULL GROUP BY host").fetchall()
         cap, held = caps.get("max_concurrent_jobs"), dict(slots)
         jobs = None if cap is None else int(cap) - int(row.get("running", 0))
