@@ -1,6 +1,6 @@
 # MIA: what the agent jobs cost — Spec
 
-**Status:** v0.5 · 2026-12-19 · draft, not approved. The question is the user's (2026-12-19): where the Claude
+**Status:** v0.6 · 2026-12-19 · draft, not approved. The question is the user's (2026-12-19): where the Claude
 spend goes, and what to change. Everything in §2 was measured: the job records of both installations for
 1 to 19 December 2026, and trial runs on the dev installation on 2026-12-19. Prices are list prices. v0.2 adds
 what a review of the developer trial found: its bindings were compared by the tests they pass, not by what
@@ -11,7 +11,8 @@ trial's figures (every replayed job in the means, a job that ended on its budget
 which savings are projections, and gives the rollout what counts as a failure (§7). v0.5 makes those
 failure lines means and shares, which a change that works can meet (§7), names where a record's token counts
 are read from (§3.1), and has a model trial judged against what is right, not against the other model (§2.3,
-§3.2).
+§3.2). v0.6 says what the developer's other tools reach (§2.5): the first change of §3.1 closes a gap in the
+sandbox, whatever it saves.
 
 ## 1. Intent
 
@@ -158,6 +159,12 @@ Opus 5.5 wrote no record fix in either case where Fable 5.2 wrote one.
   later ones, with 16 of the 100 and 20 of the 72 still over 18,000: an issue's length varies.
 - Of 6,198 tool calls in 150 developer jobs, 22 were of another tool (a tool search, the stop of a
   background command, a web fetch, a web search, a subagent); 27 of 1,162 jobs started a subagent.
+- **Some of those tools work outside the sandbox.** A job's web fetch goes through the job's proxy and is
+  refused a host the job was not given (18 of 25 fetches in dev's 544 developer runs). A web search is run by
+  Anthropic and comes back with the answer: one trial run searched the web so. The connectors of the login a
+  job runs under are reached the same way, and 122 of the 544 runs started with one or two of them connected;
+  so are the tools that start work on that account. No run called a connector or such a tool. The match
+  agent, the debugger and the judges name their tools and start with none of this.
 - `CLAUDE_CODE_PROMPT_CACHE_TTL=5m` before `claude` in a job's command makes its cache writes last five
   minutes. It stands in the command: a job's environment holds only the variables the csub policy names.
 - A request that comes over five minutes after the one before finds a five-minute cache gone and writes the
@@ -173,7 +180,8 @@ Opus 5.5 wrote no record fix in either case where Fable 5.2 wrote one.
 
 1. **The developer's job has the tools it is allowed.** Its command names them with `--tools` beside
    `--allowedTools`, and takes `--strict-mcp-config`, as the match agent's and the judges' commands do. A
-   developer job then has no web search, no subagent and no connector.
+   developer job then has no web search, no subagent and no connector. This one is taken for the sandbox
+   and not for its saving: what a job reads from the web and what it can reach is decided by its hosts.
 2. **The jobs on the judge's model write a five-minute cache.** The command of the crop judge, the review
    judge and the repair diagnosis (`mia_core.judge.evidence.command`) starts with
    `CLAUDE_CODE_PROMPT_CACHE_TTL=5m`. The match agent, the debugger and the developer keep the hour: §2.5's
