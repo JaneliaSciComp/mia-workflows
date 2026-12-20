@@ -2044,7 +2044,7 @@ def test_a_request_filed_from_either_list_resumes_its_datasets_or_says_restart()
         "const titles = [];\n"
         "for (const owner of [undefined, 7]) for (const restart of [false, true]) {\n"
         "  const box = document.createElement('span');\n"
-        "  prepareButton(box, ['u937', 'bcss'], null, null, restart ? 'Restart' : 'Resume', owner, restart);\n"
+        "  prepareButton(box, ['u937', 'bcss'], null, restart ? 'Restart' : 'Resume', owner, restart);\n"
         "  const button = walk(box).find(node => node.tag === 'button');\n"
         "  titles.push(button.attrs.title);\n"
         "  button.fire('click');\n"

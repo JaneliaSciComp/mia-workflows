@@ -403,7 +403,7 @@ function includedCard(subject, version, redraw) {
     }),
   );
 }
-// ---- the steps. Each draws its pane; `turnOf()` tells a step that loaded something whether it is still wanted.
+// ---- the steps. Each draws its pane; `wanted()` tells a step that loaded something whether it is still the one to draw.
 // the footer of a step: on the left the way back, on the right a line on where things stand and the way forward.
 // `bar`: where it is drawn; a step whose pane ends in a long table gives one of its own, above that table.
 function foot(back, hint, forward, bar = $("bufferFoot")) {

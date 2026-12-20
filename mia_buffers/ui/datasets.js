@@ -141,8 +141,8 @@ export function chosenBox(chosen, done, owner) {
     box.hidden = !chosen.size;
     if (!chosen.size) return;
     count.textContent = `${plural(chosen.size, "dataset")} selected`;
-    prepareButton(resume, [...chosen], null, filed, "Resume", owner, false);
-    prepareButton(restart, [...chosen], null, filed, "Restart", owner, true);
+    prepareButton(resume, [...chosen], filed, "Resume", owner, false);
+    prepareButton(restart, [...chosen], filed, "Restart", owner, true);
   };
   return { box, show };
 }
@@ -154,7 +154,7 @@ export function viewDatasetList(_arg, params) {
     );
     return;
   }
-  // a link into the list (Preparation's "in progress") names its filters; a bare #datasets keeps what was set
+  // a link into the list (a count of Preparation, say) names its filters; a bare #datasets keeps what was set
   if (params && [...params.keys()].length) {
     for (const name of Object.keys(DS_FILTER)) DS_FILTER[name] = params.get(name) || "";
     const state = TABLE_STATE.get("datasets");
