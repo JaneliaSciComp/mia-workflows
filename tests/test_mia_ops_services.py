@@ -404,6 +404,17 @@ def test_stack_rejects_services_sharing_a_state_dir(tmp_path, fake):
         )
 
 
+def test_stack_rejects_services_that_name_a_shared_directory_differently(tmp_path, fake):
+    from mia_ops.manifest import load_manifest
+
+    path = write_mia_yaml(tmp_path)
+    Stack(load_manifest(path))  # as written the services agree
+    own = f"mia-data: {{app: mia-data, paths: {{raw_root: {tmp_path}/elsewhere}},"
+    path.write_text(path.read_text().replace("mia-data: {app: mia-data,", own))
+    with pytest.raises(SystemExit, match="paths.raw_root: mia-data has .*elsewhere and mia-buffers has"):
+        Stack(load_manifest(path))
+
+
 def test_stack_rejects_services_sharing_a_deployment(tmp_path, fake):
     write_configs(tmp_path)
     (tmp_path / "autodev2.yaml").write_text((tmp_path / "autodev.yaml").read_text().replace("ad-state", "ad2-state"))
@@ -426,8 +437,8 @@ def test_mia_buffers_app_mounts(tmp_path):
     assert app.module == "mia_buffers.cli" and app.config_env == "MIA_BUFFERS_CONFIG"
     assert app.extra_mounts(cfg) == [
         ("--ro", cfg.harness.dir),
-        ("--ro", cfg.paths.storage_root),
         ("--rw", cfg.paths.raw_root),
+        ("--ro", cfg.paths.storage_root),
         ("--rw", cfg.paths.staged_root),
         ("--rw", cfg.paths.local_root / "locks"),
     ]

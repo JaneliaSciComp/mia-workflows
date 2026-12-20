@@ -70,6 +70,7 @@ Check permissions and restrict access to the service before startup. Page action
 Keep the ledger's service directory outside every writable sandbox mount.</td></tr>
 <tr><td>temporal.state_dir, csub.run_dir</td><td>Local disk for managed Temporal and runtime sockets. Verify space and ownership.</td></tr>
 <tr><td>paths.work_root, storage_root, raw_root, staged_root</td><td>Shared with jobs. Training nodes must read the staged path under the same absolute name.</td></tr>
+<tr><td>paths.records_root, inputs_root, evidence_root</td><td>Optional. Left out, each lies in the work root. Set, <code>inputs_root</code> and <code>evidence_root</code> lie inside the csub policy's <code>allowed_roots</code>, because jobs mount them, and mia-data and mia-buffers must name the same one (Reference, Directories).</td></tr>
 <tr><td>paths.state_root</td><td>Prefer backed-up storage separate from the ledger disk. Check the service-specific state directory for backups and archives.</td></tr>
 <tr><td>csub.policy_dir</td><td>Under home, accessible to the broker but outside writable worker mounts.</td></tr>
 </tbody></table>
@@ -104,6 +105,12 @@ Every worker re-reads the file before each job.</li>
 <p><code>max_usd</code> is money paid. An agent job is reserved at its per-run cap. It is settled at the cost that
 Claude Code reports for it (<code>JobDone.cost_usd</code>, list price). Both amounts are multiplied by
 <code>autonomy.price_factor</code>. A job whose cost nobody read keeps its reservation as its cost.</p></li>
+<li><p><b>How many jobs read one host at once is in <code>network.host_slots</code>.</b></p>
+<p>Every job that reads a dataset's files holds a slot on each host it is given. <code>start</code> (3) is a host's
+limit, and <code>max</code> (12) is the most any host gets. buffer-api learns a limit for each host from how long
+its jobs waited at each number of jobs, and shows it on the host's page. The learned limit holds only with
+<code>adaptive: true</code>. Until then every host's limit is <code>start</code>. The Reference says how slots are
+taken (Host slots) and how a limit is learned (A host's limit).</p></li>
 <li><p><b>A worker's own limits are in <code>temporal</code>.</b></p>
 <p>The number of activities a worker runs at once on its main queue is <code>max_activities</code>. The number of
 cluster jobs it waits for at once on its await queue is <code>max_awaits</code>. A service's block may set its
@@ -118,8 +125,9 @@ activity (a job submit) hold up every round's next step.</p></li>
 sandbox: localhost inside it is not the host.</p>
 <p>If clients use a different address through a proxy, set <code>service.public_url</code> for links and training
 examples. Workers still call <code>service.url</code>.</p>
-<p>Match the buffers service's <code>storage_root</code> to mia-data's prepared outputs. The default raw cache
-is mia-data's <code>&lt;work_root&gt;/_cache</code>.</p>
+<p>mia-data and mia-buffers share the saved crops, the raw cache, the job records, the copies jobs read and the
+evidence. Name each once, in the shared <code>paths</code> block: <code>mia up</code> refuses a file whose services
+name two. The default raw cache is <code>&lt;work_root&gt;/_cache</code>.</p>
 <p><code>buffers_repo</code> identifies workflows and budget roots. It is not an issue queue.</p>
 <h2 id="chapter-admin-2">2. Start, stop and observe</h2>
 <p>
@@ -239,7 +247,8 @@ can bring usage above it.</li>
 </ul>
 <p>The raw cache is <code>raw_root</code>. It holds source files that a reader took whole or a person placed. The
 staged cache is <code>staged_root</code>. It holds the pyramids that buffers serve.</p>
-<p>The keeper is the only code that deletes under the two roots. What the caches hold and how a round uses them is in
+<p>The keeper is the only code that deletes under the two roots, and the only one that removes a copy jobs read.
+What the caches hold and how a round uses them is in
 the <a href="#docs/reference/6">Reference, The cache</a>.</p>
 <p><b>The keeper.</b> <code>MiaCacheKeeper</code> runs on the schedule <code>&lt;deployment&gt;-keeper</code> every
 <code>keeper.minutes</code>. <code>mia-buffers schedule apply</code> applies the schedule, and <code>mia up</code> runs
@@ -264,6 +273,12 @@ the oldest <code>last_used</code> first, and free assets only. A free asset meet
 </ul>
 <p>An evicted row keeps <code>state: evicted</code>, <code>bytes: 0</code>. The keeper renames a directory to
 <code>.building-evicted-*</code> before it removes it, so a half-removed artifact is never reused.</p></li>
+<li><p>It removes the copies jobs read that no job was given for 30 days. A copy holds one commit of the snippets,
+of their catalog, of the harness or of the dataset catalog, in a directory named after the commit. Whatever needs
+one again makes it, so nothing is lost with a removal but the time to make it.</p>
+<p>A copy's time says when it was last given out. The keeper's first pass writes down since when that holds
+(<code>&lt;state_dir&gt;/keeper/copies-noted-since</code>), and no pass removes a copy until 30 days later.</p>
+<p>A pass starts no removal after ten minutes. What is left goes with the next passes.</p></li>
 <li>It syncs the catalog of <code>main</code> when the last sync is older than
 <code>keeper.catalog_sync_hours</code>. The mark file is <code>&lt;state_dir&gt;/keeper/catalog-synced-at</code>.</li>
 </ol>
@@ -271,6 +286,12 @@ the oldest <code>last_used</code> first, and free assets only. A free asset meet
 registry (<code>PUT /keeper</code>) and the Cache tab shows it.</p>
 <p><code>quota.*_bytes: 0</code> means unlimited (the default). When nothing is evictable and a root is still over
 quota, the report says by how much.</p>
+<p><code>quota.headroom_bytes</code> is also the room the share itself keeps. While the filesystem of a root that
+jobs fill has less free, buffer-api starts no dataset job and no stage job: each waits, and the Cache tab marks
+the share's meter. This holds with unlimited quotas too, and <code>headroom_bytes: 0</code> turns it off: an
+installation with less free than its headroom starts no job from its next start on. Nothing frees the space by
+itself. Free some, or lower a quota so that the keeper evicts
+(<a href="#docs/reference/room-on-the-share">Reference, Room on the share</a>).</p>
 <p>Only the buffers worker's keeper deletes under the roots. buffer-api never does.</p>
 <p>Keep <code>quota.hold_hours</code> above the queue wait plus the stage walltime, for a build whose row write was
 lost.</p>
@@ -444,6 +465,54 @@ applications. If checks fail before the switch, fix the problem without changing
 <code>pixi run mia release PREVIOUS_TAG</code> from the current checkout. Then repeat verification.
 A rollback does not revert the harness, ledger, shared files or Temporal history.</p></li>
 </ol>
+<h3 id="admin-move-the-layout">Move directories to other roots</h3>
+<p>The raw cache, the job records, the copies that jobs read and the judges' evidence each lie where a setting of
+the <code>paths</code> block says (<a href="#docs/reference/directories">Reference, Directories</a>). To give one
+another place, the installation is stopped, the setting is changed and the directory is renamed.
+<code>scripts/move_share_layout.py</code> makes the renames from two configs: the <code>mia.yaml</code> the
+installation ran with and the one it will run with. It copies no file, so it takes seconds, and a place must be on
+the filesystem it was on. The work root, the staged root, the storage root, the state directories and the
+host-local root cannot be moved this way: running rounds and handed-out descriptors hold their paths.</p>
+<ol>
+<li>Look at the installation's jobs on the cluster while it still runs, and go on when it has none, or only jobs
+that end soon. A running job mounts the old names, so nothing is renamed while one is alive, and the installation
+stays stopped until the last has ended. csub runs each job in a directory under the installation's csub state
+directory, which <code>bjobs -l</code> shows in the job's command: that tells its jobs from those of another
+installation of the same account.</li>
+<li>Run <code>mia down</code> with no service named, which stops Temporal too, and keep a copy of
+<code>mia.yaml</code>: this is <code>OLD.yaml</code>. A stopped installation starts no new job.</li>
+<li>List the installation's jobs again and write those still alive to a file: it must be empty before the move.
+Let a stage job end by itself. A dataset round's agent job that would take long may be killed: its round fails
+and, once, runs again by itself after the start.</li>
+<li>Write the new settings into <code>mia.yaml</code> and keep a copy of that too: <code>NEW.yaml</code>. A service
+with a work root of its own names its own <code>records_root</code>, and one that sets
+<code>agent.evidence_dir</code> names the new evidence root there or drops the line. Add the new directories to the
+<code>allowed_roots</code> of the csub base policy.</li>
+<li>On the installation's host, run <code>python scripts/move_share_layout.py OLD.yaml NEW.yaml --live-jobs
+FILE</code> with the installation's python. It prints each move, what it leaves in the work root because it does not know it, and the
+<code>incoming</code> directories where a person delivers a dataset's files under their new names: pass those on
+to whoever was asked for the files. It moves <code>_buffers</code>, <code>_judge-eval</code> and
+<code>cleaner</code>, which no setting names, to <code>retired/</code> beside the raw cache. It refuses, and says
+why, while a service or Temporal runs, a lock is held, a job is alive, two moves name one place or one lies inside
+another, or a source or destination is a link, on another filesystem, missing or already there. A lock that a
+stopped worker left lapses after fifteen minutes. A directory the installation never made, such as the snippet
+catalogs of one that ran no snippet round, is made empty by hand.</li>
+<li>Run it again with <code>--apply</code>. It writes its plan to <code>share-move.json</code> under
+<code>paths.local_root</code> before the first rename and marks each move there. If it is cut off, the same
+command with the same two files finishes it; it stops, changing nothing, where the disk is in a state the
+journal does not explain.</li>
+<li>Run <code>mia up</code>, then the script with <code>--check</code> in place of <code>--apply</code>. It has
+buffer-api scan the caches and names every raw cache whose row and directory disagree, a job record that cannot
+be read, and anything in the work root that is no tree of
+workspaces nor a directory the config names. Run <code>--check</code> once before the move too, with the running
+<code>mia.yaml</code> as both files: what it names then, other than the old names in the work root, was so
+before.</li>
+</ol>
+<p>The way back is <code>mia down</code> with no service named, an empty job list, the script with
+<code>--undo</code> and the two files as <code>--apply</code> got them, the old <code>mia.yaml</code>, and
+<code>mia up</code>. The script takes back only what its journal names under those two files, byte for byte, and
+<code>mia pause</code> rewrites <code>mia.yaml</code>: hence the copies. The same release reads either layout.
+Once the move is kept, remove <code>share-move.json</code>: a later move starts with none.</p>
 <p>Installing, the relay, a release and what a change owes an installation by hand are in the repository's
 <a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/docs/deployment.md">deployment and release procedures</a>.
 They also say where to look when the page is slow.</p>

@@ -35,18 +35,29 @@ from mia_core import autonomy
 from mia_core.assets import cache_key, cache_missing, raw_asset, read_files_json
 from mia_core.config import manifest_path
 from mia_core.fs import dir_bytes
-from mia_core.jobrecord import address, job_link, record_path
+from mia_core.jobrecord import job_link
 from mia_core.judge import policy
 from mia_core.locks import LockLost, heartbeat_through, release_or_log, take_or_holder
 from mia_core.registry import Registry, RegistryError, best_effort
-from mia_core.temporal import heartbeats
+from mia_core.temporal import heartbeats, this_round
 from mia_core.untrusted import loads, neutralize, read_untrusted, text, texts, write_atomic
 from mia_data.activities import mia_permanent_errors
 from mia_data.binding import hosts as job_hosts
 from mia_data.binding import missing_hosts, usable_hosts
 from mia_data.catalog import dataset_folder
 from mia_data.config import round_open
-from mia_data.jobspec import SHA_RE, check_hosts_allowed, harness_pin, harness_snapshot, lock_dir, snapshot
+from mia_data.jobspec import (
+    COPY_DAYS,
+    SHA_RE,
+    check_hosts_allowed,
+    drop_copy,
+    drop_left_copies,
+    harness_pin,
+    harness_snapshot,
+    lock_dir,
+    snapshot,
+    unused_copies,
+)
 from mia_data.models import RERUNNERS, JobDone, LockTaken, Reservation
 from mia_data.publish import prepared_row
 from mia_data.seed import ID_RE
@@ -147,6 +158,7 @@ STAGE_JSON_LIMIT = 64 << 20  # stage.json carries a 4,096-value sample per chann
 KEEPER = "keeper"  # the cache keeper's lock owner
 KEEPER_LOCK_TTL_S = 900
 KEEPER_HEARTBEAT_S = 60  # the keep activity heartbeats at least this often, whatever step it is in
+COPY_PASS_S = 600  # a keeper pass starts no removal of a copy after this long: the rest goes with the next passes
 # The stages whose write also writes the event of the round's version, under the same word (the buffer id is the
 # round id; spec buffer-states §3.1). `retired` is retire_buffer's: a version a newer round left serving is
 # retired with no stage write.
@@ -251,6 +263,7 @@ class Activities:
             self.sweep,
             self.paused,
             self.reserve,
+            self.slot_room,
             self.settle,
             self.assess_board,
             self.unregister_volumes,
@@ -365,15 +378,49 @@ class Activities:
         return await asyncio.to_thread(autonomy.paused, manifest_path())
 
     @activity.defn(name="reserve")
-    async def reserve(self, root: str, reservation_id: str, kind: str, usd: float) -> Reservation:
-        """Charge a job to its root before it launches; a refusal names the cap. A round from before the root
+    async def reserve(
+        self,
+        root: str,
+        reservation_id: str,
+        kind: str,
+        usd: float,
+        hosts: list[str] | None = None,
+        workspace: str = "",
+    ) -> Reservation:
+        """Charge a job to its root before it launches and take its slot on each of `hosts`, the hosts the job is
+        given, the package hosts aside: every job reads those, and they count for none. `workspace` gives the
+        address the job's record will have. A refusal names the cap or the host. A round from before the root
         pins (empty root) has no budget to check."""
         if not root:
             return Reservation(True, "no budget")
         caps = self.cfg.autonomy.caps()
-        out = await asyncio.to_thread(self.registry.reserve, root, reservation_id, kind, usd, caps)
+        packages = {host.lower() for host in self.cfg.network.package_hosts}
+        named = [host for host in hosts or [] if host.lower() not in packages]
+        record = (self.cfg.paths.address(workspace) or "") if workspace else ""
+        asked = (root, reservation_id, kind, usd, caps, named, record, this_round())
+        out = await asyncio.to_thread(self.registry.reserve, *asked)
         ok = bool(out.get("ok"))
-        return Reservation(ok, "" if ok else str(out.get("reason", "")), wait=bool(out.get("wait")) and not ok)
+        if ok:
+            return Reservation(True)
+        return Reservation(False, str(out.get("reason", "")), wait=bool(out.get("wait")), host=str(out.get("host", "")))
+
+    @activity.defn(name="slot_room")
+    async def slot_room(
+        self,
+        root: str,
+        names: list[str],
+        waiting: dict[str, list[str]] | None = None,
+        renew: str = "",
+        gone: list[str] | None = None,
+    ) -> dict[str, int]:
+        """How many more jobs may start now under each of `names`: "" is the root's concurrency cap, any other
+        name a host's slots. A round that was told to wait reads this before it asks again; `waiting` are the
+        reservations that began to wait or wait for other hosts since its last look, each with the hosts it waits
+        for a slot on: the ledger notes them as waiting. It keeps as waiting every noted reservation whose name
+        begins with `renew`, the round's, and takes away the notes of `gone`, which wait no longer."""
+        caps = self.cfg.autonomy.caps()
+        look = (root, caps, names, waiting or {}, renew, gone or [], this_round())
+        return await asyncio.to_thread(self.registry.free, *look)
 
     @activity.defn(name="settle")
     async def settle(self, root: str, reservation_id: str, usd: float | None = None, fetched_bytes: int = 0) -> None:
@@ -435,10 +482,10 @@ class Activities:
     def _round_dir(self, round_id: str) -> Path:
         if not ROUND_RE.fullmatch(round_id):
             raise ValueError(f"bad round id {round_id!r}")
-        return self.cfg.paths.state_dir / "rounds" / round_id
+        return self.cfg.paths.state("rounds") / round_id
 
     def _round_workspace(self, issue: int, round_id: str) -> Path:
-        return self.cfg.paths.work_root / f"issue-{int(issue)}" / self._round_dir(round_id).name
+        return self.cfg.paths.round(issue, self._round_dir(round_id).name)
 
     def _pins(self, round_id: str) -> BufferPins:
         return BufferPins(**json.loads((self._round_dir(round_id) / "pins.json").read_text()))
@@ -458,13 +505,10 @@ class Activities:
         return row
 
     def _record(self, round_id: str, record: str) -> dict:
-        """The catalog record, from the round's catalog snapshot (the path the plan saw it at)."""
-        path = (
-            self.cfg.paths.work_root
-            / "_catalog"
-            / self._pins(round_id).catalog_ref
-            / self._row(round_id, record)["path"]
-        )
+        """The catalog record, from the round's catalog snapshot (the path the plan saw it at), which is made
+        again when the keeper removed it."""
+        snapshot = catalog_snapshot(self.cfg, self._pins(round_id).catalog_ref, self.gh_catalog.tokens)
+        path = snapshot / self._row(round_id, record)["path"]
         return yaml.safe_load(path.read_text()) or {}
 
     def _binding_path(self, round_id: str, record: str) -> Path:
@@ -675,7 +719,6 @@ class Activities:
             cfg.service.page_url,
             poll_minutes=cfg.temporal.poll_minutes,
             max_tick_minutes=MAX_POLL_MINUTES,
-            per_source=cfg.sourcing.per_source,
         )
 
     # --- the issue ---------------------------------------------------------------------------
@@ -743,8 +786,8 @@ class Activities:
         listed); empty when there is none."""
         links = {}
         for workspace in workspaces:
-            where = address(self.cfg.paths.work_root, workspace)
-            if where and record_path(self.cfg.paths.work_root, where).is_file():
+            where = self.cfg.paths.address(workspace)
+            if where and self.cfg.paths.record_file(where).is_file():
                 links[Path(workspace).name] = job_link(self.cfg.service.page_url, where)
         return render_jobs(links)
 
@@ -809,7 +852,7 @@ class Activities:
         set waits at review, gets a `resume`, which keeps what its round has; where its stage takes none (its
         saved crops were revoked) it gets a `go`. `again`: every dataset gets a `go`, a round from scratch,
         also one that is done or at review."""
-        entry = self._record(round_id, record)
+        entry = await asyncio.to_thread(self._record, round_id, record)
         if gaps := start_gaps(entry):  # buffer-api refuses a go for it: say why, once, instead of asking
             raise ValueError(f"{record}: the record cannot be run: {'; '.join(gaps)}")
         registry, folder = self.registry, dataset_folder(entry, record)
@@ -1098,7 +1141,7 @@ class Activities:
         trusted; prepared means a manifest.json published for that binding), copied into the round dir. Hosts the
         stage job needs, or the files a human must drop when a host is not allowed to jobs or a URL is manual://."""
         try:
-            folder = dataset_folder(self._record(round_id, record), record)
+            folder = dataset_folder(await asyncio.to_thread(self._record, round_id, record), record)
         except ValueError as error:
             return BindingInfo(False, errors=[str(error)])
         dataset_dir = self.cfg.paths.storage_root / folder
@@ -1186,7 +1229,8 @@ class Activities:
         }
         workspace = self._round_workspace(issue, round_id) / (f"stage-{record}" + (f"-r{rebuild}" if rebuild else ""))
         workspace.mkdir(parents=True, exist_ok=True)
-        write_atomic(workspace / "record.yaml", yaml.safe_dump(self._record(round_id, record), sort_keys=False))
+        entry = await asyncio.to_thread(self._record, round_id, record)
+        write_atomic(workspace / "record.yaml", yaml.safe_dump(entry, sort_keys=False))
         shutil.copyfile(self._binding_path(round_id, record), workspace / "binding.yaml")
         write_atomic(workspace / PLAN_FILE, json.dumps(plan_rule, indent=2))
         write_atomic(workspace / VOXEL_FILE, json.dumps(voxel_size_json(row), indent=2))
@@ -1534,9 +1578,8 @@ class Activities:
         """Put one row on the buffer's status board. `job`: the workspace of the dataset's last job; the row
         names its record's address, if it left one. A write buffer-api refuses is logged and dropped; one that
         does not reach it is raised, so Temporal runs the activity again, which keeps its scheduled time."""
-        work_root = self.cfg.paths.work_root
-        where = address(work_root, job) if job else None
-        if where and not record_path(work_root, where).is_file():
+        where = self.cfg.paths.address(job) if job else None
+        if where and not self.cfg.paths.record_file(where).is_file():
             where = None
         try:
             self.registry.put_buffer_dataset(buffer, record, status, reason, where, at)
@@ -1652,8 +1695,9 @@ class Activities:
         sync datasets and assets; signal the workflows of serving and staged buffers (degraded, revoked, retire);
         the catalog when `keeper.catalog_sync_hours` have passed; rows building under an ended job reset;
         `.building-*` directories and empty raw directories older than `quota.hold_hours` removed; free assets
-        evicted per kind until under quota, and the report says by how much a kind stays over. With `dry_run` the
-        resets, removals and evictions are only reported. The catalog sync runs last, so a slow one never
+        evicted per kind until under quota, and the report says by how much a kind stays over; the copies jobs
+        read that none was given for COPY_DAYS removed. With `dry_run` the resets, removals and evictions are
+        only reported. The catalog sync runs last, so a slow one never
         holds up an eviction; a background task heartbeats through any single long step."""
         report, registry, quota, now = KeeperReport(), self.registry, self.cfg.quota, time.time()
         roots = (self.cfg.paths.raw_root, self.cfg.paths.staged_root)
@@ -1690,6 +1734,7 @@ class Activities:
                 await step("empty", self._keeper_empty(report, Path(path), roots, hold_s, now, dry_run))
             for kind in ("staged", "raw"):
                 await step(f"evict {kind}", self._keeper_evict(report, kind, roots, hold_s, now, dry_run))
+            await step("copies", self._keeper_copies(report, now, dry_run))
             await step("catalog sync", self._keeper_catalog(report, now))
         finally:
             beating.cancel()
@@ -1704,11 +1749,43 @@ class Activities:
 
         return await run_sweep(self)
 
+    async def _keeper_copies(self, report: KeeperReport, now: float, dry_run: bool) -> None:
+        """Remove the copies that jobs read (snippets, snippet catalogs, harness, catalog) which nothing was given
+        for COPY_DAYS: whatever needs one again makes it (`mia_data.jobspec.kept`). A copy's time says when it was
+        last given out only since uses are noted, so the first pass writes down when that was and no pass removes
+        a copy until COPY_DAYS later. One copy at a time and none started after COPY_PASS_S, so the rest goes with
+        the next passes; a copy that fails is an error entry, and the next is still tried."""
+        started, mark = time.monotonic(), self.cfg.paths.state("keeper") / "copies-noted-since"
+        try:
+            noted_since = float(mark.read_text())
+        except (OSError, ValueError):
+            if not dry_run:
+                write_atomic(mark, str(int(now)))
+            return
+        if now - noted_since < COPY_DAYS * 86400:
+            return
+        if not dry_run:
+            for failed in await asyncio.to_thread(drop_left_copies, self.cfg):
+                report.errors.append(text(f"copies: {failed}", 500))
+        for kind, copy in await asyncio.to_thread(unused_copies, self.cfg, now):
+            if not dry_run:
+                if time.monotonic() - started >= COPY_PASS_S:
+                    return
+                try:
+                    if not await asyncio.to_thread(drop_copy, self.cfg, copy, now):
+                        continue  # given out since the look, or a copy of its commit is being made
+                except Exception as error:  # one copy's failure must not keep the others
+                    log.warning("keeper: copy %s not removed: %s", copy, error)
+                    report.errors.append(text(f"copies: {copy.name}: {error}", 500))
+                    continue
+                log.info("keeper: removed the %s copy %s, given to nothing for %d days", kind, copy.name, COPY_DAYS)
+            report.removed_copies.append(f"{kind} {copy.name}")
+
     async def _keeper_catalog(self, report: KeeperReport, now: float) -> None:
         """Sync the catalog's main head when the last sync is `keeper.catalog_sync_hours` old (or never ran)."""
         from .cli import catalog_sync  # the `catalog sync` command's body; imported here, not with the activities
 
-        mark = self.cfg.paths.state_dir / "keeper" / "catalog-synced-at"
+        mark = self.cfg.paths.state("keeper") / "catalog-synced-at"
         try:
             last = float(mark.read_text())
         except (OSError, ValueError):

@@ -10,6 +10,7 @@ import {
   fmtBytes,
   folderLink,
   ghIcon,
+  helpLink,
   kv,
   num,
   pct,
@@ -26,11 +27,10 @@ import { load, S } from "./api.js";
 import { pagedTable, pageOf } from "./table.js";
 
 // ---- cache
-function meter(label, used, quota) {
-  const over = quota > 0 && used > quota;
+function meter(label, used, quota, over = quota > 0 && used > quota, note = "") {
   return el(
     "div",
-    {},
+    { class: "metric" },
     el("div", { class: "label small" }, label),
     el(
       "div",
@@ -47,18 +47,37 @@ function meter(label, used, quota) {
     el(
       "div",
       { class: "small" },
-      quota > 0 ? `${fmtBytes(used)} of ${fmtBytes(quota)} (${pct(used / quota)})` : `${fmtBytes(used)} · unlimited`,
+      (quota > 0 ? `${fmtBytes(used)} of ${fmtBytes(quota)} (${pct(used / quota)})` : `${fmtBytes(used)} · unlimited`) +
+        note,
     ),
   );
+}
+// the room of the share (`disk` of /meta) as a meter: what is used of the filesystem that counts, named by its
+// root and marked while jobs wait for room; where the share could not be read, that in the meter's place;
+// nothing for a service that reads no share
+export function diskMeter(disk) {
+  if (!disk?.total && !disk?.error) return null;
+  if (!disk.total)
+    return el(
+      "div",
+      { class: "metric" },
+      el("div", { class: "label small" }, "share"),
+      el("div", { class: "small" }, `The share ${disk.error}.`),
+    );
+  const note = ` · ${fmtBytes(disk.free)} free` + (disk.short ? " · jobs wait for room" : "");
+  const drawn = meter(`share (${disk.root})`, disk.total - disk.free, disk.total, !!disk.short, note);
+  if (disk.error) drawn.append(el("div", { class: "small" }, `Part of it ${disk.error}.`));
+  return drawn;
 }
 const list = xs => (xs?.length ? el("div", {}, ...xs.map(x => el("div", { class: "mono" }, x))) : "none");
 export async function viewCache() {
   const root = $("cacheBody");
   root.replaceChildren(el("div", { class: "empty" }, "loading…"));
-  const [raw, staged, keeper] = await Promise.all([
+  const [raw, staged, keeper, now] = await Promise.all([
     load("/assets/raw?limit=1"),
     load("/assets/staged?limit=1"),
     load("/keeper"),
+    load("/meta"), // for the room of the share as it reads now
   ]);
   const quota = S.meta.quota || {},
     roots = S.meta.roots || {},
@@ -86,20 +105,26 @@ export async function viewCache() {
     { label: "issue", cell: a => ghIcon(repo, a.issue) },
   ];
   const job = { key: "job", label: "job", cell: a => (data(a).job ? el("code", {}, data(a).job) : "") };
+  const rules = [
+    quota.hold_hours ? `A free asset is held ${num(quota.hold_hours)} h before the keeper may evict it.` : "",
+    quota.headroom_bytes
+      ? `The keeper starts evicting when a cache has less than ${fmtBytes(quota.headroom_bytes)} of headroom under its quota.`
+      : "",
+    quota.headroom_bytes ? `No job starts while the share has less than ${fmtBytes(quota.headroom_bytes)} free.` : "",
+  ];
+  const totals = card(
+    "Totals against the quotas",
+    rules.filter(Boolean).join(" "),
+    helpLink("#docs/admin/5", "How to check capacity and eviction"),
+    meter("raw cache", raw?.bytes || 0, quota.raw_bytes),
+    meter("staged pyramids", staged?.bytes || 0, quota.staged_bytes),
+    diskMeter(now?.disk),
+  );
   root.replaceChildren(
     el(
       "section",
       { class: "grid2" },
-      card(
-        "Totals against the quotas",
-        quota.hold_hours ? `A free asset is held ${num(quota.hold_hours)} h before the keeper may evict it.` : null,
-        el("a", { href: "#docs/admin/5" }, "How to check capacity and eviction"),
-        meter("raw cache", raw?.bytes || 0, quota.raw_bytes),
-        meter("staged pyramids", staged?.bytes || 0, quota.staged_bytes),
-        quota.headroom_bytes
-          ? el("div", { class: "small" }, `headroom kept free: ${fmtBytes(quota.headroom_bytes)}`)
-          : null,
-      ),
+      totals,
       card(
         "The keeper's last pass",
         S.meta.keeper?.minutes
@@ -113,6 +138,7 @@ export async function viewCache() {
               ["reset stale", list(k.stale)],
               ["removed building", list(k.removed_building)],
               ["removed empty", list(k.removed_empty)],
+              ["removed copies", k.removed_copies?.length > 20 ? num(k.removed_copies.length) : list(k.removed_copies)],
               ["spared (locked)", list(k.locked)],
               [
                 "over quota",
@@ -338,8 +364,12 @@ const CAUSE_WORDS = {
 };
 const causeWords = cause => CAUSE_WORDS[cause] || cause;
 const stepWords = step => STEP_WORDS[step.do] || step.do;
-// a job's record under its job's name; one of autodev's on a snippets issue (`<owner>__<repo>/issue-<n>/…`) says so
-const jobName = where => where.replace(/^[^/]+__[^/]+\/issue-(\d+)\/.*\//, "snippets #$1 ").replace(/^.*\//, "");
+// a job's record under its job's name; one of autodev's on a snippets issue (`<owner>__<repo>/issue-<n>/…`, by the
+// pattern `/meta` serves) says so
+export function jobName(where, meta = S.meta || {}) {
+  const snippet = new RegExp(meta.snippet_address_pattern || "^[^/]+__[^/]+/issue-(\\d+)/").exec(where);
+  return (snippet ? `snippets #${snippet[1]} ` : "") + where.replace(/^.*\//, "");
+}
 const jobLink = where => ({ href: "#job/" + where, name: jobName(where) });
 export function caseRows(cases) {
   // a case as the page shows it. The row: what it is about, the problem in a few words, a status and how far the

@@ -262,6 +262,8 @@ input[type=range]{accent-color:var(--accent);width:140px;vertical-align:middle}
 dl.kv{display:grid;grid-template-columns:max-content 1fr;gap:2px 14px;font-size:13px;margin:0}
 dl.kv dt{color:var(--fg2)}
 dl.kv dd{margin:0;overflow-wrap:anywhere;min-width:0}
+.metric{padding:14px 0}
+.help{float:right;border-radius:999px;padding:1px 8px;font-weight:600;margin-left:8px}  /* a link to the part of the docs about a card or a step, in its upper right corner */
 .meter{height:12px;background:var(--grid);border-radius:999px;overflow:hidden;margin:6px 0 4px}
 .meter i{display:block;height:100%;background:var(--accent);border-radius:999px}
 .meter.over i{background:var(--warn)}

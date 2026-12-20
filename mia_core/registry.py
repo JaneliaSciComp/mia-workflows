@@ -6,7 +6,7 @@ import asyncio
 import functools
 import logging
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from types import TracebackType
 from typing import Any
@@ -17,6 +17,7 @@ import httpx
 from mia_core import jobrecord
 from mia_core.checkout import code_digest, head_commit
 from mia_core.config import ServiceCfg
+from mia_core.layout import Layout
 
 SYNC_TIMEOUT_S = 600.0  # a sync walks a whole root (du, stage.json reads): minutes, not the 30 s of a lookup
 BUFFERS_PAGE = 200  # the largest page `GET /buffers` gives (mia_buffers.explore.PAGE_LIMIT)
@@ -343,10 +344,61 @@ class Registry:
     def assessment(self, assessment_id: str) -> dict | None:
         return self._lookup(f"/assessments/{quote(assessment_id, safe='')}")
 
-    def reserve(self, root: str, reservation_id: str, kind: str, usd: float, caps: dict[str, float]) -> dict:
-        """Charge a job to its root: {ok, reason, usage}."""
+    def reserve(
+        self,
+        root: str,
+        reservation_id: str,
+        kind: str,
+        usd: float,
+        caps: dict[str, float],
+        hosts: Sequence[str] = (),
+        record: str = "",
+        waiter: tuple[str, str] = ("", ""),
+    ) -> dict:
+        """Charge a job to its root and take its slot on each of `hosts`, the hosts it is given for its dataset:
+        {ok, reason, wait, usage, host}. `record` is the address its record will have. `waiter` is the round that
+        asks, as (Temporal namespace, workflow id): buffer-api tells it when a slot it was refused is freed."""
         body = {"reservation_id": reservation_id, "kind": kind, "usd": usd, "caps": caps}
+        body |= {"hosts": list(hosts), "record": record, "namespace": waiter[0], "workflow": waiter[1]}
         return self.request("POST", f"/budgets/{quote(root, safe='')}/reserve", json=body)
+
+    def room(
+        self,
+        root: str,
+        caps: dict[str, float],
+        hosts: Sequence[str],
+        waiting: Mapping[str, Sequence[str]] | None = None,
+        renew: str = "",
+        gone: Sequence[str] = (),
+        waiter: tuple[str, str] = ("", ""),
+    ) -> dict:
+        """What is free now: {jobs, hosts}. `jobs` is how many more jobs the root may run at once under `caps`
+        (None with no such cap), `hosts` the free slots of each of `hosts`. It reserves nothing; the reservations
+        of `waiting` (each with the hosts it waits for a slot on) are noted as waiting, those already noted whose
+        name begins with `renew` stay so, and the notes of `gone` are taken away. `waiter` is the round that looks
+        (as in `reserve`)."""
+        body = {"caps": caps, "hosts": list(hosts), "waiting": {name: list(on) for name, on in (waiting or {}).items()}}
+        body |= {"renew": renew, "gone": list(gone), "namespace": waiter[0], "workflow": waiter[1]}
+        return self.request("POST", f"/budgets/{quote(root, safe='')}/room", json=body)
+
+    def free(
+        self,
+        root: str,
+        caps: dict[str, float],
+        names: Sequence[str],
+        waiting: Mapping[str, Sequence[str]] | None = None,
+        renew: str = "",
+        gone: Sequence[str] = (),
+        waiter: tuple[str, str] = ("", ""),
+    ) -> dict[str, int]:
+        """How many more jobs may start now under each of `names`: "" is the root's jobs at once (1 with no
+        such cap: nothing to wait for), any other name a host's slots. A round that was told to wait reads this
+        before it asks again, for the reservations `waiting` (`renew`, `gone` and `waiter` as in `room`)."""
+        found = self.room(root, caps, [name for name in names if name], waiting, renew, gone, waiter)
+        free = {str(host): int(slots) for host, slots in found["hosts"].items()}
+        if "" in names:
+            free[""] = 1 if found["jobs"] is None else int(found["jobs"])
+        return free
 
     def settle(
         self, root: str, reservation_id: str, *, usd: float | None = None, fetched_bytes: int = 0, staged_bytes: int = 0
@@ -388,17 +440,17 @@ def best_effort(action: Callable[[], Any], what: str, log: logging.Logger) -> bo
     return True
 
 
-async def put_transfers_again(registry: Registry, work_root: Path, log: logging.Logger, days: float = 7.0) -> int:
-    """Put to the ledger the transfer rows of every record under `work_root` that ended in the last `days` days
+async def put_transfers_again(registry: Registry, paths: Layout, log: logging.Logger, days: float = 7.0) -> int:
+    """Put to the ledger the transfer rows of every record of `paths` that ended in the last `days` days
     (a put replaces, so rows already there stay as they are). One record per thread hop, so a cancel lands
     between records; a put that fails is logged and the rest go on, a walk that fails is logged and ends the pass.
     The number of records delivered."""
-    delivered, ended = 0, jobrecord.ended_since(work_root, time.time() - days * 86400)
+    delivered, ended = 0, jobrecord.ended_since(paths, time.time() - days * 86400)
     while True:
         try:
             found = await asyncio.to_thread(next, ended, None)
         except OSError as error:
-            log.warning("the walk of job records under %s stopped: %s", work_root, error)
+            log.warning("the walk of job records under %s stopped: %s", paths.records_root, error)
             return delivered
         if found is None:
             return delivered
@@ -413,13 +465,13 @@ async def report_worker(
     service: str,
     log: logging.Logger,
     retry_s: float = 30.0,
-    work_root: Path | None = None,
+    paths: Layout | None = None,
 ) -> None:
     """Tell the registry what code this worker loaded (read now, when it starts), again until it is written:
     buffer-api may come up after the worker does, and the repair agent compares the last report it has. Once that is
-    written, with a `work_root`, the transfer rows of its recent job records are put again."""
+    written, with `paths`, the transfer rows of its recent job records are put again."""
     started_on = (service, head_commit(), code_digest())
     while not await asyncio.to_thread(best_effort, lambda: registry.put_worker(*started_on), "worker commit", log):
         await asyncio.sleep(retry_s)
-    if work_root is not None:
-        await put_transfers_again(registry, work_root, log)
+    if paths is not None:
+        await put_transfers_again(registry, paths, log)

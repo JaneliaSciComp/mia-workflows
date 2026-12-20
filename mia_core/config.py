@@ -16,6 +16,8 @@ from urllib.parse import urlparse
 import yaml
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from .layout import Layout
+
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 
 MANIFEST_ONLY = frozenset({"host", "sandbox_dir", "services"})  # top-level keys no service config receives
@@ -277,7 +279,7 @@ def service_config(manifest: dict, name: str) -> dict:
             theirs, paths = (other.get("github"), other.get("paths")) if isinstance(other, dict) else (None, None)
             if _app_of(other) == "autodev" and isinstance(theirs, dict) and isinstance(paths, dict):
                 if snippets_repo and theirs.get("repo") == snippets_repo and isinstance(paths.get("work_root"), str):
-                    result["snippets_work_root"] = paths["work_root"]
+                    result["snippets_paths"] = service_config(manifest, _name_of(services, other))["paths"]
     paths = result.get("paths")
     if isinstance(paths, dict) and "state_root" in paths:
         state_root = paths.pop("state_root")
@@ -285,6 +287,59 @@ def service_config(manifest: dict, name: str) -> dict:
             raise ValueError("paths.state_root must be a path string")
         paths.setdefault("state_dir", str(Path(state_root) / name))
     return result
+
+
+def _name_of(services: dict, block: object) -> str:
+    return next(name for name, other in services.items() if other is block)
+
+
+# the directories two services both use, by the apps of the two: each must name the same one
+SHARED_ROOTS = ("raw_root", "storage_root", "inputs_root", "evidence_root", "records_root")
+
+
+def _named(config: dict, root: str) -> str | None:
+    """Where service config `config` has `root`, as its layout resolves it; None when it has none."""
+    paths = config.get("paths") or {}
+    if not paths.get("work_root"):  # a service with a config file of its own: the manifest does not say
+        return None
+    value = getattr(Layout(**{"state_dir": "/", **paths}), root) if root in Layout.model_fields else paths.get(root)
+    value = value.get("path") if isinstance(value, dict) else value
+    return os.path.normpath(os.path.expanduser(str(value))) if value else None
+
+
+def layouts_disagree(manifest: dict) -> list[str]:
+    """A sentence for each directory that two services of `manifest` share and name differently: a service's
+    `paths` block may override the shared one, and two services with two raw caches would each be right alone.
+    Of the autodev services only the one on mia-data's snippets repo is asked, and only where it names its
+    evidence itself: one that names none looks for none. A service with a config file of its own is not asked."""
+    services = manifest.get("services")
+    services = services if isinstance(services, dict) else {}
+    asked = [name for name, block in services.items() if isinstance(block, dict) and "config" not in block]
+    configs = {name: service_config(manifest, name) for name in asked}
+    by_app = {app: [name for name in asked if _app_of(services[name]) == app] for app in APP_NAMESPACE}
+    pairs = [
+        (first, other, root) for first in by_app["mia-data"] for other in by_app["mia-buffers"] for root in SHARED_ROOTS
+    ]
+    for other in by_app["autodev"]:
+        agent, theirs = configs[other].get("agent") or {}, configs[other].get("paths") or {}
+        if old := agent.get("evidence_dir"):
+            configs[other] = {
+                **configs[other],
+                "paths": {**theirs, "evidence_root": theirs.get("evidence_root") or old},
+            }
+        repo = (configs[other].get("github") or {}).get("repo")
+        if repo and (old or theirs.get("evidence_root")):
+            pairs += [
+                (first, other, "evidence_root")
+                for first in by_app["mia-data"]
+                if (configs[first].get("github") or {}).get("snippets_repo") == repo
+            ]
+    lines = []
+    for first, other, root in pairs:
+        ours, theirs = _named(configs[first], root), _named(configs[other], root)
+        if ours != theirs:
+            lines.append(f"paths.{root}: {first} has {ours} and {other} has {theirs}; they share that directory")
+    return lines
 
 
 def load_service_config(name: str, path: str | os.PathLike | None = None) -> dict:

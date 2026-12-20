@@ -7,7 +7,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
-from collections.abc import Awaitable, Callable, Coroutine
+from collections.abc import Awaitable, Callable, Coroutine, Sequence
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import dataclass
@@ -135,6 +135,32 @@ class Dispatcher:
                 return False
             raise
         return True
+
+    def wake(self, rounds: Sequence[tuple[str, str]], signal: str) -> Future[None]:
+        """Send `signal` to the first of `rounds`, each a (namespace, workflow id), that is running, and to no
+        workflow outside the namespaces of the installation's workers (`queues`: a snippet round's is among
+        them). Returns at once; a wake that fails is logged, and the round it was for finds what it waits for
+        at its next look."""
+        return self._submit(self._wake(rounds, signal))
+
+    async def _wake(self, rounds: Sequence[tuple[str, str]], signal: str) -> None:
+        from temporalio.service import RPCError, RPCStatusCode
+
+        ours = set(self.queues.values())
+        for namespace, workflow_id in rounds:
+            if namespace not in ours:
+                continue
+            try:
+                client = await self._client(namespace)
+                await client.get_workflow_handle(workflow_id).signal(signal)
+                log.info("%s told %s", workflow_id, signal)  # counted against the slots given: wakes per grant
+            except RPCError as error:
+                if error.status == RPCStatusCode.NOT_FOUND:  # its run is over: the next round is told
+                    continue
+                log.warning("%s not woken: %s", workflow_id, error)
+            except Exception as error:
+                log.warning("%s not woken: %s", workflow_id, error)
+            return
 
     def terminate(self, kind: str, number: int, reason: str, run_id: str | None = None) -> bool:
         """Terminate the subject's running workflow (a terminate needs no replay, so it also ends a run that

@@ -3,6 +3,7 @@ import json
 import shutil
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import ANY
 
 import httpx
 import pytest
@@ -14,11 +15,14 @@ from test_autodev_agent import FakeCsub
 from test_buffers_register import token_server  # noqa: F401  (fixture)
 
 from autodev.activities import Activities, neutralize
-from autodev.agent import AgentJobs
+from autodev.agent import AgentJobs, hosts_marker
 from autodev.github import GitHub
 from autodev.gitops import GitError, Mirror
 from autodev.models import (
+    AwaitInput,
     FailureInput,
+    JobOutcome,
+    JobRef,
     JudgeInput,
     MergeInput,
     ObserveInput,
@@ -710,6 +714,95 @@ async def test_a_job_writes_only_to_its_workspace_and_its_datasets_directories(t
     await agent.submit_judge(7, K, 1, str(tmp_path / "work" / "judge-r1"))
     assert [spec.rw_mounts for spec in agent.jobs.specs] == [[], []]
     assert agent.jobs.specs[0].ro_mounts == ["/tools"] and agent.jobs.specs[0].workspace == workspace.dir
+
+
+class FakeAgentJobs:
+    """The agent's job runner as `submit_agent` and `await_agent` use it."""
+
+    def __init__(self):
+        self.submitted: list[tuple[int, list[str]]] = []
+        self.jobs = SimpleNamespace(transfers_sink=None)
+
+    async def submit(self, issue, key, round_number, workspace, named_hosts=()):
+        self.submitted.append((issue, list(named_hosts)))
+        return JobRef("job-1", 60)
+
+    async def wait(self, job_id, workspace, heartbeat):
+        return JobOutcome(job_id, "DONE", 0)
+
+
+def _slotted(tmp_path, gh, hosts=("Zenodo.org",)):
+    """Activities whose issue 7, opened by a trusted bot, names `hosts`; buffer-api's ledger is in this process."""
+    from mia_helpers import registry_for
+
+    from mia_buffers.api import BufferService
+    from mia_buffers.ledger import Ledger
+
+    body = f"A reader for a dataset. {hosts_marker(list(hosts))}"
+    issue = {"number": 7, "user": {"login": "mia-bot[bot]"}, "body": body}
+    respx.get(f"{API}{R}/issues/7").mock(return_value=httpx.Response(200, json=issue))
+    cfg = make_cfg(tmp_path, github={"trusted_bots": ["mia-bot[bot]"]})
+    a = Activities(cfg, gh, None, FakeAgentJobs(), "bot")
+    ledger = Ledger(tmp_path / "ledger.sqlite")
+    a.registry = registry_for(BufferService(ledger))
+    workspace = Workspace(str(cfg.paths.work_root / "o__r" / "issue-7" / K / "round-1"), "abc", "b")
+    return a, ledger, workspace
+
+
+@respx.mock
+async def test_a_snippet_job_takes_a_slot_on_each_host_its_issue_names_and_frees_it_when_it_ends(tmp_path, gh):
+    """Spec host-slots §5.2, §5.4: the reservation is under the issue's own root, with no caps, and names the
+    address of the job's record, by which the repair agent closes one that is left."""
+    a, ledger, workspace = _slotted(tmp_path, gh)
+    assert await a.submit_agent(SubmitInput(7, K, 1, workspace)) == JobRef("job-1", 60)
+    assert ledger.slots_held() == {"zenodo.org": 1} and a.jobs.submitted == [(7, ["Zenodo.org"])]
+    where = f"o__r/issue-7/{K}/round-1"
+    assert ledger.budget("o/r#7")["open"] == {where: {"kind": "snippet", "usd": 0.0, "at": ANY, "record": where}}
+    await a.submit_agent(SubmitInput(7, K, 1, workspace))  # the activity ran again: nothing more is taken
+    assert ledger.slots_held() == {"zenodo.org": 1}
+    await a.await_agent(AwaitInput("job-1", workspace, 7))
+    assert ledger.slots_held() == {} and ledger.budget("o/r#7")["open"] == {}
+
+
+@respx.mock
+async def test_a_snippet_job_refused_a_host_is_not_submitted(tmp_path, gh):
+    a, ledger, workspace = _slotted(tmp_path, gh)
+    for name in ("a", "b", "c"):
+        ledger.reserve("o/data#1", name, "crop", 0.0, {}, hosts=["zenodo.org"], limits={"zenodo.org": 3})
+    refused = await a.submit_agent(SubmitInput(7, K, 1, workspace))
+    assert refused == JobRef("", 0, waits="zenodo.org: 3 jobs hold a slot, its limit is 3")
+    assert a.jobs.submitted == [] and [wait["root"] for wait in ledger.host_waits("zenodo.org")] == ["o/r#7"]
+    ledger.settle("o/data#1", "a")
+    assert (await a.submit_agent(SubmitInput(7, K, 1, workspace))).job_id == "job-1"
+    assert ledger.slots_held() == {"zenodo.org": 3} and ledger.host_waits("zenodo.org") == []
+
+
+@respx.mock
+async def test_a_snippet_job_refused_a_host_says_which_round_to_wake(tmp_path, gh):
+    """Spec host-slots §5.3, the check of 2026-12-19: a snippet round's wait named no round, so buffer-api
+    could not tell it of a freed slot while it held the turn on the host. The note names the workflow whose
+    activity asked."""
+    from temporalio.testing import ActivityEnvironment
+
+    a, ledger, workspace = _slotted(tmp_path, gh)
+    for name in ("a", "b", "c"):
+        ledger.reserve("o/data#1", name, "crop", 0.0, {}, hosts=["zenodo.org"], limits={"zenodo.org": 3})
+    env = ActivityEnvironment()
+    assert (await env.run(a.submit_agent, SubmitInput(7, K, 1, workspace))).waits
+    ledger.settle("o/data#1", "a")
+    assert ledger.next_waiters("zenodo.org", 3) == [(env.info.workflow_namespace, env.info.workflow_id)]
+
+
+@respx.mock
+async def test_a_snippet_job_reserves_nothing_without_a_registry_or_a_host(tmp_path, gh):
+    a, ledger, workspace = _slotted(tmp_path, gh, hosts=())
+    assert (await a.submit_agent(SubmitInput(7, K, 1, workspace))).job_id == "job-1"
+    assert ledger.budget("o/r#7") is None
+    a, ledger, workspace = _slotted(tmp_path / "alone", gh)
+    a.registry = None  # an autodev with no `service` block
+    assert (await a.submit_agent(SubmitInput(7, K, 1, workspace))).job_id == "job-1"
+    await a.await_agent(AwaitInput("job-1", workspace, 7))
+    assert ledger.slots_held() == {}
 
 
 async def test_no_job_is_submitted_while_the_operator_has_paused(tmp_path, monkeypatch):

@@ -25,6 +25,7 @@ from .config import STAGES, load_config
 if TYPE_CHECKING:
     from temporalio.client import Client
 
+    from mia_core.layout import Layout
     from mia_core.registry import Registry
 
     from .config import Config, Deployment
@@ -36,7 +37,7 @@ def _setup_logging(cfg: Deployment, name: str | None) -> None:
     """Log to stderr, and also to state_dir/logs/<name>.log when `name` is given (the worker)."""
     handlers: list[logging.Handler] = [logging.StreamHandler()]
     if name:
-        logs = cfg.paths.state_dir / "logs"
+        logs = cfg.paths.state("logs")
         logs.mkdir(parents=True, exist_ok=True)
         handlers.append(logging.FileHandler(logs / f"{name}.log"))
     formatter = logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -157,7 +158,7 @@ async def cmd_init_labels(cfg: Config, args: argparse.Namespace) -> int:
     return 0
 
 
-def report_code(registry: Registry | None, task_queue: str, work_root: Path) -> asyncio.Task | None:
+def report_code(registry: Registry | None, task_queue: str, paths: Layout) -> asyncio.Task | None:
     """Tell buffer-api, beside the worker's own work, what code this worker loaded: the repair agent names a worker
     whose code is not the checkout's any more (`mia_core.registry.report_worker`). None for a deployment with no
     buffer-api to tell."""
@@ -165,7 +166,7 @@ def report_code(registry: Registry | None, task_queue: str, work_root: Path) -> 
         return None
     from mia_core.registry import report_worker
 
-    return asyncio.create_task(report_worker(registry, task_queue, log, work_root=work_root))
+    return asyncio.create_task(report_worker(registry, task_queue, log, paths=paths))
 
 
 async def cmd_worker(cfg: Config, args: argparse.Namespace) -> int:
@@ -187,7 +188,7 @@ async def cmd_worker(cfg: Config, args: argparse.Namespace) -> int:
     bot = await bot_login(cfg)
     # Agent commits are authored as the account that pushes them and opens the PR.
     mirror = Mirror(
-        cfg.paths.state_dir / "mirror" / f"{cfg.repo_slug}.git",
+        cfg.paths.state("mirror") / f"{cfg.repo_slug}.git",
         cfg.git_url,
         tokens,
         author=(bot, await noreply_email(cfg, bot, tokens())),
@@ -214,7 +215,7 @@ async def cmd_worker(cfg: Config, args: argparse.Namespace) -> int:
         task_queue,
         task_queue,
     )
-    report = report_code(activities.registry, task_queue, cfg.paths.work_root)
+    report = report_code(activities.registry, task_queue, cfg.paths)
     try:
         async with main_worker, await_worker:
             await until_stopped(main_worker, await_worker)

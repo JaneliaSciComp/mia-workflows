@@ -3,6 +3,7 @@ import logging
 
 import httpx
 import pytest
+from layout_helpers import layout_of
 
 from mia_core import jobrecord
 from mia_core.registry import Registry, RegistryError, best_effort, put_transfers_again, read_token, report_worker
@@ -181,8 +182,15 @@ def test_assessment_budget_and_volume_paths():
     reg.put_assessment({"id": "a1", "gate": "crops"})
     reg.assessments(subject_kind="artifact", subject_ref="art1")
     reg.assessments(by="judge", before="a0", limit=5)
-    reg.reserve("o/r#7", "job-1", "match", 5.0, {"max_usd": 10})
+    reg.reserve("o/r#7", "job-1", "match", 5.0, {"max_usd": 10}, ["files.example.org"], "r/match-1")
     reg.settle("o/r#7", "job-1", usd=1.0, fetched_bytes=3)
+    reg.room(
+        "o/r#7",
+        {"max_concurrent_jobs": 5},
+        ["files.example.org"],
+        {"job-2": ["files.example.org"]},
+        waiter=("data-ns", "data/7"),
+    )
     reg.delete_volume("b", "rec/v0.zarr")
     reg.volumes("b")
     assert [(r.method, r.url.raw_path.decode()) for r in seen] == [
@@ -191,10 +199,31 @@ def test_assessment_budget_and_volume_paths():
         ("GET", "/assessments?by=judge&before=a0&limit=5"),
         ("POST", "/budgets/o%2Fr%237/reserve"),
         ("POST", "/budgets/o%2Fr%237/settle"),
+        ("POST", "/budgets/o%2Fr%237/room"),
         ("DELETE", "/buffers/b/volumes/rec%2Fv0.zarr"),
         ("GET", "/buffers/b/volumes"),
     ]
     assert json.loads(seen[4].content) == {"reservation_id": "job-1", "usd": 1.0, "fetched_bytes": 3, "staged_bytes": 0}
+    assert json.loads(seen[3].content) == {
+        "reservation_id": "job-1",
+        "kind": "match",
+        "usd": 5.0,
+        "caps": {"max_usd": 10},
+        "hosts": ["files.example.org"],  # the hosts the job is given, each a slot
+        "record": "r/match-1",  # the address its record will have
+        "namespace": "",  # the round to wake when a slot is freed: none outside an activity
+        "workflow": "",
+    }
+    look = {
+        "caps": {"max_concurrent_jobs": 5},
+        "hosts": ["files.example.org"],
+        "waiting": {"job-2": ["files.example.org"]},
+        "renew": "",
+        "gone": [],
+        "namespace": "data-ns",  # the round that looks, to wake when a slot is freed
+        "workflow": "data/7",
+    }
+    assert json.loads(seen[5].content) == look
 
 
 def test_subject_calls():
@@ -336,18 +365,18 @@ def test_put_transfers():
 
 
 def _records_with_transfers(root):
-    jobrecord._store(jobrecord.record_path(root, "r1/a"), {"service": "dep", "finished_at": "x", "transfers": [ROW]})
-    jobrecord._store(jobrecord.record_path(root, "r1/b"), {"service": "dep", "finished_at": "x"})
+    jobrecord._store(layout_of(root).record_file("r1/a"), {"service": "dep", "finished_at": "x", "transfers": [ROW]})
+    jobrecord._store(layout_of(root).record_file("r1/b"), {"service": "dep", "finished_at": "x"})
 
 
 async def test_a_starting_worker_puts_its_records_transfers_again(tmp_path):
     root, seen = tmp_path / "work", []
     _records_with_transfers(root)
     reg = Registry("http://svc", "t", transport=transport(seen, body={}))
-    assert await put_transfers_again(reg, root, logging.getLogger("t")) == 1
+    assert await put_transfers_again(reg, layout_of(root), logging.getLogger("t")) == 1
     assert seen[0].url.path == "/transfers/r1/a" and json.loads(seen[0].read()) == {"service": "dep", "rows": [ROW]}
     down = Registry("http://svc", "t", transport=transport([], status=503))
-    assert await put_transfers_again(down, root, logging.getLogger("t")) == 0  # logged, not raised
+    assert await put_transfers_again(down, layout_of(root), logging.getLogger("t")) == 0  # logged, not raised
 
 
 async def test_a_walk_that_fails_ends_the_put_again_with_what_it_delivered(tmp_path, monkeypatch, caplog):
@@ -358,7 +387,7 @@ async def test_a_walk_that_fails_ends_the_put_again_with_what_it_delivered(tmp_p
     monkeypatch.setattr(jobrecord, "ended_since", ended_then_broken)
     seen = []
     reg = Registry("http://svc", "t", transport=transport(seen, body={}))
-    assert await put_transfers_again(reg, tmp_path, logging.getLogger("t")) == 1
+    assert await put_transfers_again(reg, layout_of(tmp_path), logging.getLogger("t")) == 1
     assert [request.url.path for request in seen] == ["/transfers/r1/a"] and "planted" in caplog.text
 
 
@@ -366,6 +395,6 @@ async def test_the_start_up_report_puts_transfers_again_once_the_commit_is_writt
     root, seen = tmp_path / "work", []
     _records_with_transfers(root)
     reg = Registry("http://svc", "t", transport=transport(seen, body={}))
-    await report_worker(reg, "dep", logging.getLogger("t"), work_root=root)
+    await report_worker(reg, "dep", logging.getLogger("t"), paths=layout_of(root))
     assert [request.url.path for request in seen][-1] == "/transfers/r1/a"
     assert seen[0].url.path.startswith("/workers") and len(seen) == 2

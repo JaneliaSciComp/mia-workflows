@@ -470,7 +470,7 @@ the round serves them as a buffer version.</p>
 </figure>
 <p>
   Stages share the record lock with preparation. The worker checks for an existing artifact, waits if the cache
-  exceeds its quota and limits parallel jobs per source.
+  exceeds its quota and takes a slot on each host the job reads.
 </p>
 <p>
   A file supplied through <code>incoming/</code> follows a different path. The worker checks the drop, and the job
@@ -644,6 +644,12 @@ installation's configuration names.</p>
 <p>
   Sandboxed job output is untrusted. Workers read it through size and symlink checks and reduce it to typed results.
   They neutralize text before posting it to GitHub. Job sandboxes cannot write the job-record directory.
+</p>
+<p>
+  An agent job has only the tools its command names. Claude Code's web search is run by Anthropic, where no
+  sandbox and no host approval applies, and its tools that act on the login's account talk to Anthropic's hosts,
+  which every agent job has. No agent command leaves them in. A connector of the login is reached at its own
+  host, through the job's proxy, so a job uses one only if that host is approved for it; the commands load none.
 </p>
 <p>
   Network access follows the csub broker policy. A person approves a host for one dataset or for all datasets: on a
@@ -1001,8 +1007,10 @@ open and close is a round trip.</p></li>
 </ul>
 <h3 id="architecture-parallelism">A round's jobs</h3>
 <ul>
-<li><b><code>sourcing.parallel</code> stage jobs run at a time</b>, <code>sourcing.per_source</code> of them against one host, the heaviest
-datasets first. A dataset that waits for a lock or for quota holds no slot.</li>
+<li><b><code>sourcing.parallel</code> stage jobs run at a time</b>, the heaviest datasets first. A dataset that waits for a lock, for
+quota or for a host holds no slot.</li>
+<li><b>Each job takes a slot on every host it is given.</b> buffer-api counts the slots of a host over all rounds, and a job that finds a
+host full waits with nothing in hand. When a job ends, takes a slot or gives up its wait, buffer-api tells the round that comes next on its hosts to look for a free slot.</li>
 <li><b>The staged gate opens at <code>ready.finished_weight</code></b> of the sampling weight in play, so approval can precede the slowest datasets. They can join later.</li>
 </ul>
 <h3 id="architecture-throughput">A trainer's reads</h3>

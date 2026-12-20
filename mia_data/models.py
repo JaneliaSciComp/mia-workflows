@@ -240,9 +240,14 @@ def merge_taken(state: DatasetState) -> bool:
     return state.pr is None and pins is not None and any(test.sha != pins.snippets_commit for test in state.tests)
 
 
+def dataset_prefix(issue: int) -> str:
+    """What the key of every job of the dataset's rounds starts with, and no other dataset's."""
+    return f"mia-{issue}-"
+
+
 def round_prefix(issue: int, round_id: str) -> str:
     """What the key of every job of the round starts with, and no other round's."""
-    return f"mia-{issue}-{round_id}-"
+    return f"{dataset_prefix(issue)}{round_id}-"
 
 
 def job_key(issue: int, round_id: str, kind: str, attempt: int) -> str:
@@ -264,6 +269,9 @@ class JobArgs:
     trusted: bool = False  # crop: reviewed code, dataset cache read-write
     existing: bool = False  # crop/verify: --existing <dataset folder>/manifest.json, when there is one
     crop_workspace: str | None = None  # verify: the crop job's workspace
+    # the hosts the job's reservation holds a slot on (`Reservation.hosts`): the job reaches no other, the package
+    # hosts aside. None: the job takes no slots
+    slot_hosts: list[str] | None = None
 
 
 @dataclass
@@ -393,7 +401,11 @@ class Reservation:
 
     ok: bool
     reason: str = ""
-    wait: bool = False  # the refusal is the concurrency cap: wait and ask again rather than fail
+    wait: bool = False  # the refusal paces work (the concurrency cap, a full host): wait and ask again, never fail
+    host: str = ""  # the host that had no free slot, when that is the refusal
+    # the hosts the reservation holds a slot on, of a dataset round's job that takes slots: its job is given no
+    # other. None: the job takes no slots
+    hosts: list[str] | None = None
 
 
 @dataclass

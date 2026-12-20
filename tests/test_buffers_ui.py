@@ -196,6 +196,20 @@ def test_doc_links_reach_stable_chapters_or_named_sections() -> None:
         assert set(links) <= destinations, (source, set(links) - destinations)
 
 
+def test_a_help_link_is_a_question_mark_in_its_cards_corner() -> None:
+    """A link to the docs about a card is a round "?" before the card's title, wherever it is among the content,
+    and says where it leads as its help text. The page spells no such link out."""
+    kids = run_js(
+        'print(card("Hosts", "sub", "text", helpLink("#docs/guide/hosts", "Which hosts?")).kids.map(html));',
+        {"dom.js": "card, helpLink"},
+    )
+    link = '<a class="btn help" href="#docs/guide/hosts" title="Which hosts?" aria-label="Which hosts?">?</a>'
+    assert kids == [link, "<h2>Hosts</h2>", '<div class="sub">sub</div>', "text"]
+    for source, text in FILES.items():
+        if source.endswith(".js") or source == "index.html":
+            assert not re.search(r'el\("a", \{ href: "#docs/[^"]+" \}, "[A-Z]|<p[^>]*><a href="#docs/', text), source
+
+
 def test_doc_search_matches_all_terms_in_one_section_and_prioritizes_headings() -> None:
     sections = [
         {"title": "Definitions", "text": "ready.min_fraction in the plan", "href": "#docs/guide/1"},
@@ -778,6 +792,30 @@ def test_the_catalog_in_use_is_named_on_the_datasets_view_with_a_link_to_that_co
     assert linked[1] == [f"https://github.com/o/catalog/tree/{catalog['ref']}"]
     assert words[1] == words[0] and bare[1] == []  # no catalog repo configured: the commit is plain text
     assert has('el("div", { class: "viewhead" }, el("h2", {}, "Datasets"), catalogLine(')
+
+
+def test_the_cache_page_shows_the_free_space_of_the_share() -> None:
+    """Spec share-layout §5.4: one figure beside the quotas, marked while jobs wait for room, and where the share
+    could not be read, that in its place."""
+    script = """
+    print(input.map(disk => {
+      const drawn = diskMeter(disk);
+      return drawn ? [textOf(drawn), html(drawn).includes("meter over")] : null;
+    }));
+    """
+    disks = [
+        {"free": 50e9, "total": 1000e9, "root": "work_root", "error": "", "short": True},
+        {"free": 300e9, "total": 1000e9, "root": "work_root", "error": "", "short": False},
+        {"free": 0, "total": 0, "root": "", "error": "could not be read: work_root: Stale file handle", "short": False},
+        {"free": 0, "total": 0, "root": "", "error": "", "short": False},
+        None,
+    ]
+    short, room, unread, unset, absent = run_js(script, {"operations.js": "diskMeter"}, disks)
+    assert short[1] and "work_root" in short[0] and "50.0 GB free" in short[0] and "jobs wait" in short[0]
+    assert not room[1] and "700.0 GB of 1.0 TB" in room[0] and "jobs wait" not in room[0]
+    assert "could not be read: work_root: Stale file handle" in unread[0] and not unread[1]
+    assert unset is None and absent is None
+    assert 'load("/meta")' in FILES["operations.js"]  # the reading is of now, not of the page's first load
 
 
 def test_every_file_the_page_loads_is_one_of_its_own() -> None:
@@ -2353,14 +2391,15 @@ def test_the_source_step_counts_every_dataset_that_is_not_on_disk() -> None:
     to the version's datasets, and names the stage jobs a round runs at once where datasets wait for one. A job
     on a dataset's row links its record."""
     statuses = ["servable"] * 2 + ["staging"] * 2 + ["pending"] * 6 + ["waiting-lock", "blocked", "failed"]
+    statuses += ["waiting-slot"] * 3
     board = [{"status": status} for status in statuses]
-    body = "print([restLine(input, { parallel: 8, per_source: 3 }), restLine(input), restLine(input.slice(0, 2))]);"
+    body = "print([restLine(input, { parallel: 8 }), restLine(input), restLine(input.slice(0, 2))]);"
     limits, bare, none = run_js(body, {"flow.js": "restLine"}, board)
     assert limits == (
-        " 2 being staged, 6 waiting for a stage slot (8 jobs at once, 3 on one host), "
-        "1 waiting for a lock on the raw cache, 1 waiting for room in the raw cache, 1 failed."
+        " 2 being staged, 6 waiting for a stage slot (8 jobs at once in a round), "
+        "3 waiting for a slot on their host, 1 waiting for a lock on the raw cache, 1 waiting for room in the raw cache, 1 failed."
     )
-    assert "6 waiting for a stage slot, 1 waiting" in bare and none == ""
+    assert "6 waiting for a stage slot, 3 waiting" in bare and none == ""
 
 
 def test_the_source_step_says_what_an_approve_at_a_gate_with_jobs_running_serves() -> None:
@@ -2388,29 +2427,32 @@ def test_the_source_step_says_what_an_approve_at_a_gate_with_jobs_running_serves
     assert has('"Approval serves what is on disk now." + joinLater(board)', flow)
 
 
-def test_the_serve_step_names_the_datasets_still_to_land_and_those_that_landed_after_it_began_to_serve() -> None:
-    """Spec finished-weight §5.5, §5.6: a version may serve while its last stage jobs run. The step names the
-    datasets still being staged with their share of the weight in play, and those that became servable after the
-    version's first `serving` event, which a validation or test list read before then was drawn without."""
+def test_the_serve_step_counts_the_datasets_still_to_land_and_names_none() -> None:
+    """Spec finished-weight §5.5, §5.6: a version may serve while its last stage jobs run. The step says how many
+    datasets are still being staged, with their share of the weight in play, and that a validation or test list
+    read before they land is drawn without them. It names no dataset (the table under it does) and says nothing
+    of those on disk: a board row's time is its last write, which buffer-api's start renews for every row."""
     board = [
-        {"record": "a", "status": "servable", "weight": 0.9, "updated_at": 50},
-        {"record": "late", "status": "servable", "weight": 0.04, "updated_at": 150},
+        {"record": "a", "status": "servable", "weight": 0.9, "updated_at": 500},
         {"record": "slow", "status": "staging", "weight": 0.06, "updated_at": 90},
+        {"record": "queued", "status": "pending", "weight": 0.04, "updated_at": 90},
         {"record": "big", "status": "blocked", "weight": 1.0, "updated_at": 10},
     ]
-    events = [{"kind": "serving", "at": 200}, {"kind": "serving", "at": 100}, {"kind": "staged", "at": 80}]
-    body = "print([lateLines(input.board, input.events), lateLines(input.board.slice(0, 1), input.events),"
-    body += " lateLines(input.board, [])]);"
-    both, none, unserved = run_js(body, {"flow.js": "lateLines"}, {"board": board, "events": events})
-    assert both == [
+    body = "print([stagingLine(input), stagingLine(input.slice(0, 2)), stagingLine(input.slice(0, 1)),"
+    body += " stagingLine(input.slice(0, 2).map(d => ({ status: d.status })))]);"
+    two, one, none, bare = run_js(body, {"flow.js": "stagingLine"}, board)
+    assert two == (
+        "2 datasets with 10% of the sampling weight in play are still being staged and join this version as they"
+        " land. A validation or test list read before then is drawn without them."
+    )
+    assert one == (
         "1 dataset with 6% of the sampling weight in play is still being staged and joins this version as it"
-        " lands: slow.",
-        "Became servable after this version began to serve: late. A validation or test list read before a"
-        " dataset landed was drawn without it.",
-    ]
-    assert none == [] and len(unserved) == 1  # a version that never served has nothing that landed after
+        " lands. A validation or test list read before then is drawn without it."
+    )
+    assert none == ""  # every dataset on disk: the step says nothing, however late a row was written
+    assert bare.startswith("1 dataset is still being staged")  # a plan with no weights
     flow = squeezed(FILES["flow.js"])
-    assert has("lateLines(board, events?.events || [])", flow)
+    assert has("stagingLine(board)", flow) and not has("/events?limit=200", flow)
     assert has('el("a", { href: "#job/" + x.job }, x.job.replace(/^.*\\//, ""))', squeezed(FILES["buffers.js"]))
 
 
@@ -3459,6 +3501,9 @@ def test_the_card_and_the_dialog_call_the_hosts_action_route() -> None:
     )
     assert "needed because" in out["text"] and "refused by job" in out["text"] and "record URL" in out["text"]
     assert ["#find/29457523", "request 29457523"] in out["links"]
+    # a host's name links to the host's page
+    assert ["#hosts/*.dl.files.example", "*.dl.files.example"] in out["links"]
+    assert ["#hosts/olrc2.storage.example", "olrc2.storage.example"] in out["links"]
     assert out["posts"] == [
         [
             "/hosts/actions",
@@ -3738,6 +3783,73 @@ def test_a_hosts_page_shows_its_approval_its_window_and_its_datasets() -> None:
     assert out["posts"] == [{"action": "approve", "hosts": ["mixed.example.org"], "records": ["rec-d", "rec-e"]}]
 
 
+def test_the_hosts_page_says_jobs_held_and_the_limit() -> None:
+    """Spec host-slots §5.8: the Hosts page has a column for each host's slots held now and the limit that holds."""
+    hosts = [
+        _host_entry("zenodo.org", "base", slots={"held": 2, "limit": 3, "learned": 7}),
+        _host_entry("idle.example.org", "datasets", rows=1, by=["page"], slots={"held": 0, "limit": 3, "learned": 3}),
+    ]
+    out = hosts_page("", {"days": 7.0, "base_read": True, "hosts": hosts}, False, [])
+    assert "2 of 3" in next(row for row in out["rows"] if row.startswith("zenodo.org"))
+    assert "0 of 3" in next(row for row in out["rows"] if row.startswith("idle.example.org"))
+    assert sum(row.startswith("host") and "jobs" in row for row in out["rows"]) == 2  # a header in both tables
+
+
+def test_a_hosts_page_gives_the_learned_limit_its_reason_and_its_levels() -> None:
+    """Spec host-slots §5.8: a host's page gives the slots held, the limit that holds, the limit learned with one
+    sentence of why, the levels it was read from, and the jobs that wait, each linked to its dataset or buffer."""
+    slots = {
+        "held": 3,
+        "limit": 3,
+        "learned": 7,
+        "why": "7: at 8 its jobs waited 44% of their time, over 62 minutes",
+        "levels": [
+            {"level": 3, "minutes": 240, "wait_share": 0.2, "full": False},
+            {"level": 8, "minutes": 62, "wait_share": 0.44, "full": True},
+            {"level": 9, "minutes": 12, "wait_share": 0.5, "full": None},
+        ],
+        "waiting": [
+            {"reservation": "mia-41-i41-e2-crop-1", "root": "o/buffers#7", "at": 1_800_000_000.0, "number": 41},
+            {"reservation": "o-snippets/issue-5/run-1/agent-0", "root": "o/snippets#5", "at": 1.8e9, "number": None},
+        ],
+    }
+    entry = {k: v for k, v in HOSTS_ANSWER["hosts"][0].items() if k != "summary"}
+    answer = {"host": "zenodo.org", "days": 7.0, "base_read": True, "levels": [], "approval": entry, "datasets": []}
+    out = hosts_page("zenodo.org", {**answer, "slots": slots}, False, [])
+    for words in (
+        "3 of 3 jobs hold a slot now.",
+        "Learned limit 7: at 8 its jobs waited 44% of their time, over 62 minutes.",
+        "The limit that holds is 3: learned limits are shown and not yet applied.",
+        "324020.0%clean",
+        "86244.0%full",
+        "91250.0%too few minutes",
+        "mia-41-i41-e2-crop-141",
+        "o-snippets/issue-5/run-1/agent-0o/snippets#5",
+    ):
+        assert words in out["text"], words
+    assert "#find/41" in out["links"]
+    held = hosts_page("zenodo.org", {**answer, "slots": {**slots, "limit": 7, "levels": [], "waiting": []}}, False, [])
+    assert "The limit that holds" not in held["text"] and "3 of 7 jobs hold a slot now." in held["text"]
+    assert "No minute of the last seven days says how the host took its jobs." in held["text"]
+
+
+def test_the_hosts_card_says_which_host_the_dataset_waits_for() -> None:
+    """Spec host-slots §5.8: a dataset's Hosts card gives each host's slots held and its limit and marks the host
+    a job of the dataset waits for, so the way from a dataset that waits to the reason is one click."""
+    needs = [
+        {**CARD_ENTRIES[0], "slots": {"held": 3, "limit": 3, "waiting": True}},
+        {**CARD_ENTRIES[1], "slots": {"held": 1, "limit": 3, "waiting": False}},
+    ]
+    rows = run_js(
+        'print(walk(hostsCard("rec-a", { needs: input }, () => {})).filter(n => n.tag === "tr").map(textOf));',
+        {"hosts.js": "hostsCard"},
+        needs,
+    )
+    assert "jobs" in rows[0]
+    assert "3 of 3 · this dataset waits for a slot" in rows[1]
+    assert "1 of 3" in rows[2] and "waits" not in rows[2]
+
+
 def test_the_page_names_each_dimensionalitys_crop_and_the_buffers_axes() -> None:
     """A buffer's datasets may be of several dimensionalities, each with its own crop: the designer and the
     prepare step say them from the plan's answer, and the z patch of the designer takes 1, a plane."""
@@ -3751,3 +3863,24 @@ def test_the_page_names_each_dimensionalitys_crop_and_the_buffers_axes() -> None
     )
     assert said == ["2D 256 × 256 · 3D 32 × 256 × 256; axes z, y, x", "2D 256 × 256; axes y, x", "", ""]
     assert '<select id="patchZ"><option>1</option>' in (UI_DIR / "index.html").read_text()
+
+
+def test_a_jobs_subject_is_read_from_its_address_by_the_served_pattern() -> None:
+    """Spec share-layout §5.1: the page parses an address with the pattern buffer-api serves with the roots."""
+    served = {"address_pattern": r"^subject-(\d+)/", "snippet_address_pattern": r"^[^/]+--[^/]+/ticket-(\d+)/"}
+    script = (
+        "const [meta, record] = input;"
+        "print([subjectOf(record, 'subject-7/p7-e1/plan-1', meta), subjectOf(record, 'issue-7/p7-e1/plan-1', meta),"
+        " subjectOf({ service: 'mia-data' }, 'issue-9/i9-e2/match-1', {}),"
+        " jobName('o--s/ticket-49/01a1/round-1', meta), jobName('o__s/issue-49/01a1/round-1', {}),"
+        " jobName('issue-9/i9-e2/match-1', meta)]);"
+    )
+    found = run_js(script, {"job.js": "subjectOf", "operations.js": "jobName"}, [served, {"service": "mia-buffers"}])
+    assert found == [
+        {"kind": "prep", "number": 7},
+        None,
+        {"kind": "dataset", "number": 9},
+        "snippets #49 round-1",
+        "snippets #49 round-1",
+        "match-1",
+    ]

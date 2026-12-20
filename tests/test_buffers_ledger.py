@@ -9,7 +9,8 @@ import time
 
 import pytest
 
-from mia_buffers.ledger import Ledger
+from mia_buffers.ledger import WAIT_FRESH_S, Ledger
+from mia_core.temporal import SLOT_WAIT_MAX
 from tests.test_buffers_sampler import vol
 
 INFO = {"name": "n", "host": "h", "pid": 1, "rank": 0, "split": "train", "mode": "local"}
@@ -668,6 +669,30 @@ def test_a_job_refused_a_slot_is_noted_as_waiting_until_it_gets_one(tmp_path):
     assert led.budget("r")["waiting"] == {}
 
 
+def test_a_first_reservation_refused_for_the_disk_is_noted_as_waiting(tmp_path):
+    """Spec share-layout §5.4: the wait is the ledger's, so the repair agent reads a wait and never a hung round."""
+    led = Ledger(tmp_path / "l.sqlite")
+    short = "work_root has 1 B free"
+    answer = led.reserve("r", "job-1", "crop", 0.0, {}, now=5.0, hosts=["files.example.org"], short=short)
+    assert (answer["ok"], answer["wait"], answer["host"], answer["hosts"]) == (False, True, "", [])
+    assert answer["reason"] == short
+    row = led.budget("r")
+    assert row["waiting"] == {"job-1": 5.0} and row["open"] == {} and led.slots_held() == {}
+    assert led.host_waits("files.example.org", 5.0) == []  # it waits for the disk, not for the host
+    assert led.reserve("r", "job-1", "crop", 0.0, {}, now=6.0, hosts=["files.example.org"])["ok"]
+    assert led.budget("r")["waiting"] == {}
+
+
+def test_a_reservation_already_given_answers_ok_while_the_share_is_short(tmp_path):
+    led = Ledger(tmp_path / "l.sqlite")
+    caps = {"max_jobs": 1}
+    assert led.reserve("r", "job-1", "crop", 0.0, caps, now=1.0, hosts=["files.example.org"])["ok"]
+    again = led.reserve("r", "job-1", "crop", 0.0, caps, now=2.0, hosts=["files.example.org"], short="short")
+    assert again["ok"] and again["hosts"] == ["files.example.org"]
+    over = led.reserve("r", "job-2", "crop", 0.0, caps, now=3.0, short="short")  # a cap ends the round as before
+    assert not over["ok"] and over["wait"] is False and "max_jobs" in over["reason"]
+
+
 def test_an_idle_root_past_max_days_starts_a_new_epoch(tmp_path):
     led = Ledger(tmp_path / "l.sqlite")
     caps = {"max_days": 14, "max_jobs": 2}
@@ -1086,3 +1111,228 @@ def test_host_approvals_are_one_row_per_host_and_record(tmp_path):
     assert ledger.approved_hosts() == ["a.org"]
     ledger.put_host_approvals([], drop=[("a.org", "")])
     assert ledger.approved_hosts() == []
+
+
+# --- host slots: a reservation takes one on each host its job is given (spec host-slots §5.1, §5.2) --------
+
+
+def _slot(led, name, at, hosts, limits, record=""):
+    """Reserve `name` under the root `r#1` for a job given `hosts`."""
+    return led.reserve("r#1", name, "stage", 0.0, {}, at, hosts=hosts, record=record, limits=limits)
+
+
+def test_room_is_what_the_cap_and_each_limit_leave_free(tmp_path):
+    led = Ledger(tmp_path / "l.sqlite")
+    limits = {"files.example.org": 3, "mirror.example.org": 1}
+    _slot(led, "job-a", 100.0, ["files.example.org", "mirror.example.org"], limits)
+    _slot(led, "job-b", 101.0, ["files.example.org"], limits)
+    assert led.room("r#1", {"max_concurrent_jobs": 4}, limits) == {
+        "jobs": 2,
+        "hosts": {"files.example.org": 1, "mirror.example.org": 0},
+    }
+    assert led.room("r#1", {}, {"mirror.example.org": 0})["hosts"] == {"mirror.example.org": -1}  # a limit that fell
+    assert led.room("r#2", {"max_concurrent_jobs": 4}, {}) == {"jobs": 4, "hosts": {}}  # a root with no budget
+
+
+def test_slot_rows_freed_over_thirty_days_ago_go_when_the_ledger_is_opened(tmp_path, monkeypatch):
+    led = Ledger(tmp_path / "l.sqlite")
+    limits = {"files.example.org": 3}
+    month_ago = time.time() - 31 * 86400
+    _slot(led, "old", month_ago, ["files.example.org"], limits)
+    _slot(led, "held-since", month_ago, ["files.example.org"], limits)  # a job that still runs keeps its slot
+    with monkeypatch.context() as clock:
+        clock.setattr(time, "time", lambda: month_ago + 60)
+        led.settle("r#1", "old")
+    _slot(led, "new", time.time() - 60, ["files.example.org"], limits)
+    led.settle("r#1", "new")
+    led.close()
+    kept = Ledger(tmp_path / "l.sqlite").host_slots("files.example.org")
+    assert [row["reservation"] for row in kept] == ["held-since", "new"]
+
+
+def test_a_job_takes_a_slot_on_each_host_or_none(tmp_path):
+    led = Ledger(tmp_path / "l.sqlite")
+    limits = {"files.example.org": 1, "mirror.example.org": 1}
+    first = _slot(led, "job-a", 100.0, ["files.example.org"], limits, "a/crop-1")
+    assert first["ok"] and first["host"] == "" and led.slots_held() == {"files.example.org": 1}
+    both = _slot(led, "job-b", 101.0, ["mirror.example.org", "files.example.org"], limits, "b/crop-1")
+    assert (both["ok"], both["wait"], both["host"]) == (False, True, "files.example.org")
+    assert both["reason"] == "files.example.org: 1 job holds a slot, its limit is 1"
+    assert led.slots_held() == {"files.example.org": 1}  # nothing taken on the host that had room
+    assert "job-b" not in led.budget("r#1")["open"] and led.budget("r#1")["running"] == 1
+    assert "job-b" in led.budget("r#1")["waiting"]  # the round has something to show for the wait
+    assert [wait["reservation"] for wait in led.host_waits("files.example.org", now=102.0)] == ["job-b"]
+    led.settle("r#1", "job-a")
+    assert led.slots_held() == {}
+    assert _slot(led, "job-b", 103.0, ["mirror.example.org", "files.example.org"], limits, "b/crop-1")["ok"]
+    assert led.host_waits("files.example.org", now=104.0) == []
+    assert led.budget("r#1")["open"]["job-b"]["record"] == "b/crop-1"
+    assert led.slots_held() == {"files.example.org": 1, "mirror.example.org": 1}
+
+
+def _ask(led, root, name, at, limit=3):
+    """Reserve `name` under `root` for a job given the one host, whose limit is `limit`."""
+    return led.reserve(
+        root, name, "stage", 0.0, {}, at, hosts=["files.example.org"], limits={"files.example.org": limit}
+    )
+
+
+@pytest.mark.parametrize("waiting", [9, 200])
+def test_a_root_that_holds_a_hosts_slots_gets_none_that_frees_while_a_root_with_none_waits(tmp_path, waiting):
+    led, limits = Ledger(tmp_path / "l.sqlite"), {"files.example.org": 3}
+    for name in ("b-1", "b-2", "b-3"):
+        assert _ask(led, "buffer#1", name, 100.0)["ok"]
+    for count in range(waiting):
+        assert _ask(led, "buffer#1", f"b-wait-{count}", 101.0)["wait"]
+    for count in range(8):
+        assert _ask(led, "prep#2", f"p-{count}", 102.0)["wait"]  # they began to wait after every job of the buffer
+    led.settle("buffer#1", "b-1")
+    refused = _ask(led, "buffer#1", "b-wait-0", 110.0)
+    assert (refused["ok"], refused["wait"], refused["host"]) == (False, True, "files.example.org")
+    assert refused["reason"] == "files.example.org: prep#2 waits for a slot and holds 0, buffer#1 holds 2"
+    assert _ask(led, "new#3", "n-1", 110.0)["ok"] is True  # a root that holds nothing is not held back
+    led.settle("new#3", "n-1")
+    assert led.room("buffer#1", {}, limits, now=111.0)["hosts"] == {"files.example.org": 0}  # the look says the same
+    assert led.room("prep#2", {}, limits, now=111.0)["hosts"] == {"files.example.org": 1}
+    assert _ask(led, "prep#2", "p-0", 112.0)["ok"]
+    led.settle("buffer#1", "b-2")  # each holds one now, and the buffer was given its last slot before the request
+    assert led.room("buffer#1", {}, limits, now=113.0)["hosts"] == {"files.example.org": 1}
+    assert _ask(led, "buffer#1", "b-wait-0", 113.0)["ok"]
+    held = {row["reservation"] for row in led.host_slots("files.example.org") if row["freed"] is None}
+    assert held == {"b-3", "b-wait-0", "p-0"}
+
+
+def _contend(led, roots, limit, frees):
+    """Every root of `roots` always has a job to run on the one host and they ask in that order, the first
+    first, each time a slot frees: who was given each of the `frees` slots that freed."""
+    jobs, held, given, at = dict.fromkeys(roots, 0), [], [], 100.0
+
+    def ask_all():
+        for root in roots:
+            name = f"{root}-{jobs[root]}"
+            if _ask(led, root, name, at, limit)["ok"]:
+                jobs[root] += 1
+                held.append((root, name))
+                given.append(root)
+
+    ask_all()
+    del given[:]  # the first slots go to whoever asked first: nobody had waited
+    for _ in range(frees):
+        at += 60.0
+        led.settle(*held.pop(0))  # the job that has run longest ends
+        ask_all()
+    return given
+
+
+def test_roots_that_hold_the_same_take_turns_on_a_host_of_one_slot(tmp_path):
+    given = _contend(Ledger(tmp_path / "l.sqlite"), ["buffer#1", "prep#2"], 1, 12)
+    assert given == ["prep#2", "buffer#1"] * 6  # the buffer asks first each time, and gets every other slot
+
+
+def test_four_roots_on_a_host_of_three_slots_are_each_given_as_many(tmp_path):
+    roots = ["buffer#1", "buffer#2", "buffer#3", "prep#4"]
+    given = _contend(Ledger(tmp_path / "l.sqlite"), roots, 3, 12)
+    assert len(given) == 12 and {root: given.count(root) for root in roots} == dict.fromkeys(roots, 3)
+
+
+def test_a_wait_noted_over_twenty_five_minutes_ago_holds_no_root_back(tmp_path):
+    led = Ledger(tmp_path / "l.sqlite")
+    for name in ("b-1", "b-2", "b-3"):
+        _ask(led, "buffer#1", name, 100.0)
+    assert _ask(led, "prep#2", "p-0", 100.0)["wait"]
+    led.settle("buffer#1", "b-1")
+    assert _ask(led, "buffer#1", "b-4", 100.0 + WAIT_FRESH_S)["wait"]  # the request asked within the time
+    assert _ask(led, "buffer#1", "b-4", 101.0 + WAIT_FRESH_S)["ok"]  # its round has stopped looking
+    assert WAIT_FRESH_S > SLOT_WAIT_MAX.total_seconds()  # a round that still waits has looked within it
+
+
+def test_a_root_alone_on_a_host_takes_every_slot_whatever_of_its_own_waits(tmp_path):
+    led = Ledger(tmp_path / "l.sqlite")
+    for name in ("a", "b", "c"):
+        assert _ask(led, "buffer#1", name, 100.0)["ok"]
+    assert _ask(led, "buffer#1", "d", 101.0)["wait"] and _ask(led, "buffer#1", "e", 101.0)["wait"]
+    led.settle("buffer#1", "a")
+    assert _ask(led, "buffer#1", "e", 102.0)["ok"]
+
+
+def test_a_host_is_one_slot_however_it_is_written(tmp_path):
+    led = Ledger(tmp_path / "l.sqlite")
+    _slot(led, "job-a", 1.0, ["Files.Example.ORG", "files.example.org"], {"files.example.org": 3})
+    assert led.slots_held() == {"files.example.org": 1}
+
+
+def test_a_repeated_call_takes_no_second_slot_and_a_settled_id_takes_none(tmp_path):
+    led = Ledger(tmp_path / "l.sqlite")
+    limits = {"files.example.org": 3}
+    assert _slot(led, "job-a", 1.0, ["files.example.org"], limits)["ok"]
+    assert _slot(led, "job-a", 2.0, ["files.example.org"], limits)["ok"]
+    assert led.slots_held() == {"files.example.org": 1}
+    led.settle("r#1", "job-a")
+    assert _slot(led, "job-a", 3.0, ["files.example.org"], limits)["ok"]  # the id is closed: given as before
+    assert led.slots_held() == {}  # and nothing is taken
+
+
+def test_a_host_over_a_fallen_limit_gives_no_slot_until_it_has_drained(tmp_path):
+    led = Ledger(tmp_path / "l.sqlite")
+    for name in ("a", "b", "c"):
+        assert _slot(led, name, 1.0, ["files.example.org"], {"files.example.org": 3})["ok"]
+    fallen = {"files.example.org": 1}
+    assert not _slot(led, "d", 2.0, ["files.example.org"], fallen)["ok"]
+    led.settle("r#1", "a")
+    led.settle("r#1", "b")
+    assert not _slot(led, "d", 3.0, ["files.example.org"], fallen)["ok"]  # one still runs, and the limit is one
+    led.settle("r#1", "c")
+    assert _slot(led, "d", 4.0, ["files.example.org"], fallen)["ok"]
+
+
+def test_a_reservation_that_names_no_host_takes_no_slot(tmp_path):
+    led = Ledger(tmp_path / "l.sqlite")
+    answer = led.reserve("r#1", "old", "crop", 0.0, {})
+    assert answer["ok"] and answer["host"] == "" and led.slots_held() == {}
+    assert led.budget("r#1")["open"]["old"]["record"] == ""
+
+
+def test_a_wait_that_stopped_asking_an_hour_ago_is_not_listed(tmp_path):
+    led = Ledger(tmp_path / "l.sqlite")
+    limits = {"files.example.org": 1}
+    _slot(led, "job-a", 0.0, ["files.example.org"], limits)
+    _slot(led, "job-b", 10.0, ["files.example.org"], limits)
+    assert len(led.host_waits(now=3600.0)) == 1 and led.host_waits(now=3611.0) == []
+
+
+def test_slot_rows_keep_when_a_slot_was_taken_and_freed(tmp_path):
+    led = Ledger(tmp_path / "l.sqlite")
+    _slot(led, "job-a", 60.0, ["files.example.org"], {"files.example.org": 3}, "a/stage-x")
+    led.settle("r#1", "job-a")
+    (row,) = led.host_slots("files.example.org")
+    assert (row["reservation"], row["root"], row["kind"], row["record"]) == ("job-a", "r#1", "stage", "a/stage-x")
+    assert row["taken"] == 60.0 and row["freed"] >= row["taken"]
+    assert led.host_slots("files.example.org", since=row["freed"] + 1) == []  # freed before the window
+    assert led.host_slots("other.example.org") == []
+
+
+def test_the_arrival_of_a_jobs_transfers_is_noted_on_its_slots(tmp_path):
+    led = Ledger(tmp_path / "l.sqlite")
+    _slot(led, "job-a", 60.0, ["files.example.org"], {"files.example.org": 3}, "a/stage-x")
+    assert [row["transfers"] for row in led.host_slots("files.example.org")] == [0]
+    led.put_transfers("a/stage-x", "mia-buffers", [])  # a job with no rows delivers an empty list
+    assert [row["transfers"] for row in led.host_slots("files.example.org")] == [1]
+
+
+def test_a_ledger_whose_wait_notes_name_no_round_gets_the_columns_and_keeps_its_notes(tmp_path):
+    """Spec host-slots §5.3, §5.6: a wait note names the round to wake. A ledger written before notes did keeps
+    the waits it holds, which wake nobody, and takes a note that names one."""
+    path = tmp_path / "l.sqlite"
+    with sqlite3.connect(path) as db:
+        db.execute(
+            "CREATE TABLE host_waits (host TEXT, reservation TEXT, root TEXT, at REAL, PRIMARY KEY (host, reservation))"
+        )
+        db.execute("INSERT INTO host_waits VALUES ('files.example.org', 'old-wait', 'o/prep#8', ?)", (time.time(),))
+    ledger = Ledger(path)
+    limits = {"files.example.org": 1}
+    assert ledger.reserve("o/buffers#7", "job-1", "stage", 0.0, {}, hosts=list(limits), limits=limits)["ok"]
+    asked = ("o/prep#8", "job-b", "crop", 0.0, {})
+    assert ledger.reserve(*asked, hosts=list(limits), limits=limits, waiter=("data-ns", "data/1"))["wait"]
+    assert [wait["reservation"] for wait in ledger.host_waits("files.example.org")] == ["old-wait", "job-b"]
+    ledger.settle("o/buffers#7", "job-1")
+    assert ledger.next_waiters("files.example.org", 1) == [("data-ns", "data/1")]

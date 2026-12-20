@@ -56,7 +56,6 @@ class HostCheck:
     @classmethod
     def from_config(cls, cfg: Config) -> HostCheck:
         paths = cfg.paths
-        roots = (paths.state_dir, paths.work_root, paths.storage_root, paths.raw_root, paths.staged_root)
         service, temporal = cfg.service, cfg.temporal
         urls = [service.url, service.public_url, f"//{temporal.address}", temporal.ui_url, f"//{socket.getfqdn()}"]
         return cls(
@@ -64,8 +63,8 @@ class HostCheck:
             policy_dir=cfg.csub.policy_dir,
             network=cfg.network,
             storage_root=paths.storage_root,
-            rounds_dir=paths.state_dir / "rounds",
-            writable=(*roots, *([paths.local_root] if paths.local_root else [])),
+            rounds_dir=paths.state("rounds"),
+            writable=tuple(paths.directories().values()),
             own_hosts=tuple(sorted({host.rstrip(".") for url in urls if url and (host := urlsplit(url).hostname)})),
         )
 

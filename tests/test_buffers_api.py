@@ -1,5 +1,6 @@
 """buffer-api: spec v0.5 §5 routes over the ledger, through handle() and once over a real socket."""
 
+import collections
 import dataclasses
 import gzip
 import json
@@ -7,11 +8,13 @@ import re
 import shutil
 import threading
 import time
+from pathlib import Path
 from urllib.parse import quote
 
 import httpx
 import pytest
 import yaml
+from layout_helpers import layout_of
 
 from autodev.config import RAW_GITHUB
 from mia_buffers import api as api_module
@@ -23,7 +26,6 @@ from mia_buffers.ledger import Ledger
 from mia_buffers.plan import NO_LABELS, load_records
 from mia_buffers.repair import APPROVED_SINCE, sighting
 from mia_core.hosts import IMPORTED_KEY, allowed_patterns, covered, generate_policy, missing_hosts, pattern_domain
-from mia_core.jobrecord import record_path
 from mia_core.locks import LockDir
 from mia_data.config import NetworkCfg
 from mia_data.models import LabelEvent
@@ -483,7 +485,7 @@ def test_gallery_png_route_serves_a_rounds_crops_from_its_workspace(tmp_path):
     (round_dir / f"verify-{sha}-2" / "preview").mkdir(parents=True)  # the second attempt drew nothing for c1
     (round_dir / f"crop-{sha}-2" / "crops" / "c2").symlink_to(round_dir / f"crop-{sha}-1" / "crops" / "c1")
     (round_dir / f"crop-{sha}-3").symlink_to(round_dir / f"crop-{sha}-1")  # no workspace of the round's
-    s = BufferService(Ledger(tmp_path / "l.sqlite"), work_root=tmp_path / "work")
+    s = BufferService(Ledger(tmp_path / "l.sqlite"), layout=layout_of(tmp_path / "work"))
     status, body, headers = s.handle("GET", f"/gallery/{round_id}/{sha}/c1/raw.png", {}, b"")
     assert (status, body, headers["Content-Type"]) == (200, b"new", "image/png")
     assert s.handle("GET", f"/gallery/{round_id}/{sha}/c1/overlay.png", {}, b"")[1] == b"overlay"
@@ -517,18 +519,38 @@ def test_crop_png_route_serves_storage_root_only(tmp_path):
     assert BufferService(Ledger(tmp_path / "l2.sqlite")).handle("GET", "/crops/a/b/raw.png", {}, b"")[0] == 503
 
 
+def test_a_job_address_that_leaves_the_records_root_is_refused(tmp_path):
+    """With the records in a root of their own, a record is served from there, and an address still cannot name
+    a file beside that root or in the work root."""
+    from mia_core.layout import Layout
+
+    work, where = tmp_path / "work", "issue-12/i12-e345/match-1"
+    layout = Layout(work_root=work, state_dir=tmp_path / "state", records_root=tmp_path / "records")
+    path = layout.record_file(where)
+    assert path == tmp_path / "records" / f"{where}.json.gz"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(gzip.compress(b"{}"))
+    (tmp_path / "x.json.gz").write_bytes(path.read_bytes())  # beside the records root
+    (work / "issue-12").mkdir(parents=True)
+    (work / "issue-12" / "x.json.gz").write_bytes(path.read_bytes())  # in the work root, where no record is
+    s = BufferService(Ledger(tmp_path / "l.sqlite"), layout=layout)
+    assert s.handle("GET", f"/jobs/{where}", {}, b"")[0] == 200
+    for missing in ("/jobs/../x", "/jobs/%2E%2E/x", "/jobs/issue-12/..%2F..%2Fx", "/jobs/issue-12/x"):
+        assert s.handle("GET", missing, {}, b"")[0] == 404, missing
+
+
 def test_job_record_route_serves_the_file_as_it_is_and_nothing_outside_the_records(tmp_path, monkeypatch):
     """A job's record goes out as the gzip on disk, under the address of its workspace; an address that leaves the
     records directory, names a symlink or names nothing is a 404."""
     work, where = tmp_path / "work", "issue-12/i12-e345/match-1"
     record = {"schema": 1, "request": {"name": "match", "command": "claude -p …"}, "outcome": {"state": "DONE"}}
-    path = record_path(work, where)
+    path = layout_of(work).record_file(where)
     path.parent.mkdir(parents=True)
     path.write_bytes(gzip.compress(json.dumps(record).encode()))
     path.with_name("linked.json.gz").symlink_to(path)
     (work / "secret.json.gz").write_bytes(path.read_bytes())  # beside the records, not among them
     (work / "_jobs" / "out").symlink_to(work)  # a directory that leads out of the records
-    s = BufferService(Ledger(tmp_path / "l.sqlite"), work_root=work)
+    s = BufferService(Ledger(tmp_path / "l.sqlite"), layout=layout_of(work))
     status, body, headers = s.handle("GET", f"/jobs/{where}", {}, b"")
     assert status == 200 and body == path.read_bytes() and json.loads(gzip.decompress(body)) == record
     assert headers == {"Content-Type": "application/json", "Content-Encoding": "gzip", "Cache-Control": "no-cache"}
@@ -970,11 +992,15 @@ def test_meta_route(tmp_path):
         "service_url": None,
         "datasets_workflow_url": None,
         "version": None,
+        "address_pattern": None,
+        "snippet_address_pattern": None,
         "roots": {},
         "root_paths": {},
         "quota": {},
         "keeper": {},
         "sourcing": {},
+        "host_slots": {},
+        "disk": {"free": 0, "total": 0, "root": "", "error": "", "short": False},
         "auto_approve": False,
         "lines": {
             "dataset": ["new", "matching", "developing", "testing", "review", "merging", "done"],
@@ -987,10 +1013,11 @@ def test_meta_route(tmp_path):
     cfg = make_cfg(tmp_path, paths={"staged_root": {"path": str(tmp_path / "staged"), "url": "https://fg/staged"}})
     linked = make_cfg(tmp_path, harness={"dir": {"path": str(tmp_path / "harness"), "url": "https://fg/snippets"}})
     meta = page_meta(cfg)
-    assert set(meta) == set(empty) and meta["buffers_repo"] == cfg.github.buffers_repo
+    assert set(meta) | {"disk"} == set(empty) and meta["buffers_repo"] == cfg.github.buffers_repo
     assert (meta["datasets_repo"], meta["catalog_repo"]) == (cfg.github.datasets_repo, cfg.github.catalog_repo)
     assert meta["service_url"] == cfg.service.url
-    assert meta["sourcing"] == {"parallel": cfg.sourcing.parallel, "per_source": cfg.sourcing.per_source}
+    assert meta["sourcing"] == {"parallel": cfg.sourcing.parallel}
+    assert meta["host_slots"] == {"start": 3, "max": 12, "adaptive": False}
     assert meta["datasets_workflow_url"] is None
     cfg.temporal.ui_url = "https://temporal.example.org:8443/"
     repo = quote(cfg.github.datasets_repo, safe="")
@@ -1001,10 +1028,16 @@ def test_meta_route(tmp_path):
         "work_root": None,
         "storage_root": None,
         "raw_root": None,
+        "records_root": None,
+        "evidence_root": None,
         "staged_root": "https://fg/staged",
         "harness_dir": None,
     }
-    places = {root: str(getattr(cfg.paths, root)) for root in cfg.paths.ROOTS}
+    assert (meta["address_pattern"], meta["snippet_address_pattern"]) == (
+        r"^issue-(\d+)/",
+        r"^[^/]+__[^/]+/issue-(\d+)/",
+    )
+    places = {root: str(path) for root, path in cfg.paths.shared().items()}
     assert meta["root_paths"] == {**places, "harness_dir": str(tmp_path / "harness")}
     # `harness.dir` as {path, url}: the checkout is where it was, and the page gets its URL
     assert linked.harness.dir == cfg.harness.dir and page_meta(linked)["roots"]["harness_dir"] == "https://fg/snippets"
@@ -1012,7 +1045,9 @@ def test_meta_route(tmp_path):
     assert meta["root_paths"]["staged_root"] == str(tmp_path / "staged")
     assert meta["quota"] == {"raw_bytes": 0, "staged_bytes": 0, "headroom_bytes": 200e9, "hold_hours": 48}
     assert meta["keeper"] == {"minutes": 30, "catalog_sync_hours": 24}
-    assert call(BufferService(Ledger(tmp_path / "m.sqlite"), meta=meta), "GET", "/meta")[1] == meta
+    # the room of the share is read when the route is asked, never kept with what mia.yaml says
+    served = call(BufferService(Ledger(tmp_path / "m.sqlite"), meta=meta), "GET", "/meta")[1]
+    assert served == {**meta, "disk": empty["disk"]}
 
 
 def test_usage_live_and_materialised(tmp_path, monkeypatch):
@@ -1165,7 +1200,7 @@ def jobs_by_key(s):
 def test_the_case_list_looks_up_no_job_records(tmp_path, monkeypatch):
     """Spec page-responsiveness §5.4: the records of a case's jobs are found on disk, a directory listing per
     case, so the list leaves them out and the one case's route gives them."""
-    s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t", work_root=tmp_path / "work")
+    s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t", layout=layout_of(tmp_path / "work"))
     case = worker(s, "POST", "/cases", {"kind": "dataset", "number": 223, "key": "rec-a", "rule": "diagnosis"})[1]
     assert call(s, "GET", f"/cases/{case['id']}")[:2] == (200, {**case, "jobs": []})
     assert call(s, "GET", "/cases/999")[0] == 404
@@ -1177,19 +1212,21 @@ def test_a_case_lists_the_records_of_its_rounds_jobs_and_of_its_own(tmp_path):
     """`GET /cases/<id>` gives the case the addresses of the job records it is about: those of the round it saw,
     then those of the repair agent's own jobs for it. A symlink or a name the page could not address is left out."""
     work = tmp_path / "work"
-    s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t", work_root=work)
+    s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t", layout=layout_of(work))
     seen = {"kind": "dataset", "number": 223, "key": "rec-a", "rule": "diagnosis", "data": {"round": "i223-e1"}}
     case = worker(s, "POST", "/cases", seen)[1]
     worker(s, "POST", "/cases", {"kind": "snippets", "key": "issue-41", "rule": "left-over snippet work"})
     assert jobs_by_key(s) == {"rec-a": [], "issue-41": []}  # no record yet
     for where in ("issue-223/i223-e1/match-1", "issue-223/i223-e1/crops-1", f"repair/case-{case['id']}/diagnose-0"):
-        path = record_path(work, where)
+        path = layout_of(work).record_file(where)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"record")
-    record_path(work, "issue-223/i223-e0/match-1").parent.mkdir()  # another round's
-    record_path(work, "issue-223/i223-e0/match-1").write_bytes(b"record")
-    record_path(work, "issue-223/i223-e1/linked").symlink_to(record_path(work, "issue-223/i223-e1/match-1"))
-    record_path(work, "issue-223/i223-e1/.hidden").write_bytes(b"record")
+    layout_of(work).record_file("issue-223/i223-e0/match-1").parent.mkdir()  # another round's
+    layout_of(work).record_file("issue-223/i223-e0/match-1").write_bytes(b"record")
+    layout_of(work).record_file("issue-223/i223-e1/linked").symlink_to(
+        layout_of(work).record_file("issue-223/i223-e1/match-1")
+    )
+    layout_of(work).record_file("issue-223/i223-e1/.hidden").write_bytes(b"record")
     jobs = jobs_by_key(s)
     assert jobs == {
         "rec-a": ["issue-223/i223-e1/crops-1", "issue-223/i223-e1/match-1", f"repair/case-{case['id']}/diagnose-0"],
@@ -1198,7 +1235,7 @@ def test_a_case_lists_the_records_of_its_rounds_jobs_and_of_its_own(tmp_path):
     for address in jobs["rec-a"]:
         assert s.handle("GET", f"/jobs/{address}", {}, b"")[0] == 200
     # a case whose diagnosis ran under `cleaner/` has its record there: nothing moves a record
-    earlier = record_path(work, f"cleaner/case-{case['id']}/diagnose-1")
+    earlier = layout_of(work).record_file(f"cleaner/case-{case['id']}/diagnose-1")
     earlier.parent.mkdir(parents=True)
     earlier.write_bytes(b"record")
     listed = jobs_by_key(s)["rec-a"]
@@ -1212,7 +1249,11 @@ def test_the_snippets_services_job_records_are_served_and_listed_on_the_cases_th
     snippets issue it is about (a dataset's `party`, a left-over issue's key) after its round's."""
     work, snips = tmp_path / "work", tmp_path / "snips"
     s = BufferService(
-        Ledger(tmp_path / "l.sqlite"), token="t", work_root=work, snippets_work_root=snips, snippets_repo="o/s"
+        Ledger(tmp_path / "l.sqlite"),
+        token="t",
+        layout=layout_of(work),
+        snippets_layout=layout_of(snips),
+        snippets_repo="o/s",
     )
     for root, where in (
         (work, "issue-223/i223-e1/match-1"),
@@ -1221,7 +1262,7 @@ def test_the_snippets_services_job_records_are_served_and_listed_on_the_cases_th
         (snips, "o__s/issue-41/01a0/round-2"),
         (snips, "o__s/issue-50/01a2/round-1"),  # no case is about it
     ):
-        path = record_path(root, where)
+        path = layout_of(root).record_file(where)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(where.encode())
     data = {"round": "i223-e1", "party": {"issue": 49, "pr": None}}
@@ -1238,7 +1279,9 @@ def test_the_snippets_services_job_records_are_served_and_listed_on_the_cases_th
         assert s.handle("GET", f"/jobs/{address}", {}, b"")[:2] == (200, address.encode())
     assert s.handle("GET", "/jobs/o__s/issue-49/01a1/round-9", {}, b"")[0] == 404
     assert s.handle("GET", "/jobs/o__s/issue-49/../../../secret", {}, b"")[0] == 404
-    only = BufferService(Ledger(tmp_path / "m.sqlite"), work_root=work)  # no snippets service: the rounds' alone
+    only = BufferService(
+        Ledger(tmp_path / "m.sqlite"), layout=layout_of(work)
+    )  # no snippets service: the rounds' alone
     assert only.handle("GET", "/jobs/o__s/issue-49/01a1/round-1", {}, b"")[0] == 404
 
 
@@ -1372,6 +1415,390 @@ def test_budget_routes(tmp_path):
     assert call(s, "GET", f"/budgets/{root}")[1]["spent_usd"] == 1.5 and call(s, "GET", "/budgets/nobody")[0] == 404
     assert [row["root"] for row in call(s, "GET", "/budgets")[1]["budgets"]] == ["o/buffers#7"]
     assert worker(s, "POST", f"/budgets/{root}/reserve", {"kind": "x"})[0] == 422
+
+
+def _reserve_on(s, name, hosts, record=""):
+    """Reserve `name` under one root for a job that is given `hosts`; the answer."""
+    body = {"reservation_id": name, "kind": "stage", "hosts": hosts, "record": record}
+    return worker(s, "POST", "/budgets/o%2Fbuffers%237/reserve", body)
+
+
+def test_a_reservation_names_its_hosts_and_is_refused_for_a_full_one(tmp_path):
+    """Spec host-slots §5.2: a host holds `network.host_slots.start` (3) jobs; the fourth is told to wait, and the
+    answer names the host. A settle frees the slot."""
+    s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t")
+    for name in ("job-1", "job-2", "job-3"):
+        assert _reserve_on(s, name, ["Files.Example.ORG"], f"r/{name}")[1]["ok"]
+    status, refused, _ = _reserve_on(s, "job-4", ["files.example.org", "mirror.example.org"])
+    assert status == 200 and (refused["ok"], refused["wait"], refused["host"]) == (False, True, "files.example.org")
+    assert refused["reason"] == "files.example.org: 3 jobs hold a slot, its limit is 3"
+    assert s.ledger.slots_held() == {"files.example.org": 3}  # nothing on the host that had room
+    worker(s, "POST", "/budgets/o%2Fbuffers%237/settle", {"reservation_id": "job-1"})
+    assert _reserve_on(s, "job-4", ["files.example.org", "mirror.example.org"])[1]["ok"]
+    assert s.ledger.slots_held() == {"files.example.org": 3, "mirror.example.org": 1}
+    assert s.ledger.budget("o/buffers#7")["open"]["job-2"]["record"] == "r/job-2"
+
+
+def test_the_room_route_says_what_is_free_and_takes_nothing(tmp_path):
+    """Spec host-slots §5.3: a round that was told to wait looks before one of its datasets asks again."""
+    s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t")
+    for name in ("job-1", "job-2"):
+        _reserve_on(s, name, ["files.example.org"])
+    asked = {"caps": {"max_concurrent_jobs": 5}, "hosts": ["Files.Example.org", "idle.example.org"]}
+    assert call(s, "POST", "/budgets/o%2Fbuffers%237/room", payload=asked)[0] == 401
+    status, room, _ = worker(s, "POST", "/budgets/o%2Fbuffers%237/room", asked)
+    assert status == 200 and room == {"jobs": 3, "hosts": {"files.example.org": 1, "idle.example.org": 3}}
+    assert worker(s, "POST", "/budgets/o%2Fbuffers%237/room", {"hosts": []})[1] == {"jobs": None, "hosts": {}}
+    assert worker(s, "POST", "/budgets/nobody/room", asked)[1]["jobs"] == 5  # a root with no budget yet
+    assert s.ledger.slots_held() == {"files.example.org": 2} and s.ledger.budget("nobody") is None
+
+
+def test_a_look_for_room_renews_the_wait_note_of_the_job_it_is_for(tmp_path, monkeypatch):
+    """Spec host-slots §5.3: a job that was told to wait asks again only when a look found room, so the look says
+    that it still waits; else the host's page would list nobody and the repair agent would read a hung round."""
+    s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t")
+    for name in ("job-1", "job-2", "job-3", "job-4"):
+        full = _reserve_on(s, name, ["files.example.org"])[1]
+    assert full["wait"] and full["host"] == "files.example.org"
+    asked = s.ledger.budget("o/buffers#7")["waiting"]["job-4"]
+    monkeypatch.setattr(api_module.time, "time", lambda: asked + 300)
+    on = ["Files.Example.org"]
+    look = {"hosts": ["files.example.org"], "waiting": {"job-4": on, "job-1": on, "never-asked": on, "capped": []}}
+    assert worker(s, "POST", "/budgets/o%2Fbuffers%237/room", look)[1]["hosts"] == {"files.example.org": 0}
+    # a job that holds a slot is no waiter; one whose round never let it ask is, and so is one the cap holds back
+    assert s.ledger.budget("o/buffers#7")["waiting"] == dict.fromkeys(("job-4", "never-asked", "capped"), asked + 300)
+    waits = s.ledger.host_waits("files.example.org", asked + 300)
+    assert [(wait["reservation"], wait["at"]) for wait in waits] == [
+        ("job-4", asked + 300),
+        ("never-asked", asked + 300),
+    ]
+    assert worker(s, "POST", "/budgets/nobody/room", look)[0] == 200 and s.ledger.budget("nobody") is None
+    assert s.ledger.slots_held() == {"files.example.org": 3}  # and still nothing taken
+
+
+def test_a_rounds_look_keeps_its_notes_by_their_names_and_says_each_waiter_once(tmp_path, monkeypatch):
+    """A buffer round with hundreds of waiters looked every five minutes for up to its day limit, and each look
+    named them all: its history would have passed Temporal's size limit. A look names a waiter once; after
+    that the round's notes stay by the beginning of their names, and the look names those that wait no longer."""
+    s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t")
+    for name in ("job-1", "job-2", "job-3"):
+        _reserve_on(s, name, ["files.example.org"])
+    start, on = api_module.time.time(), ["files.example.org"]
+    monkeypatch.setattr(api_module.time, "time", lambda: start)
+    look = lambda body: worker(s, "POST", "/budgets/o%2Fbuffers%237/room", {"hosts": on} | body)  # noqa: E731
+    look({"waiting": {"buf-7-r1-stage-a": on, "buf-7-r1-stage-b": on, "buf-7-r2-stage-c": on}, "renew": "buf-7-r1-"})
+    monkeypatch.setattr(api_module.time, "time", lambda: start + 300)
+    look({"renew": "buf-7-r1-", "gone": ["buf-7-r1-stage-b"]})
+    assert s.ledger.budget("o/buffers#7")["waiting"] == {"buf-7-r1-stage-a": start + 300, "buf-7-r2-stage-c": start}
+    waits = s.ledger.host_waits("files.example.org", start + 300)
+    assert [(wait["reservation"], wait["at"]) for wait in waits] == [
+        ("buf-7-r2-stage-c", start),
+        ("buf-7-r1-stage-a", start + 300),
+    ]
+    look({"waiting": {"buf-7-r1-stage-a": ["other.example.org"]}, "renew": "buf-7-r1-"})  # it waits for another now
+    assert [wait["reservation"] for wait in s.ledger.host_waits("files.example.org", start + 300)] == [
+        "buf-7-r2-stage-c"
+    ]
+    assert [wait["reservation"] for wait in s.ledger.host_waits("other.example.org", start + 300)] == [
+        "buf-7-r1-stage-a"
+    ]
+
+
+def _waits_on(s, root, name, round_id, hosts=("files.example.org",)):
+    """Ask for a reservation under `root` as an activity of the round `round_id` does; the answer."""
+    body = {"reservation_id": name, "kind": "stage", "hosts": list(hosts), "namespace": "buf-ns", "workflow": round_id}
+    return worker(s, "POST", f"/budgets/{quote(root, safe='')}/reserve", body)[1]
+
+
+def _settle(s, name, root="o/buffers#7"):
+    return worker(s, "POST", f"/budgets/{quote(root, safe='')}/settle", {"reservation_id": name})
+
+
+def test_a_settle_wakes_the_round_that_comes_next_on_the_host_it_freed(tmp_path):
+    """Spec host-slots §5.3: a waiting round looked every 5 to 20 minutes, and on dev a third of a host's slots
+    stood empty while jobs waited. buffer-api frees the slot and knows who waits, so it tells that round."""
+    gateway = Gateway()
+    s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t", dispatcher=gateway)
+    for name in ("job-1", "job-2", "job-3"):
+        _reserve_on(s, name, ["files.example.org", "other.example.org"])
+    assert _waits_on(s, "o/buffers#8", "job-b", "buffer/8")["wait"]
+    assert _settle(s, "job-1")[0] == 200
+    assert gateway.woken == [([("buf-ns", "buffer/8")], "slot_freed")]  # nobody waits for the other host
+    _settle(s, "job-1")  # said again, it frees nothing
+    assert len(gateway.woken) == 1
+
+
+def test_a_settle_wakes_the_root_whose_turn_it_is_and_each_round_once(tmp_path, monkeypatch):
+    """Spec host-slots §5.2, §5.3: the share between roots decides who may take the freed slot, and only a round
+    of that root is told; of its rounds the one that has waited longest is tried first, and a round with several
+    waiting jobs is named once. A note that names no round (a snippet round's) wakes nobody."""
+    gateway = Gateway()
+    s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t", dispatcher=gateway)
+    start = api_module.time.time()
+    monkeypatch.setattr(api_module.time, "time", lambda: start)
+    assert _waits_on(s, "o/buffers#9", "holds-one", "buffer/9")["ok"]
+    for name in ("job-1", "job-2"):
+        _reserve_on(s, name, ["files.example.org"])
+    assert _waits_on(s, "o/buffers#9", "nine-waits", "buffer/9")["wait"]  # holds one: behind a root that holds none
+    _reserve_on(s, "no-round", ["files.example.org"])  # root 7 itself waits, with a note that names no round
+    for at, (name, round_id) in enumerate([("b-1", "data/2"), ("b-2", "data/1"), ("b-3", "data/2")]):
+        monkeypatch.setattr(api_module.time, "time", lambda at=at: start + 1 + at)
+        assert _waits_on(s, "o/prep#8", name, round_id)["wait"]
+    _settle(s, "job-1")
+    assert gateway.woken == [([("buf-ns", "data/2"), ("buf-ns", "data/1")], "slot_freed")]
+
+
+def test_a_look_names_the_round_to_wake_and_a_renewed_note_keeps_it(tmp_path, monkeypatch):
+    """Spec host-slots §5.3: a buffer round's datasets that never asked are noted by its look, which names each
+    once and renews the rest by their names; each such note still says which round to wake."""
+    gateway = Gateway()
+    s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t", dispatcher=gateway)
+    for name in ("job-1", "job-2", "job-3"):
+        _reserve_on(s, name, ["files.example.org"])
+    assert _waits_on(s, "o/buffers#8", "buf-8-r1-stage-z", "buffer/8", ["other.example.org"])["ok"]  # its budget row
+    on = ["files.example.org"]
+    look = {"hosts": on, "waiting": {"buf-8-r1-stage-a": on}, "renew": "buf-8-r1-"}
+    worker(s, "POST", "/budgets/o%2Fbuffers%238/room", look | {"namespace": "buf-ns", "workflow": "buffer/8"})
+    worker(s, "POST", "/budgets/o%2Fbuffers%238/room", {"hosts": on, "renew": "buf-8-r1-"})
+    _settle(s, "job-2")
+    assert gateway.woken == [([("buf-ns", "buffer/8")], "slot_freed")]
+
+
+def test_a_settle_reads_no_disk_for_its_wake_and_never_fails_with_it(tmp_path):
+    """Spec host-slots §5.3: a settle is an accounting write. It must not wait for a file server that does not
+    answer, so choosing the round to wake reads the ledger alone, and Temporal being away fails nothing."""
+    reads = []
+    s = _disk_service(tmp_path, lambda root: reads.append(root) or Reading(1000e9, 950e9, 50e9))
+    s.dispatcher = gateway = Gateway()
+    limits = {"files.example.org": 1}
+    s.ledger.reserve("o/buffers#7", "job-1", "stage", 0.0, {}, hosts=list(limits), limits=limits)
+    asked = ("o/prep#8", "job-b", "crop", 0.0, {})
+    s.ledger.reserve(*asked, hosts=list(limits), limits=limits, waiter=("buf-ns", "data/1"))
+    assert _settle(s, "job-1")[0] == 200 and reads == []
+    assert gateway.woken == [([("buf-ns", "data/1")], "slot_freed")]
+    s = BufferService(Ledger(tmp_path / "other.sqlite"), token="t", dispatcher=Gateway())
+    for name in ("job-1", "job-2", "job-3"):
+        _reserve_on(s, name, ["files.example.org"])
+    _waits_on(s, "o/prep#8", "job-b", "data/1")
+    s.dispatcher.fail = "Temporal is away"
+    assert _settle(s, "job-1")[0] == 200 and s.ledger.slots_held() == {"files.example.org": 2}
+    s.dispatcher = None
+    assert _settle(s, "job-2")[0] == 200
+
+
+def _had_a_slot(s, root):
+    """`root` was given a slot on the host and gave it back: it comes after a root that never had one."""
+    assert _waits_on(s, root, "earlier", "data/0")["ok"]
+    _settle(s, "earlier", root=root)
+
+
+def test_a_slot_taken_while_another_is_free_wakes_the_round_that_comes_next(tmp_path):
+    """Spec host-slots §5.3, the check of 2026-12-19: a settle woke the one root whose turn it was, and once
+    that root had its slot nobody told the next, so a second free slot stood empty until a timed look. A
+    reservation that takes a slot tells the round that comes next while the host has a slot left."""
+    gateway = Gateway()
+    s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t", dispatcher=gateway)
+    _had_a_slot(s, "o/prep#9")
+    for name in ("job-1", "job-2", "job-3"):
+        _reserve_on(s, name, ["files.example.org"])
+    assert _waits_on(s, "o/buffers#8", "job-b", "buffer/8")["wait"]
+    assert _waits_on(s, "o/prep#9", "job-c", "data/1")["wait"]
+    _settle(s, "job-1")
+    _settle(s, "job-2")
+    assert gateway.woken == [([("buf-ns", "buffer/8")], "slot_freed")] * 2  # two slots free, one root has the turn
+    assert _waits_on(s, "o/buffers#8", "job-b", "buffer/8")["ok"]
+    assert gateway.woken[2:] == [([("buf-ns", "data/1")], "slot_freed")]  # a slot is left, and the turn moved on
+    assert _waits_on(s, "o/prep#9", "job-c", "data/1")["ok"]
+    assert len(gateway.woken) == 3  # the host is full: nobody is told
+
+
+def test_a_round_that_waits_no_longer_wakes_the_round_behind_it(tmp_path):
+    """Spec host-slots §5.3: the root whose turn it is keeps every other root from a free slot. When its round
+    stops waiting (a cancelled dataset round settles the job it never started, a buffer round's look names it
+    `gone`), the root behind it may take the slot, and is told so."""
+    gateway = Gateway()
+    s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t", dispatcher=gateway)
+    _had_a_slot(s, "o/prep#9")
+    for name in ("job-1", "job-2", "job-3"):
+        _reserve_on(s, name, ["files.example.org"])
+    on = ["files.example.org"]
+    assert _waits_on(s, "o/buffers#8", "job-b", "buffer/8")["wait"]
+    assert _waits_on(s, "o/prep#9", "job-c", "data/1")["wait"]
+    _settle(s, "job-1")
+    assert gateway.woken == [([("buf-ns", "buffer/8")], "slot_freed")]
+    assert worker(s, "POST", "/budgets/o%2Fprep%239/room", {"hosts": on})[1]["hosts"] == {"files.example.org": 0}
+    assert _settle(s, "job-b", root="o/buffers#8")[0] == 200  # root 8's round was cancelled while it waited
+    assert gateway.woken[1:] == [([("buf-ns", "data/1")], "slot_freed")]
+    assert _waits_on(s, "o/buffers#8", "buf-8-r1-stage-a", "buffer/8", ["other.example.org"])["ok"]  # its budget row
+    look = {"hosts": on, "waiting": {"buf-8-r1-stage-b": on}, "namespace": "buf-ns", "workflow": "buffer/8"}
+    worker(s, "POST", "/budgets/o%2Fbuffers%238/room", look)
+    assert len(gateway.woken) == 2  # a look that notes a wait tells nobody
+    worker(s, "POST", "/budgets/o%2Fbuffers%238/room", {"hosts": [], "gone": ["buf-8-r1-stage-b"]})
+    assert gateway.woken[2:] == [([("buf-ns", "data/1")], "slot_freed")]
+
+
+def test_a_host_under_a_pattern_the_job_also_names_takes_the_patterns_slot_alone(tmp_path):
+    """A job reads `abc.dl.files.example` under the approved `*.dl.files.example` and is given both names: it is
+    one job on one archive, so it takes one slot, where the pattern's limit is learned."""
+    s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t")
+    given = ["abc.dl.files.example", "*.dl.files.example", "dl.files.example", "other.example.org"]
+    assert _reserve_on(s, "job-1", given)[1]["ok"]
+    assert s.ledger.slots_held() == {"*.dl.files.example": 1, "dl.files.example": 1, "other.example.org": 1}
+
+
+Reading = collections.namedtuple("Reading", "total used free")
+SHORT_DISK = {"free": 50e9, "total": 1000e9, "root": "work_root", "error": "", "short": True}
+
+
+def _disk_service(tmp_path, usage, **paths):
+    """A service that keeps 200 GB of the share free and reads the share's free space through `usage`."""
+    work = tmp_path / "work"
+    for name in ("", "_jobs", "_cache", "_evidence"):
+        (work / name).mkdir(parents=True, exist_ok=True)
+    layout = layout_of(work).model_copy(update=paths)
+    return BufferService(
+        Ledger(tmp_path / "l.sqlite"), token="t", layout=layout, headroom_bytes=200e9, disk_usage=usage
+    )
+
+
+def test_a_reservation_waits_while_the_share_is_short_of_room(tmp_path, monkeypatch):
+    """Spec share-layout §5.4: no job is started while the share has less than `quota.headroom_bytes` free; the
+    job is noted as waiting, each look renews the note and finds no room, and the job is reserved once the
+    space is back."""
+    monkeypatch.setattr(api_module, "DISK_READ_S", 0)
+    free = [50e9]
+    s = _disk_service(tmp_path, lambda path: Reading(1000e9, 0, free[0]))
+    status, answer, _ = _reserve_on(s, "job-1", ["files.example.org"])
+    assert status == 200 and (answer["ok"], answer["wait"], answer["host"]) == (False, True, "")
+    assert answer["reason"] == "work_root has 50.0 GB free, under quota.headroom_bytes (200.0 GB)"
+    assert s.ledger.slots_held() == {}
+    asked = s.ledger.budget("o/buffers#7")["waiting"]["job-1"]
+    monkeypatch.setattr(api_module.time, "time", lambda: asked + 300)
+    look = {"caps": {"max_concurrent_jobs": 5}, "hosts": ["files.example.org"], "waiting": {"job-1": []}}
+    room = worker(s, "POST", "/budgets/o%2Fbuffers%237/room", look)[1]
+    assert room == {"jobs": 0, "hosts": {"files.example.org": 0}}
+    assert worker(s, "POST", "/budgets/o%2Fbuffers%237/room", {"waiting": {"job-1": []}})[1]["jobs"] == 0  # no cap
+    assert s.ledger.budget("o/buffers#7")["waiting"] == {"job-1": asked + 300}
+    assert call(s, "GET", "/meta")[1]["disk"] == SHORT_DISK
+    free[0] = 300e9
+    assert worker(s, "POST", "/budgets/o%2Fbuffers%237/room", look)[1] == {"jobs": 5, "hosts": {"files.example.org": 3}}
+    assert _reserve_on(s, "job-1", ["files.example.org"])[1]["ok"]
+    assert call(s, "GET", "/meta")[1]["disk"] == {**SHORT_DISK, "free": 300e9, "short": False}
+
+
+def test_the_share_is_read_at_most_every_thirty_seconds(tmp_path):
+    read = []
+    s = _disk_service(tmp_path, lambda path: read.append(path) or Reading(1000e9, 0, 300e9))
+    for name in ("job-1", "job-2", "job-3"):
+        assert _reserve_on(s, name, [])[1]["ok"]
+    assert len(read) == 1 and api_module.DISK_READ_S == 30
+
+
+@pytest.mark.parametrize("kind", ["verify", "snippet", "diagnose"])
+def test_three_kinds_of_job_are_never_told_to_wait_for_the_disk(tmp_path, kind):
+    """Spec share-layout §5.4: a verify job follows its crop job with the raw lock in hand, and a wait would let
+    the lock lapse; a snippet developer's job and the repair agent's diagnosis write little."""
+    s = _disk_service(tmp_path, lambda path: Reading(1000e9, 0, 0))
+    body = {"reservation_id": f"{kind}-1", "kind": kind}
+    assert worker(s, "POST", "/budgets/o%2Fbuffers%237/reserve", body)[1]["ok"]
+    assert _reserve_on(s, "job-1", [])[1]["wait"]
+
+
+def test_a_read_of_the_share_that_hangs_holds_one_request_and_no_other(tmp_path):
+    """A file server that does not answer parks the one thread that asked it: every other request goes on with
+    the reading it has, and with none holds no job."""
+    asked, answer = threading.Event(), threading.Event()
+
+    def usage(path):
+        asked.set()
+        answer.wait(10)
+        return Reading(1000e9, 0, 0)
+
+    s = _disk_service(tmp_path, usage)
+    first = threading.Thread(target=s._disk)
+    first.start()
+    assert asked.wait(10)
+    assert _reserve_on(s, "job-1", [])[1]["ok"] and call(s, "GET", "/meta")[1]["disk"]["total"] == 0
+    answer.set()
+    first.join(10)
+    assert _reserve_on(s, "job-2", [])[1]["wait"]  # the reading is in
+
+
+def test_the_host_local_root_is_not_asked_for_room(tmp_path):
+    """A host disk smaller than the headroom must not stop an installation: only the roots jobs fill are read."""
+    local = Path("/proc")  # a filesystem of its own, which reads as full here
+    usage = lambda path: Reading(1000e9, 0, 0 if path == local else 300e9)  # noqa: E731
+    s = _disk_service(tmp_path, usage, local_root=local, state_dir=local)
+    assert _reserve_on(s, "job-1", [])[1]["ok"]
+
+
+def test_a_root_that_cannot_be_read_holds_no_job(tmp_path):
+    def usage(path):
+        raise OSError("stale file handle")
+
+    s = _disk_service(tmp_path, usage)
+    assert _reserve_on(s, "job-1", [])[1]["ok"]
+    disk = call(s, "GET", "/meta")[1]["disk"]
+    assert (disk["free"], disk["total"], disk["short"]) == (0, 0, False) and "work_root" in disk["error"]
+
+
+def test_a_reservation_with_a_name_that_is_no_host_is_refused(tmp_path):
+    s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t")
+    for bad in (["not a host"], ["files.example.org", "../x"], "files.example.org"):
+        assert _reserve_on(s, "job-1", bad)[0] == 422
+    assert s.ledger.budget("o/buffers#7") is None and s.ledger.slots_held() == {}
+    assert _reserve_on(s, "job-1", ["*.dl.files.example"])[1]["ok"]  # a pattern is counted as it is given
+    assert s.ledger.slots_held() == {"*.dl.files.example": 1}
+
+
+def test_the_hosts_routes_say_slots_held_and_the_limit(tmp_path):
+    """Spec host-slots §5.8: the list and a host's own route say how many jobs hold a slot and the limit that
+    holds; the host's route also lists the jobs that wait for it."""
+    s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t")
+    for name in ("job-1", "job-2", "job-3"):
+        _reserve_on(s, name, ["files.example.org"])
+    _reserve_on(s, "job-4", ["files.example.org"])
+    listed = {entry["host"]: entry for entry in call(s, "GET", "/hosts")[1]["hosts"]}
+    # listed though it carried nothing yet
+    assert listed["files.example.org"]["slots"] == {"held": 3, "limit": 3, "learned": 3}
+    one = call(s, "GET", "/hosts/files.example.org")[1]
+    assert (one["slots"]["held"], one["slots"]["limit"]) == (3, 3)
+    assert [(wait["reservation"], wait["root"]) for wait in one["slots"]["waiting"]] == [("job-4", "o/buffers#7")]
+    idle = call(s, "GET", "/hosts/idle.example.org")[1]["slots"]
+    assert (idle["held"], idle["limit"], idle["waiting"]) == (0, 3, [])
+
+
+def test_the_learned_limit_is_shown_and_holds_only_where_limits_are_adaptive(tmp_path, monkeypatch):
+    """Spec host-slots §5.5, §9: a host used at its limit for 30 minutes without waiting has learned one more job.
+    The limit is shown before it holds: only `network.host_slots.adaptive` makes a reservation go by it."""
+    from mia_data.config import HostSlotsCfg
+
+    s, host, root = BufferService(Ledger(tmp_path / "l.sqlite"), token="t"), "files.example.org", "o/buffers#7"
+    began = time.time() // 60 * 60 - 3600
+    for name in ("old-1", "old-2", "old-3"):
+        s.ledger.reserve(root, name, "stage", 0.0, {}, began, hosts=[host], record=f"r/{name}", limits={host: 3})
+    with monkeypatch.context() as clock:
+        clock.setattr(time, "time", lambda: began + 1800)
+        for name in ("old-1", "old-2", "old-3"):
+            s.ledger.settle(root, name)
+    read = {"host": host, "requests": 9, "connection_seconds": 54.0, "peak": 2, "bytes": 1000, "backoff_seconds": 2.0}
+    read |= {"asked_wait_seconds": 4.0, "answers": {"200": 9}, "recovered": {}, "final": {}}
+    s.ledger.put_transfers("r/old-1", "mia-buffers", [{**read, "minute": int(began // 60) + i} for i in range(30)])
+    for name in ("old-2", "old-3"):
+        s.ledger.put_transfers(f"r/{name}", "mia-buffers", [])  # a job that read nothing delivers that too
+    for name in ("job-1", "job-2", "job-3"):
+        assert _reserve_on(s, name, [host])[1]["ok"]
+    assert _reserve_on(s, "job-4", [host])[1]["wait"]  # the learned limit does not hold yet
+    slots = call(s, "GET", f"/hosts/{host}")[1]["slots"]
+    assert (slots["held"], slots["limit"], slots["learned"]) == (3, 3, 4)
+    assert slots["why"] == "4: not yet used at 4 for 30 minutes"
+    level = {"level": 3, "minutes": 30, "wait_share": pytest.approx(0.1), "full": False, "again": False}
+    assert slots["levels"] == [level]
+    listed = {entry["host"]: entry["slots"] for entry in call(s, "GET", "/hosts")[1]["hosts"]}
+    assert listed[host] == {"held": 3, "limit": 3, "learned": 4}
+    monkeypatch.setattr(s, "_host_slots", lambda: HostSlotsCfg(adaptive=True))
+    assert _reserve_on(s, "job-4", [host])[1]["ok"]
+    assert call(s, "GET", f"/hosts/{host}")[1]["slots"]["limit"] == 4
 
 
 def test_volumes_routes_and_quarantined_status(tmp_path):
@@ -1663,6 +2090,7 @@ class Gateway(Kicks):
     def __init__(self, running=True):
         super().__init__()
         self.sent, self.fail, self.running, self.terminated = [], None, running, []
+        self.woken: list[tuple[list[tuple[str, str]], str]] = []  # each wake: the rounds to try, the signal
 
     def terminate(self, kind, number, reason, run_id=None):
         self.terminated.append((kind, number, run_id) if run_id else (kind, number))
@@ -1683,6 +2111,11 @@ class Gateway(Kicks):
         if self.running:
             self.sent.append((kind, number, signal, *args))
         return self.running
+
+    def wake(self, rounds, signal):
+        if self.fail:
+            raise DispatchError(self.fail)
+        self.woken.append((rounds, signal))
 
     def health(self):
         return {"temporal": True, "queues": {"mia-data": True, "mia-buffers": False}}
@@ -4077,6 +4510,46 @@ def test_a_start_that_approves_two_hosts_while_generation_fails_leaves_no_row(tm
     failing.clear()
     assert act(s, "/datasets/rec-g/actions", go)[0] == 202
     assert _pairs(s) == [("g.example.org", "rec-g"), (RAW_GITHUB, "rec-g")] and len(calls) == 2  # one generation
+
+
+def test_a_datasets_hosts_say_slots_and_whether_it_waits(tmp_path, _home):
+    """Spec host-slots §5.8: a dataset's Hosts card gives each host's slots held and its limit, and marks the host
+    a job for this dataset waits for: a job of its own round, or its stage job in a buffer round."""
+    from mia_buffers.models import job_key as stage_key
+    from mia_data.models import job_key
+
+    s, _ = _sharing(tmp_path)
+    s._approve(["data.example.org"], ["rec-a", "rec-b"], by="page", kind="dataset", number=None)
+    number = act(s, "/datasets/rec-a/actions", {"action": "go"})[1]["number"]
+    for name in ("job-1", "job-2", "job-3"):
+        _reserve_on(s, name, ["data.example.org"])
+    slots = lambda record: call(s, "GET", f"/datasets/{record}/hosts")[1]["needs"][0]["slots"]  # noqa: E731
+    assert slots("rec-a") == {"held": 3, "limit": 3, "waiting": False}
+    assert _reserve_on(s, job_key(number, f"i{number}-e1", "crop", 1), ["data.example.org"])[1]["wait"]
+    assert slots("rec-a")["waiting"] and not slots("rec-b")["waiting"]
+    assert _reserve_on(s, stage_key(7, "i7-e2", "rec-b"), ["data.example.org"])[1]["wait"]
+    assert slots("rec-b") == {"held": 3, "limit": 3, "waiting": True}
+    waits = call(s, "GET", "/hosts/data.example.org")[1]["slots"]["waiting"]
+    assert [wait["number"] for wait in waits] == [number, 7]  # the dataset, and the buffer whose round stages rec-b
+
+
+def test_a_datasets_host_under_an_approved_pattern_says_the_patterns_slots(tmp_path, _home):
+    """A job that reads a host under an approved pattern is given both names and takes the pattern's slot. The
+    dataset's Hosts card said that nobody held a slot on the host and that the dataset did not wait, while the
+    pattern was full and had refused the dataset's job."""
+    from mia_data.models import job_key
+
+    s, _ = _sharing(tmp_path)
+    worker(s, "PUT", "/datasets/rec-a/hosts", {"hosts": ["abc.dl.files.example"]})
+    s._approve(["*.dl.files.example"], None, by="page", kind="dataset", number=None)
+    number = act(s, "/datasets/rec-a/actions", {"action": "go"})[1]["number"]
+    given = ["abc.dl.files.example", "*.dl.files.example"]
+    for name in ("job-1", "job-2", "job-3"):
+        assert _reserve_on(s, name, given)[1]["ok"]
+    assert _reserve_on(s, job_key(number, f"i{number}-e1", "crop", 1), given)[1]["wait"]
+    needs = call(s, "GET", "/datasets/rec-a/hosts")[1]["needs"]
+    (entry,) = [entry for entry in needs if entry["host"] == "abc.dl.files.example"]
+    assert entry["slots"] == {"held": 3, "limit": 3, "waiting": True}
 
 
 @pytest.mark.parametrize("hosts, records", [([RAW_GITHUB], None), (["github.com"], ["rec-a"]), (["10.1.2.3"], None)])

@@ -6,6 +6,7 @@ import time
 from types import SimpleNamespace
 
 import pytest
+from layout_helpers import layout_of
 from test_autodev_agent import FakeCsub
 
 from autodev.jobs import BROKER_CALLS, CsubJobs, JobSpec
@@ -149,6 +150,23 @@ async def test_wait_reads_exit_code_when_csub_forgot_the_job(tmp_path):
     assert (out.state, out.exit_code) == ("EXIT", 3)
 
 
+async def test_an_ended_job_keeps_its_files_and_loses_what_the_harness_downloaded(tmp_path):
+    ws, elsewhere = tmp_path / "ws", tmp_path / "elsewhere"
+    gone = [ws / "cache-private", ws / "catalog" / "cache-private", ws / "staging" / "blocks", ws / "run" / "staging"]
+    kept = [elsewhere, ws / "catalog" / "staging" / "docs"]  # a `staging` that is not the harness's block cache
+    for folder in gone + kept:
+        folder.mkdir(parents=True)
+        (folder / "block").write_bytes(b"x" * 10)
+    (ws / "run" / "staging" / "block").unlink()  # an empty one, as a command leaves it before its first read
+    (ws / "exit_code").write_text("0\n")
+    (ws / "crops").mkdir()
+    (ws / "crops" / "cache-private").symlink_to(elsewhere)  # a job's link is not followed
+    await _jobs(tmp_path, FakeCsub(states=["DONE"])).wait("777", str(ws), lambda s: None)
+    assert not any(path.exists() for path in (ws / "cache-private", ws / "catalog" / "cache-private"))
+    assert not (ws / "staging").exists() and not (ws / "run" / "staging").exists()
+    assert (ws / "exit_code").exists() and all((folder / "block").exists() for folder in kept)
+
+
 async def test_recorded_id_skips_building_the_spec(tmp_path, monkeypatch):
     from autodev_helpers import K, make_cfg
 
@@ -202,7 +220,7 @@ async def test_a_job_leaves_its_record_in_two_halves(tmp_path, monkeypatch):
     ws.mkdir(parents=True)
     (ws / "prompt.md").write_text("the prompt")
     (ws / "claude.jsonl").write_text('{"type": "assistant", "message": {"content": [{"type": "text", "text": "hi"}]}}')
-    jobs = CsubJobs("dep", tmp_path / "ids", client_factory=lambda: FakeCsub(), work_root=root)
+    jobs = CsubJobs("dep", tmp_path / "ids", client_factory=lambda: FakeCsub(), paths=layout_of(root))
     spec = JobSpec(
         "j",
         "claude -p …",
@@ -233,7 +251,7 @@ async def test_a_job_leaves_its_record_in_two_halves(tmp_path, monkeypatch):
 async def test_a_job_found_by_its_workspace_records_the_request_alone(tmp_path):
     root, ws = tmp_path / "work", tmp_path / "work" / "ws"
     fake = FakeCsub(existing=[SimpleNamespace(job_id="556", cwd=str(ws))])
-    jobs = CsubJobs("dep", tmp_path / "ids", client_factory=lambda: fake, work_root=root)
+    jobs = CsubJobs("dep", tmp_path / "ids", client_factory=lambda: fake, paths=layout_of(root))
     assert await jobs.submit("k1", JobSpec("j", "true", str(ws), 10)) == "556"
     record = _record(root, "ws")
     assert record["job_id"] == "556" and record["submit"] is None and record["request"]["command"] == "true"
@@ -262,7 +280,7 @@ async def test_a_job_lsf_ended_says_why_and_what_it_used(tmp_path):
 
     root, ws = tmp_path / "work", tmp_path / "work" / "issue-1" / "r1" / "crop-1"
     ws.mkdir(parents=True)
-    jobs = CsubJobs("dep", tmp_path / "ids", client_factory=lambda: KilledCsub(), work_root=root)
+    jobs = CsubJobs("dep", tmp_path / "ids", client_factory=lambda: KilledCsub(), paths=layout_of(root))
     done = await jobs.wait(
         await jobs.submit("k1", JobSpec("j", "harness crop", str(ws), 10)), str(ws), lambda state: None
     )
@@ -283,7 +301,7 @@ async def test_a_record_that_cannot_be_written_harms_neither_submit_nor_wait(tmp
     monkeypatch.setattr(jobrecord, "write_atomic", broken)
     root, ws = tmp_path / "work", tmp_path / "work" / "ws"
     ws.mkdir(parents=True)
-    jobs = CsubJobs("dep", tmp_path / "ids", client_factory=lambda: FakeCsub(), work_root=root)
+    jobs = CsubJobs("dep", tmp_path / "ids", client_factory=lambda: FakeCsub(), paths=layout_of(root))
     job_id = await jobs.submit("k1", JobSpec("j", "true", str(ws), 10))
     assert job_id == "777" and (await jobs.wait(job_id, str(ws), lambda state: None)).state == "DONE"
     assert not (root / "_jobs").exists()
@@ -292,7 +310,7 @@ async def test_a_record_that_cannot_be_written_harms_neither_submit_nor_wait(tmp
 @pytest.mark.parametrize("writable", ["work", "work/_jobs", "work/_jobs/issue-1"])
 async def test_no_job_gets_the_records_writable(tmp_path, writable):
     root = tmp_path / "work"
-    jobs = CsubJobs("dep", tmp_path / "ids", client_factory=lambda: pytest.fail("client used"), work_root=root)
+    jobs = CsubJobs("dep", tmp_path / "ids", client_factory=lambda: pytest.fail("client used"), paths=layout_of(root))
     with pytest.raises(ValueError, match="holds the job records"):
         await jobs.submit("k1", JobSpec("j", "true", str(root / "ws"), 10, rw_mounts=[str(tmp_path / writable)]))
     with pytest.raises(ValueError, match="holds the job records"):
@@ -313,7 +331,7 @@ async def test_a_jobs_transfers_go_to_its_record_and_to_the_sink(tmp_path, monke
     root, ws = tmp_path / "work", tmp_path / "work" / "r1" / "stage-1"
     (ws / "transfers").mkdir(parents=True)
     (ws / "transfers" / "5-1.jsonl").write_text(_row(int(time.time() // 60)))
-    jobs, given = CsubJobs("dep", tmp_path / "ids", client_factory=lambda: FakeCsub(), work_root=root), []
+    jobs, given = CsubJobs("dep", tmp_path / "ids", client_factory=lambda: FakeCsub(), paths=layout_of(root)), []
     jobs.transfers_sink = lambda where, rows, service: given.append((where, rows, service))
     job_id = await jobs.submit("k1", JobSpec("j", "true", str(ws), 10, allow_hosts=["a.org"]))
     await jobs.wait(job_id, str(ws), lambda state: None)
@@ -324,12 +342,39 @@ async def test_a_jobs_transfers_go_to_its_record_and_to_the_sink(tmp_path, monke
     assert (await jobs.wait(job_id, str(ws), lambda state: None)).state == "DONE"  # a sink that raises
 
 
+async def test_a_job_with_no_transfers_delivers_an_empty_list(tmp_path):
+    """Spec host-slots §5.5: the ledger learns that a job's transfers arrived also when the job carried nothing,
+    so a minute in which it held a slot is not mistaken for one whose rows are still to come."""
+    root, ws = tmp_path / "work", tmp_path / "work" / "r1" / "judge-1"
+    ws.mkdir(parents=True)
+    jobs, given = CsubJobs("dep", tmp_path / "ids", client_factory=lambda: FakeCsub(), paths=layout_of(root)), []
+    jobs.transfers_sink = lambda where, rows, service: given.append((where, rows, service))
+    job_id = await jobs.submit("k1", JobSpec("j", "true", str(ws), 10))
+    await jobs.wait(job_id, str(ws), lambda state: None)
+    assert given == [("r1/judge-1", [], "dep")]
+
+
+async def test_transfers_nobody_could_read_are_not_delivered_as_none(tmp_path, monkeypatch):
+    """A job whose transfer files could not be read was delivered as one that carried nothing, and the minutes
+    it held a host's slot counted as evidence that the host held up: a learned limit could rise on them."""
+    from mia_core import jobrecord
+
+    monkeypatch.setattr(jobrecord, "collect", lambda *args: 1 / 0)
+    root, ws = tmp_path / "work", tmp_path / "work" / "r1" / "stage-1"
+    ws.mkdir(parents=True)
+    jobs, given = CsubJobs("dep", tmp_path / "ids", client_factory=lambda: FakeCsub(), paths=layout_of(root)), []
+    jobs.transfers_sink = lambda where, rows, service: given.append((where, rows, service))
+    job_id = await jobs.submit("k1", JobSpec("j", "true", str(ws), 10, allow_hosts=["a.org"]))
+    assert (await jobs.wait(job_id, str(ws), lambda state: None)).state == "DONE"
+    assert given == [] and _record(root, "r1/stage-1")["transfers_refused"]
+
+
 async def test_a_job_found_again_keeps_the_minutes_before_it_was_found(tmp_path, monkeypatch):
     root, ws = tmp_path / "work", tmp_path / "work" / "r1" / "stage-1"
     (ws / "transfers").mkdir(parents=True)
     (ws / "transfers" / "5-1.jsonl").write_text(_row(int(time.time() // 60) - 30))  # half an hour ago
     fake = FakeCsub(existing=[SimpleNamespace(job_id="556", cwd=str(ws))])
-    jobs = CsubJobs("dep", tmp_path / "ids", client_factory=lambda: fake, work_root=root)
+    jobs = CsubJobs("dep", tmp_path / "ids", client_factory=lambda: fake, paths=layout_of(root))
     job_id = await jobs.submit("k1", JobSpec("j", "true", str(ws), 10, allow_hosts=["a.org"]))  # found, not sent
     await jobs.wait(job_id, str(ws), lambda state: None)
     assert fake.submitted == [] and len(_record(root, "r1/stage-1")["transfers"]) == 1

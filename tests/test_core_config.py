@@ -304,12 +304,12 @@ def test_a_buffers_service_learns_where_the_snippets_service_keeps_its_job_recor
     manifest = copy.deepcopy(SHARED)
     manifest["services"]["buffers"] = {"app": "mia-buffers"}
     manifest["services"]["dev"] = {"app": "autodev", "github": {"repo": "o/code"}, "paths": {"work_root": "/dev"}}
-    assert "snippets_work_root" not in service_config(manifest, "buffers")  # no service on the snippets repo
+    assert "snippets_paths" not in service_config(manifest, "buffers")  # no service on the snippets repo
     manifest["services"]["snippets"] = {"app": "autodev", "github": {"repo": "o/s"}}
-    assert "snippets_work_root" not in service_config(manifest, "buffers")  # it works under the shared root
+    assert "snippets_paths" not in service_config(manifest, "buffers")  # it works under the shared root
     manifest["services"]["snippets"]["paths"] = {"work_root": "/snips"}
-    assert service_config(manifest, "buffers")["snippets_work_root"] == "/snips"
-    assert "snippets_work_root" not in service_config(manifest, "mia-data")
+    assert service_config(manifest, "buffers")["snippets_paths"]["work_root"] == "/snips"
+    assert "snippets_paths" not in service_config(manifest, "mia-data")
 
 
 def test_max_suspect_in_a_config_is_refused_with_a_sentence():

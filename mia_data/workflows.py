@@ -28,7 +28,7 @@ from temporalio.exceptions import ActivityError, ApplicationError, CancelledErro
 with workflow.unsafe.imports_passed_through():
     from autodev.activities import NO_COMMITS
     from autodev.workflows import QUEUE_SLACK, RETRY_MAX_INTERVAL, error_message
-    from mia_core.temporal import BEAT_TIMEOUT
+    from mia_core.temporal import BEAT_TIMEOUT, slot_wait
 
     from .config import round_open, stage_word
     from .crop_test import describe_failure, job_succeeded, judge, review_request, rework_request
@@ -120,6 +120,15 @@ STOPPED = ("failed", "blocked")  # a round that stopped
 BLOCKING = ("Conflict", "HostsNotAllowed", "NoReachableFiles")
 HOST_ERRORS = ("HostsNotAllowed", "NoReachableFiles")  # activity errors whose details are the hosts they are about
 MATCH_AGAIN = 2  # how often a round matches again because its job was refused hosts approved for its dataset by now
+
+
+class SlotWait(Exception):
+    """A job that was told to wait for a slot under `name` (a host, or "" for its root's jobs at once), raised
+    to a caller that holds a lock it must give back first. Nothing is reserved."""
+
+    def __init__(self, name: str, reason: str, key: str) -> None:
+        super().__init__(reason)
+        self.name, self.key = name, key  # `key`: the job's reservation
 
 
 class RoundFailed(Exception):
@@ -233,6 +242,7 @@ class MiaDataDataset:
         self.stopped_as = "failed"  # ... and the stage it rests at if that cycle cannot run it again
         self.stopped_for = ""  # ... and what outside a round that stop waits for (`WAITS_FOR`)
         self.filed_fix = 0  # the pull request that holds the record fix of this round's debugger (0: none)
+        self.told_freed = False  # buffer-api said that a slot this round waits for was freed (see `_free`)
 
     @workflow.signal
     def go(self, event: LabelEvent) -> None:
@@ -277,6 +287,12 @@ class MiaDataDataset:
         """End the round in progress now (spec webapp-actions §5): see `_guard`. With no round running it is
         refused."""
         self.cancel_events.append(event)
+
+    @workflow.signal
+    def slot_freed(self) -> None:
+        """buffer-api freed a slot on a host a job of this round waits for, and the round comes next there: the
+        round looks now and not at its next interval (`_free`). The slot is not kept for it."""
+        self.told_freed = True
 
     @workflow.signal
     def pr_update(self, update: PrUpdate) -> None:
@@ -924,9 +940,14 @@ class MiaDataDataset:
         workspace_kind: str | None = None,
         lock: list[str] | None = None,
         own_entry: bool = False,
+        give_back: bool = False,
         **job_args: Any,
     ) -> JobDone:
         """Submit a job (at most once per key) and wait for it on the await queue.
+
+        In a run with `host-slots` the job's reservation takes its slot on each host the job is given, and a
+        job told to wait looks for room (`_free`). `give_back`: the caller took `lock` for this job and
+        gives it back when the job is told to wait (SlotWait, before anything is submitted).
 
         The wait is its own activity on a separate queue so a worker restart reattaches to the running job.
         `workspace_kind` distinguishes several jobs of one kind in a round (crop-<sha>); it defaults to `kind`.
@@ -937,11 +958,16 @@ class MiaDataDataset:
         assert state.round_id and state.pins  # a round is admitted before any job runs
         key = job_key(state.issue, state.round_id, workspace_kind or kind, state.attempt)
         limits = await self._limits()
+        args = JobArgs(workspace, state.round_id, state.pins, **job_args)
         budgeted = workflow.patched("l-budget")
         if budgeted:  # the operator's switches first: the pause, then the root budget (spec autonomous-gates §8)
             agent = limits.agent_max_budget_usd
             usd = {"match": agent, "debug": agent, "judge": limits.judge_max_budget_usd}.get(kind, 0.0)
-            await self._reserve(key, kind, usd)
+            if workflow.patched("host-slots"):
+                # the job is given the hosts its reservation holds a slot on, and no host approved since
+                args = dataclasses.replace(args, slot_hosts=await self._reserve(key, kind, usd, args, give_back))
+            else:
+                await self._reserve(key, kind, usd)
         walltime = timedelta(minutes=limits.walltime_min)
         job_id = None
         try:
@@ -949,7 +975,7 @@ class MiaDataDataset:
                 "submit",
                 key,
                 kind,
-                JobArgs(workspace, state.round_id, state.pins, **job_args),
+                args,
                 seconds=600,
                 result_type=str,
                 beats=True,
@@ -983,22 +1009,60 @@ class MiaDataDataset:
             await self._settle(key, done.bytes_fetched if kind == "crop" else 0, done.cost_usd)
         return done
 
-    async def _reserve(self, key: str, kind: str, usd: float) -> None:
+    async def _reserve(
+        self, key: str, kind: str, usd: float, args: JobArgs | None = None, give_back: bool = False
+    ) -> list[str] | None:
         """The pause, then the root budget (spec autonomous-gates §8). A cap refusal ends the round; the concurrency
-        cap alone is a wait: poll_minutes, doubling up to 30 minutes, then ask again."""
+        cap alone is a wait: poll_minutes, doubling up to 30 minutes, then ask again.
+
+        With the job's `args` (`host-slots`) the reservation also takes the job's host slots, and a job told to
+        wait, for a host or for the root's jobs at once, looks whether a slot is free and asks again when one
+        is (`_free`). `give_back`: SlotWait instead, so that the caller gives its lock back first.
+        It returns the hosts the reservation holds a slot on, None for a job that takes none."""
         state, tries = self.state, 0
         assert state.pins
         while True:
             if await self._act("paused", result_type=bool):
                 raise RoundFailed(PAUSED, blocked=True)
-            reservation = await self._act("reserve", state.pins.root, key, kind, usd, result_type=Reservation)
+            job = [args] if args else []
+            reservation = await self._act("reserve", state.pins.root, key, kind, usd, *job, result_type=Reservation)
             if reservation.ok:
-                return
+                return reservation.hosts
             if not reservation.wait:
                 raise RoundFailed(f"root budget: {reservation.reason}", blocked=True)
+            if args:
+                if give_back:
+                    raise SlotWait(reservation.host, reservation.reason, key)
+                await self._free(reservation.host, key)
+                continue
             poll_minutes = (await self._limits()).poll_minutes
             await workflow.sleep(timedelta(minutes=min(poll_minutes * 2**tries, 30)))
             tries += 1
+
+    async def _free(self, name: str, key: str) -> None:
+        """After the job `key` was told to wait under `name` (a host, or "" for the root's jobs at once): look
+        until a slot is free, after five minutes and then at twice the interval each time, up to twenty
+        (`slot_wait`), and at once when buffer-api says that a slot was freed (`slot_freed`). A look is one
+        activity and reserves nothing, so a round that waits for weeks stays within its history, and the
+        reservation asked for next can still be refused. Each look renews the ledger's note that the job waits:
+        the repair agent reads a wait, never a round that hangs. A round that is cancelled while it waits settles
+        the job it never started: that takes the note away, and buffer-api tells the round that comes next."""
+        assert self.state.pins
+        quiet, self.told_freed = 0, False  # looks that found nothing free; a slot freed before the wait is no news
+        try:
+            while True:
+                with contextlib.suppress(TimeoutError):
+                    await workflow.wait_condition(lambda: self.told_freed, timeout=slot_wait(quiet))
+                self.told_freed = False
+                look = ("slot_room", self.state.pins.root, [name], {key: [name] if name else []})
+                free = await self._act(*look, result_type=dict[str, int])
+                if free.get(name, 1) > 0:
+                    return
+                quiet += 1
+        except asyncio.CancelledError:
+            if workflow.patched("withdraw-slot-wait"):
+                await self._settle(key)
+            raise
 
     async def _settle(self, key: str, fetched_bytes: int = 0, usd: float | None = None) -> None:
         """Close the job's reservation with what it cost (None when nobody knows: a job that never ended, or no
@@ -1057,41 +1121,64 @@ class MiaDataDataset:
         returned so the caller can judge their exit codes; a job whose state is uncertain fails the round.
         `trusted=False` (a PR head: unreviewed code) mounts the dataset cache read-only. A trusted crop job writes the
         cache, so it holds the record's raw lock from before the crop job until after read_verify. `existing`
-        (default: batch > 0) points the jobs at the dataset's published manifest so a later round adds crops."""
-        assert self.state.pins  # a round is admitted before any job runs
+        (default: batch > 0) points the jobs at the dataset's published manifest so a later round adds crops.
+
+        `host-slots`: the crop job's reservation is asked for with the lock in hand. Told to wait, the round
+        gives the lock back, looks for room, and starts over from the lock: no lock lapses behind a wait."""
         existing = batch > 0 if existing is None else existing
-        lock = await self._hold_raw("crop") if trusted and workflow.patched("c-raw-lock") else None
-        try:
-            crop_workspace = await self._prepare(f"crop-{tag}")
-            crop_job = await self._job(
-                "crop",
-                crop_workspace,
-                f"crop-{tag}",
-                lock,
-                sha=sha,
-                n_crops=n_crops,
-                seed=seed,
-                batch=batch,
-                trusted=trusted,
-                existing=existing,
-            )
-            if crop_job.state not in ("DONE", "EXIT"):
-                raise RoundFailed(describe_failure("crop", crop_job))
-            verify_workspace = await self._prepare(f"verify-{tag}")
-            verify_job = await self._job(  # mounts no cache; the wait keeps the lock alive until it is released
-                "verify", verify_workspace, f"verify-{tag}", lock, crop_workspace=crop_workspace, existing=existing
-            )
-            if verify_job.state not in ("DONE", "EXIT"):
-                raise RoundFailed(describe_failure("verify", verify_job))
-            verify = await self._act(
-                "read_verify",
-                verify_workspace,
-                crop_workspace,
-                *([self.state.pins.record] if lock else []),  # with the lock: put the raw asset row
-                result_type=VerifyResult,
-            )
-        finally:
-            await self._release_raw(lock)
+        while True:
+            lock = await self._hold_raw("crop") if trusted and workflow.patched("c-raw-lock") else None
+            try:
+                return await self._crop_held(tag, sha, n_crops, seed, batch, trusted, existing, lock)
+            except SlotWait as full:
+                waits = full
+            finally:
+                await self._release_raw(lock)
+            await self._free(waits.name, waits.key)
+
+    async def _crop_held(
+        self,
+        tag: str,
+        sha: str,
+        n_crops: int,
+        seed: str,
+        batch: int,
+        trusted: bool,
+        existing: bool,
+        lock: list[str] | None,
+    ) -> tuple[str, str, VerifyResult, JobDone, JobDone]:
+        """`_crop` with the record's raw lock, when the crop job writes the cache, in hand. SlotWait: the crop
+        job was told to wait for a slot, and nothing was submitted."""
+        assert self.state.pins  # a round is admitted before any job runs
+        crop_workspace = await self._prepare(f"crop-{tag}")
+        crop_job = await self._job(
+            "crop",
+            crop_workspace,
+            f"crop-{tag}",
+            lock,
+            give_back=lock is not None,
+            sha=sha,
+            n_crops=n_crops,
+            seed=seed,
+            batch=batch,
+            trusted=trusted,
+            existing=existing,
+        )
+        if crop_job.state not in ("DONE", "EXIT"):
+            raise RoundFailed(describe_failure("crop", crop_job))
+        verify_workspace = await self._prepare(f"verify-{tag}")
+        verify_job = await self._job(  # mounts no cache; the wait keeps the lock alive until it is released
+            "verify", verify_workspace, f"verify-{tag}", lock, crop_workspace=crop_workspace, existing=existing
+        )
+        if verify_job.state not in ("DONE", "EXIT"):
+            raise RoundFailed(describe_failure("verify", verify_job))
+        verify = await self._act(
+            "read_verify",
+            verify_workspace,
+            crop_workspace,
+            *([self.state.pins.record] if lock else []),  # with the lock: put the raw asset row
+            result_type=VerifyResult,
+        )
         return crop_workspace, verify_workspace, verify, crop_job, verify_job
 
     async def _report(self, report: str, marker: str) -> str | None:

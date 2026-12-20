@@ -24,10 +24,11 @@ from temporalio import activity
 
 from autodev.activities import NO_COMMITS
 from autodev.github import GitHubError
+from autodev.jobs import STATUS_IDS
 from mia_core import autonomy
 from mia_core.checkout import code_digest
 from mia_core.config import manifest_path
-from mia_core.jobrecord import address, job_link, open_records, round_records
+from mia_core.jobrecord import JOB_ID_RE, job_link, open_records, read_record, round_records
 from mia_core.judge.evidence import read_claude_json
 from mia_core.registry import RegistryError
 from mia_core.untrusted import neutralize, write_atomic
@@ -35,6 +36,7 @@ from mia_data import catalog
 from mia_data.activities import NO_COMMITS_RE
 from mia_data.models import REPAIR, REPAIR_ADVISED, round_prefix
 
+from . import models as buffer_models
 from .diagnose import (
     QUESTION,
     STAGE_QUESTION,
@@ -84,6 +86,8 @@ STEP_WAIT_S = 2 * 3600  # a step that is still not possible after this long ends
 ROUND_ENDED_S = 600  # a job still alive this long after its round ended is left over
 RECENT_S = 86400  # how long after a round ended its jobs are looked for
 SLOT_ENDED_S = 900  # a job slot still held this long after its job ended is left over: its round closes it within 600
+SLOT_NEVER_S = 1800  # a reservation this old whose job wrote no record: the job was never submitted
+PREFIXES = {"dataset": round_prefix, "buffer": buffer_models.round_prefix}  # what the job keys of a round start with
 KEY_RE = re.compile(r"mia-(\d+)-(i\d+-e\d+)-")  # what a round's job keys start with: its subject's number, its id
 ISSUE_RE = re.compile(r"mia-snippets issue #(\d+)")
 BRANCH_RE = re.compile(r"snippets/issue-(\d+)")
@@ -280,14 +284,15 @@ class Sweep:
         return run if run.get("status") else None
 
     async def _slot(self, kind: str, number: int, round_id: str | None) -> float | None:
-        """When the budget of the dataset's request last refused a job of the round a slot (`max_concurrent_jobs`):
-        the round waits and asks again, with no job and no activity meanwhile. None when it was not, or got one."""
-        if kind != "dataset" or not round_id:
+        """When a job of the dataset's or the buffer's round was last noted as told to wait for a slot (its
+        root's jobs at once, a host's): the round looks for room and asks again, with no job and no activity
+        meanwhile. None when none was, or each got one."""
+        if kind not in PREFIXES or not round_id:
             return None
         if self.refused is None:
             budgets = await self._budgets()
             self.refused = {key: at for budget in budgets for key, at in (budget.get("waiting") or {}).items()}
-        prefix = round_prefix(number, round_id)
+        prefix = PREFIXES[kind](number, round_id)
         return max((at for key, at in self.refused.items() if key.startswith(prefix)), default=None)
 
     async def _budgets(self) -> list[dict]:
@@ -296,35 +301,74 @@ class Sweep:
         return self.budgets
 
     async def _left_slots(self) -> None:
-        """Job slots still held after their job ended. A round closes its job's reservation with a write it gives
-        up on after ten minutes, and a reservation left open counts against its request's `max_concurrent_jobs`
-        from then on. One whose job's record ended SLOT_ENDED_S ago is closed with what the record says the job
-        cost (none for a job that is no agent's: the reservation stands as the cost)."""
-        # ponytail: closes no slot whose job left no record or a record with no end, and counts no bytes the job
-        # fetched against `max_fetch_bytes`; ask the cluster by job id, and read the record's transfers, once
-        # either is seen to matter.
+        """Reservations still open after their job ended, or with no job. A round closes its job's reservation
+        with a write it gives up on after ten minutes, and a reservation left open counts against its request's
+        `max_concurrent_jobs` and holds a slot on each of its hosts from then on. One whose job's record ended
+        SLOT_ENDED_S ago is closed with what the record says the job cost (none for a job that is no agent's:
+        the reservation stands as the cost). One whose record has no end is closed once the cluster no longer
+        knows its job: the run that waited for the job was stopped, and LSF forgets a job an hour after it
+        ended. One that names a record no job wrote SLOT_NEVER_S after it was taken is closed at no cost: its
+        job was never submitted."""
+        # ponytail: counts no bytes the job fetched against `max_fetch_bytes`; read the record's transfers once
+        # that is seen to matter.
         for budget in await self._budgets():
-            for key, held in budget["open"].items():
-                named = KEY_RE.match(key)
-                if named is None or self.now - held["at"] < SLOT_ENDED_S:
+            old = {key: held for key, held in budget["open"].items() if self.now - held["at"] >= SLOT_ENDED_S}
+            records = {key: await asyncio.to_thread(self._slot_record, key, held) for key, held in old.items()}
+            open_jobs = [str(record.get("job_id")) for record in records.values() if record and not _ended(record)]
+            forgotten = await self._forgotten(open_jobs)
+            for key, held in old.items():
+                record = records[key]
+                ended = _ended(record)
+                if record and not ended and str(record.get("job_id")) not in forgotten:
+                    continue  # its job runs, or ended within the hour: the run that waits for it closes the slot
+                if ended and self.now - ended < SLOT_ENDED_S:
+                    continue  # ended so lately that its round may still close the slot itself
+                if not record and not (held.get("record") and self.now - held["at"] >= SLOT_NEVER_S):
                     continue
-                under = f"issue-{named[1]}/{named[2]}"
-                records = await asyncio.to_thread(round_records, self.cfg.paths.work_root, under)
-                record = next((record for record in records.values() if record.get("key") == key), {})
-                ended = _epoch(record.get("finished_at"))
-                if not ended or self.now - ended < SLOT_ENDED_S:
-                    continue
-                cost = (record.get("agent") or {}).get("cost_usd")
+                cost = (record.get("agent") or {}).get("cost_usd") if ended else None if record else 0.0
                 paid = None if cost is None else cost * self.cfg.autonomy.price_factor
                 await self._ask(self.registry.settle, budget["root"], key, usd=paid)
-                self.report["did"].append(f"{budget['root']}: closed the job slot of `{key}`, whose job has ended")
+                why = "has ended" if ended else "the cluster no longer knows" if record else "was never submitted"
+                self.report["did"].append(f"{budget['root']}: closed the job slot of `{key}`, whose job {why}")
+
+    async def _forgotten(self, job_ids: list[str]) -> set[str]:
+        """Those of the jobs that the cluster no longer knows. None of them when it cannot be asked: a job
+        nobody can ask about counts as alive."""
+        ids = sorted({job_id for job_id in job_ids if JOB_ID_RE.fullmatch(job_id)})
+        if not ids or self.activities.jobs is None:
+            return set()
+        try:
+            known: set[str] = set()
+            for start in range(0, len(ids), STATUS_IDS):
+                found = await asyncio.to_thread(self.activities.jobs.client.status, ids[start : start + STATUS_IDS])
+                known |= {str(status.job_id) for status in found}
+        except Exception as error:
+            log.warning("repair agent: csub status of %d jobs failed: %s", len(ids), error)
+            return set()
+        return set(ids) - known
+
+    def _slot_record(self, key: str, held: dict) -> dict:
+        """The record of the job an open reservation is for: the one at the address the reservation names (among
+        the rounds' records, then those of the snippets jobs), else, for a dataset round's job that names none,
+        the one of its round with its key. {} when no job wrote one since the reservation was taken: a record
+        that ended before then is an earlier job's in the same workspace."""
+        cfg, record = self.cfg, {}
+        if where := held.get("record"):
+            layouts = [layout for layout in (cfg.paths, cfg.snippets_paths) if layout is not None]
+            record = next((found for layout in layouts if (found := read_record(layout, where))), {})
+        elif named := KEY_RE.match(key):
+            records = round_records(cfg.paths, cfg.paths.subject_address(int(named[1]), named[2]))
+            record = next((record for record in records.values() if record.get("key") == key), {})
+        ended = _epoch(record.get("finished_at"))  # a record's times are whole seconds
+        return {} if ended and ended + 1 <= held["at"] else record
 
     async def _jobs(self, number: int, round_id: str | None) -> list[dict]:
         """The jobs of the round whose records have no end, each {address, job_id, live, state, submitted}. A
         job the cluster cannot be asked about counts as alive."""
         if not round_id or self.activities.jobs is None:
             return []
-        records = await asyncio.to_thread(open_records, self.cfg.paths.work_root, f"issue-{number}/{round_id}")
+        under = self.cfg.paths.subject_address(number, round_id)
+        records = await asyncio.to_thread(open_records, self.cfg.paths, under)
         jobs = []
         for record in records:
             job_id, state, live = str(record.get("job_id")), "UNKNOWN", True
@@ -531,7 +575,8 @@ class Sweep:
         earlier = self._cases_of("dataset", subject["number"])
         if any(case["data"].get("job") == row["job"] for case in earlier):
             return
-        records = await asyncio.to_thread(round_records, self.cfg.paths.work_root, f"issue-{spec}/{version['id']}")
+        under = self.cfg.paths.subject_address(spec, version["id"])
+        records = await asyncio.to_thread(round_records, self.cfg.paths, under)
         job = records.get(row["job"])
         if job is None:
             return
@@ -974,8 +1019,8 @@ class Sweep:
             item = await self._evidence(timeline, set())
             # what the diagnosis asks for is about the round and the run it was shown
             data["round"], data["run_id"] = item["round"], (item.get("run") or {}).get("run_id")
-            under = f"issue-{case['number']}/{item['round']}"
-            records = await asyncio.to_thread(round_records, self.cfg.paths.work_root, under) if item["round"] else {}
+            under = self.cfg.paths.subject_address(case["number"], item["round"] or "")
+            records = await asyncio.to_thread(round_records, self.cfg.paths, under) if item["round"] else {}
             question = QUESTION if stage_evidence is None else STAGE_QUESTION
             findings = self.report["findings"]
             await asyncio.to_thread(write_evidence, workspace, case, item, findings, records, question=question)
@@ -1003,7 +1048,7 @@ class Sweep:
         stage_case = case["rule"] == STAGE_FAILED
         kept = reduce_stage_outcome(outcome) if stage_case else reduce_outcome(outcome, case["kind"], data.get("party"))
         plan = kept.pop("plan")
-        record = address(self.cfg.paths.work_root, job["workspace"])
+        record = self.cfg.paths.address(job["workspace"])
         data["diagnosis"], data["diagnosed"] = {**kept, "job": record}, True
         text = kept["needs"] or "the diagnosis proposes no remedy"
         said = f"Diagnosis ({kept['cause']}): {kept['diagnosis']}"
@@ -1048,7 +1093,7 @@ class Sweep:
         case opened (else the one the round holds), the binding and plan row the round holds, the dataset's row and
         the record's other boards. Refused when the worker no longer holds the round's files."""
         data, record = case["data"], case["key"]
-        records = await asyncio.to_thread(round_records, self.cfg.paths.work_root, data["job"].rsplit("/", 1)[0])
+        records = await asyncio.to_thread(round_records, self.cfg.paths, data["job"].rsplit("/", 1)[0])
         job = records.get(data["job"])
         held = job and await asyncio.to_thread(self.activities.failed_stage, data["buffer"], record, job["key"])
         if not held:
@@ -1262,6 +1307,11 @@ def _epoch(stamp: str | None) -> float:
         return datetime.fromisoformat(stamp or "").timestamp()
     except ValueError:
         return 0.0
+
+
+def _ended(record: dict) -> float:
+    """When the job of a record ended, 0 for a record with no end."""
+    return _epoch(record.get("finished_at"))
 
 
 async def run_sweep(activities: Activities, now: float | None = None) -> dict:

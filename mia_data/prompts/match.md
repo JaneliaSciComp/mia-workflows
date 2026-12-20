@@ -10,14 +10,20 @@ All in the current directory:
 - `record.yaml`: the dataset's catalog record. Its URLs are the only data URLs you may use.
 - `downloads.json`: how the dataset was downloaded (downloader, dataset_dir, files).
 - `conversion.json` and `manifest.json`, if present: what the downloader found in the files (axes, shapes, dtypes).
-- `catalog/*.yaml`: one `snippet.yaml` per available snippet. Only these snippets may be used.
+- `catalog/*.yaml`: one `snippet.yaml` per available snippet, several hundred of them. Only these snippets
+  may be used.
 - `SPEC.md`: the snippet spec. Read its binding section before you write one.
 - `snapshot/` (read-only): the snippets at mia-snippets commit ${snippets_commit}, as the harness loads them.
 
 # How to work
 
-1. Read `record.yaml`, `downloads.json`, `conversion.json` / `manifest.json` if present, `catalog/*.yaml` and
-   `SPEC.md`.
+1. Read `record.yaml`, `downloads.json`, `conversion.json` / `manifest.json` if present, and `SPEC.md`.
+   `catalog/` holds too many descriptions to read them all: search it. List the names, then search the
+   descriptions for what the files are (the format, how the files are packed, how the annotation is written),
+   open the ones that could fit, and read their README and examples under `snapshot/snippets/<name>/`. A name
+   is an identity and says little: `summary`, `formats`, `containers` and `params` say what a snippet reads,
+   and a snippet named for a zip often reads plain URLs too. Search again with other words once
+   `harness list` or `harness describe` has shown what the files are.
 2. A record URL that is a directory (it ends in `/`) is not a file: run
 
        harness list <url>
@@ -92,7 +98,13 @@ All in the current directory:
 
          {"outcome": "needs_snippet", "draft_binding": <the closest binding as JSON>,
           "what_fails": "<what a new snippet must handle, with the smoke errors>",
-          "tried": [{"snippet": "<name>", "params": {}, "error": "<smoke error>"}]}
+          "tried": [{"snippet": "<name>", "params": {}, "error": "<what rules it out>"}]}
+
+     `tried` holds, for each array no snippet reads, the closest snippet in `catalog/` and what rules it out:
+     the smoke error it gave, what it presented that the record contradicts (the axes in `smoke.json` or from
+     `harness describe`: one time point of a series, frames read as `z`), or what its description says it does
+     not read. Never rule a snippet out by its name alone. A snippet that passes smoke can still be the wrong
+     reader, and a format a description plainly leaves out needs no read to be ruled out.
 
    - A person has to decide or change something before any run can bind this dataset (an undecidable label
      class, a record that names no data file, a dependency missing from the allowlist, a host the job may not

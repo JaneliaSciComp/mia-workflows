@@ -13,6 +13,7 @@ import inspect
 import logging
 import os
 import re
+import shutil
 import threading
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -20,7 +21,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from mia_core.hosts import csub_hosts
-from mia_core.jobrecord import RECORDS_DIR, address, usage_of, write_finished, write_submitted
+from mia_core.jobrecord import usage_of, write_finished, write_submitted
+from mia_core.layout import Layout
 from mia_core.locks import LockLost
 from mia_core.transfers import TRANSFERS_DIR, TRANSFERS_ENV
 from mia_core.untrusted import read_untrusted as read_untrusted
@@ -37,6 +39,30 @@ JOB_KEY_RE = re.compile(r"[A-Za-z0-9._-]{1,120}")
 REASON_CHARS = 200  # LSF's reason for ending a job is one line; this much of it is kept
 BROKER_CALLS = 8  # calls a job runner has at the broker at once: its socket holds 16 more and refuses the rest
 STATUS_IDS = 1000  # job ids csub takes in one status request
+PRIVATE_CACHE = "cache-private"  # where the harness keeps what a job fetched and could not put in the shared cache
+BLOCK_CACHE = "staging"  # where a harness command keeps the blocks of its range reads, in `blocks` and nothing else
+
+
+def drop_downloads(workspace: Path) -> None:
+    """Remove what the harness downloaded into an ended job's workspace, wherever in it the harness ran: every
+    `cache-private` directory (whole source files) and every `staging` directory that holds only `blocks` (a
+    command removes its own when it exits, and one that was killed does not). No later job reads either. A link
+    of such a name stays, and so does its target: what a job left is untrusted."""
+    for folder, names, _files in os.walk(workspace):
+        for name in (PRIVATE_CACHE, BLOCK_CACHE):
+            path = Path(folder) / name
+            if name not in names or (name == BLOCK_CACHE and not _only_blocks(path)):
+                continue
+            names.remove(name)
+            shutil.rmtree(path, ignore_errors=True)  # refuses a link; best effort
+
+
+def _only_blocks(path: Path) -> bool:
+    """Whether a directory named `staging` is the harness's: empty, or with `blocks` alone."""
+    try:
+        return not path.is_symlink() and {entry.name for entry in path.iterdir()} <= {"blocks"}
+    except OSError:
+        return False
 
 
 @dataclass
@@ -87,8 +113,8 @@ class Gated:
 
 
 class CsubJobs:
-    """Submit-once job runner. Job ids are remembered as `<key>.id` files in `id_dir`; with `work_root`, every
-    job whose workspace is under it leaves a record in `<work_root>/_jobs`."""
+    """Submit-once job runner. Job ids are remembered as `<key>.id` files in `id_dir`; with `paths`, every job
+    whose workspace is under its work root leaves a record under its records root."""
 
     def __init__(
         self,
@@ -97,9 +123,9 @@ class CsubJobs:
         client_factory: Callable[[], Any] | None = None,
         sleep: Callable[[float], Any] = asyncio.sleep,
         poll_s: float = 60.0,
-        work_root: Path | None = None,
+        paths: Layout | None = None,
     ):
-        self.session, self.id_dir, self.work_root = session, Path(id_dir), work_root
+        self.session, self.id_dir, self.paths = session, Path(id_dir), paths
         self._factory = client_factory or (lambda: csub_client(session))
         self._client: Gated | None = None
         self._asked: dict[str, list[asyncio.Future]] = {}  # per job id, the waits that asked for its status
@@ -176,7 +202,7 @@ class CsubJobs:
                 job_id = answer.job_id
             write_atomic(id_file, job_id)
             write_submitted(
-                self.work_root,
+                self.paths,
                 spec.workspace,
                 service=self.session,
                 key=key,
@@ -228,9 +254,9 @@ class CsubJobs:
     def _keep_records_apart(self, key: str, spec: JobSpec) -> None:
         """Refuse a job that could write the job records: one whose workspace or read-write mount is the records
         directory, lies in it, or contains it."""
-        if self.work_root is None:
+        if self.paths is None:
             return
-        records = Path(os.path.realpath(self.work_root)) / RECORDS_DIR
+        records = Path(os.path.realpath(self.paths.records_root))
         for mount in (spec.workspace, *spec.rw_mounts):
             real = Path(os.path.realpath(mount))
             if records.is_relative_to(real) or real.is_relative_to(records):
@@ -271,12 +297,15 @@ class CsubJobs:
             "queue": getattr(status, "queue", None),
         }
         rows = await asyncio.to_thread(
-            write_finished, self.work_root, workspace, job_id=job_id, outcome=ended, usage=usage_of(status)
+            write_finished, self.paths, workspace, job_id=job_id, outcome=ended, usage=usage_of(status)
         )
-        where = address(self.work_root, workspace) if self.work_root else None
-        if rows and where and self.transfers_sink:
+        where = self.paths.address(workspace) if self.paths else None
+        # also with no rows: the ledger then knows the job carried nothing. With None nobody knows what it
+        # carried, and its minutes on a host are no evidence of how the host held up
+        if where and self.transfers_sink and rows is not None:
             try:
                 await asyncio.to_thread(self.transfers_sink, where, rows, self.session)
             except Exception:  # best effort: a delivery never fails a wait
                 log.warning("transfers of %s were not delivered", where, exc_info=True)
+        await asyncio.to_thread(drop_downloads, Path(workspace))
         return JobOutcome(job_id, state, exit_code, exit_reason=exit_reason)

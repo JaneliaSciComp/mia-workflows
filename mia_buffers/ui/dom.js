@@ -148,6 +148,8 @@ export const PILL_HELP = {
   "pending": "Not started yet; waits for a sourcing slot.",
   "waiting-dataset": "No approved binding yet; the preparation pipeline is working on the dataset.",
   "waiting-lock": "Another job holds the dataset's raw-cache lock; this one waits for it.",
+  "waiting-slot":
+    "A host its stage job reads takes no more jobs right now, its budget runs as many jobs as it may, or the share is short of room (the Cache tab shows it). It holds nothing while it waits.",
   "blocked":
     "The raw cache is over its quota; the dataset is staged once the keeper frees space or the quota is raised.",
   "servable": "Its volumes are registered and the service can draw crops from them.",
@@ -308,8 +310,20 @@ export const tile = (label, value, sub, kind) =>
     el("div", { class: "value" }, value),
     sub ? el("div", { class: "sub" }, sub) : null,
   );
+// A round "?" that opens the part of the docs about what it sits on; `text` says what the reader finds there.
+export const helpLink = (href, text, attrs) =>
+  el("a", { class: "btn help", href, title: text, "aria-label": text, ...attrs }, "?");
+const isHelp = kid => kid?.getAttribute?.("class") === "btn help";
+// A card: its title, the line under it and its content. A `helpLink` among the content sits in the upper right corner.
 export const card = (title, sub, ...kids) =>
-  el("div", { class: "card" }, el("h2", {}, title), sub ? el("div", { class: "sub" }, sub) : null, ...kids);
+  el(
+    "div",
+    { class: "card" },
+    kids.find(isHelp),
+    el("h2", {}, title),
+    sub ? el("div", { class: "sub" }, sub) : null,
+    ...kids.filter(kid => !isHelp(kid)),
+  );
 export const kv = pairs =>
   el(
     "dl",

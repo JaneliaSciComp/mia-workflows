@@ -98,12 +98,14 @@ class SubmitInput:
 class JobRef:
     job_id: str
     walltime_min: int
+    waits: str = ""  # why the job was not submitted: a host it is given has no slot free (the refusal's reason)
 
 
 @dataclass
 class AwaitInput:
     job_id: str
     workspace: Workspace
+    issue: int = 0  # the issue of an agent's job, whose host slots the wait frees when the job has ended
 
 
 @dataclass

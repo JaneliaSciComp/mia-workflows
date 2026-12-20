@@ -2,6 +2,9 @@ import dataclasses
 import hashlib
 import json
 import logging
+import shutil
+import subprocess
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,6 +13,7 @@ import httpx
 import pytest
 import yaml
 from autodev_helpers import GIT_ID, run_git
+from layout_helpers import layout_of
 from mia_helpers import FakeGH, make_cfg, registry_for
 from temporalio.converter import DataConverter
 from temporalio.exceptions import ApplicationError
@@ -25,7 +29,9 @@ from mia_buffers.hosts import HostCheck
 from mia_buffers.ledger import Ledger
 from mia_core.jobrecord import write_finished, write_submitted
 from mia_core.registry import Registry, RegistryError
-from mia_data.activities import Activities, history_text, mia_permanent_errors, visible_snippets
+from mia_data import activities as activities_module
+from mia_data import snippets
+from mia_data.activities import Activities, history_text, mia_permanent_errors
 from mia_data.binding import record_gaps
 from mia_data.jobspec import (
     HostsNotAllowed,
@@ -157,13 +163,38 @@ async def test_admit_charges_the_root_its_go_carries_or_the_dataset_itself(tmp_p
 async def _match_ws(t, outcome, binding=None):
     pins = await t.a.admit(1, "99")
     ws = Path(await t.a.prepare_match(1, ROUND, pins, 1))
-    assert sorted(p.name for p in (ws / "catalog").iterdir()) == ["tiff-zip-member.yaml"]  # withdrawn hidden
+    assert not (ws / "catalog").exists()  # the job copies its commit's descriptions (test_submit_builds_...)
     assert (ws / "conversion.json").read_text() == '{"axes": "zyx"}' and "rec-1" in (ws / "prompt.md").read_text()
     if outcome is not None:
         (ws / "outcome.json").write_text(json.dumps(outcome))
     if binding is not None:
         (ws / "binding.yaml").write_text(yaml.safe_dump(binding))
     return pins, ws
+
+
+async def test_the_workspace_builders_write_no_file_on_the_workers_loop(tmp_path, monkeypatch):
+    """Incident 2026-12-16: a request opened 200 rounds, each round start wrote its workspace on the worker's
+    event loop, and the worker answered nothing for eight minutes."""
+    t = _setup(tmp_path)
+    pins = await _run_before(t)
+    writers = set()
+
+    def seen(function):
+        def spying(*args, **kwargs):
+            writers.add(threading.current_thread())
+            return function(*args, **kwargs)
+
+        return spying
+
+    for owner, name in ((Path, "write_text"), (Path, "write_bytes"), (Path, "mkdir"), (shutil, "copyfile")):
+        monkeypatch.setattr(owner, name, seen(getattr(owner, name)))
+    for workspace in (
+        await t.a.prepare_match(1, "i1-e98", pins, 1),
+        await t.a.prepare_advise(1, "i1-e98", pins, 1),
+        await t.a.prepare_debug(1, "i1-e98", pins, "the crop job failed", None),
+    ):
+        assert (Path(workspace) / "prompt.md").is_file()
+    assert writers and threading.current_thread() not in writers
 
 
 async def test_prepare_debug_gives_the_agent_what_the_rounds_jobs_left(tmp_path):
@@ -193,7 +224,7 @@ async def test_prepare_debug_gives_the_agent_what_the_rounds_jobs_left(tmp_path)
     assert yaml.safe_load((debug / "binding.yaml").read_text())["record"] == "rec-1"  # the checked one
     prompt = (debug / "prompt.md").read_text()
     assert "rec-1" in prompt and "$" not in prompt and "outcome.json" in prompt and "failure.md" in prompt
-    assert (debug / "catalog" / "tiff-zip-member.yaml").is_file() and (debug / "record.yaml").is_file()
+    assert (debug / "record.yaml").is_file() and (debug / "SPEC.md").read_text() == "spec\n"
     again = Path(await t.a.prepare_debug(1, ROUND, pins, failure, None))  # a retry, of a round with no binding
     assert again == debug and not (debug / "binding.yaml").exists() and not (debug / "round" / "debug-1").exists()
     with pytest.raises(ApplicationError, match="is not one of round"):
@@ -284,7 +315,7 @@ async def test_the_debugger_of_a_round_reads_the_datasets_history_and_briefs_the
     assert left["reason"] == "how do the vertex lists split?"
     assert "minutes per job" in (advise / "limits.md").read_text() and (advise / "record.yaml").is_file()
     prompt = (advise / "prompt.md").read_text()
-    assert "rec-1" in prompt and "$" not in prompt and (advise / "catalog" / "tiff-zip-member.yaml").is_file()
+    assert "rec-1" in prompt and "$" not in prompt and (advise / "record.yaml").is_file()
     for word in ("history/timeline.md", "limits.md", "--text", "rerun", "blocked", "outcome.json"):
         assert word in prompt
     # what it leaves is the match agent's briefing, whatever note the go carried; `blocked` briefs nobody
@@ -617,20 +648,104 @@ async def test_read_match_takes_the_agents_word_for_why_it_stopped(tmp_path):
     assert (await t.a.read_match(str(ws))).outcome == "failed"  # a word that is neither: nothing to act on
 
 
-async def test_prepare_match_malformed_snippet_yaml_is_permanent(tmp_path):
-    t = _setup(tmp_path)
-    pins = await t.a.admit(1, "99")
-    (t.cfg.paths.work_root / "_snapshots" / SNIP_SHA / "snippets" / "tiff-zip-member" / "snippet.yaml").write_text(
-        "a: [\n"
-    )
-    with pytest.raises(ApplicationError) as e:
-        await t.a.prepare_match(1, ROUND, pins, 1)
-    assert e.value.non_retryable and e.value.type in ("ParserError", "ScannerError")
-
-
 async def _submit_match(t):
     pins, ws = await _match_ws(t, None)
     return await t.a.submit(job_key(1, ROUND, "match", 1), "match", JobArgs(str(ws), ROUND, pins))
+
+
+@pytest.mark.parametrize("kind", ["match", "debug"])
+async def test_submit_builds_the_catalog_its_job_copies_whichever_code_prepared_the_workspace(tmp_path, kind):
+    """A worker restart between a round's prepare and its submit: the workspace was written by the code before,
+    with a directory of descriptions at `catalog` and no catalog built for its commit."""
+    t = _setup(tmp_path)
+    pins, ws = await _match_ws(t, None)
+    if kind == "debug":
+        ws = Path(await t.a.prepare_debug(1, ROUND, pins, "the crop job failed", None))
+    (ws / "catalog").mkdir()
+    (ws / "catalog" / "old-tiff.yaml").write_text("name: old-tiff\n")  # as an earlier commit offered it
+    built = t.cfg.paths.work_root / "_snippet_catalogs" / SNIP_SHA
+    assert not built.exists()
+    await t.a.submit(job_key(1, ROUND, kind, 1), kind, JobArgs(str(ws), ROUND, pins))
+    job = t.csub.submitted[-1]
+    command = job["command"]
+    assert {"path": str(built), "mode": "ro"} in job["mounts"]
+    copy = command[command.index("ln -sfn") : command.index("claude -p")].rstrip(" \\\n&")
+    for _ in range(2):  # a job run again copies over its own copy
+        subprocess.run(["sh", "-c", copy], cwd=ws, check=True)
+        assert [path.name for path in (ws / "catalog").iterdir()] == ["tiff-zip-member.yaml"]  # withdrawn hidden
+    assert (ws / "catalog" / "tiff-zip-member.yaml").read_text() == "name: tiff-zip-member\n"
+    assert (ws / "snapshot").resolve() == t.cfg.paths.work_root / "_snapshots" / SNIP_SHA
+
+
+def _remove_copies(cfg, monkeypatch, kinds=("snippets", "snippet_catalog", "harness", "catalog")):
+    """The copies of these kinds are gone, as the keeper leaves a commit nothing used for a month. The snippets
+    copy is made again as an extract of its commit would be: the fixture has the copy, not the repository."""
+    kept = cfg.paths.work_root / "kept-snippets"
+    shutil.copytree(cfg.paths.snippets_snapshot(SNIP_SHA), kept)
+
+    def extract(cfg_, sha, tokens=None):
+        dest = cfg_.paths.snippets_snapshot(sha)
+        if not dest.exists():
+            shutil.copytree(kept, dest)
+        return dest
+
+    monkeypatch.setattr(activities_module, "snapshot", extract)
+    monkeypatch.setattr(snippets, "snapshot", extract)
+    for kind in kinds:
+        if (directory := cfg.paths.copies()[kind]).is_dir():
+            subprocess.run(["chmod", "-R", "u+w", str(directory)], check=True)
+            shutil.rmtree(directory)
+
+
+def _copies_mounted(cfg, job) -> list[Path]:
+    """The copies the submitted job mounts, each of which is there."""
+    mounted = [Path(mount["path"]) for mount in job["mounts"]]
+    copies = [path for path in mounted if any(path.is_relative_to(root) for root in cfg.paths.copies().values())]
+    assert copies and all(path.is_dir() for path in copies), mounted
+    return copies
+
+
+@pytest.mark.parametrize("kind", ["match", "debug", "crop"])
+async def test_submit_makes_every_copy_its_job_reads_that_is_missing(tmp_path, monkeypatch, kind):
+    t = _setup(tmp_path)
+    pins, ws = await _match_ws(t, None)
+    if kind == "debug":
+        ws = Path(await t.a.prepare_debug(1, ROUND, pins, "the crop job failed", None))
+    if kind == "crop":
+        ws = Path(await t.a.prepare_job(1, ROUND, "crop", 1, None))
+        (ws / "binding.yaml").write_text(yaml.safe_dump(BINDING))
+    _remove_copies(t.cfg, monkeypatch)
+    await t.a.submit(job_key(1, ROUND, kind, 1), kind, JobArgs(str(ws), ROUND, pins))
+    copies = _copies_mounted(t.cfg, t.csub.submitted[-1])
+    assert t.cfg.paths.snippets_snapshot(SNIP_SHA) in copies  # an agent job links it, a crop job runs from it
+    harness = t.cfg.paths.harness_snapshot(pins.harness_commit)
+    assert str(harness) not in t.csub.submitted[-1]["command"] or harness.is_dir()
+
+
+async def test_the_look_at_a_jobs_hosts_makes_the_copy_it_reads(tmp_path, monkeypatch):
+    t = _setup(tmp_path)
+    pins, _ = await _match_ws(t, None)
+    args = JobArgs(await t.a.prepare_job(1, ROUND, "crop", 1, None), ROUND, pins)
+    (Path(args.workspace) / "binding.yaml").write_text(yaml.safe_dump(BINDING))
+    before = await t.a.reserve("o/data#7", job_key(1, ROUND, "crop", 1), "crop", 5.0, args)
+    await t.a.settle("o/data#7", job_key(1, ROUND, "crop", 1))
+    _remove_copies(t.cfg, monkeypatch)
+    after = await t.a.reserve("o/data#7", job_key(1, ROUND, "crop", 2), "crop", 5.0, args)
+    assert after.ok and after.hosts == before.hosts  # the look reads the binding, no copy
+
+
+@pytest.mark.parametrize("kind", ["match", "debug"])
+async def test_an_agent_job_gets_the_snippets_copy_again_when_only_its_catalog_is_left(tmp_path, monkeypatch, kind):
+    """The two copies of a commit are used at different times, so the keeper may remove one and leave the other."""
+    t = _setup(tmp_path)
+    pins, ws = await _match_ws(t, None)
+    if kind == "debug":
+        ws = Path(await t.a.prepare_debug(1, ROUND, pins, "the crop job failed", None))
+    await t.a.submit(job_key(1, ROUND, kind, 1), kind, JobArgs(str(ws), ROUND, pins))  # builds the catalog
+    _remove_copies(t.cfg, monkeypatch, kinds=["snippets"])
+    assert t.cfg.paths.snippet_catalog(SNIP_SHA).is_dir()
+    await t.a.submit(job_key(1, ROUND, kind, 2), kind, JobArgs(str(ws), ROUND, pins))
+    assert t.cfg.paths.snippets_snapshot(SNIP_SHA) in _copies_mounted(t.cfg, t.csub.submitted[-1])
 
 
 async def test_submit_refuses_moved_harness(tmp_path):
@@ -859,7 +974,9 @@ async def test_a_stage_pass_writes_its_start_and_its_result(tmp_path):
     t = _setup(tmp_path)
     root, pins = t.cfg.paths.work_root, await t.a.admit(1, "99")
     match = root / "issue-1" / ROUND / "match-1"
-    write_submitted(root, match, service="mia-data", key="k", job_id="5", request={})  # this job left a record
+    write_submitted(
+        layout_of(root), match, service="mia-data", key="k", job_id="5", request={}
+    )  # this job left a record
     state = DatasetState(1, round_id=ROUND, pins=pins)
     await t.a.set_stage(1, "matching", state)
     state.passes, state.pass_stage = {"matching": 1}, "matching"  # what the workflow keeps after the write
@@ -1219,6 +1336,27 @@ async def test_open_snippet_issue_with_a_binding_asks_to_supersede_its_snippets(
         await t.a.open_snippet_issue(1, "i1-e100", {}, None, str(other))  # another dataset's round
 
 
+async def test_a_rework_issue_names_the_newest_versions_of_the_bindings_reader(tmp_path):
+    """Most superseded snippets are still named by the bindings of prepared datasets. A rework that supersedes
+    such a reader again leaves it with two newest versions, so the issue asks for the offered ones."""
+    t = _setup(tmp_path)
+    await t.a.admit(1, "99")
+    snippets_dir = t.cfg.paths.work_root / "_snapshots" / SNIP_SHA / "snippets"
+    for name, superseded in (("tiff-zip-member-2", "tiff-zip-member"), ("tiff-zip-member-3", "tiff-zip-member-2")):
+        (snippets_dir / name).mkdir()
+        (snippets_dir / name / "snippet.yaml").write_text(f"name: {name}\nsupersedes: {superseded}\n")
+    binding = t.a._round_dir(ROUND) / "binding-1.yaml"
+    binding.write_text(yaml.safe_dump(BINDING))
+    await t.a.open_snippet_issue(1, ROUND, {"what_fails": "shifted"}, None, str(binding))
+    title, body, _ = t.snip.created[0]
+    assert title == "Fix the crops of rec-1: supersede tiff-zip-member-3"
+    assert "dataset `rec-1` is read by `tiff-zip-member`, but" in body
+    assert (
+        "`tiff-zip-member` already has a newer version: `tiff-zip-member-3`. Start from that one and supersede "
+        "it, not `tiff-zip-member`."
+    ) in body
+
+
 async def test_a_request_made_after_the_rounds_snippets_issue_was_closed_opens_a_new_issue(tmp_path):
     """Review finding: the developer answered "nothing needs changing", the issue was closed, the person rejected
     again. The round's marker must not find the closed issue, or the new comments reach nobody."""
@@ -1309,10 +1447,18 @@ async def test_adopt_pr_binding_takes_an_example_that_names_a_snippet_superseded
     (snapshot / "snippets" / "tiff-zip-member-2" / "snippet.yaml").write_text(
         "name: tiff-zip-member-2\nsupersedes: tiff-zip-member\n"
     )
-    assert "tiff-zip-member" not in visible_snippets(snapshot)  # the match agent is not offered it
+    assert "tiff-zip-member" not in (await t.a._names(SNIP_SHA)).offered  # the match agent is not offered it
     assert (await t.a.adopt_pr_binding(ROUND, 5, SNIP_SHA))["errors"] == []
-    (snapshot / "WITHDRAWN.yaml").write_text("- {name: tiff-zip-member, reason: transposes yx}\n")
-    assert "unknown snippet 'tiff-zip-member'" in " ".join((await t.a.adopt_pr_binding(ROUND, 5, SNIP_SHA))["errors"])
+    later = "c" * 40  # a commit that withdraws it: a commit's catalog never changes
+    shutil.copytree(snapshot, snapshot.with_name(later))
+    (snapshot.with_name(later) / "WITHDRAWN.yaml").write_text("- {name: tiff-zip-member, reason: transposes yx}\n")
+    t.snip.files = {(path, later if sha == SNIP_SHA else sha): data for (path, sha), data in t.snip.files.items()}
+
+    async def dir_sha(path, ref):
+        return "tree1"
+
+    t.snip.dir_sha = dir_sha
+    assert "unknown snippet 'tiff-zip-member'" in " ".join((await t.a.adopt_pr_binding(ROUND, 5, later))["errors"])
 
 
 @pytest.mark.parametrize(
@@ -1648,8 +1794,8 @@ async def test_await_job_heartbeats_the_lock_it_is_given(tmp_path):
     rows = [{"minute": int(time.time() // 60), "host": host, "bytes": count} for host, count in sent]
     (killed / "transfers" / "1-1.jsonl").write_text("\n".join(json.dumps(row) for row in rows))
     request = {"allow_hosts": ["a.example.org", "b.example.org"]}
-    write_submitted(root, killed, service="mia-data", key="k", job_id="j6", request=request)
-    write_finished(root, killed, job_id="j6", outcome={"state": "EXIT", "exit_code": 130})
+    write_submitted(layout_of(root), killed, service="mia-data", key="k", job_id="j6", request=request)
+    write_finished(layout_of(root), killed, job_id="j6", outcome={"state": "EXIT", "exit_code": 130})
     assert (await env.run(t.a.await_job, "j6", str(killed))).bytes_fetched == 3096  # what its record's transfers say
     verify = tmp_path / "verify-ws"
     verify.mkdir()
@@ -1729,6 +1875,77 @@ async def test_reserve_and_settle_charge_the_root(tmp_path, token_server):  # no
     await t.a.settle("o/data#7", "mia-7-i7-e11-match-1", usd=1.0)
     assert t.a.registry.budget("o/data#7")["spent_usd"] == 1.0
     assert (await t.a.reserve("", "k", "match", 5.0)) == Reservation(True, "no budget")
+
+
+async def test_a_jobs_reservation_names_the_hosts_the_job_is_given(tmp_path):
+    """Spec host-slots §5.1: a job takes a slot on every host it is given for its dataset, a redirect target a
+    job was refused and a person approved included, and on no package host. The reservation and the submit
+    read the hosts from one function."""
+    t = _setup(tmp_path)  # the base policy allows *.example.org
+    pins, ws = await _match_ws(t, {"outcome": "blocked", "reason": "refused", "hosts": ["cdn.example.org"]})
+    await t.a.read_match(str(ws))  # notes the refused host for the dataset
+    root, args = "o/data#7", JobArgs(str(ws), ROUND, pins)
+    key = job_key(1, ROUND, "match", 1)
+    held = ["cdn.example.org", "data.example.org"]
+    assert await t.a.reserve(root, key, "match", 5.0, args) == Reservation(True, hosts=held)
+    assert await t.a.reserve(root, key, "match", 5.0, args) == Reservation(True, hosts=held)  # asked again: the same
+    assert t.ledger.slots_held() == {"cdn.example.org": 1, "data.example.org": 1}
+    await t.a.submit(key, "match", args)
+    (job,) = t.csub.submitted
+    assert set(job["allow_hosts"]) - set(t.cfg.network.package_hosts) == {"cdn.example.org", "data.example.org"}
+    record = t.ledger.budget(root)["open"][key]["record"]
+    assert record and t.cfg.paths.work_root / record == ws  # where the job's record will be
+    assert (await t.a.reserve(root, "judge-1", "judge", 1.0, args)).ok  # a judge is given no host
+    assert sum(t.ledger.slots_held().values()) == 2
+    for name in ("match-2", "match-3"):
+        assert (await t.a.reserve(root, name, "match", 5.0, args)).ok
+    full = await t.a.reserve(root, "match-4", "match", 5.0, args)
+    assert (full.ok, full.wait, full.host) == (False, True, "cdn.example.org")
+    assert await t.a.slot_room(root, ["cdn.example.org", ""]) == {"cdn.example.org": 0, "": 16}
+    await t.a.settle(root, key)
+    assert await t.a.slot_room(root, ["cdn.example.org"]) == {"cdn.example.org": 1}
+
+
+async def test_a_refused_job_and_a_look_say_which_round_to_wake(tmp_path):
+    """Spec host-slots §5.3: buffer-api wakes a waiting round when a slot is freed, so the note of a wait names
+    the workflow whose activity wrote it, whether a refused reservation or a look did."""
+    t, env = _setup(tmp_path), ActivityEnvironment()
+    pins, ws = await _match_ws(t, {"outcome": "bound"})
+    root, args = "o/data#7", JobArgs(str(ws), ROUND, pins)
+    for name in ("match-1", "match-2", "match-3"):
+        assert (await t.a.reserve(root, name, "match", 5.0, args)).ok
+    assert (await env.run(t.a.reserve, root, "match-4", "match", 5.0, args)).wait
+    first = (env.info.workflow_namespace, env.info.workflow_id)
+    assert t.ledger.next_waiters("data.example.org", 4) == [first]
+    env.info = dataclasses.replace(env.info, workflow_id="another-round")
+    await env.run(t.a.slot_room, root, ["data.example.org"], {"match-5": ["data.example.org"]})
+    assert t.ledger.next_waiters("data.example.org", 4) == [first, (first[0], "another-round")]
+
+
+async def test_a_job_is_given_no_host_that_became_usable_after_its_reservation(tmp_path):
+    """A host approved between a job's reservation and its submit was given to the job, which held no slot on
+    it: a host with every slot taken got one job more. The job is given what its reservation holds, and one
+    whose own host held no slot is refused as it was when it asked."""
+    t = _setup(tmp_path)  # the base policy allows *.example.org
+    pins, ws = await _match_ws(t, {"outcome": "blocked", "reason": "refused", "hosts": ["cdn.example.org"]})
+    root, args, key = "o/data#7", JobArgs(str(ws), ROUND, pins), job_key(1, ROUND, "match", 1)
+    reservation = await t.a.reserve(root, key, "match", 5.0, args)
+    assert reservation.hosts == ["data.example.org"] and t.ledger.slots_held() == {"data.example.org": 1}
+    await t.a.read_match(str(ws))  # the dataset is refused a host, which the base policy allows: usable from now
+    assert (await t.a.reserve(root, key, "match", 5.0, args)).hosts == ["data.example.org"]  # as it was taken
+    await t.a.submit(key, "match", dataclasses.replace(args, slot_hosts=reservation.hosts))
+    (job,) = t.csub.submitted
+    assert set(job["allow_hosts"]) - set(t.cfg.network.package_hosts) == {"data.example.org"}
+    with pytest.raises(ApplicationError) as refused:  # a reservation taken while its own host was not approved
+        await t.a.submit("match-2", "match", dataclasses.replace(args, slot_hosts=[]))
+    assert refused.value.type == "HostsNotAllowed" and len(t.csub.submitted) == 1
+
+
+async def test_a_reservation_of_a_job_that_will_be_refused_a_host_takes_no_slot(tmp_path):
+    t = _setup(tmp_path, base=())  # nothing approves data.example.org for rec-1
+    pins, ws = await _match_ws(t, None)
+    assert (await t.a.reserve("o/data#7", "match-1", "match", 5.0, JobArgs(str(ws), ROUND, pins))).ok
+    assert t.ledger.slots_held() == {}
 
 
 async def test_a_budget_books_what_is_paid_not_what_claude_code_counts(tmp_path, token_server):  # noqa: F811
@@ -1995,7 +2212,7 @@ async def test_read_judge_records_assessment_and_comment(tmp_path, token_server)
             "schema_version": 1,
         },
     )
-    write_submitted(t.cfg.paths.work_root, ws, service="mia-data", key="k", job_id="5", request={})  # its record
+    write_submitted(t.cfg.paths, ws, service="mia-data", key="k", job_id="5", request={})  # its record
     out = await t.a.read_judge(1, ROUND, str(ws), "crops", "crop_set", f"{ROUND}:t1", "shadow")
     assert (out.verdict, out.effective, out.confidence, out.cost_usd) == ("approve", "approve", 0.9, 0.31)
     assert out.assessment and out.findings[0]["note"] == "cells | nuclei &lt;!-- x -->"
@@ -2344,3 +2561,19 @@ async def test_autodev_look_reads_the_issue_its_pr_and_autodevs_last_comment(tmp
         body = f"### snippets: round 5 made no commits\n\n**Nothing needs changing.**\n\n<!-- snippets: round x-5 -->\n<!-- snippets: no-change {request} -->"
         t.snip.comments[80].append({"created_at": at, "user": {"login": "bot"}, "body": body})
     assert (await t.a.autodev_look(72, 80)).no_change == "i1-e11:t1#2"  # the newest
+
+
+def test_a_fix_names_no_directory_and_no_host_of_any_root(tmp_path):
+    """Spec share-layout §5.1: what a public pull request may not name is every directory of the layout and the
+    host of every root's url, also of a root that lies outside the work root."""
+    roots = ("raw_root", "records_root", "inputs_root", "evidence_root")
+    apart = {
+        name: {"path": str(tmp_path / name), "url": f"https://{name.replace('_', '-')}.example.org/x"} for name in roots
+    }
+    cfg = make_cfg(tmp_path, paths=apart)
+    private = Activities._private(SimpleNamespace(cfg=cfg), "i1-e98")
+    for name, path in cfg.paths.directories().items():
+        assert str(path) in private, name
+    for name in roots:
+        assert f"{name.replace('_', '-')}.example.org" in private
+    assert str(cfg.harness.dir) in private and "i1-e98" in private

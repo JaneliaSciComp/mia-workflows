@@ -19,6 +19,10 @@ if TYPE_CHECKING:
 # running then is cancelled and handed back to Temporal, which gives it to the next worker at once; a worker
 # that is killed leaves each to its timeout.
 DRAIN = timedelta(seconds=10)
+SLOT_WAIT = timedelta(minutes=5)  # how long a round that was told to wait for a slot sleeps before it looks for room
+# the longest it sleeps between two looks: under the 30 minutes after which the repair agent reads a round with
+# no fresh look as quiet (`MAX_POLL_MINUTES` in mia_buffers/models.py)
+SLOT_WAIT_MAX = timedelta(minutes=20)
 BEAT_S = 20.0  # how often an activity under `heartbeats` says it is alive
 BEAT_TIMEOUT = timedelta(
     minutes=2
@@ -111,3 +115,21 @@ async def last_poll(client: Any, namespace: str, task_queue: str) -> float | Non
     )
     polls = [poller.last_access_time.seconds + poller.last_access_time.nanos / 1e9 for poller in answer.pollers]
     return max(polls, default=None)
+
+
+def this_round() -> tuple[str, str]:
+    """The workflow the running activity belongs to, as (Temporal namespace, workflow id): what a wait for a slot
+    is noted with, so that buffer-api can tell the round when one is freed. ("", "") outside an activity."""
+    from temporalio import activity
+
+    if not activity.in_activity():
+        return "", ""
+    info = activity.info()
+    return info.workflow_namespace or "", info.workflow_id or ""
+
+
+def slot_wait(quiet: int) -> timedelta:
+    """How long a round that waits for a slot sleeps before its next look, after `quiet` looks in a row that
+    found nothing free: SLOT_WAIT, doubling up to SLOT_WAIT_MAX. A look is a timer and an activity in the round's
+    history, so a wait of weeks on a host that stays full costs a quarter of what a steady look would."""
+    return min(SLOT_WAIT * 2 ** min(quiet, 8), SLOT_WAIT_MAX)

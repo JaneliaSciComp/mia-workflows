@@ -1,12 +1,14 @@
 """mia_buffers.activities against fake GitHub clients, the fixture catalog as the catalog snapshot, and a live
 buffer-api for registration."""
 
+import asyncio
 import dataclasses
 import hashlib
 import json
 import os
 import shutil
 import sqlite3
+import subprocess
 import threading
 import time
 from datetime import UTC, datetime, timedelta
@@ -15,6 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 import yaml
+from layout_helpers import layout_of
 from mia_helpers import FakeGH
 from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment
@@ -46,7 +49,7 @@ from mia_buffers.plan import load_records, plan_hash
 from mia_buffers.register import volume_bodies
 from mia_buffers.spec import load_spec
 from mia_buffers.status import render_plan_comment, render_ready, render_staged
-from mia_core.jobrecord import record_path, write_submitted
+from mia_core.jobrecord import write_submitted
 from mia_core.registry import Registry, RegistryError
 from mia_core.untrusted import texts
 from mia_data.catalog import dataset_folder
@@ -727,6 +730,14 @@ async def test_a_stage_job_is_not_given_a_host_approved_for_another_dataset(acts
     assert info.manual == [] and "data.example.org" in info.hosts
 
 
+async def test_a_round_reads_a_record_from_a_catalog_copy_that_is_made_again(acts):
+    await acts.plan(7, ROUND, await admitted(acts))
+    record = acts._plan(ROUND)["rows"][0]["id"]
+    before = acts._record(ROUND, record)
+    shutil.rmtree(acts.cfg.paths.catalog(acts._pins(ROUND).catalog_ref))  # the keeper removed the round's copy
+    assert acts._record(ROUND, record) == before
+
+
 async def test_read_binding_missing_or_wrong_record(acts):
     await acts.plan(7, ROUND, await admitted(acts))
     info = await acts.read_binding(ROUND, U937)
@@ -1126,7 +1137,7 @@ async def test_a_datasets_entry_links_the_records_of_its_jobs(acts):
     left no record."""
     root = acts.cfg.paths.work_root
     staged = root / "issue-7" / ROUND / "stage-u937"
-    write_submitted(root, staged, service="mia-buffers", key="k", job_id="5", request={})
+    write_submitted(layout_of(root), staged, service="mia-buffers", key="k", job_id="5", request={})
     await acts.comment(7, "`u937` failed: stage job 5 exited with code 1", "dataset r u937 failed", [str(staged)])
     await acts.comment(7, "`bcss` is servable", "dataset r bcss servable")
     failed, servable = posted(acts)
@@ -1140,7 +1151,9 @@ async def test_a_stage_pass_of_a_buffer_writes_its_start_and_its_result(acts):
     is written by the result of the pass that ended there."""
     root = acts.cfg.paths.work_root
     staged = root / "issue-7" / ROUND / "stage-u937"
-    write_submitted(root, staged, service="mia-buffers", key="k", job_id="5", request={})  # this job left a record
+    write_submitted(
+        layout_of(root), staged, service="mia-buffers", key="k", job_id="5", request={}
+    )  # this job left a record
     state = BufferState(7, round_id=ROUND)
     await acts.set_stage(7, "sourcing", state)
     state.passes, state.pass_stage = {"sourcing": 1}, "sourcing"  # what the workflow keeps after the write
@@ -1217,7 +1230,6 @@ async def test_refusing_an_event_that_is_no_action_explains_and_touches_no_label
 async def test_limits_come_from_config(acts):
     limits = await acts.limits()
     assert (limits.parallel, limits.walltime_min, limits.service_url) == (20, 120, "http://127.0.0.1:8765")
-    assert limits.per_source == 1
     assert (limits.poll_minutes, limits.lock_ttl_s) == (2, 900)
 
 
@@ -1672,6 +1684,126 @@ async def test_keep_reports_a_held_set_over_quota_and_writes_nothing_to_github(a
     assert dry.over_quota == {}
 
 
+OLD_COPY, YOUNG_COPY = "a" * 40, "b" * 40  # copies are named after their commit
+
+
+def _copy(acts, kind: str, name: str, days: float) -> Path:
+    """A read-only copy of the kind, named `name`, that was last given out `days` ago."""
+    path = acts.cfg.paths.copies()[kind] / name
+    (path / "sub").mkdir(parents=True)
+    (path / "sub" / "file").write_text("x")
+    subprocess.run(["chmod", "-R", "a-w", str(path)], check=True)
+    stamp = time.time() - days * 86400
+    os.utime(path, (stamp, stamp))
+    return path
+
+
+def copies_noted(acts, days: float = 31) -> Path:
+    """The keeper has been running with the noting of uses for `days`: the mark it removes copies by."""
+    mark = acts.cfg.paths.state_dir / "keeper" / "copies-noted-since"
+    mark.parent.mkdir(parents=True, exist_ok=True)
+    mark.write_text(str(int(time.time() - days * 86400)))
+    return mark
+
+
+async def test_keep_removes_the_copies_no_job_was_given_for_thirty_days(acts, keeper_server):
+    catalog_not_due(acts)
+    copies_noted(acts)
+    old = {kind: _copy(acts, kind, OLD_COPY, 31) for kind in acts.cfg.paths.copies()}
+    young = _copy(acts, "snippets", YOUNG_COPY, 29)
+    making = _copy(acts, "snippets", f".{OLD_COPY}.tmp", 31)
+    other = _copy(acts, "snippets", "notes", 31)  # no commit's copy: somebody's directory
+    outside = acts.cfg.paths.work_root / "issue-1"
+    outside.mkdir()
+    os.utime(outside, (0, 0))
+    named = sorted(f"{kind} {OLD_COPY}" for kind in old)
+
+    dry = await acts.keep(dry_run=True)
+    assert dry.removed_copies == named and all(path.is_dir() for path in old.values())
+    report = await acts.keep()
+    assert report.errors == [] and report.removed_copies == named
+    assert not any(path.exists() for path in old.values())
+    assert young.is_dir() and making.is_dir() and other.is_dir() and outside.is_dir()
+    assert [entry.name for entry in young.parent.iterdir() if entry.name.endswith(".gone")] == []
+
+
+async def test_keep_removes_no_copy_until_uses_were_noted_for_thirty_days(acts, keeper_server):
+    """A copy made before uses were noted has the time it was made, whatever job reads it since."""
+    catalog_not_due(acts)
+    old = _copy(acts, "snippets", OLD_COPY, 31)
+    mark = acts.cfg.paths.state_dir / "keeper" / "copies-noted-since"
+    assert (await acts.keep(dry_run=True)).removed_copies == [] and not mark.exists()
+    report = await acts.keep()  # the first pass only says since when
+    assert report.removed_copies == [] and time.time() - float(mark.read_text()) < 60
+    copies_noted(acts, 29)
+    assert (await acts.keep()).removed_copies == [] and old.is_dir()
+    copies_noted(acts, 31)
+    assert (await acts.keep()).removed_copies == [f"snippets {OLD_COPY}"] and not old.exists()
+
+
+async def test_keep_deletes_what_a_removal_that_was_cut_off_left_behind(acts, keeper_server):
+    catalog_not_due(acts)
+    copies_noted(acts)
+    left = _copy(acts, "harness", f".{OLD_COPY}.gone", 0)
+    assert (await acts.keep(dry_run=True)).removed_copies == [] and left.is_dir()
+    report = await acts.keep()
+    assert report.errors == [] and report.removed_copies == [] and not left.exists()
+
+
+async def test_keep_out_of_time_removes_no_more_copies_and_reports_no_error(acts, keeper_server, monkeypatch):
+    catalog_not_due(acts)
+    copies_noted(acts)
+    old = _copy(acts, "catalog", OLD_COPY, 31)
+    monkeypatch.setattr(acts_module, "COPY_PASS_S", 0)
+    report = await acts.keep()
+    assert report.errors == [] and report.removed_copies == [] and old.is_dir()
+
+
+async def test_keep_goes_on_after_a_copy_that_fails_and_names_only_what_it_removed(acts, keeper_server, monkeypatch):
+    catalog_not_due(acts)
+    copies_noted(acts)
+    failing, used, unused = (_copy(acts, "snippets", letter * 40, 31) for letter in "cde")
+    left = _copy(acts, "snippets", f".{'f' * 40}.gone", 0)
+    from mia_data import jobspec as data_jobspec
+
+    real_delete = data_jobspec._delete
+
+    def delete(tree: Path) -> None:  # the share refuses two deletions
+        if tree in (left, failing.with_name(f".{failing.name}.gone")):
+            raise OSError(f"cannot delete {tree.name}")
+        real_delete(tree)
+
+    def drop(cfg, copy: Path, now: float) -> bool:
+        if copy == used:
+            return False  # given out since the look
+        return real_drop(cfg, copy, now)
+
+    real_drop = acts_module.drop_copy
+    monkeypatch.setattr(data_jobspec, "_delete", delete)
+    monkeypatch.setattr(acts_module, "drop_copy", drop)
+    report = await acts.keep()
+    assert report.removed_copies == [f"snippets {unused.name}"] and not unused.exists() and used.is_dir()
+    assert [error.split(":")[0] for error in report.errors] == ["copies", "copies"]
+    assert left.name in report.errors[0] and failing.name in report.errors[1]
+
+
+async def test_a_round_reads_a_record_off_the_workers_loop(acts, monkeypatch):
+    """Reading a record may make its catalog copy again: a fetch and an extract, which must not hold the loop."""
+    await acts.plan(7, ROUND, await admitted(acts))
+    real, loops = acts_module.catalog_snapshot, []
+
+    def snapshot(*args):
+        try:
+            loops.append(asyncio.get_running_loop())
+        except RuntimeError:
+            pass  # a thread of its own
+        return real(*args)
+
+    monkeypatch.setattr(acts_module, "catalog_snapshot", snapshot)
+    await acts.read_binding(ROUND, U937)
+    assert loops == []
+
+
 async def test_keep_resets_stale_builds_and_removes_old_building_dirs(acts, keeper_server):
     import time
 
@@ -1727,6 +1859,7 @@ async def test_keep_reports_failed_steps_without_raising(acts):
         "stale builds",
         "evict staged",
         "evict raw",
+        "copies",
         "catalog sync",
     ]
     steps = [error.split(":")[0] for error in report.errors]
@@ -1964,8 +2097,8 @@ async def test_mark_dataset_and_retire(acts, server):
     work_root = acts.cfg.paths.work_root
     await acts.mark_dataset(ROUND, U937, "failed", job=str(work_root / "issue-7" / "stage-gone"))
     assert acts.registry.buffer_datasets(ROUND)[0]["job"] is None  # that job left no record: nothing to link
-    record_path(work_root, "issue-7/stage-u937").parent.mkdir(parents=True)
-    record_path(work_root, "issue-7/stage-u937").touch()
+    layout_of(work_root).record_file("issue-7/stage-u937").parent.mkdir(parents=True)
+    layout_of(work_root).record_file("issue-7/stage-u937").touch()
     await acts.mark_dataset(ROUND, U937, "servable", job=str(work_root / "issue-7" / "stage-u937"))
     await acts.mark_dataset(ROUND, U937, "exploded")  # refused by the service: logged, not raised
     assert [(row["record"], row["status"], row["job"]) for row in acts.registry.buffer_datasets(ROUND)] == [
@@ -2000,8 +2133,8 @@ async def test_mark_board_writes_every_row_and_loses_a_tie_with_a_rows_own_write
     await admitted(acts)
     await acts.create_buffer(ROUND, ROUND)
     work_root = acts.cfg.paths.work_root
-    record_path(work_root, "issue-7/stage-u937").parent.mkdir(parents=True)
-    record_path(work_root, "issue-7/stage-u937").touch()
+    layout_of(work_root).record_file("issue-7/stage-u937").parent.mkdir(parents=True)
+    layout_of(work_root).record_file("issue-7/stage-u937").touch()
     await acts.mark_dataset(ROUND, U937, "staging")  # the row the board holds wrongly
     later = datetime.now(UTC) + timedelta(seconds=10)
     env = ActivityEnvironment()
@@ -2520,6 +2653,47 @@ async def test_reserve_and_settle_charge_the_root(acts):
     await acts.settle("o/buffers#7", "mia-7-i7-e11-u937-0", fetched_bytes=4096)
     assert acts.registry.budget("o/buffers#7")["fetched_bytes"] == 4096
     assert (await acts.reserve("", "k", "stage", 0.0)) == Reservation(True, "no budget")
+
+
+async def test_a_refused_stage_job_and_a_look_say_which_round_to_wake(acts):
+    """Spec host-slots §5.3: buffer-api wakes a waiting round when a slot is freed, so the note of a wait names
+    the workflow whose activity wrote it, whether a refused reservation or a look did."""
+    root, env = "o/buffers#7", ActivityEnvironment()
+    for key in ("stage-a", "stage-b", "stage-c"):
+        assert await acts.reserve(root, key, "stage", 0.0, ["zenodo.org"]) == Reservation(True)
+    assert (await env.run(acts.reserve, root, "stage-d", "stage", 0.0, ["zenodo.org"])).wait
+    first = (env.info.workflow_namespace, env.info.workflow_id)
+    assert Ledger(acts.ledger_path).next_waiters("zenodo.org", 4) == [first]
+    env.info = dataclasses.replace(env.info, workflow_id="another-round")
+    await env.run(acts.slot_room, root, ["zenodo.org"], {"stage-e": ["zenodo.org"]})
+    assert Ledger(acts.ledger_path).next_waiters("zenodo.org", 4) == [first, (first[0], "another-round")]
+
+
+async def test_a_stage_job_asks_for_the_hosts_it_is_given(acts):
+    """Spec host-slots §5.1, §5.2: the reservation names the hosts the job is given, the package hosts aside, and
+    the address its record will have. A full host answers `wait` and is named."""
+    root, work = "o/buffers#7", acts.cfg.paths.work_root
+
+    async def ask(key: str) -> Reservation:
+        return await acts.reserve(root, key, "stage", 0.0, ["Zenodo.org", "pypi.org"], str(work / "issue-7" / key))
+
+    for key in ("stage-a", "stage-b", "stage-c"):
+        assert await ask(key) == Reservation(True)
+    assert acts.registry.budget(root)["open"]["stage-a"]["record"] == "issue-7/stage-a"
+    listed = acts.registry.request("GET", "/hosts")["hosts"]
+    held = {entry["host"]: entry["slots"]["held"] for entry in listed if entry["slots"]["held"]}
+    assert held == {"zenodo.org": 3}  # nothing on the package host
+    refused = await ask("stage-d")
+    assert refused == Reservation(False, "zenodo.org: 3 jobs hold a slot, its limit is 3", wait=True, host="zenodo.org")
+    assert await acts.slot_room(root, ["", "zenodo.org", "figshare.com"]) == {
+        "": 17,
+        "zenodo.org": 0,
+        "figshare.com": 3,
+    }
+    acts.cfg.autonomy.root.max_concurrent_jobs = 5
+    assert (await acts.slot_room(root, [""])) == {"": 2}
+    await acts.settle(root, "stage-a")
+    assert await ask("stage-d") == Reservation(True)
 
 
 async def test_paused_reads_the_manifest_fresh(acts, tmp_path, monkeypatch):

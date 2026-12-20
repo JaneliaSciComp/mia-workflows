@@ -497,7 +497,8 @@ plan: {auto_approve: false}</pre>
 </p>
 <p>
   A job can also wait for cache space or another job's lock. A wait for space means the shared cache is over its
-  quota. A lock wait means a different job has exclusive write access to this record. Neither is a reason to start
+  quota, or the file share has less free space than the installation keeps. The <a href="#cache">Cache</a> tab
+  shows both. A lock wait means a different job has exclusive write access to this record. Neither is a reason to start
   a second preparation round.
 </p>
 <figure class="plate">
@@ -553,8 +554,8 @@ and record the shortfall. Meeting a percentage alone does not establish scientif
 </p>
 <p>
   Late arrivals can join after approval. Until then, the service distributes training draws among available
-  sources. A validation or test list already drawn does not expand when a dataset arrives. Serve identifies late
-  arrivals.
+  sources. A validation or test list already drawn does not expand when a dataset arrives. Serve says how
+  many datasets are still being staged.
 </p>
 <h3 id="guide-use-a-buffer-version">Use a buffer version</h3>
 <p>
@@ -811,6 +812,14 @@ current versions. On a request this also repeats work for prepared records.</li>
   which datasets need it. If automatic approval is enabled, some names still require a decision, including
   patterns and <code>raw.githubusercontent.com</code>. Check the
   <a href="#docs/reference/automatic-approval">approval rules and exceptions</a> before acting.
+</p>
+<p>
+  A host also has a limit on how many jobs read from it at the same time, counted over every dataset and round.
+  The card's <b>jobs</b> column gives the jobs that read from the host now and the limit, for example
+  <code>3 of 3</code>. A job that finds no slot free waits and holds nothing meanwhile. The card says so beside
+  the host this dataset waits for, and the host's page lists the waiting jobs. Nothing needs to be done: the job
+  goes on when another job ends. The host's page also says which limit the host has learned from how long its
+  jobs had to wait, and why.
 </p>
 <p>
   Approval is a security decision. Every dataset's jobs can reach a host approved for all datasets, so

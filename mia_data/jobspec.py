@@ -106,13 +106,96 @@ class HostsNotAllowed(RuntimeError):
         )
 
 
-def _snapshot_dir(cfg: Config, sha: str) -> Path:
-    return cfg.paths.work_root / "_snapshots" / sha
+def snapshot_path(cfg: Config, sha: str) -> Path:
+    """Where the snapshot of mia-snippets at `sha` is, once `snapshot` made it."""
+    return cfg.paths.snippets_snapshot(sha)
+
+
+OFFERED_DIR = "catalog"  # in a commit's catalog directory and in an agent's workspace: one <name>.yaml per snippet
+
+
+def snippet_catalog_dir(cfg: Config, sha: str) -> Path:
+    """Where the catalog of snippets commit `sha` is kept (`snippets.catalog` builds it)."""
+    return cfg.paths.snippet_catalog(sha)
+
+
+COPY_DAYS = 30  # how long a copy that jobs read stays after its last use; no job runs a tenth as long
+
+
+def kept(dest: Path) -> bool:
+    """Whether the copy at `dest` is there, noting this use: its directory's time is then now. The keeper removes
+    a copy whose time is older than COPY_DAYS, and the caller makes one that is missing."""
+    try:
+        os.utime(dest)
+    except FileNotFoundError:
+        return False
+    return True
+
+
+GONE = ".gone"  # how the hidden name ends that a copy has while the keeper deletes it
+
+
+def unused_copies(cfg: Config, now: float) -> list[tuple[str, Path]]:
+    """(kind, directory) of each copy that jobs read which was last given out more than COPY_DAYS before `now`."""
+    found = []
+    for kind, directory in cfg.paths.copies().items():
+        if not directory.is_dir():
+            continue
+        for entry in os.scandir(directory):
+            if not SHA_RE.fullmatch(entry.name) or not entry.is_dir(follow_symlinks=False):
+                continue  # one in the making, one the keeper is deleting, or no commit's copy at all
+            if entry.stat(follow_symlinks=False).st_mtime < now - COPY_DAYS * 86400:
+                found.append((kind, Path(entry.path)))
+    return sorted(found)
+
+
+def _delete(tree: Path) -> None:
+    subprocess.run(["chmod", "-R", "u+w", str(tree)], check=True)  # a copy is read-only
+    shutil.rmtree(tree)
+
+
+def drop_copy(cfg: Config, copy: Path, now: float) -> bool:
+    """Delete a copy that `unused_copies` named. False, with the copy at its place, when it was given out since or
+    when the commit's lock is held (a copy of the commit is being made): the next pass looks again. Under the
+    lock the copy's time is read again, the copy gets a hidden name and its time is read once more, since a use
+    notes itself without the lock. A use that finds no copy waits for the lock and makes one; the hidden
+    directory is deleted once the lock is given back."""
+    locks, old = lock_dir(cfg), now - COPY_DAYS * 86400
+    owner = f"{cfg.deployment} keeper pid {os.getpid()} thread {threading.get_ident()}"
+    if not locks.take("snapshot", copy.name, owner, SNAPSHOT_LOCK_TTL_S):
+        return False
+    try:
+        if copy.stat().st_mtime >= old:
+            return False
+        aside = copy.with_name(f".{copy.name}{GONE}")
+        copy.rename(aside)
+        if aside.stat().st_mtime >= old:
+            aside.rename(copy)
+            return False
+    finally:
+        locks.release("snapshot", copy.name, owner)
+    _delete(aside)
+    return True
+
+
+def drop_left_copies(cfg: Config) -> list[str]:
+    """Delete the hidden directories that a removal which was cut off left behind. Returns those that could not
+    be deleted, each as "<name>: <error>": the next pass tries them again."""
+    failed = []
+    for directory in cfg.paths.copies().values():
+        for left in directory.glob(f".*{GONE}"):
+            if not SHA_RE.fullmatch(left.name[1 : -len(GONE)]) or left.is_symlink():
+                continue  # not the keeper's
+            try:
+                _delete(left)
+            except (OSError, subprocess.CalledProcessError) as error:
+                failed.append(f"{left.name}: {error}")
+    return failed
 
 
 def snapshot(cfg: Config, sha: str, tokens: Callable[[], str | None] = lambda: None) -> Path:
     """`snippets/`, `WITHDRAWN.yaml` and `SPEC.md` of mia-snippets at `sha`, extracted once and read-only, at
-    `work_root/_snapshots/<sha>`. The bare mirror in `state_dir` is fetched only when it lacks `sha`."""
+    the layout's `snippets_snapshot(sha)`. The bare mirror in `state_dir` is fetched only when it lacks `sha`."""
     github = cfg.github
     return archive_snapshot(
         cfg,
@@ -120,7 +203,7 @@ def snapshot(cfg: Config, sha: str, tokens: Callable[[], str | None] = lambda: N
         git_url=github.snippets_git_url or f"https://github.com/{github.snippets_repo}.git",
         sha=sha,
         paths=["snippets", "WITHDRAWN.yaml", "SPEC.md"],
-        dest=_snapshot_dir(cfg, sha),
+        dest=snapshot_path(cfg, sha),
         tokens=tokens,
     )
 
@@ -141,13 +224,13 @@ def archive_snapshot(
     extraction through a lock file on the local root. mia-buffers uses this for the catalog at a spec's `catalog.ref`."""
     if not SHA_RE.fullmatch(sha):
         raise ValueError(f"not a full commit SHA: {sha!r}")
-    if dest.exists():
+    if kept(dest):
         return dest
     dest.parent.mkdir(parents=True, exist_ok=True)
     with _snapshot_lock(cfg, sha):  # one fetch + extract per sha at a time
-        if dest.exists():
+        if kept(dest):
             return dest
-        repo = Mirror(cfg.paths.state_dir / "mirror" / mirror, git_url, tokens)
+        repo = Mirror(cfg.paths.state("mirror") / mirror, git_url, tokens)
         if (
             not (repo.path / "HEAD").exists()
             or subprocess.run(
@@ -197,9 +280,9 @@ def lock_dir(cfg: Config) -> LockDir:
     """The lock files on this host's local disk: `<paths.local_root>/locks/<kind>/<key>`. `mia up` makes the
     directory and binds it into each worker's sandbox; a worker that finds none refuses, because one it made
     itself would hold locks no other worker sees."""
-    if cfg.paths.local_root is None:
+    if (locks := cfg.paths.locks) is None:
         raise RuntimeError("paths.local_root is not set: locks need host-local disk")
-    if not (locks := cfg.paths.local_root / "locks").is_dir():
+    if not locks.is_dir():
         raise RuntimeError(f"{locks} does not exist here: `mia up` makes it and binds it into the worker's sandbox")
     return LockDir(locks)
 
@@ -223,20 +306,20 @@ def harness_pin(cfg: Config) -> tuple[str, str]:
 
 
 def _harness_snapshot_dir(cfg: Config, commit: str) -> Path:
-    return cfg.paths.work_root / "_harness" / commit
+    return cfg.paths.harness_snapshot(commit)
 
 
 def harness_snapshot(cfg: Config, commit: str) -> Path:
     """`harness/src` of the `harness.dir` checkout at `commit`, extracted once and read-only, at
-    `work_root/_harness/<commit>/src`. Taken at admission, so later commits in the checkout don't reach the round."""
+    `src` of the layout's `harness_snapshot(commit)`. Taken at admission, so later commits in the checkout don't reach the round."""
     if not SHA_RE.fullmatch(commit):
         raise ValueError(f"not a full commit SHA: {commit!r}")
     dest = _harness_snapshot_dir(cfg, commit)
-    if dest.exists():
+    if kept(dest):
         return dest
     dest.parent.mkdir(parents=True, exist_ok=True)
     with _snapshot_lock(cfg, commit):  # one extract per commit at a time
-        if dest.exists():
+        if kept(dest):
             return dest
         tmp = dest.with_name(f".{commit}.tmp")
         if tmp.exists():  # left by a crash; read-only, like a finished one
@@ -401,7 +484,7 @@ def _spec(
     if record is not None:  # the dataset cache
         if not (isinstance(record, str) and ID_RE.fullmatch(record)):
             raise ValueError(f"bad record id {record!r}")
-        cache = cfg.paths.work_root / "_cache" / record
+        cache = cfg.paths.raw(record)
         cache.mkdir(parents=True, exist_ok=True)  # a read-only mount must exist
         (rw_mounts if writable else ro_mounts).append(str(cache))
         env.update(MIA_HARNESS_CACHE_DIR=str(cache), MIA_HARNESS_CACHE_WRITABLE="1" if writable else "0")
@@ -430,7 +513,7 @@ def match_job(cfg: Config, args: JobArgs) -> JobSpec:
     reading and writing in its workspace.
 
     The caller has written `prompt.md` (match_prompt), `record.yaml`, `downloads.json`, any `conversion.json`
-    / `manifest.json`, `catalog/` and `SPEC.md` into the workspace, and made the snapshot of
+    / `manifest.json` and `SPEC.md` into the workspace, and made the snapshot and the catalog of
     `pins.snippets_commit`. Anthropic hosts come from the csub policy's [agents] table, never from here."""
     return _agent_job(cfg, "match", args)
 
@@ -444,17 +527,20 @@ def debug_job(cfg: Config, args: JobArgs) -> JobSpec:
 
 
 def _agent_job(cfg: Config, kind: str, args: JobArgs) -> JobSpec:
-    """Claude Code over `prompt.md` in the workspace, with the snippets snapshot and the record's hosts. Only the
-    debugger's workspace holds a binding the worker checked; a match workspace's is the agent's own draft, whose
-    URLs open no host."""
+    """Claude Code over `prompt.md` in the workspace, with the snippets snapshot and the record's hosts. The job
+    copies the descriptions of its commit's snippets to `catalog/`, in place of whatever is there: its tools find
+    files, and nothing behind a link. Only the debugger's workspace holds a binding the worker checked; a match
+    workspace's is the agent's own draft, whose URLs open no host."""
     workspace, pins = Path(args.workspace), args.pins
     record = yaml.safe_load((workspace / RECORD_FILE).read_text()) or {}
     urls = record_urls(record)
     if kind == "debug" and (workspace / BINDING_FILE).is_file():
         urls = urls + _binding(workspace, BINDING_FILE)[1]
-    snapshot_dir = _snapshot_dir(cfg, pins.snippets_commit)
+    snapshot_dir = snapshot_path(cfg, pins.snippets_commit)
+    catalog_dir = snippet_catalog_dir(cfg, pins.snippets_commit)
     body = (
-        f"ln -sfn {quote(str(snapshot_dir))} snapshot && \\\n"
+        f"ln -sfn {quote(str(snapshot_dir))} snapshot && rm -rf {OFFERED_DIR} && \\\n"
+        f"cp -r --no-preserve=mode {quote(str(catalog_dir / OFFERED_DIR))} {OFFERED_DIR} && \\\n"
         f'claude -p "$(cat prompt.md)" --model {quote(cfg.agent.model)} '
         f"--max-budget-usd {cfg.limits.agent_max_budget_usd} {STREAM_FLAGS} \\\n"
         f'  --allowedTools "{MATCH_TOOLS}" --tools "{MATCH_AVAILABLE}" --restricted --strict-mcp-config \\\n'
@@ -467,7 +553,7 @@ def _agent_job(cfg: Config, kind: str, args: JobArgs) -> JobSpec:
         pins,
         body,
         hosts(urls, cfg),
-        [snapshot_dir],
+        [snapshot_dir, catalog_dir],
         record=pins.record,
         agent="claude",
         cpus=cfg.agent.cpus,

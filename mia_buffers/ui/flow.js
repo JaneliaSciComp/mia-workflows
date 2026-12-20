@@ -9,6 +9,7 @@ import {
   fmtBytes,
   folderLink,
   ghIcon,
+  helpLink,
   num,
   pill,
   plural,
@@ -335,6 +336,7 @@ function includedCard(subject, version, redraw) {
   return card(
     "Included datasets",
     "The datasets this version serves, and those a person revoked from it. Check any that are included to revoke them: their volumes are unregistered and their staged pyramids quarantined.",
+    helpLink("#docs/guide/choose-the-action-at-the-right-scope", "How far does a revoke reach?"),
     el("div", { class: "actions" }, box),
     pagedTable("buffer-included:" + version.id, {
       source: pageOf(`/buffers/${encodeURIComponent(version.id)}/datasets`, "datasets", () => ({ included: 1 })),
@@ -704,7 +706,7 @@ function prepareStep(pane, subject, redraw, wanted) {
     card(
       "Datasets that fit",
       "Every dataset that fits this definition. Check any of them, or all the unprepared at once. Resume prepares the checked in one request, filed for this buffer, and leaves a prepared one as it is; Restart runs each from scratch. The buffer waits here meanwhile.",
-      el("a", { href: "#docs/guide/stopped" }, "Should I resume or restart?"),
+      helpLink("#docs/guide/stopped", "Should I resume or restart?"),
       el("div", { class: "actions" }, checkAll, box),
       table,
     ),
@@ -752,7 +754,7 @@ function planStep(pane, subject, redraw, _wanted, entries) {
         ? card(
             "The plan",
             "As the version's round wrote it: the datasets in this version, their weights and crops.",
-            el("a", { href: "#docs/guide/check-plan" }, "How to check this plan"),
+            helpLink("#docs/guide/check-plan", "How to check this plan"),
             el("div", { class: "md" }, ...markdown(plan.body, cropsOf(plan.body, {}))),
           )
         : el("div", { class: "empty" }, "This version's plan is not in the timeline."),
@@ -796,6 +798,7 @@ function planStep(pane, subject, redraw, _wanted, entries) {
 const DOING = {
   staging: "being staged",
   pending: "waiting for a stage slot",
+  "waiting-slot": "waiting for a slot on their host",
   "waiting-lock": "waiting for a lock on the raw cache",
   blocked: "waiting for room in the raw cache",
   "waiting-drop": "waiting for their files",
@@ -809,9 +812,7 @@ export function restLine(board, limits) {
   const rest = board.filter(dataset => dataset.status !== "servable"),
     counts = {};
   for (const dataset of rest) counts[dataset.status] = (counts[dataset.status] || 0) + 1;
-  const slots = limits?.parallel
-      ? ` (${num(limits.parallel)} jobs at once, ${num(limits.per_source)} on one host)`
-      : "",
+  const slots = limits?.parallel ? ` (${num(limits.parallel)} jobs at once in a round)` : "",
     parts = [...new Set([...Object.keys(DOING), ...Object.keys(counts)])]
       .filter(status => counts[status])
       .map(status => `${num(counts[status])} ${DOING[status] || status}${status === "pending" ? slots : ""}`);
@@ -820,7 +821,7 @@ export function restLine(board, limits) {
 // At the staged gate a round may still run stage jobs: enough of the sampling weight in play has finished, and
 // the rest joins the version as it lands. In play is a dataset that waits for nothing outside the round.
 const RUNNING = new Set(["staging", "pending"]),
-  OUTSIDE = new Set(["blocked", "waiting-lock", "waiting-drop", "waiting-dataset"]);
+  OUTSIDE = new Set(["blocked", "waiting-lock", "waiting-slot", "waiting-drop", "waiting-dataset"]);
 const stillRunning = board => board.filter(dataset => RUNNING.has(dataset.status));
 const weightOf = rows => rows.reduce((sum, dataset) => sum + (dataset.weight || 0), 0);
 // `rows`' share of the board's weight in play as a percentage, or "" for a board whose plan gives no weights
@@ -849,27 +850,20 @@ export const joinLater = board => {
   const running = stillRunning(board).length;
   return running ? ` ${plural(running, "dataset")} ${running === 1 ? "joins" : "join"} later.` : "";
 };
-// What a version that serves still lacks or got late: the datasets still being staged with their share of the
-// weight in play, and those that became servable after its first `serving` event (`events`: newest first).
-export function lateLines(board, events) {
+// What a version that serves still lacks: how many datasets are still being staged, with their share of the weight
+// in play. The step's table names them; when one landed is not stored, so the line says nothing of those on disk.
+export function stagingLine(board) {
   const running = stillRunning(board),
-    served = events.filter(event => event.kind === "serving").at(-1)?.at,
-    late = served == null ? [] : board.filter(d => d.status === "servable" && d.updated_at > served),
-    names = rows => rows.map(dataset => dataset.record).join(", "),
     one = running.length === 1,
     share = shareOf(running, board);
-  return [
-    running.length
-      ? `${plural(running.length, "dataset")}${share ? ` with ${share} of the sampling weight in play` : ""} ` +
+  return running.length
+    ? `${plural(running.length, "dataset")}${share ? ` with ${share} of the sampling weight in play` : ""} ` +
         `${one ? "is" : "are"} still being staged and ${one ? "joins" : "join"} this version as ` +
-        `${one ? "it lands" : "they land"}: ${names(running)}.`
-      : "",
-    late.length
-      ? `Became servable after this version began to serve: ${names(late)}. A validation or test list read ` +
-        "before a dataset landed was drawn without it."
-      : "",
-  ].filter(Boolean);
+        `${one ? "it lands" : "they land"}. A validation or test list read before then is drawn without ` +
+        `${one ? "it" : "them"}.`
+    : "";
 }
+const stagingShown = { id: null, line: "" }; // the line of the last draw, so a redraw of the same version paints it at once
 async function sourceStep(pane, subject, redraw, wanted) {
   const version = shown.version,
     board = await boardOf(version);
@@ -886,6 +880,7 @@ async function sourceStep(pane, subject, redraw, wanted) {
   bar.style.width = share("servable");
   failedBar.style.width = share("failed");
   pane.replaceChildren(
+    helpLink("#docs/guide/coverage", "How to assess coverage before approval"),
     el(
       "p",
       {},
@@ -894,7 +889,6 @@ async function sourceStep(pane, subject, redraw, wanted) {
       restLine(board, S.meta.sourcing),
       here && subject.stage === "staged" ? gateLine(board) : "",
     ),
-    el("a", { href: "#docs/guide/coverage" }, "How to assess coverage before approval"),
     el("div", { class: "progress" }, bar, failedBar),
     ...(here ? droppedNotices(subject, board, redraw) : []),
     buttons,
@@ -941,13 +935,15 @@ function serveStep(pane, subject, redraw, wanted) {
     newer = version && subject.serving && subject.serving !== version.id ? subject.serving : null;
   const url = S.meta.service_url || location.origin,
     buttons = el("div", { class: "stepfoot above" }), // above the cards, where a long table cannot hide them
-    late = el("div", { class: "small" }); // filled once the board and the events are read
+    staging = el("p", { class: "small" }, stagingShown.id === version?.id ? stagingShown.line : "");
+  staging.hidden = !staging.textContent;
   if (version)
-    Promise.all([boardOf(version), load(`/buffers/${encodeURIComponent(version.id)}/events?limit=200`)]).then(
-      ([board, events]) => {
-        if (wanted()) late.replaceChildren(...lateLines(board, events?.events || []).map(line => el("p", {}, line)));
-      },
-    );
+    boardOf(version).then(board => {
+      Object.assign(stagingShown, { id: version.id, line: stagingLine(board) });
+      if (!wanted()) return;
+      staging.textContent = stagingShown.line;
+      staging.hidden = !stagingShown.line;
+    });
   const parts = [
     buttons,
     version
@@ -980,7 +976,7 @@ function serveStep(pane, subject, redraw, wanted) {
                 ]
               : []),
           ),
-          late,
+          staging,
           el(
             "pre",
             { class: "snippet" },
@@ -993,7 +989,7 @@ function serveStep(pane, subject, redraw, wanted) {
             el("a", { href: "#docs/guide/6" }, "user guide"),
             ".",
           ),
-          el("a", { href: "#docs/guide/missing" }, "Troubleshoot missing samples or training errors"),
+          helpLink("#docs/guide/missing", "Troubleshoot missing samples or training errors"),
           peekPanel(version.id),
         )
       : null,

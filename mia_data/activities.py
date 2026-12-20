@@ -37,8 +37,8 @@ from autodev.jobs import JobSpec
 from mia_core import autonomy
 from mia_core.assets import raw_asset
 from mia_core.config import manifest_path
-from mia_core.hosts import csub_hosts, is_host_or_pattern, missing_hosts
-from mia_core.jobrecord import address, job_link, record_path, transferred_bytes
+from mia_core.hosts import covered, csub_hosts, is_host_or_pattern, missing_hosts
+from mia_core.jobrecord import job_link, transferred_bytes
 from mia_core.judge.evidence import build as build_evidence
 from mia_core.judge.evidence import evidence_digest, read_claude_json
 from mia_core.judge.policy import POLICY_VERSION, authorized, new_assessment
@@ -50,16 +50,17 @@ from mia_core.judge.schema import (
     prompt_version,
     worst_finding,
 )
+from mia_core.layout import Layout
 from mia_core.locks import LockLost, heartbeat_through, release_or_log, take_or_holder
 from mia_core.registry import Registry, RegistryError, best_effort
-from mia_core.temporal import heartbeats
+from mia_core.temporal import heartbeats, this_round
 from mia_core.untrusted import loads as _loads
 from mia_core.untrusted import neutralize, read_untrusted
 from mia_core.untrusted import text as _text
 from mia_core.untrusted import texts as _texts
 from mia_core.untrusted import write_atomic as write_atomic
 
-from . import catalog
+from . import catalog, snippets
 from . import publish as crop_publish
 from .binding import check_binding, hosts, network_hosts, record_gaps, record_urls, usable_hosts
 from .config import HUMAN_LABELS, STAGE_SENTENCES, STAGES, dataset_state, round_open
@@ -89,6 +90,7 @@ from .jobspec import (
     match_prompt,
     smoke_job,
     snapshot,
+    snapshot_path,
     verify_job,
     with_hosts,
 )
@@ -240,12 +242,12 @@ def _job_json(workspace: str | Path, rel: str) -> Any:
     return _loads(read_untrusted(Path(workspace), rel, 1 << 20))
 
 
-def _bytes_fetched(work_root: Path, workspace: str) -> int:
+def _bytes_fetched(paths: Layout, workspace: str) -> int:
     """What the crop job of `workspace` downloaded: the count in its `crops/report.json`. A job that ended before
     it wrote one (LSF killed it) has none: for it, the bytes of the transfers its job record holds."""
     report = _job_json(workspace, "crops/report.json")
     fetched = report.get("bytes_fetched") if isinstance(report, dict) else None
-    return fetched if type(fetched) is int and fetched >= 0 else transferred_bytes(work_root, workspace)
+    return fetched if type(fetched) is int and fetched >= 0 else transferred_bytes(paths, workspace)
 
 
 def _action(event_id: str | None) -> int | None:
@@ -287,42 +289,10 @@ def history_text(found: dict, limit: int) -> str:
     return text if len(text) <= limit else "(earlier entries are cut)\n\n" + text[-limit:]
 
 
-def withdrawn_snippets(snapshot_dir: Path) -> dict[str, str]:
-    """snippet name -> reason, from the snapshot's WITHDRAWN.yaml."""
-    entries = yaml.safe_load(read_untrusted(snapshot_dir, "WITHDRAWN.yaml", 1 << 20) or "") or []
-    return {
-        entry["name"]: _text(entry.get("reason"))
-        for entry in entries
-        if isinstance(entry, dict) and isinstance(entry.get("name"), str)
-    }
-
-
-def usable_snippets(snapshot_dir: Path) -> dict[str, str]:
-    """snippet name -> its snippet.yaml text, for every snippet of the snapshot that is not withdrawn: what a
-    binding that was tested may name. One that another snippet supersedes is among them."""
-    root = snapshot_dir / "snippets"
-    withdrawn = withdrawn_snippets(snapshot_dir)
-    return {
-        entry.name: text
-        for entry in sorted(root.iterdir() if root.is_dir() else [])
-        if entry.name not in withdrawn
-        and (text := read_untrusted(snapshot_dir, f"snippets/{entry.name}/snippet.yaml", 1 << 20)) is not None
-    }
-
-
-def visible_snippets(snapshot_dir: Path) -> dict[str, str]:
-    """snippet name -> its snippet.yaml text, hiding withdrawn snippets and ones another snippet supersedes: what
-    a new match is offered."""
-    catalog_text = usable_snippets(snapshot_dir)
-    hidden: set[str] = set()
-    for text in catalog_text.values():
-        parsed = yaml.safe_load(text)
-        superseded = parsed and isinstance(parsed, dict) and parsed.get("supersedes")
-        if isinstance(superseded, str):
-            hidden.add(superseded)
-        elif isinstance(superseded, list):
-            hidden |= {name for name in superseded if isinstance(name, str)}
-    return {name: text for name, text in catalog_text.items() if name not in hidden}
+def withdrawn_snippets(checkout: Path) -> dict[str, str]:
+    """snippet name -> reason, from the WITHDRAWN.yaml of a snippets checkout. A round asks its commit's catalog
+    (`snippets.names`)."""
+    return snippets.withdrawn_of(read_untrusted(checkout, "WITHDRAWN.yaml", 1 << 20) or "")
 
 
 class Activities:
@@ -405,6 +375,7 @@ class Activities:
             self.adopt_pr_binding,
             self.paused,
             self.reserve,
+            self.slot_room,
             self.settle,
             self.assess,
             self.revoke_dataset,
@@ -477,7 +448,7 @@ class Activities:
         """state_dir/rounds/<round_id>: the round's record, downloads entry, pins and bindings (never mounted)."""
         if not ROUND_RE.fullmatch(round_id):
             raise ValueError(f"bad round id {round_id!r}")
-        return self.cfg.paths.state_dir / "rounds" / round_id
+        return self.cfg.paths.state("rounds") / round_id
 
     def _pins(self, round_id: str) -> Pins:
         return Pins(**json.loads((self._round_dir(round_id) / "pins.json").read_text()))
@@ -505,8 +476,8 @@ class Activities:
         work_root/test-pr/<pr>/<head>."""
         round_dir = self._round_dir(round_id)
         if match := TEST_PR_RE.fullmatch(round_id):
-            return self.cfg.paths.work_root / "test-pr" / match.group(1) / self._pins(round_id).snippets_commit
-        return self.cfg.paths.work_root / f"issue-{int(issue)}" / round_dir.name
+            return self.cfg.paths.test_pr(match.group(1), self._pins(round_id).snippets_commit)
+        return self.cfg.paths.round(issue, round_dir.name)
 
     def _make_workspace(self, issue: int, round_id: str, kind: str, attempt: int) -> Path:
         """Create (if needed) and return the workspace for one job: <round workspace>/<kind>-<attempt>."""
@@ -583,6 +554,10 @@ class Activities:
 
     async def _snapshot(self, sha: str) -> Path:
         return await asyncio.to_thread(snapshot, self.cfg, sha, self.gh_snippets.tokens)
+
+    async def _names(self, sha: str) -> snippets.Names:
+        """The snippet names of commit `sha`, from its catalog, which is built where there is none."""
+        return await asyncio.to_thread(snippets.names, self.cfg, sha, self.gh_snippets.tokens)
 
     # --- admission and display ---------------------------------------------------------------
 
@@ -848,16 +823,36 @@ class Activities:
         return await asyncio.to_thread(autonomy.paused, manifest_path())
 
     @activity.defn(name="reserve")
-    async def reserve(self, root: str, reservation_id: str, kind: str, usd: float) -> Reservation:
+    @mia_permanent_errors
+    async def reserve(
+        self, root: str, reservation_id: str, kind: str, usd: float, args: JobArgs | None = None
+    ) -> Reservation:
         """Charge a job to its root before it launches; a refusal names the cap. `usd` is the most Claude Code
-        may count for the job, booked as what that costs here (`autonomy.price_factor`). Without a root there is
-        no budget to check."""
+        may count for the job, booked as what that costs here (`autonomy.price_factor`). With the job's `args`
+        the reservation also takes the job's slot on each host it is given (`_slot_hosts`) and names the address
+        its record will have; a host with no slot free refuses with `wait` and is named. The answer names the
+        hosts the reservation holds a slot on, which `submit` keeps the job to. Without a root there is no budget
+        to check."""
         if not root:
             return Reservation(True, "no budget")
         caps, paid = self.cfg.autonomy.caps(), usd * self.cfg.autonomy.price_factor
-        out = await asyncio.to_thread(self.registry.reserve, root, reservation_id, kind, paid, caps)
-        ok = bool(out.get("ok"))
-        return Reservation(ok, "" if ok else str(out.get("reason", "")), wait=bool(out.get("wait")) and not ok)
+        given = await self._slot_hosts(kind, args) if args else []
+        record = (self.cfg.paths.address(args.workspace) or "") if args else ""
+        asked = (root, reservation_id, kind, paid, caps, given, record, this_round())
+        out = await asyncio.to_thread(self.registry.reserve, *asked)
+        if out.get("ok"):  # a reservation taken by an earlier try holds what that try was given
+            return Reservation(True, hosts=[str(host) for host in out.get("hosts", given)] if args else None)
+        return Reservation(False, str(out.get("reason", "")), wait=bool(out.get("wait")), host=str(out.get("host", "")))
+
+    @activity.defn(name="slot_room")
+    async def slot_room(
+        self, root: str, names: list[str], waiting: dict[str, list[str]] | None = None
+    ) -> dict[str, int]:
+        """How many more jobs may start now under each of `names`: "" is the root's concurrency cap, any other
+        name a host's slots. A round that was told to wait reads this before it asks again; `waiting` are the
+        reservations it looks for, each with the hosts it waits for a slot on: the ledger notes them as waiting."""
+        caps = self.cfg.autonomy.caps()
+        return await asyncio.to_thread(self.registry.free, root, caps, names, waiting or {}, "", (), this_round())
 
     @activity.defn(name="settle")
     async def settle(self, root: str, reservation_id: str, usd: float | None = None, fetched_bytes: int = 0) -> None:
@@ -939,8 +934,8 @@ class Activities:
         """Each job's name and the page's link to its record; a job that left no record is not listed."""
         links = {}
         for workspace in workspaces:
-            where = address(self.cfg.paths.work_root, workspace)
-            if where and record_path(self.cfg.paths.work_root, where).is_file():
+            where = self.cfg.paths.address(workspace)
+            if where and self.cfg.paths.record_file(where).is_file():
                 links[Path(workspace).name] = job_link(self.page_url, where)
         return links
 
@@ -990,11 +985,11 @@ class Activities:
     @mia_permanent_errors
     async def share_evidence(self, issue: int, round_id: str, workspace: str, snippet_issue: int, name: str) -> None:
         """Copy what the crop judge saw (`<workspace>/evidence/`: the crops as PNGs, the record, the binding, the
-        verify report) to `<work_root>/_evidence/issue-<snippet_issue>/<name>/`, where autodev's agent for that
+        verify report) to `<evidence_root>/issue-<snippet_issue>/<name>/`, where autodev's agent for that
         snippets issue reads it (spec judge-decides §4.1). Regular files only, each read as a job's output is
         read; a copy that exists is replaced."""
         source = self._job_workspace(issue, round_id, workspace) / "evidence"
-        folder = self.cfg.paths.work_root / "_evidence" / f"issue-{int(snippet_issue)}"
+        folder = self.cfg.paths.evidence(snippet_issue)
         target = folder / re.sub(r"[^A-Za-z0-9._-]", "-", name)
 
         def copy() -> None:
@@ -1051,16 +1046,22 @@ class Activities:
     async def prepare_match(self, issue: int, round_id: str, pins: Pins, attempt: int = 1) -> str:
         """Make the match agent's workspace: prompt.md, what `_agent_inputs` writes and its advice as advice.md:
         the briefing this attempt's debugger wrote (spec advice-step §3.1), else the note of the round's go when
-        that is an adviser's. Returns its path."""
-        workspace = self._make_workspace(issue, round_id, "match", attempt)
-        await self._agent_inputs(workspace, round_id, pins)
-        briefing = self._briefing(issue, round_id, attempt)
+        that is an adviser's. Returns its path. Its file work runs in a thread, as every workspace builder's
+        does: a round start never holds the worker's loop for a disk."""
+        snapshot_dir = await self._snapshot(pins.snippets_commit)
+        briefing = await asyncio.to_thread(self._briefing, issue, round_id, attempt)
         advice = briefing or await self._advice(issue, round_id)
-        (workspace / ADVICE_FILE).unlink(missing_ok=True)
-        if advice:
-            (workspace / ADVICE_FILE).write_text(advice + "\n")
-        (workspace / "prompt.md").write_text(match_prompt(pins, advised=bool(advice), briefed=bool(briefing)))
-        return str(workspace)
+
+        def write() -> Path:
+            workspace = self._make_workspace(issue, round_id, "match", attempt)
+            self._agent_inputs(workspace, round_id, snapshot_dir)
+            (workspace / ADVICE_FILE).unlink(missing_ok=True)
+            if advice:
+                (workspace / ADVICE_FILE).write_text(advice + "\n")
+            (workspace / "prompt.md").write_text(match_prompt(pins, advised=bool(advice), briefed=bool(briefing)))
+            return workspace
+
+        return str(await asyncio.to_thread(write))
 
     def _briefing(self, issue: int, round_id: str, attempt: int) -> str:
         """What the round's newest debugger up to this attempt advises its match agent (a match that runs again
@@ -1073,15 +1074,11 @@ class Activities:
             return ""
         return self._clean(_text(outcome.get("advice"), ADVICE_CHARS))
 
-    async def _agent_inputs(self, workspace: Path, round_id: str, pins: Pins) -> None:
+    def _agent_inputs(self, workspace: Path, round_id: str, snapshot_dir: Path) -> None:
         """What an agent reads about the round's dataset, written into its workspace: record.yaml, downloads.json,
-        the downloader's conversion.json / manifest.json, catalog/<name>.yaml (visible snippets only) and SPEC.md."""
+        the downloader's conversion.json / manifest.json and the SPEC.md of the round's snippets snapshot. The
+        descriptions of the snippets it is offered are its job's to copy, from the catalog of its commit."""
         round_dir = self._round_dir(round_id)
-        snapshot_dir = await self._snapshot(pins.snippets_commit)
-        shutil.rmtree(workspace / "catalog", ignore_errors=True)
-        (workspace / "catalog").mkdir()
-        for name, text in visible_snippets(snapshot_dir).items():
-            (workspace / "catalog" / f"{name}.yaml").write_text(text)
         shutil.copyfile(round_dir / "record.yaml", workspace / "record.yaml")
         shutil.copyfile(round_dir / "downloads.json", workspace / "downloads.json")
         dataset_dir = json.loads((round_dir / "downloads.json").read_text()).get("dataset_dir")
@@ -1115,16 +1112,22 @@ class Activities:
         earlier = [name for name in dict.fromkeys(rounds) if isinstance(name, str) and name != round_id]
         if not earlier:
             return ""
-        workspace = self._make_workspace(issue, round_id, "advise", attempt)
-        await self._agent_inputs(workspace, round_id, pins)
-        shutil.rmtree(workspace / "history", ignore_errors=True)
-        (workspace / "history").mkdir()
-        (workspace / "history" / "timeline.md").write_text(self._clean(history_text(found, HISTORY_CHARS)) + "\n")
-        kept = [name for name in earlier if ROUND_RE.fullmatch(name) and not TEST_PR_RE.fullmatch(name)]
-        for name in kept[-HISTORY_ROUNDS:]:
-            self._copy_left(self._round_workspace(issue, name), workspace / "history" / name)
-        (workspace / "limits.md").write_text(self._limits_text())
-        (workspace / "prompt.md").write_text(advise_prompt(pins))
+        snapshot_dir = await self._snapshot(pins.snippets_commit)
+
+        def write() -> Path:
+            workspace = self._make_workspace(issue, round_id, "advise", attempt)
+            self._agent_inputs(workspace, round_id, snapshot_dir)
+            shutil.rmtree(workspace / "history", ignore_errors=True)
+            (workspace / "history").mkdir()
+            (workspace / "history" / "timeline.md").write_text(self._clean(history_text(found, HISTORY_CHARS)) + "\n")
+            kept = [name for name in earlier if ROUND_RE.fullmatch(name) and not TEST_PR_RE.fullmatch(name)]
+            for name in kept[-HISTORY_ROUNDS:]:
+                self._copy_left(self._round_workspace(issue, name), workspace / "history" / name)
+            (workspace / "limits.md").write_text(self._limits_text())
+            (workspace / "prompt.md").write_text(advise_prompt(pins))
+            return workspace
+
+        workspace = await asyncio.to_thread(write)
         await self._catalog_text(workspace, round_id, pins)
         return str(workspace)
 
@@ -1135,9 +1138,13 @@ class Activities:
         request) are kept in the round's state directory, which no job can write: a fix the debugger leaves is
         checked against these. A record that is no longer on the catalog's main gets none of them."""
         round_dir, branch = self._round_dir(round_id), FIX_BRANCH.format(record=pins.record)
-        for left in (workspace / FIX_SOURCE, workspace / "record.schema.json", round_dir / FIX_SOURCE):
-            left.unlink(missing_ok=True)
-        (round_dir / FIX_BASE).unlink(missing_ok=True)
+
+        def clear() -> None:
+            for left in (workspace / FIX_SOURCE, workspace / "record.schema.json", round_dir / FIX_SOURCE):
+                left.unlink(missing_ok=True)
+            (round_dir / FIX_BASE).unlink(missing_ok=True)
+
+        await asyncio.to_thread(clear)
         path = (await catalog.record_paths(self.gh_catalog)).get(pins.record)
         if path is None:
             return
@@ -1149,11 +1156,15 @@ class Activities:
         if held is None:
             return
         schema = await self.gh_catalog.get_file("schema/dataset.schema.json", pins.record_commit)
-        (workspace / FIX_SOURCE).write_bytes(held)
-        if schema is not None:
-            (workspace / "record.schema.json").write_bytes(schema)
-        write_atomic(round_dir / FIX_SOURCE, held)
-        write_atomic(round_dir / FIX_BASE, json.dumps({"path": path, "ref": ref, "pr": number}))  # last
+
+        def keep() -> None:
+            (workspace / FIX_SOURCE).write_bytes(held)
+            if schema is not None:
+                (workspace / "record.schema.json").write_bytes(schema)
+            write_atomic(round_dir / FIX_SOURCE, held)
+            write_atomic(round_dir / FIX_BASE, json.dumps({"path": path, "ref": ref, "pr": number}))  # last
+
+        await asyncio.to_thread(keep)
 
     def _copy_left(self, round_workspace: Path, into: Path, skip: Path | None = None) -> None:
         """Copy what each job of a round left (ROUND_FILES and the end of its stdout and stderr) from
@@ -1195,19 +1206,24 @@ class Activities:
 
         It takes exactly the arguments the workflow sends: Temporal converts an argument to its annotated type
         only when their number matches the parameters', and `pins` must arrive as `Pins`."""
-        workspace = self._make_workspace(issue, round_id, "debug", attempt)
-        await self._agent_inputs(workspace, round_id, pins)
-        (workspace / "binding.yaml").unlink(missing_ok=True)
-        if binding:
-            if not Path(binding).resolve().is_relative_to(self._round_dir(round_id).resolve()):
-                raise ValueError(f"binding {binding} is not one of round {round_id}'s")
-            shutil.copyfile(binding, workspace / "binding.yaml")
-        shutil.rmtree(workspace / "round", ignore_errors=True)
-        self._copy_left(self._round_workspace(issue, round_id), workspace / "round", skip=workspace)
-        failed = f"# What stopped the round\n\n{self._clean(_text(failure, 8000))}\n\n"
-        (workspace / "failure.md").write_text(failed + self._limits_text())
-        (workspace / "prompt.md").write_text(debug_prompt(pins))
-        return str(workspace)
+        snapshot_dir = await self._snapshot(pins.snippets_commit)
+
+        def write() -> Path:
+            workspace = self._make_workspace(issue, round_id, "debug", attempt)
+            self._agent_inputs(workspace, round_id, snapshot_dir)
+            (workspace / "binding.yaml").unlink(missing_ok=True)
+            if binding:
+                if not Path(binding).resolve().is_relative_to(self._round_dir(round_id).resolve()):
+                    raise ValueError(f"binding {binding} is not one of round {round_id}'s")
+                shutil.copyfile(binding, workspace / "binding.yaml")
+            shutil.rmtree(workspace / "round", ignore_errors=True)
+            self._copy_left(self._round_workspace(issue, round_id), workspace / "round", skip=workspace)
+            failed = f"# What stopped the round\n\n{self._clean(_text(failure, 8000))}\n\n"
+            (workspace / "failure.md").write_text(failed + self._limits_text())
+            (workspace / "prompt.md").write_text(debug_prompt(pins))
+            return workspace
+
+        return str(await asyncio.to_thread(write))
 
     @activity.defn(name="read_debug")
     @mia_permanent_errors
@@ -1232,8 +1248,9 @@ class Activities:
     def _private(self, round_id: str) -> list[str]:
         """What a public pull request may not name: this installation's directories, its hosts and the round."""
         paths, service = self.cfg.paths, self.cfg.service
-        places = [paths.state_dir, paths.work_root, paths.storage_root, paths.local_root, self.cfg.harness.dir]
-        urls = [paths.work_root_url, paths.storage_root_url, *((service.url, service.public_url) if service else ())]
+        places = [*paths.directories().values(), self.cfg.harness.dir]
+        urls = [getattr(paths, f"{root}_url") for root in paths.ROOTS]
+        urls += [service.url, service.public_url] if service else []
         hosts = [urlsplit(url).hostname for url in urls if url]
         return [str(name) for name in (*places, Path.home(), *hosts, socket.gethostname(), round_id) if name]
 
@@ -1251,13 +1268,20 @@ class Activities:
         job_workspace, round_dir = self._job_workspace(issue, round_id, workspace), self._round_dir(round_id)
         record, gh = self._pins(round_id).record, self.gh_catalog
         branch = FIX_BRANCH.format(record=record)
-        try:
-            base, source = json.loads((round_dir / FIX_BASE).read_text()), (round_dir / FIX_SOURCE).read_bytes()
-        except (OSError, ValueError):
+
+        def left() -> tuple[Any, bytes, bytes | None, Any] | None:
+            """What the round kept of the record, and the fix and outcome the job left; None with no copy kept."""
+            try:
+                base, source = json.loads((round_dir / FIX_BASE).read_text()), (round_dir / FIX_SOURCE).read_bytes()
+            except (OSError, ValueError):
+                return None
+            fixed = read_untrusted(job_workspace, FIX_FILE, FIX_BYTES + 1, binary=True)
+            return base, source, fixed, _job_json(job_workspace, "outcome.json")
+
+        if (found := await asyncio.to_thread(left)) is None:
             return FixResult(refused="this round kept no copy of the record to check a fix against")
+        base, source, fixed, outcome = found
         path = base["path"]
-        fixed = read_untrusted(job_workspace, FIX_FILE, FIX_BYTES + 1, binary=True)
-        outcome = _job_json(job_workspace, "outcome.json")
         entries = outcome.get("record_fix") if isinstance(outcome, dict) else None
         opened = await gh.find_pr(branch)
         waiting = FixResult(pr=opened["number"], url=opened["html_url"], filed=True) if opened else FixResult()
@@ -1362,6 +1386,44 @@ class Activities:
             return verify_job(cfg, args, self._crops_dir(crop_workspace), existing)
         raise ValueError(f"unknown job kind {kind!r}")
 
+    async def _given(self, kind: str, args: JobArgs, snapshot_dir: Path | None) -> JobSpec:
+        """The job's spec with every host the job is given: its own, each of which must be approved for its
+        dataset (`check_usable`, as buffer-api answers; HostsNotAllowed otherwise), and the dataset's other
+        usable hosts (`usable_hosts`). A job that reaches no host (a judge) stays offline. A job whose
+        reservation took slots (`args.slot_hosts`) is given no host it holds no slot on: one approved since
+        then is left out, and a host of its own that was not approved then is refused as it was then."""
+        spec = self._spec(kind, args, snapshot_dir)
+        if spec.allow_hosts:
+            package_hosts = self.cfg.network.package_hosts
+            # a job's own hosts hold no GitHub one: raw GitHub is asked about, approved for one dataset alone
+            asked = [*(host for host in spec.allow_hosts if host not in package_hosts), RAW_GITHUB]
+            noted = await asyncio.to_thread(self.registry.dataset_hosts, args.pins.record, asked)
+            check_usable(spec, noted["usable"], package_hosts)  # before the usable patterns join the spec
+            more = usable_hosts(noted)
+            if args.slot_hosts is not None:
+                held = {*args.slot_hosts, *package_hosts}
+
+                def slotted(host: str) -> bool:  # as buffer-api counts: a name under a pattern has the pattern's
+                    return host in held or any(covered(host, pattern) for pattern in args.slot_hosts or ())
+
+                if no_slot := [host for host in spec.allow_hosts if not slotted(host)]:
+                    raise HostsNotAllowed(no_slot)
+                more = [host for host in more if slotted(host)]
+            spec = with_hosts(spec, more)
+        return spec
+
+    async def _slot_hosts(self, kind: str, args: JobArgs) -> list[str]:
+        """The hosts `submit` gives the job (`_given`), the package hosts aside: the job takes a slot on each. A
+        job that `submit` will refuse for a host takes none: it never runs."""
+        snippets = kind in ("smoke", "crop")
+        snapshot_dir = snapshot_path(self.cfg, args.sha or args.pins.snippets_commit) if snippets else None
+        try:
+            spec = await self._given(kind, args, snapshot_dir)
+        except HostsNotAllowed:
+            return []
+        packages = {host.lower() for host in self.cfg.network.package_hosts}
+        return [host for host in spec.allow_hosts if host.lower() not in packages]
+
     @activity.defn(name="submit")
     @mia_permanent_errors
     @heartbeats
@@ -1376,17 +1438,13 @@ class Activities:
         snapshot_dir = (
             await self._snapshot(args.sha or args.pins.snippets_commit) if kind in ("smoke", "crop") else None
         )
+        if kind in ("match", "debug"):  # the job copies its commit's catalog, whichever code prepared its workspace
+            await asyncio.to_thread(snippets.catalog, self.cfg, args.pins.snippets_commit, self.gh_snippets.tokens)
+            await self._snapshot(args.pins.snippets_commit)  # and links the commit's copy: there, and used now
 
         async def build() -> JobSpec:
-            spec = self._spec(kind, args, snapshot_dir)
             try:
-                if spec.allow_hosts:  # a job that reaches no host (a judge) stays offline: nothing to ask
-                    package_hosts = self.cfg.network.package_hosts
-                    # a job's own hosts hold no GitHub one: raw GitHub is asked about, approved for one dataset alone
-                    asked = [*(host for host in spec.allow_hosts if host not in package_hosts), RAW_GITHUB]
-                    noted = await asyncio.to_thread(self.registry.dataset_hosts, args.pins.record, asked)
-                    check_usable(spec, noted["usable"], package_hosts)  # before the usable patterns join the spec
-                    spec = with_hosts(spec, usable_hosts(noted))
+                spec = await self._given(kind, args, snapshot_dir)
                 check_hosts_allowed(spec, patterns)
             except HostsNotAllowed as error:
                 await self._note_refused(args.round_id, error.missing)
@@ -1410,7 +1468,7 @@ class Activities:
             outcome = await self.jobs.wait(job_id, workspace, heartbeat)
         except LockLost as error:  # the runner killed the job; the round fails for good rather than retrying the wait
             raise ApplicationError(str(error), type="LockLost", non_retryable=True) from error
-        fetched = await asyncio.to_thread(_bytes_fetched, self.cfg.paths.work_root, workspace)
+        fetched = await asyncio.to_thread(_bytes_fetched, self.cfg.paths, workspace)
         cost = (await asyncio.to_thread(read_claude_json, Path(workspace)))[1]
         known = cost is not None and math.isfinite(cost) and cost >= 0  # the job's own file: a real cost or nothing
         return JobDone(
@@ -1509,9 +1567,10 @@ class Activities:
             return {}, ["the binding is missing or unreadable"]
         try:
             binding = yaml.safe_load(text)
-            snapshot_dir = await self._snapshot(sha)
-            names = set(usable_snippets(snapshot_dir) if tested else visible_snippets(snapshot_dir))
-            errors = check_binding(binding, self._record(round_id), names, pins=pins)
+            names = await self._names(sha)
+            errors = check_binding(
+                binding, self._record(round_id), set(names.usable if tested else names.offered), pins=pins
+            )
             if not errors:  # a malformed URL raises in urlsplit
                 hosts(
                     [url for array in binding["raw"] + (binding.get("labels") or []) for url in array["urls"]], self.cfg
@@ -1531,7 +1590,7 @@ class Activities:
         if not ID_RE.fullmatch(record):
             raise ValueError(f"bad record id {record!r}")
         registry = self.registry
-        row = {**raw_asset(self.cfg.paths.work_root / "_cache" / record), "last_used": time.time()}
+        row = {**raw_asset(self.cfg.paths.raw(record)), "last_used": time.time()}
         best_effort(lambda: registry.put_asset("raw", record, row), f"raw asset {record}", log)
 
     @activity.defn(name="read_smoke")
@@ -1610,8 +1669,7 @@ class Activities:
             value = crop_report.get(key)
             return value if type(value) is int and value >= 0 else None
 
-        work_root = self.cfg.paths.work_root
-        fetched = await asyncio.to_thread(_bytes_fetched, work_root, crop_workspace) if crop_workspace else 0
+        fetched = await asyncio.to_thread(_bytes_fetched, self.cfg.paths, crop_workspace) if crop_workspace else 0
         return VerifyResult(
             len(verified),
             n_crops,
@@ -1685,7 +1743,7 @@ class Activities:
         previews = [path / "preview" for path in sorted(attempts, key=lambda path: (len(path.name), path.name))[::-1]]
         if binding and not Path(binding).resolve().is_relative_to(self._round_dir(round_id).resolve()):
             raise ValueError(f"binding {binding} is not one of round {round_id}'s")
-        withdrawn = withdrawn_snippets(await self._snapshot(sha))
+        withdrawn = (await self._names(sha)).withdrawn
         timeout = activity.info().start_to_close_timeout if activity.in_activity() else None
         pins = self._pins(round_id)
         dataset_dir = self._dataset_dir(round_id, pins)
@@ -1873,7 +1931,10 @@ class Activities:
 
         With `binding` (one of this dataset's rounds', from state_dir: this round's, or the binding a saved set
         was approved with when that set is rejected later), the request is to supersede the snippets that
-        binding names: a reviewer rejected its crops and `draft["what_fails"]` is their comments (spec §14)."""
+        binding names: a reviewer rejected its crops and `draft["what_fails"]` is their comments (spec §14). A
+        snippet of the binding that other snippets supersede at the round's pin is named with the offered ones
+        that descend from it, and those are what the issue asks to supersede: a new snippet beside them would
+        leave the reader with two newest versions."""
         gh, github_cfg, pins = self.gh_snippets, self.cfg.github, self._pins(round_id)
         if binding:
             rounds, given = self._round_dir(round_id).resolve().parent, Path(binding).resolve()
@@ -1934,6 +1995,16 @@ class Activities:
                 }
             )
             listed = ", ".join(f"`{name}`" for name in names) or "(none named)"
+            lineage = await self._names(pins.snippets_commit)
+            newest = {name: found_newer for name in names if (found_newer := lineage.newest(name))}
+            newer = [
+                f"`{name}` already has {'a newer version' if len(versions) == 1 else 'newer versions'}: "
+                f"{', '.join(f'`{version}`' for version in versions)}. Start from "
+                f"{'that one' if len(versions) == 1 else 'the one that reads this dataset best'} and supersede it, "
+                f"not `{name}`."
+                for name, versions in newest.items()
+            ]
+            targets = sorted({target for name in names for target in newest.get(name, [name])})
             parts = [
                 marker,
                 f"For {data_link}: dataset `{pins.record}` is read by {listed}, but a reviewer rejected the crops "
@@ -1943,13 +2014,14 @@ class Activities:
                 f"Read {spec_link} first. A merged snippet is never edited: add a new one that **supersedes** the "
                 f"one at fault (`supersedes: <name>` in its `snippet.yaml`, SPEC §1), and add the binding you test, "
                 f"using the new snippet, as `examples/{pins.record}.yaml`. {naming}",
+                *newer,
                 reach_line,
                 "**Record** (at `{pins.record_commit}`):".replace("{pins.record_commit}", pins.record_commit),
                 _fenced(self._clean(excerpt[:8000]), "yaml"),
                 "**The rejected binding:**",
                 _fenced(self._clean(yaml.safe_dump(bound, sort_keys=False)[:16000]), "yaml"),
             ]
-            title = f"Fix the crops of {self._clean(pins.record)}: supersede {self._clean(', '.join(names))}"
+            title = f"Fix the crops of {self._clean(pins.record)}: supersede {self._clean(', '.join(targets))}"
         else:
             parts = [
                 marker,

@@ -15,6 +15,7 @@ import math
 import os
 import random
 import re
+import shutil
 import threading
 import time
 from collections import deque
@@ -32,6 +33,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from autodev.config import RAW_GITHUB
 from mia_core.assets import ASSET_STATES
 from mia_core.checkout import code_version
+from mia_core.disk import Room, room
 from mia_core.fs import require_local_dir
 from mia_core.hosts import (
     HOST_RE,
@@ -45,8 +47,8 @@ from mia_core.hosts import (
     pattern_domain,
     placement_problem,
 )
-from mia_core.jobrecord import RECORDS_DIR
 from mia_core.judge.policy import GATES, SUBJECT_KINDS, VERDICTS
+from mia_core.layout import Layout
 from mia_core.locks import LockDir
 from mia_core.registry import read_token
 from mia_core.transfers import MAX_ROWS, reduce_row
@@ -54,6 +56,7 @@ from mia_core.untrusted import neutralize, read_untrusted
 from mia_data import config as mia_data_config
 from mia_data.models import LabelEvent
 
+from . import hostlimits
 from .config import PREP_STAGE_ACTIONS, STAGE_ACTIONS, Config, stage_word
 from .dispatch import DispatchError, dispatcher_for
 from .explore import (
@@ -77,8 +80,9 @@ from .explore import (
 from .hosts import HostCheck, Needed, asked_for, upgrade_rows
 from .jobspec import levels_key
 from .ledger import BOARD_STATUSES, EVENT_KINDS, Ledger, head_of
+from .models import job_of, subject_of
 from .peek import Peeker, PeekFailed
-from .plan import bound_access, bound_labels, bound_scales, bound_shapes, build_plan, crop_text
+from .plan import bound_access, bound_labels, bound_scales, bound_shapes, build_plan, crop_text, human_bytes
 from .repair import CATALOG, WORK_DIR
 from .sampler import Level, Volume, capacity, draw, draw_frozen, fits, misplaced, of_dims, servable
 from .spec import DIMS, SpecError, load_prep_text, load_spec_text, shape_errors, spec_text_hash
@@ -88,6 +92,11 @@ from .sync import scan_assets, scan_storage
 from .throughput import by_level, by_minute, summary
 
 RETRY_AFTER_S = 30
+DISK_READ_S = 30  # the share's free space is read this often at most
+# jobs a reservation never tells to wait for the share: a verify job follows its crop job with the record's lock
+# in hand, and a snippet developer's job and the repair agent's diagnosis write little
+NEVER_SHORT = ("verify", "snippet", "diagnose")
+SLOT_FREED = "slot_freed"  # the signal that tells a waiting round to look for a slot now (the rounds' handler)
 DEFAULT_SPLIT_SIZE = 256
 MAX_N = 1024  # descriptors per request; consumers are untrusted (§7)
 # no row = unprepared; `revoked`: withdrawn (spec autonomous-gates §6)
@@ -556,6 +565,21 @@ class ReserveBody(_Strict):
     kind: str
     usd: float = 0.0
     caps: dict[str, float] = {}
+    hosts: list[str] = []  # the hosts the job is given for its dataset: it takes a slot on each
+    record: str = ""  # the address the job's record will have
+    namespace: str = ""  # the round that asks, to wake when a slot it waits for is freed: its Temporal namespace
+    workflow: str = ""  # and its workflow id
+
+
+class RoomBody(_Strict):
+    caps: dict[str, float] = {}
+    hosts: list[str] = []
+    # the reservations the look is for, each with the hosts it waits for a slot on: noted as waiting at the look
+    waiting: dict[str, list[str]] = {}
+    renew: str = ""  # every noted reservation whose name begins with this still waits: a round's own
+    gone: list[str] = []  # reservations that wait no longer
+    namespace: str = ""  # the round that looks, to wake when a slot it waits for is freed: its Temporal namespace
+    workflow: str = ""  # and its workflow id
 
 
 class SettleBody(_Strict):
@@ -746,6 +770,7 @@ ROUTES = [
     ("GET", re.compile(r"^/decisions$"), "decisions", "read"),
     ("POST", re.compile(r"^/budgets/([^/]+)/reserve$"), "reserve", "worker"),
     ("POST", re.compile(r"^/budgets/([^/]+)/settle$"), "settle", "worker"),
+    ("POST", re.compile(r"^/budgets/([^/]+)/room$"), "room", "worker"),
     ("GET", re.compile(r"^/budgets/([^/]+)$"), "get_budget", "read"),
     ("GET", re.compile(r"^/budgets$"), "list_budgets", "read"),
     ("DELETE", re.compile(r"^/buffers/([^/]+)/volumes/([^/]+)$"), "delete_volume", "worker"),
@@ -806,8 +831,8 @@ class BufferService:
         *,
         token: str | None = None,
         storage_root: Path | None = None,
-        work_root: Path | None = None,
-        snippets_work_root: Path | None = None,
+        layout: Layout | None = None,
+        snippets_layout: Layout | None = None,
         snippets_repo: str | None = None,
         raw_root: Path | None = None,
         staged_root: Path | None = None,
@@ -819,8 +844,15 @@ class BufferService:
         hosts: HostCheck | None = None,
         peeker: Any = None,
         job_bytes: float | None = None,
+        headroom_bytes: float = 0.0,
+        disk_usage: Callable[[Path], Any] = shutil.disk_usage,
     ):
         self.ledger = ledger
+        # quota.headroom_bytes: no job is reserved while the roots jobs fill have less free (0: never held)
+        self.headroom_bytes = headroom_bytes
+        self.disk_usage = disk_usage  # what reads a filesystem's free space (a test's stand-in)
+        self._disk_kept: tuple[float, Room] | None = None  # (when it was read, the reading)
+        self._disk_lock = threading.Lock()  # one request reads the share; the others go on with the last reading
         self.peeker = peeker  # draws a peek's crop (`peek.Peeker`, or a test's stand-in); None: no harness, no peek
         self._peek_lock = threading.Lock()  # one harness process at a time, however many pages ask
         self.hosts = hosts  # which hosts a run needs that the csub policy lacks; None cannot say
@@ -829,11 +861,14 @@ class BufferService:
         self.token = token  # None disables the worker check (tests, a dev service)
         self.stale_s = stale_s
         self.storage_root = storage_root  # mia-data's published datasets; None disables the datasets sync
-        self.work_root = work_root  # the rounds' job workspaces, for a round's crops before it publishes; None: none
+        # where the rounds' jobs work and leave their records, for a round's crops before they are saved and for
+        # the records the page shows; None: neither is served
+        self.layout = layout
         # where autodev's jobs on the snippets repo leave their records, and the directory they are under there
         # (`<owner>__<repo>`, autodev's `repo_slug`); None: that service's records are not served
-        self.snippets_work_root = snippets_work_root if snippets_repo else None
+        self.snippets_layout = snippets_layout if snippets_repo else None
         self.snippets_slug = (snippets_repo or "").replace("/", "__")
+        self._limits: dict[str, tuple[int, dict]] = {}  # host -> (the minute it was computed in, `_learned`'s answer)
         self.raw_root, self.staged_root = raw_root, staged_root  # the assets sync scans these; None skips one
         self.locks = locks  # the workers' lock files, shown read-only; None shows none
         self.archive_dir = archive_dir  # a retire writes the buffer's draws here; None keeps them (a dev service)
@@ -1092,11 +1127,16 @@ class BufferService:
             why for why, names in (("record", named), ("refused", refused)) if any(_under(name, host) for name in names)
         ]
 
-    def _host_entry(self, host: str, facts: HostFacts, minutes: dict[str, list[dict]]) -> dict:
+    def _host_entry(
+        self, host: str, facts: HostFacts, minutes: dict[str, list[dict]], held: dict[str, int] | None = None
+    ) -> dict:
         """How one host stands for all datasets (`scope`: `base`, `system`, `datasets`, `waiting` or null), the
         system row that approves it, its approved rows for single datasets, its withdrawn rows, how many datasets
-        need it, which datasets that were run wait for it and why, and what it carried in the window (`minutes`:
-        host -> its minutes; a pattern adds up the hosts under its domain)."""
+        need it, which datasets that were run wait for it and why, what it carried in the window (`minutes`:
+        host -> its minutes; a pattern adds up the hosts under its domain), and its `slots`: how many jobs hold
+        one now (`held`: host -> slots held, read from the ledger when not given), the limit that holds and the
+        limit learned."""
+        held = self.ledger.slots_held() if held is None else held
         base = facts.base or []
         scope = HostCheck.approved_as(host, "", facts.rows_of(""), base)
         own = [row for row in facts.rows if row["host"] == host and row["record"] and row["state"] == "approved"]
@@ -1116,12 +1156,17 @@ class BufferService:
             "waiting": waiting,
             "why": sorted({why for record in waiting for why in self._why(host, record, facts)}),
             "summary": summary(carried) if carried else None,
+            "slots": {
+                "held": held.get(host, 0),
+                "limit": self._slot_limit(host),
+                "learned": self._learned(host)["learned"],
+            },
         }
 
     def _host_summaries(self, *, query: dict[str, str], body: bytes) -> Response:
-        """Every host the Hosts page lists: one with an approval row, named exactly by the base policy, or waited for
-        by a dataset that was run, each as `_host_entry` reads it, most bytes first. A host that only carried
-        something is not listed: a pattern's entry adds up the hosts under it, and `GET /hosts/<host>` answers for
+        """Every host the Hosts page lists: one with an approval row, named exactly by the base policy, waited for
+        by a dataset that was run, or with a job that holds a slot on it, each as `_host_entry` reads it, most bytes
+        first. A host that only carried something is not listed: a pattern's entry adds up the hosts under it, and `GET /hosts/<host>` answers for
         any host. `base_read` is false when the base policy cannot be read, and the scopes are then read without it."""
         days, since, until = self._window(query)
         minutes: dict[str, list[dict]] = {}
@@ -1130,14 +1175,18 @@ class BufferService:
         facts = self._host_facts()
         names = {row["host"] for row in facts.rows} | {name for name in facts.base or [] if "*" not in name}
         names |= {host for host in facts.needed if self._waiting(host, facts)}
-        hosts = [self._host_entry(host, facts, minutes) for host in names]
+        held = self.ledger.slots_held()
+        hosts = [self._host_entry(host, facts, minutes, held) for host in names | set(held)]
         hosts.sort(key=lambda entry: (-(entry["summary"] or {}).get("bytes", 0), entry["host"]))
         return 200, {"days": days, "base_read": facts.base is not None, "hosts": hosts}, {}
 
     def _host_levels(self, host: str, *, query: dict[str, str], body: bytes) -> Response:
         """One host's window by load level (a pattern's: the hosts under its domain; a host with no rows has no
-        levels), how it stands (`approval`: `_host_entry` without what it carried), and every dataset that needs it
-        or holds a row for it, with why, how the host is approved for it (null when the base policy cannot be read)
+        levels), how it stands (`approval`: `_host_entry` without what it carried), its `slots` (held, the limit
+        that holds, the limit `learned` with `why` and the `levels` it was read from, and the jobs that wait for a
+        slot: reservation, root, when it last asked, and the `number` of the dataset or buffer whose job it is),
+        and every dataset that
+        needs it or holds a row for it, with why, how the host is approved for it (null when the base policy cannot be read)
         and the dataset's status (null for a dataset that was never run)."""
         days, since, until = self._window(query)
         host = host.lower()
@@ -1148,6 +1197,12 @@ class BufferService:
         facts = self._host_facts()
         approval = self._host_entry(host, facts, {})
         del approval["summary"]
+        waits = [
+            {"reservation": wait["reservation"], "root": wait["root"], "at": wait["at"]}
+            | {"number": subject_of(wait["reservation"])}
+            for wait in self.ledger.host_waits(host)
+        ]
+        slots = {**approval.pop("slots"), **self._learned(host), "waiting": waits}
         records = {record for name, ids in facts.needed.items() if _under(name, host) for record in ids}
         records |= {row["record"] for row in facts.rows if row["host"] == host and row["record"]}
         statuses = self._dataset_statuses()
@@ -1164,6 +1219,7 @@ class BufferService:
         ]
         levels = by_level(by_minute(transfers))
         answer = {"host": host, "days": days, "levels": levels, "approval": approval, "datasets": datasets}
+        answer["slots"] = slots
         return 200, {**answer, "base_read": facts.base is not None}, {}
 
     def _host_minutes(self, host: str, *, query: dict[str, str], body: bytes) -> Response:
@@ -1275,7 +1331,8 @@ class BufferService:
     def _refused_hosts(self, record: str, *, query: dict[str, str], body: bytes) -> Response:
         """What is held for the dataset: the hosts its jobs were refused (`hosts`), the hosts of its own approved
         rows (`approved`), which of the refused hosts and those asked about (`?ask=a.org,b.org`) are approved for
-        it (`usable`), and how each host it needs stands (`needs`, null for a record in no synced catalog).
+        it (`usable`), and how each host it needs stands (`needs`, null for a record in no synced catalog; each
+        with its host's `slots`: held, the limit, and whether a job for this dataset waits for one).
         `usable` and `needs` are null when the base policy cannot be read: that is never an answer of "not
         approved"."""
         names = [name.strip().lower() for name in query.get("ask", "").split(",") if name.strip()]
@@ -1291,7 +1348,28 @@ class BufferService:
             if (catalog := self._catalog_record(record)) is not None:
                 record_hosts = list(self.hosts.for_records({record: catalog}))
                 needs = self.hosts.needs(record, record_hosts, refused, rows, base)
+        if needs:
+            self._with_slots(record, needs, rows)
         return 200, {"hosts": refused, "approved": approved, "usable": usable, "needs": needs}, {}
+
+    def _with_slots(self, record: str, needs: list[dict], rows: list[dict]) -> None:
+        """Give each entry of a dataset's `needs` its host's `slots`: how many jobs hold one, the limit that
+        holds, and whether a job for this dataset waits for one (`waiting`). A host under a pattern that is
+        approved for the dataset has the pattern's: its job is given both names and takes the pattern's slot
+        (`_reserve`)."""
+        # ponytail: a snippet round's job for the dataset is not counted as the dataset's; its reservation is
+        # under the snippets issue. Read the dataset's snippets issue once a card that says nothing misleads.
+        held, number = self.ledger.slots_held(), (self.ledger.subject("dataset", record) or {}).get("number")
+        waits = {wait["host"] for wait in self.ledger.host_waits() if job_of(wait["reservation"], record, number)}
+        patterns = {
+            row["host"]
+            for row in rows
+            if row["state"] == "approved" and row["record"] in ("", record) and pattern_domain(row["host"]) is not None
+        }
+        for entry in needs:
+            over = sorted((name for name in patterns if covered(entry["host"], name)), key=len)
+            host = over[0] if over else entry["host"]  # the widest: a pattern under another takes the other's slot
+            entry["slots"] = {"held": held.get(host, 0), "limit": self._slot_limit(host), "waiting": host in waits}
 
     def _auto_hosts(self, record: str) -> list[str]:
         """The hosts automatic approval would approve for the dataset now (`HostCheck.auto_hosts`): none with the
@@ -2692,18 +2770,18 @@ class BufferService:
         round_id, issue = data.get("round"), (data.get("party") or {}).get("issue")
         if case["kind"] == "snippets" and (named := re.fullmatch(r"issue-(\d+)", case["key"])):
             issue = int(named.group(1))
-        places: list[tuple[Path | None, str, str]] = []  # (work root, directory of addresses, the records in it)
-        if case["number"] is not None and isinstance(round_id, str) and UI_NAME_RE.fullmatch(round_id):
-            places.append((self.work_root, f"issue-{case['number']}/{round_id}", "*.json.gz"))
+        places: list[tuple[Layout | None, str, str]] = []  # (whose records, directory of addresses, the records in it)
+        if case["number"] is not None and isinstance(round_id, str) and UI_NAME_RE.fullmatch(round_id) and self.layout:
+            places.append((self.layout, self.layout.subject_address(case["number"], round_id), "*.json.gz"))
         if isinstance(issue, int) and not isinstance(issue, bool):  # one directory per run of autodev on the issue
-            places.append((self.snippets_work_root, f"{self.snippets_slug}/issue-{issue}", "*/*.json.gz"))
+            places.append((self.snippets_layout, f"{self.snippets_slug}/issue-{issue}", "*/*.json.gz"))
         # its diagnoses: under `repair/`, and under `cleaner/` for a case whose diagnosis ran there
-        places += [(self.work_root, f"{name}/case-{case['id']}", "*.json.gz") for name in (WORK_DIR, "cleaner")]
+        places += [(self.layout, f"{name}/case-{case['id']}", "*.json.gz") for name in (WORK_DIR, "cleaner")]
         found = []
-        for root, directory, pattern in places:
-            if root is None:
+        for layout, directory, pattern in places:
+            if layout is None:
                 continue
-            records = root / RECORDS_DIR / directory
+            records = layout.record_dir(directory)
             for path in sorted(records.glob(pattern)):
                 where = path.relative_to(records).as_posix().removesuffix(".json.gz")
                 plain = all(UI_NAME_RE.fullmatch(segment) for segment in where.split("/"))
@@ -2839,12 +2917,117 @@ class BufferService:
         agreement = {name: self.ledger.agreement(name) for name in gates}
         return 200, {"assessments": found, "total": total, "agreement": agreement}, {}
 
+    def _host_slots(self) -> mia_data_config.HostSlotsCfg:
+        """`network.host_slots` of the configuration, or its defaults for a service that was given none."""
+        return self.hosts.network.host_slots if self.hosts is not None else mia_data_config.HostSlotsCfg()
+
+    def _slot_limit(self, host: str) -> int:
+        """How many jobs may hold a slot on the host at once: the limit learned for it with
+        `network.host_slots.adaptive`, else `network.host_slots.start`."""
+        slots = self._host_slots()
+        return self._learned(host)["learned"] if slots.adaptive else slots.start
+
+    def _learned(self, host: str) -> dict:
+        """The limit the host's slots and transfers of the last seven days give it (`hostlimits`): {learned, why,
+        levels}. It is computed when asked for and written nowhere; an answer is kept for the minute it was
+        computed in. A pattern's transfers are those of the hosts under its domain."""
+        now = time.time()
+        minute = int(now // 60)
+        kept = self._limits.get(host)
+        if kept is not None and kept[0] == minute:
+            return kept[1]
+        since = now - hostlimits.WINDOW_DAYS * 86400
+        slots, rows = self.ledger.host_slots(host, since), []
+        if slots and pattern_domain(host) is None:
+            rows = self.ledger.transfers(int(since // 60), minute, host)
+        elif slots:
+            rows = [row for row in self.ledger.transfers(int(since // 60), minute) if covered(row["host"], host)]
+        found = hostlimits.levels(slots, rows, now)
+        cfg = self._host_slots()
+        limit, why = hostlimits.learned(found, cfg.start, cfg.max)
+        self._limits[host] = (minute, {"learned": limit, "why": why, "levels": found})
+        return self._limits[host][1]
+
+    def _disk(self) -> Room:
+        """The room of the roots jobs fill (the layout's shared roots: never the state directory or the
+        host-local root), read at most every DISK_READ_S seconds. One request reads at a time: while a file
+        server does not answer, every other request gets the last reading, and with none a share that holds no
+        job."""
+        due = self._disk_kept is None or time.monotonic() - self._disk_kept[0] >= DISK_READ_S
+        if due and self._disk_lock.acquire(blocking=False):
+            try:
+                found = room(self.layout.shared() if self.layout else {}, self.disk_usage)
+                self._disk_kept = (time.monotonic(), found)
+            finally:
+                self._disk_lock.release()
+        return self._disk_kept[1] if self._disk_kept else Room()
+
+    def _short(self, kind: str = "") -> str:
+        """Why a job of `kind` may not start now for want of room on the share, "" when it may: the share has
+        less than `quota.headroom_bytes` free. A job of NEVER_SHORT is never told to wait, and neither is any job
+        while the share cannot be read."""
+        found = self._disk()
+        if kind in NEVER_SHORT or not found.total or found.free >= self.headroom_bytes:
+            return ""
+        limit = human_bytes(int(self.headroom_bytes))
+        return f"{found.root} has {human_bytes(found.free)} free, under quota.headroom_bytes ({limit})"
+
+    def _room(self, root: str, *, query: dict[str, str], body: bytes) -> Response:
+        """How many more jobs the root may run at once and how many slots each named host has free: what a round
+        that was told to wait reads before it asks again. It reserves nothing, and it notes the reservations it is
+        for as waiting, each for the hosts it names; a round that looks for many says each once, keeps them
+        noted by the beginning of their names (`renew`) and names those that wait no longer (`gone`). While the
+        share is short of room nothing is free: a reservation would be told to wait."""
+        parsed = _parse(RoomBody, body)
+        limits = {host: self._slot_limit(host) for host in sorted({host.lower() for host in parsed.hosts})}
+        waiting = {
+            name: [host.lower() for host in hosts if is_host_or_pattern(host.lower())]
+            for name, hosts in parsed.waiting.items()
+        }
+        waiter = (parsed.namespace, parsed.workflow)
+        left = self.ledger.waited_hosts(root, parsed.gone)
+        free = self.ledger.room(root, parsed.caps, limits, waiting, renew=parsed.renew, gone=parsed.gone, waiter=waiter)
+        self._wake(left)
+        if self._short():
+            free = {
+                "jobs": min(free["jobs"] or 0, 0),
+                "hosts": {host: min(slots, 0) for host, slots in free["hosts"].items()},
+            }
+        return 200, free, {}
+
     def _reserve(self, root: str, *, query: dict[str, str], body: bytes) -> Response:
+        """Charge a job to its root and take its slot on each host it names, each within the host's limit. A
+        host the job names beside a pattern that covers it takes the pattern's slot alone."""
         parsed = _parse(ReserveBody, body)
-        return 200, self.ledger.reserve(root, parsed.reservation_id, parsed.kind, parsed.usd, parsed.caps), {}
+        hosts = sorted({host.lower() for host in parsed.hosts})
+        if strange := [host for host in hosts if not is_host_or_pattern(host)]:
+            raise HttpError(422, f"not a host name or a pattern: {', '.join(strange)[:200]}")
+        # a name under a pattern the job also names is counted under the pattern: one slot, and one limit
+        patterns = [host for host in hosts if pattern_domain(host) is not None]
+        hosts = [host for host in hosts if host in patterns or not any(covered(host, over) for over in patterns)]
+        limits = {host: self._slot_limit(host) for host in hosts}
+        answer = self.ledger.reserve(
+            root,
+            parsed.reservation_id,
+            parsed.kind,
+            parsed.usd,
+            parsed.caps,
+            hosts=hosts,
+            record=parsed.record,
+            limits=limits,
+            short=self._short(parsed.kind),
+            waiter=(parsed.namespace, parsed.workflow),
+        )
+        self._wake(answer["hosts"])
+        return 200, answer, {}
 
     def _settle(self, root: str, *, query: dict[str, str], body: bytes) -> Response:
+        """Close a job's reservation and free its slots, then tell the round that comes next on each host it
+        held a slot on or was noted as waiting for (`_wake`): a round that is cancelled while it waits settles
+        the job it never started."""
         parsed = _parse(SettleBody, body)
+        held = self.ledger.slot_hosts(root, parsed.reservation_id)
+        freed = sorted({*held, *self.ledger.waited_hosts(root, [parsed.reservation_id])})
         row = self.ledger.settle(
             root,
             parsed.reservation_id,
@@ -2852,7 +3035,25 @@ class BufferService:
             fetched_bytes=parsed.fetched_bytes,
             staged_bytes=parsed.staged_bytes,
         )
+        self._wake(freed)
         return 200, row, {}
+
+    def _wake(self, hosts: list[str]) -> None:
+        """Tell one waiting round for each of `hosts` to look now and not at its next interval: the first running
+        one of `Ledger.next_waiters`, which names nobody while the host is full. Called for the hosts on which
+        who may take a slot just changed: a slot was freed, a slot was taken (the turn moves on while another is
+        free), or a waiting round gave up its wait. The round takes the slot through a reservation like any
+        other; nothing is kept for it. Choosing the round reads the ledger alone, never the share, and the
+        signal is sent apart from the request. A wake that fails is logged: the round's timed look finds the
+        slot."""
+        if self.dispatcher is None or not hosts:
+            return
+        try:
+            for host in hosts:
+                if rounds := self.ledger.next_waiters(host, self._slot_limit(host)):
+                    self.dispatcher.wake(rounds, SLOT_FREED)
+        except Exception as error:  # the request is an accounting write: it never fails for a wake
+            log.warning("no wake on %s: %s", ", ".join(hosts), error)
 
     def _get_budget(self, root: str, *, query: dict[str, str], body: bytes) -> Response:
         row = self.ledger.budget(root)
@@ -2907,16 +3108,15 @@ class BufferService:
         """A crop picture of a dataset round, as its crops table names it, from the round's workspace
         under work_root: raw.png as its crop job at snippets commit `sha` wrote it, overlay.png as its verify job
         drew it, each from the newest attempt that has the file. The page shows them in the round's timeline."""
-        if self.work_root is None:
+        if self.layout is None:
             raise HttpError(503, "the service has no work_root")
         if not UI_NAME_RE.match(crop_id):
             raise HttpError(404, "no such crop")
-        round_rel = f"issue-{int(issue)}/i{issue}-e{event}"
         job, rel = (
             ("crop", f"crops/{crop_id}/raw.png") if name == "raw" else ("verify", f"preview/{crop_id}/overlay.png")
         )
         attempts = sorted(
-            (self.work_root / round_rel).glob(f"{job}-{sha}-*"),
+            self.layout.round(int(issue), f"i{issue}-e{event}").glob(f"{job}-{sha}-*"),
             key=lambda path: (len(path.name), path.name),
             reverse=True,
         )
@@ -2929,16 +3129,16 @@ class BufferService:
     def _job_record(self, where: str, *, query: dict[str, str], body: bytes) -> Response:
         """A job's record (`mia_core.jobrecord`) as its file is on disk, gzip passed through: `where` is the record's
         address, the job's workspace relative to work_root. Every segment of it is a plain name (none empty, none
-        starting with a dot, so no `.` or `..`), and the file is a regular file inside the records directory:
-        a symlink is not followed to one, nor out of the directory. Nothing here writes or deletes a record."""
-        roots = [root for root in (self.work_root, self.snippets_work_root) if root is not None]
-        if not roots:
+        starting with a dot, so no `.` or `..`), and the file is a regular file inside the records root:
+        a symlink is not followed to one, nor out of the root. Nothing here writes or deletes a record."""
+        layouts = [layout for layout in (self.layout, self.snippets_layout) if layout is not None]
+        if not layouts:
             raise HttpError(503, "the service has no work_root")
         if not all(UI_NAME_RE.fullmatch(segment) for segment in where.split("/")):
             raise HttpError(404, "no record for this job")
         data = None
-        for root in roots:  # the rounds' records, then those of autodev's jobs on the snippets repo
-            data = read_untrusted(root / RECORDS_DIR, f"{where}.json.gz", JOB_RECORD_LIMIT + 1, binary=True)
+        for layout in layouts:  # the rounds' records, then those of autodev's jobs on the snippets repo
+            data = read_untrusted(layout.record_dir(), f"{where}.json.gz", JOB_RECORD_LIMIT + 1, binary=True)
             if data is not None:
                 break
         if data is None:
@@ -3351,8 +3551,11 @@ class BufferService:
         return 200, path.read_bytes(), {"Content-Type": content_type, "Cache-Control": "no-cache"}
 
     def _meta(self, *, query: dict[str, str], body: bytes) -> Response:
+        """What the page reads from mia.yaml, and with the quotas the room of the share as it was last read
+        (`disk`: `short` while it has less free than the headroom)."""
+        disk = {**asdict(self._disk()), "short": bool(self._short())}
         if self.meta is not None:
-            return 200, self.meta, {}
+            return 200, {**self.meta, "disk": disk}, {}
         names = (
             "buffers_repo",
             "datasets_repo",
@@ -3360,9 +3563,18 @@ class BufferService:
             "service_url",
             "datasets_workflow_url",
             "version",
+            "address_pattern",
+            "snippet_address_pattern",
         )
-        empty: dict[str, dict] = {"roots": {}, "root_paths": {}, "quota": {}, "keeper": {}, "sourcing": {}}
-        return 200, {**dict.fromkeys(names), **empty, "auto_approve": False, "lines": LINES}, {}
+        empty: dict[str, dict] = {
+            "roots": {},
+            "root_paths": {},
+            "quota": {},
+            "keeper": {},
+            "sourcing": {},
+            "host_slots": {},
+        }
+        return 200, {**dict.fromkeys(names), **empty, "disk": disk, "auto_approve": False, "lines": LINES}, {}
 
     def _usage(self, buffer: str, *, query: dict[str, str], body: bytes) -> Response:
         config = self._config(buffer)
@@ -3479,9 +3691,9 @@ def make_server(
 
 def ledger_path(cfg: Config) -> Path:
     """Where buffer-api keeps its SQLite file: host-local disk, never the shared state directory."""
-    if cfg.paths.local_root is None:
+    if (path := cfg.paths.ledger_file) is None:
         raise RuntimeError("set paths.local_root in mia.yaml: buffer-api keeps its SQLite file on host-local disk")
-    return cfg.paths.local_root / "service" / "buffers.sqlite"
+    return path
 
 
 def open_ledger(cfg: Config) -> Ledger:
@@ -3490,7 +3702,7 @@ def open_ledger(cfg: Config) -> Ledger:
     path = ledger_path(cfg)
     require_local_dir(path.parent)
     if not path.exists():
-        backups = sorted((cfg.paths.state_dir / "backups").glob("buffers-*.sqlite"))
+        backups = sorted(cfg.paths.state("backups").glob("buffers-*.sqlite"))
         if backups:
             raise RuntimeError(
                 f"the ledger {path} is missing but backups exist; the newest is {backups[-1]}: "
@@ -3524,6 +3736,7 @@ def page_meta(cfg: Config) -> dict:
     automatically (`network.auto_approve`), each kind's lifecycle line and the code this process started on
     (`mia_core.checkout.code_version`)."""
     github, paths, ui_url = cfg.github, cfg.paths, cfg.temporal.ui_url
+    places = paths.shared()  # each root the installation has, by its setting
     # ponytail: mia-data's namespace is its default; read services.mia-data.temporal.namespace when a deployment renames it
     workflow_prefix = quote(f"mia-data/{github.datasets_repo}/issue-", safe="")
     return {
@@ -3535,14 +3748,14 @@ def page_meta(cfg: Config) -> dict:
         if ui_url
         else None,
         "version": code_version(),
-        "roots": {**{root: getattr(paths, f"{root}_url") for root in paths.ROOTS}, "harness_dir": cfg.harness.dir_url},
-        "root_paths": {
-            **{root: str(getattr(paths, root)) for root in paths.ROOTS},
-            "harness_dir": str(cfg.harness.dir),
-        },
+        "roots": {**{root: getattr(paths, f"{root}_url") for root in places}, "harness_dir": cfg.harness.dir_url},
+        "root_paths": {**{root: str(path) for root, path in places.items()}, "harness_dir": str(cfg.harness.dir)},
+        "address_pattern": paths.ADDRESS_RE,
+        "snippet_address_pattern": paths.SNIPPET_ADDRESS_RE,
         "quota": cfg.quota.model_dump(),
         "keeper": cfg.keeper.model_dump(),
-        "sourcing": {"parallel": cfg.sourcing.parallel, "per_source": cfg.sourcing.per_source},
+        "sourcing": {"parallel": cfg.sourcing.parallel},
+        "host_slots": cfg.network.host_slots.model_dump(),
         "auto_approve": cfg.network.auto_approve,
         "lines": LINES,
     }
@@ -3595,7 +3808,7 @@ def serve(cfg: Config) -> None:
     if cfg.service.token_file is None:
         raise SystemExit("set service.token_file in mia.yaml and run `mia init-token`")
     token = read_token(cfg.service.token_file)
-    if cfg.paths.local_root is None:
+    if (locks := cfg.paths.locks) is None:
         raise SystemExit("set paths.local_root in mia.yaml")
     try:
         ledger = open_ledger(cfg)
@@ -3609,15 +3822,16 @@ def serve(cfg: Config) -> None:
         ledger,
         token=token,
         storage_root=cfg.paths.storage_root,
-        work_root=cfg.paths.work_root,
-        snippets_work_root=cfg.snippets_work_root,
+        layout=cfg.paths,
+        snippets_layout=cfg.snippets_paths,
         snippets_repo=cfg.github.snippets_repo,
         raw_root=cfg.paths.raw_root,
         staged_root=cfg.paths.staged_root,
-        locks=LockDir(cfg.paths.local_root / "locks"),
-        archive_dir=cfg.paths.state_dir / "archive",
+        locks=LockDir(locks),
+        archive_dir=cfg.paths.state("archive"),
         meta=page_meta(cfg),
         job_bytes=cfg.limits.job_bytes,
+        headroom_bytes=cfg.quota.headroom_bytes,
         ui_dir=Path(__file__).parent / "ui",
         dispatcher=dispatcher_for(cfg),
         hosts=check,
@@ -3628,7 +3842,7 @@ def serve(cfg: Config) -> None:
     threading.Thread(target=service.recheck_resting, daemon=True).start()
     threading.Thread(target=service.write_boards, daemon=True).start()  # what a board write that never arrived left
     server = make_server(service, url.hostname or "127.0.0.1", url.port)
-    backups = cfg.paths.state_dir / "backups"
+    backups = cfg.paths.state("backups")
     stop = threading.Event()
     threading.Thread(target=backup_forever, args=(ledger, backups, cfg.keeper.minutes, stop), daemon=True).start()
     host_name, port_number = server.server_address[0], server.server_address[1]

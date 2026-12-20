@@ -7,7 +7,10 @@ are wire format: they live in recorded histories, so fields are added with defau
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass, field
+
+from mia_data.models import dataset_prefix
 
 MAX_POLL_MINUTES = 30  # a lock or quota wait polls after poll_minutes, doubling each try up to this
 
@@ -132,7 +135,7 @@ class QuotaCheck:
 @dataclass
 class KeeperReport:
     """One pass of the cache keeper: the asset sync's counts, what it evicted, reset (`stale`, "<kind> <key>
-    <state>") and removed (`.building-*` paths, empty raw directories), the bytes each kind is still over quota by, the catalog it synced
+    <state>") and removed (`.building-*` paths, empty raw directories, unused copies that jobs read), the bytes each kind is still over quota by, the catalog it synced
     ("<ref> (<n> records)", "" when not due), the steps that failed, and the free assets spared because a stage
     holds their record's raw lock."""
 
@@ -148,6 +151,7 @@ class KeeperReport:
     errors: list[str] = field(default_factory=list)
     locked: list[str] = field(default_factory=list)  # "<kind> <key> (<lock owner>)": free, but a job holds its raw lock
     signalled: list[str] = field(default_factory=list)  # "<signal> <buffer>[ <records>]" sent to a buffer's workflow
+    removed_copies: list[str] = field(default_factory=list)  # "<kind> <commit>": copies jobs read, long unused
 
 
 @dataclass
@@ -191,7 +195,7 @@ class SourcingLimits:
     poll_minutes: int = 2
     lock_ttl_s: int = 900  # a job lock lapses this long after its last heartbeat (await_job beats every poll)
     max_tick_minutes: int = 30  # the round's shared ticker backs off from poll_minutes up to this (d-tick)
-    per_source: int = 1  # stage jobs in flight on one host of a dataset's files (`parallel`: in all)
+    per_source: int = 1  # of a round that counts its stage jobs by source itself: those in flight on one host
 
 
 @dataclass
@@ -209,9 +213,12 @@ class DatasetIssue:
 @dataclass
 class DatasetStatus:
     """Where one dataset of the pool is in sourcing:
-    pending | waiting-dataset | waiting-drop | waiting-lock | blocked | staging | servable | failed | dropped.
+    pending | waiting-dataset | waiting-drop | waiting-lock | waiting-slot | blocked | staging | servable | failed |
+    dropped.
     `waiting-dataset`: no approved binding yet, mia-data is working on `issue` (spec §3 step 1); `waiting-lock`:
-    another job holds the record's raw-cache lock; `blocked`: the raw cache is over its quota, the stage waits;
+    another job holds the record's raw-cache lock; `waiting-slot`: a host its stage job reads, or its root's
+    budget, has no slot free, and the dataset holds nothing; `blocked`: the raw cache is over its quota, the
+    stage waits;
     `dropped`: left out of the plan (still waiting at the timeout) and of the ready denominator. `manual` is
     in recorded histories and nothing reads it."""
 
@@ -338,8 +345,31 @@ class PrepState:
     result: str = ""  # what the open pass found
 
 
+def round_prefix(issue: int, round_id: str) -> str:
+    """What the key of every stage job of the buffer round starts with, and no other round's."""
+    return f"buf-{issue}-{round_id}-"
+
+
+def _key_end(record: str) -> str:
+    """What the key of every stage job of the record ends with, in any round."""
+    return f"-{record[:40]}-{hashlib.sha256(record.encode()).hexdigest()[:8]}"
+
+
 def job_key(issue: int, round_id: str, record: str, rebuild: int = 0) -> str:
     """csub job key of a dataset's stage job: unique per round, record and rebuild, within csub's 120 characters."""
-    digest = hashlib.sha256(record.encode()).hexdigest()[:8]
     stage = f"stage{rebuild}" if rebuild else "stage"
-    return f"buf-{issue}-{round_id}-{stage}-{record[:40]}-{digest}"
+    return f"{round_prefix(issue, round_id)}{stage}{_key_end(record)}"
+
+
+def job_of(key: str, record: str, number: int | None) -> bool:
+    """Whether the job key is of a job for the dataset: a stage job of the record in a buffer round, or a job of
+    a round of the dataset itself (`number`: its subject's; None for a dataset that was never run)."""
+    staged = key.startswith("buf-") and key.endswith(_key_end(record))
+    return staged or (number is not None and key.startswith(dataset_prefix(number)))
+
+
+def subject_of(key: str) -> int | None:
+    """The number of the subject a job key is of: the dataset of a dataset round's job, the buffer of a stage
+    job. None for any other key."""
+    named = re.match(r"(?:mia|buf)-(\d+)-", key)
+    return int(named[1]) if named else None

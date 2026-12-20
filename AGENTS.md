@@ -137,10 +137,17 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   carries its result out (`mia_data.status.stage_entries`); a failed or cancelled pass's result is also the entry
   that moves the subject to the stage it rests at, so no stage ends without saying how. A new ending or a new
   stage sets the result (`_found`) before its stage write, or calls `_flush` where none follows.
+- **One module names every directory.** A service's `cfg.paths` is a `Layout` (`mia_core/layout.py`): it
+  answers for a directory by name or by the id that names it (`raw(record)`, `round(number, round_id)`,
+  `record_file(address)`, `state("rounds")`), and each root is a setting of the `paths` block whose default is
+  its place in the work root. No other module joins a fixed name onto a root: `test_layout.py` reads every
+  module and fails on one. A new directory is a function of the layout; a new root is a setting there, a row of
+  `ACCESS` for each worker that uses it (the sandbox binds and the start checks come from that table), and a
+  line of the Reference (Directories). `mia up` refuses services that name a shared directory differently.
 - **Every job leaves a record, and only the job runner writes it.** `CsubJobs` writes
-  `<work_root>/_jobs/<workspace relative to work_root>.json.gz` (`mia_core.jobrecord`): the request with `env` as
+  `<records_root>/<workspace relative to work_root>.json.gz` (`mia_core.jobrecord`): the request with `env` as
   names only, csub's answer, the outcome, LSF usage, log ends, and for an agent its prompt and conversation with
-  tool output dropped and credentials scrubbed. No job gets `_jobs` writable (`CsubJobs` refuses the mount),
+  tool output dropped and credentials scrubbed. No job gets the records root writable (`CsubJobs` refuses the mount),
   nothing deletes a record, buffer-api serves the file as it is (`GET /jobs/<address>`) and the page shows it at
   `#job/<address>`. Writing one is best effort and never fails a submit or a wait. An agent command prints
   `stream-json` to `claude.jsonl` and `keep_result` copies its last line to the file the result is read from.
@@ -221,6 +228,35 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   evidence that its writer stopped. A buffer round's dataset tries the lock once, with its stage slot in hand, and
   gives the slot back when another owner holds it: it waits for neither while it holds the other
   (`_source_slot_first` in `mia_buffers/workflows.py`). Hand-run harness commands bypass it.
+- **A job takes a slot on each host it reads, last, and waits with nothing in hand.** buffer-api counts one slot
+  per job and host over every round (`host_slots` in the ledger), and a reservation names the job's hosts and the
+  address of its record (`Registry.reserve`): the budget and every slot are taken together or not at all. A root
+  gets no slot on a host while another root waits there that holds fewer, or as many and was given its last
+  one earlier, and the look answers what the reservation would (`Ledger._slots_for`, the one place that decides who may have a slot). A known
+  reservation id answers `ok` and takes nothing, so the reservation is the last thing a job takes and is only
+  settled after that. A job that is told to wait holds no lock and no stage slot: a dataset round gives the record's
+  lock back (`_crop` in `mia_data/workflows.py`), a buffer round's dataset its lock and its stage slot
+  (`_source_slot_first`) and is `waiting-slot` from then on, which every gate reads as a dataset with no job, and
+  a snippet round submits nothing (`JobRef.waits`). A round looks for room before it asks
+  again (`POST /budgets/<root>/room`, after five minutes and then less often, up to every twenty: `slot_wait`
+  in `mia_core/temporal.py`, which keeps a wait of weeks within the round's history; a buffer round looks once
+  for all its datasets), and
+  each look says which jobs wait for which hosts, which the ledger notes as waiting (a buffer round names a job
+  once and then keeps its round's notes by their prefix): the repair
+  agent reads those notes, and a round with a fresh one waits and is not quiet. A note also names the round
+  that wrote it (`this_round` in `mia_core/temporal.py`), and whatever changes who may take a slot on a host (a
+  settle that frees one, a reservation that takes one, a wait that is given up) tells the round that comes next
+  there to look now (`_wake` in `mia_buffers/api.py`, the rounds' signal `slot_freed`): the slot is not kept
+  for it, and the timed look stays for a wake that is lost. A round that stops waiting gives up its wait (a
+  cancelled dataset round settles the job it never started, a buffer round's pass names its waiters `gone`). A
+  job is given no host its
+  reservation holds no slot on (`JobArgs.slot_hosts`). A host's limit is `network.host_slots.start` until `adaptive` is on; the learned
+  limit (`mia_buffers/hostlimits.py`) is computed from the slots and the transfers and stored nowhere. The repair
+  agent closes a reservation left open by the record it names, and one whose record has no end once the cluster
+  no longer knows its job (`_left_slots`). Anything new that submits a job
+  which reads a host reserves with the job's hosts as the last thing before the submit, and anything new that
+  waits for a slot names its round in the wait, looks when it is told `slot_freed`, and gives up the wait when
+  it stops.
 - **A buffer reads what its crops touch.** No job of a buffer round downloads a record or a file ahead of its reads: the
   stage job is online and its readers decide (`io.open` by range, `io.fetch` whole), within `limits.job_bytes`: what
   writing a kept crop reads is read when the crop is kept, so a stage that reaches the cap writes the crops it kept and
@@ -255,6 +291,13 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   same lock (`_stage_held`), and `register_dataset` renews the lease before and after it writes: a pyramid is
   never evicted between a round's look and its reference. Anything new that references a staged artifact holds
   the record's lock while it does.
+- **A copy that jobs read is given out by the function that makes it.** The snippets, their catalog, the harness
+  and the dataset catalog are extracted once per commit (`Layout.copies()` names the four directories). The
+  functions that return one (`snapshot`, `snippets.catalog`, `harness_snapshot`, `catalog_snapshot`) note the use
+  on the copy's directory (`kept` in `mia_data/jobspec.py`) and make a copy that is missing, and the keeper
+  removes one that was given to nothing for `COPY_DAYS`, under the commit's lock, and none before uses were
+  noted for that long. So nothing mounts or reads a
+  copy by its path alone: anything new that needs one asks the function, each time it submits a job or reads.
 - **A staged artifact is saved by the worker's rename and never written again.** Stage jobs write
   `.building-<artifact>-<job key>`; a rebuild lands under the same id through the same rename. A rebuild may hold
   other crops than the build before it (its draws end at the job's byte cap), so an artifact has one list of

@@ -25,6 +25,14 @@ const USAGE_LABELS = [
   ["slots", "slots"],
 ];
 
+// the counts a record keeps of an agent's tokens for one model, in the order shown
+const TOKEN_LABELS = [
+  ["input", "in"],
+  ["output", "out"],
+  ["cache_write", "written to the cache"],
+  ["cache_read", "read from the cache"],
+];
+
 // a value of a record as text: a string as it is, anything else as JSON
 const text = value => (typeof value === "string" ? value : JSON.stringify(value));
 const shown = value => value != null && value !== "";
@@ -44,8 +52,18 @@ const rows = object =>
     .map(([key, value]) => [key, text(value)]);
 const block = value => el("pre", {}, text(value));
 
+function tokenRows(agent) {
+  // what each model of an agent's run read and wrote, as its record counts it; none for a record with no counts
+  return Object.entries(part(agent.tokens)).map(([model, counts]) => [
+    `tokens, ${model}`,
+    TOKEN_LABELS.filter(([name]) => typeof part(counts)[name] === "number")
+      .map(([name, label]) => `${num(part(counts)[name])} ${label}`)
+      .join(" · "),
+  ]);
+}
+
 function summaryRows(record) {
-  // how the job ended and what it used; for an agent also its model, cost and number of turns
+  // how the job ended and what it used; for an agent also its model, cost, number of turns and tokens
   const outcome = part(record.outcome),
     usage = part(record.usage),
     agent = part(record.agent);
@@ -64,6 +82,11 @@ function summaryRows(record) {
     ["model", agent.model],
     ["cost", typeof agent.cost_usd === "number" ? "$" + agent.cost_usd.toFixed(2) : null],
     ["turns", agent.num_turns],
+    [
+      "first request",
+      typeof agent.first_request_tokens === "number" ? `${num(agent.first_request_tokens)} tokens` : null,
+    ],
+    ...tokenRows(agent),
   ];
   return [
     ...(state ? [["state", state]] : []),
@@ -247,12 +270,14 @@ function directoriesCard(record, meta) {
   return lines.length ? card("Directories", DIRECTORIES_SUB, kv(lines)) : null;
 }
 
-export function subjectOf(record, address) {
-  // whose round a job ran in, from its address (`issue-<number>/<round>/…`): mia-data's rounds are a dataset's,
-  // of the others an `i…` round is a buffer spec's and a `p…` round a preparation request's. null: no round's job
-  const named = /^issue-(\d+)\/([ip])/.exec(address);
-  if (!named) return null;
-  const kind = part(record).service === "mia-data" ? "dataset" : named[2] === "p" ? "prep" : "buffer";
+export function subjectOf(record, address, meta = {}) {
+  // whose round a job ran in, from its address (`issue-<number>/<round>/…`, by the pattern `/meta` serves):
+  // mia-data's rounds are a dataset's, of the others an `i…` round is a buffer spec's and a `p…` round a
+  // preparation request's. null: no round's job
+  const named = new RegExp(meta.address_pattern || "^issue-(\\d+)/").exec(address);
+  const round = named ? address.slice(named[0].length)[0] : "";
+  if (!named || !"ip".includes(round)) return null;
+  const kind = part(record).service === "mia-data" ? "dataset" : round === "p" ? "prep" : "buffer";
   return { kind, number: Number(named[1]) };
 }
 
@@ -323,7 +348,7 @@ export async function viewJob(address) {
     failure = e;
   }
   let subject = null;
-  const whose = failure ? null : subjectOf(record, address);
+  const whose = failure ? null : subjectOf(record, address, S.meta);
   if (whose) {
     try {
       const found = (await api(`/lookup?q=${whose.number}`))?.subjects || [];

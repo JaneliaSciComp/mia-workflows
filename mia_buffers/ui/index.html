@@ -34,8 +34,6 @@
   <ol class="steps" id="bufferSteps" aria-label="The steps of this buffer"></ol>
   <div id="bufferNotes"></div>
   <div data-step="define" hidden>
-  <p class="small"><a href="#docs/guide/choices" target="_blank" rel="noopener">Choosing sampling settings</a> ·
-    <a href="#docs/reference/11" target="_blank" rel="noopener">YAML fields and defaults</a></p>
   <div id="dsEmpty" class="empty" hidden>No catalog synced; run <code>mia-buffers catalog sync</code>.</div>
   <div id="dsBody">
   <div class="pane">
@@ -45,6 +43,7 @@
       <span class="small hint" id="yamlMsg" aria-live="polite"></span>
     </div>
     <div class="panebody" id="paneControls" role="tabpanel" aria-labelledby="tabControls">
+  <a class="btn help" href="#docs/guide/choices" target="_blank" rel="noopener" title="Choosing sampling settings" aria-label="Choosing sampling settings">?</a>
   <fieldset class="lock" id="controlsLock">
   <section class="filters" aria-label="The buffer's definition">
     <fieldset><legend>Name (a label; it need not be unique)</legend><input type="text" id="specName" size="26" aria-label="the buffer's name"></fieldset>
@@ -81,6 +80,7 @@
   </fieldset>
     </div>
     <div class="panebody" id="paneYaml" role="tabpanel" aria-labelledby="tabYaml" hidden>
+      <a class="btn help" href="#docs/reference/11" target="_blank" rel="noopener" title="YAML fields and defaults" aria-label="YAML fields and defaults">?</a>
       <p class="small">The definition as text. Edit or paste here and the controls follow.
         <button type="button" class="btn" id="download" title="Save this definition as a YAML file">Download</button></p>
       <textarea class="specbox" id="specText" spellcheck="false" aria-label="the buffer's definition as YAML"></textarea>
@@ -96,7 +96,7 @@
     <div class="panebody" id="paneSummary" role="tabpanel" aria-labelledby="tabSummary">
       <section class="kpis" id="kpis" aria-label="Summary"></section>
       <section class="grid2">
-        <div class="card"><h2>Where datasets leave</h2><div class="sub">Rules in the planner's order; a dataset is counted once, at the first rule that removes it. The last rule, <code>not prepared</code>, keeps a fitting dataset out of a plan until mia-data has prepared it.</div><div id="funnel"></div></div>
+        <div class="card"><a class="btn help" href="#docs/guide/missing" target="_blank" rel="noopener" title="Why are my datasets, weights or crops different?" aria-label="Why are my datasets, weights or crops different?">?</a><h2>Where datasets leave</h2><div class="sub">Rules in the planner's order; a dataset is counted once, at the first rule that removes it. The last rule, <code>not prepared</code>, keeps a fitting dataset out of a plan until mia-data has prepared it.</div><div id="funnel"></div></div>
         <div class="card"><h2>Heaviest datasets</h2><div class="sub">The datasets that would supply the most crops if every dataset that fits were prepared. An estimate: one that is not prepared counts by its catalog record.</div><ol class="toplist" id="top"></ol></div>
         <div class="card"><h2>Estimated weight share by modality</h2><div class="sub">Share of crops if every dataset that fits were prepared, as the plan weighs them: modality → dataset, measure = coarsest-crop positions.</div><div id="byweight"></div></div>
         <div class="card"><h2>Fitting datasets by modality</h2><div class="sub">Datasets that fit the definition, prepared or not, by modality group.</div><div id="bymod"></div></div>
