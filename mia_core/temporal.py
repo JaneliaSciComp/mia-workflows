@@ -117,6 +117,17 @@ async def last_poll(client: Any, namespace: str, task_queue: str) -> float | Non
     return max(polls, default=None)
 
 
+def this_round() -> tuple[str, str]:
+    """The workflow the running activity belongs to, as (Temporal namespace, workflow id): what a wait for a slot
+    is noted with, so that buffer-api can tell the round when one is freed. ("", "") outside an activity."""
+    from temporalio import activity
+
+    if not activity.in_activity():
+        return "", ""
+    info = activity.info()
+    return info.workflow_namespace or "", info.workflow_id or ""
+
+
 def slot_wait(quiet: int) -> timedelta:
     """How long a round that waits for a slot sleeps before its next look, after `quiet` looks in a row that
     found nothing free: SLOT_WAIT, doubling up to SLOT_WAIT_MAX. A look is a timer and an activity in the round's

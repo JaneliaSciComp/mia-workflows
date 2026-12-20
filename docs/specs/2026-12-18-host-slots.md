@@ -1,7 +1,8 @@
 # MIA: one limit per host for every job, learned from what the host does — Spec
 
-**Status:** v0.12 · 2026-12-19 · approved 2026-12-18 with the defaults of §10; built on the branch
-`host-slots-spec` (§12 says what the build settled). v0.12: the setting that makes the learned limit hold is
+**Status:** v0.13 · 2026-12-19 · approved 2026-12-18 with the defaults of §10; built on the branch
+`host-slots-spec` (§12 says what the build settled). v0.13: a freed slot wakes the round that comes next
+(§5.3, §5.6; the check under contention, §12, and the user's go 2026-12-19). v0.12: the setting that makes the learned limit hold is
 `adaptive`, not `learn`: a limit is learned either way (§5.7, §9, §10; the user's, 2026-12-19). v0.11: what a
 trial is and how several levels decide
 one limit (§5.5; a review of v0.10's build, §12, the design and the figures kept on the user's word). v0.10: a level is judged by its newest evidence and a
@@ -210,12 +211,33 @@ it ends. The reservation now names the job's hosts and the address its job's rec
 - A job that names several hosts needs a slot on each at the same moment, and jobs that need one of them can
   pass it.
 
+- **A freed slot wakes the round that comes next.** buffer-api frees a slot when its job is settled, and it
+  knows who waits and who comes next (§5.2). So a settle tells one round to look now: on each host the job held
+  a slot on, the round of the root that could take a slot there, and of that root's waiting jobs the one whose
+  note is oldest. A workflow that is no longer running is passed over for the next. The woken round does the look
+  it would have done at its next interval, and takes the slot through a reservation like any other: nothing is
+  held back for it, and the order of §5.2 is decided where it was.
+  - A note names the round to wake: the workflow of the activity that wrote it. A note with no round (a
+    snippet round's) wakes nobody.
+  - The wake comes after the settle is written. Choosing the round reads the ledger alone, never the share, and
+    the signal is sent apart from the request: a settle neither waits for Temporal nor fails with a wake. A
+    wake that is lost, a limit that rose and a slot the repair agent closed (§5.4) are found by the timed look,
+    which stays as it is.
+  - A wake costs what a look costs, about 11 events, and there is at most one for each slot that is freed:
+    its number follows the jobs that ran, not the time that passed.
+  - While the share is short of room a woken round's look finds nothing free, as a timed one does.
+  - What the wake leaves, each caught by the timed look: a wake that arrives after the refusal and before the
+    round begins to wait is dropped; a settle said twice at the same moment can wake twice; and a dataset round
+    that was cancelled while it waited keeps its note for up to 25 minutes, its workflow still runs, and it
+    takes the wakes of its root on that host meanwhile.
+
 **Between roots, a host's slots go in turn** (§5.2). A buffer round and a preparation request on a host of
 three slots hold two and one, and the third slot goes to each alternately, however many jobs each has
 waiting and however often each looks. Among the jobs of one root, a slot goes to whoever asks first. What
 this leaves:
 
-- A slot a root was refused stays unused until a root that may have it looks, up to twenty minutes.
+- A slot that was free before anyone waited for it, or that the woken round did not take, stays unused
+  until a root that may have it looks, up to twenty minutes.
 - A waiter whose round ended without saying so holds a slot back for 25 minutes. A buffer round names the
   jobs that wait no longer; a dataset round that is cancelled does not.
 - A buffer round's dataset that waits for a host and for its root's concurrency cap is noted on the host, and
@@ -224,8 +246,8 @@ this leaves:
   need forty new readers takes its turn as forty roots beside a buffer round's one, and a snippet issue that
   never had a slot comes before every root that had.
 
-The upgrade is a queue in buffer-api that orders the waiters and wakes the next one. It is not built until
-these cost more than they are seen to.
+The upgrade is a queue in buffer-api that orders the waiters and keeps a freed slot for the one it wakes.
+It is not built until what the wake leaves costs more than it is seen to.
 
 ### 5.4 Slots that nobody frees
 
@@ -338,7 +360,8 @@ The limit is computed when it is asked for. It is not written anywhere.
 - **Slot history.** A table of the ledger with one row per slot: the host, the reservation, its root and kind,
   its record's address, when it was taken, when it was freed, and whether its job's transfers arrived. Open
   rows are the count of §5.1; rows of the last seven days give the levels of §5.5. Older rows may be removed.
-- **Waiting jobs** per host, with the time of the last ask.
+- **Waiting jobs** per host, with the time of the last ask and the round to wake (its Temporal namespace
+  and workflow id; empty where the note names none).
 - Nothing else. The transfer rows are read as they are.
 
 ### 5.7 Settings
@@ -471,7 +494,8 @@ Left to the builder:
 5. **Who gets a free slot.** **Whoever asks next, all asking at the same interval** / a queue in buffer-api
    that gives slots in the order of asking and wakes the waiter: exact, more to build, and its own spec.
    The check on dev (§12) showed one side kept waiting. The user took the share of §5.2 (2026-12-19), not
-   the queue.
+   the queue, and after the check under contention the wake of §5.3 (2026-12-19): the share still decides
+   who gets a slot, and a settle wakes that round.
 6. **A limit set by a person for one host.** **No: the learned limit and `max` are all there is** / a row on
    the Hosts page that caps a host, for an archive whose operators ask us to slow down.
 7. **The names.** **`network.host_slots.start`, `.max` and `.adaptive`** / others.
@@ -568,4 +592,17 @@ before it was fixed:
 - **A full level above a level on trial passed it**: the limit was one below the full level. The lowest level
   on trial caps the limit whichever rule gave it, which v0.10's formula did not say.
 
-Owed: what §5.3 only counts, the events a look costs.
+### The check under contention (2026-12-19)
+
+Two buffer rounds of 12 prepared datasets each and a preparation request of 8 datasets, all on one archive,
+started within ten seconds of each other, with the limit 3. Read from the job records of all three roots.
+
+- **The roots took turns.** While all three waited each held one slot, and no root was given a second while
+  another waited that held fewer. One root took all three slots in the first second, before the others had
+  asked; as its jobs ended the slots went to the other two.
+- **A third of the slots stood empty while jobs waited.** Over 125 minutes with somebody waiting, 1.88 of 3
+  slots were held on average. A stage job ran one to five minutes and its round looked again five minutes
+  after its last look; once only the request waited, a free slot stayed unused for 18 minutes. This is what
+  the wake of §5.3 answers.
+
+Owed: what §5.3 only counts, the events a look costs; the same check with the wake.

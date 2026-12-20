@@ -96,6 +96,7 @@ DISK_READ_S = 30  # the share's free space is read this often at most
 # jobs a reservation never tells to wait for the share: a verify job follows its crop job with the record's lock
 # in hand, and a snippet developer's job and the repair agent's diagnosis write little
 NEVER_SHORT = ("verify", "snippet", "diagnose")
+SLOT_FREED = "slot_freed"  # the signal that tells a waiting round to look for a slot now (the rounds' handler)
 DEFAULT_SPLIT_SIZE = 256
 MAX_N = 1024  # descriptors per request; consumers are untrusted (§7)
 # no row = unprepared; `revoked`: withdrawn (spec autonomous-gates §6)
@@ -566,6 +567,8 @@ class ReserveBody(_Strict):
     caps: dict[str, float] = {}
     hosts: list[str] = []  # the hosts the job is given for its dataset: it takes a slot on each
     record: str = ""  # the address the job's record will have
+    namespace: str = ""  # the round that asks, to wake when a slot it waits for is freed: its Temporal namespace
+    workflow: str = ""  # and its workflow id
 
 
 class RoomBody(_Strict):
@@ -575,6 +578,8 @@ class RoomBody(_Strict):
     waiting: dict[str, list[str]] = {}
     renew: str = ""  # every noted reservation whose name begins with this still waits: a round's own
     gone: list[str] = []  # reservations that wait no longer
+    namespace: str = ""  # the round that looks, to wake when a slot it waits for is freed: its Temporal namespace
+    workflow: str = ""  # and its workflow id
 
 
 class SettleBody(_Strict):
@@ -2979,7 +2984,8 @@ class BufferService:
             name: [host.lower() for host in hosts if is_host_or_pattern(host.lower())]
             for name, hosts in parsed.waiting.items()
         }
-        free = self.ledger.room(root, parsed.caps, limits, waiting, renew=parsed.renew, gone=parsed.gone)
+        waiter = (parsed.namespace, parsed.workflow)
+        free = self.ledger.room(root, parsed.caps, limits, waiting, renew=parsed.renew, gone=parsed.gone, waiter=waiter)
         if self._short():
             free = {
                 "jobs": min(free["jobs"] or 0, 0),
@@ -3008,11 +3014,15 @@ class BufferService:
             record=parsed.record,
             limits=limits,
             short=self._short(parsed.kind),
+            waiter=(parsed.namespace, parsed.workflow),
         )
         return 200, answer, {}
 
     def _settle(self, root: str, *, query: dict[str, str], body: bytes) -> Response:
+        """Close a job's reservation and free its slots, then tell the round that comes next on each host it
+        held a slot on (`_wake`)."""
         parsed = _parse(SettleBody, body)
+        freed = self.ledger.slot_hosts(root, parsed.reservation_id)
         row = self.ledger.settle(
             root,
             parsed.reservation_id,
@@ -3020,7 +3030,23 @@ class BufferService:
             fetched_bytes=parsed.fetched_bytes,
             staged_bytes=parsed.staged_bytes,
         )
+        self._wake(freed)
         return 200, row, {}
+
+    def _wake(self, hosts: list[str]) -> None:
+        """Tell one waiting round for each of `hosts`, on which a slot was just freed, to look now and not at its
+        next interval: the first running one of `Ledger.next_waiters`. The round takes the slot through a
+        reservation like any other; nothing is kept for it. Choosing the round reads the ledger alone, never the
+        share, and the signal is sent apart from the request. A wake that fails is logged: the round's timed look
+        finds the slot."""
+        if self.dispatcher is None or not hosts:
+            return
+        try:
+            for host in hosts:
+                if rounds := self.ledger.next_waiters(host, self._slot_limit(host)):
+                    self.dispatcher.wake(rounds, SLOT_FREED)
+        except Exception as error:  # a settle is an accounting write: it never fails for a wake
+            log.warning("no wake after a settle on %s: %s", ", ".join(hosts), error)
 
     def _get_budget(self, root: str, *, query: dict[str, str], body: bytes) -> Response:
         row = self.ledger.budget(root)

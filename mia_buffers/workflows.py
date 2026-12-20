@@ -280,6 +280,7 @@ class MiaBuffer:
         # host), and the task that looks again while a name has nothing free
         self.room: dict[str, int] = {}
         self._looker: asyncio.Task | None = None
+        self.told_freed = False  # buffer-api said that a slot this round waits for was freed (see `_look_for_room`)
         # record → (the reservation of its stage job, the hosts it waits for a slot on), while it is `waiting-slot`
         self.slot_waits: dict[str, tuple[str, list[str]]] = {}
         # record → the names its job was told to wait under: a host its binding named only at the second read
@@ -364,6 +365,12 @@ class MiaBuffer:
                 self.retire_events.append(label)
         else:
             self.lifecycle.append(("retire", label, buffer))
+
+    @workflow.signal
+    def slot_freed(self) -> None:
+        """buffer-api freed a slot on a host a job of this round waits for, and the round comes next there: the
+        round looks now and not at its next interval (`_look_for_room`). The slot is not kept for it."""
+        self.told_freed = True
 
     @workflow.signal
     def write_board(self) -> None:
@@ -1468,14 +1475,19 @@ class MiaBuffer:
     async def _look_for_room(self) -> None:
         """While a name has nothing free: one look for the whole round, at how many slots each such name has
         free now. It looks after five minutes, and at twice the interval, up to twenty, after each look that
-        found nothing free (`slot_wait`): a look that found a slot is followed by one five minutes later. So a round's wait costs one activity a look, however many datasets wait. Each
+        found nothing free (`slot_wait`): a look that found a slot is followed by one five minutes later. It
+        also looks at once when buffer-api says that a slot was freed (`slot_freed`), which a job of the round's
+        own that ended does too. So a round's wait costs one activity a look, however many datasets wait. Each
         look renews the ledger's note of every job of the round that waits: the repair agent reads a wait, never
         a round that hangs. A look names only the jobs whose wait the ledger does not hold as it is now, and
         those that wait no longer: a round of hundreds of waiters stays within its history."""
         assert self.state.pins
         renew, quiet = round_prefix(self.state.issue, self.state.round_id or ""), 0
+        self.told_freed = False  # a slot freed before the wait is no news
         while any(free <= 0 for free in self.room.values()):
-            await workflow.sleep(slot_wait(quiet))
+            with contextlib.suppress(TimeoutError):
+                await workflow.wait_condition(lambda: self.told_freed, timeout=slot_wait(quiet))
+            self.told_freed = False
             full = sorted(name for name, free in self.room.items() if free <= 0)
             waits = dict(sorted(self.slot_waits.values()))
             fresh = {key: hosts for key, hosts in waits.items() if self.noted.get(key) != hosts}

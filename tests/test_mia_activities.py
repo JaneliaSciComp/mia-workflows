@@ -1906,6 +1906,22 @@ async def test_a_jobs_reservation_names_the_hosts_the_job_is_given(tmp_path):
     assert await t.a.slot_room(root, ["cdn.example.org"]) == {"cdn.example.org": 1}
 
 
+async def test_a_refused_job_and_a_look_say_which_round_to_wake(tmp_path):
+    """Spec host-slots §5.3: buffer-api wakes a waiting round when a slot is freed, so the note of a wait names
+    the workflow whose activity wrote it, whether a refused reservation or a look did."""
+    t, env = _setup(tmp_path), ActivityEnvironment()
+    pins, ws = await _match_ws(t, {"outcome": "bound"})
+    root, args = "o/data#7", JobArgs(str(ws), ROUND, pins)
+    for name in ("match-1", "match-2", "match-3"):
+        assert (await t.a.reserve(root, name, "match", 5.0, args)).ok
+    assert (await env.run(t.a.reserve, root, "match-4", "match", 5.0, args)).wait
+    first = (env.info.workflow_namespace, env.info.workflow_id)
+    assert t.ledger.next_waiters("data.example.org", 4) == [first]
+    env.info = dataclasses.replace(env.info, workflow_id="another-round")
+    await env.run(t.a.slot_room, root, ["data.example.org"], {"match-5": ["data.example.org"]})
+    assert t.ledger.next_waiters("data.example.org", 4) == [first, (first[0], "another-round")]
+
+
 async def test_a_job_is_given_no_host_that_became_usable_after_its_reservation(tmp_path):
     """A host approved between a job's reservation and its submit was given to the job, which held no slot on
     it: a host with every slot taken got one job more. The job is given what its reservation holds, and one

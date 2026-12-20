@@ -335,16 +335,18 @@ newest first.</li>
 Jobs are charged to their root request. The routes are:</p>
 <ul>
 <li><code>POST /budgets/&lt;root&gt;/reserve</code> is a worker route. It takes
-<code>{reservation_id, kind, usd, caps, hosts, record}</code> and answers
+<code>{reservation_id, kind, usd, caps, hosts, record, namespace, workflow}</code> and answers
 <code>{ok, reason, wait, usage, host}</code>. It is atomic
 against the caps <code>max_days</code>, <code>max_usd</code>, <code>max_fetch_bytes</code>,
 <code>max_concurrent_jobs</code> and <code>max_jobs</code>. A known reservation id answers <code>ok</code> without
 charging again. The same call takes the job's host slots (Host slots, below). While the share is short of room,
 a job the caps allow is told to wait (<a href="#reference-room-on-the-share">Room on the share</a>).</li>
 <li><code>POST /budgets/&lt;root&gt;/settle</code> is a worker route. It takes
-<code>{reservation_id, usd, fetched_bytes, staged_bytes}</code>. A closed or unknown reservation is a no-op.</li>
+<code>{reservation_id, usd, fetched_bytes, staged_bytes}</code>. A closed or unknown reservation is a no-op.
+After it frees a host slot, buffer-api tells the round that comes next on that host to look
+(<a href="#reference-a-rounds-wait">A round's wait for a slot</a>).</li>
 <li><code>POST /budgets/&lt;root&gt;/room</code> is a worker route. It takes
-<code>{caps, hosts, waiting, renew, gone}</code> and
+<code>{caps, hosts, waiting, renew, gone, namespace, workflow}</code> and
 answers <code>{jobs, hosts}</code>: how many more jobs the root may run at once, and how many slots of each host
 the root could take now, which is what a reservation would answer (Host slots, below). It reserves nothing. <code>waiting</code> maps each reservation the look is for to the hosts it waits for a slot on:
 each is noted as waiting at the time of the look, in the budget row and with a <code>host_waits</code> row per host.
@@ -470,8 +472,9 @@ with no <code>freed</code> is a slot held now. <code>transfers</code> is 1 once 
 arrived (<code>PUT /transfers/&lt;job address&gt;</code>), also when the job had none. It stays 0 for a job
 whose transfers nobody could read. A row freed over 30 days
 ago (<code>SLOT_ROW_DAYS</code>) is removed when buffer-api starts.</li>
-<li><code>host_waits</code> has one row per job that was refused a host: the host, the reservation, its root
-and when it last asked. A job that has not asked for an hour is no longer listed.</li>
+<li><code>host_waits</code> has one row per job that was refused a host: the host, the reservation, its root,
+when it last asked, and the round to wake when a slot is freed (its Temporal namespace and workflow id; empty
+for a snippet round). A job that has not asked for an hour is no longer listed.</li>
 </ul>
 <p>The settings are in the <code>network</code> block:</p>
 <ul>
@@ -562,8 +565,28 @@ doubles the time to the next, up to twenty minutes (<code>SLOT_WAIT_MAX</code>; 
 workflow whose history passes 51,200 events: a round that waits for weeks on a host that stays full stays well
 within that. Twenty minutes is under the 30 after which the repair agent reads a round with no fresh note as
 quiet. A job that begins to wait looks sooner than one that has waited long, and a slot goes to whoever asks
-next among the roots that may have it. A slot that a root was refused for another root's sake stays free until
-that root looks.</p>
+next among the roots that may have it.</p>
+<p>A round does not have to wait for its next look. When a settle frees a slot, buffer-api tells one waiting round
+to look now (<code>_wake</code> in <code>mia_buffers/api.py</code>):</p>
+<ul>
+<li>The round is one of the root that could take a slot on the host, by the same rule that answers a reservation
+(<code>Ledger.next_waiters</code>). Of that root's waiting jobs, the one noted longest ago comes first. A round
+whose workflow is no longer running is passed over for the next.</li>
+<li>A note says which round to wake: the workflow of the activity that wrote it (<code>this_round</code> in
+<code>mia_core/temporal.py</code>), sent as <code>namespace</code> and <code>workflow</code> with a reservation
+and with a look. A snippet round's note names none, and it is not woken.</li>
+<li>The round gets the signal <code>slot_freed</code> and does the look it would have done at its next interval.
+Nothing is kept for it: it takes the slot through a reservation like any other.</li>
+<li>The wake comes after the settle is written. Choosing the round reads the ledger alone and the signal is sent
+apart from the request, so a settle neither waits for Temporal nor fails with a wake.</li>
+<li>A dataset round that was cancelled while it waited keeps its note for up to 25 minutes, and its workflow still
+runs. It takes the wakes of its root on that host meanwhile, and the root's other rounds find the slot at their
+timed looks.</li>
+<li>A wake costs the round what a look costs, and there is at most one for each slot that is freed.</li>
+</ul>
+<p>The timed looks stay as they are. They find a slot whose wake was lost, a slot that was free before anyone
+waited, a limit that rose, and a slot the repair agent closed. A slot that the woken round did not take stays
+free until a root that may have it looks.</p>
 <p>A look names the reservations it is for, each with the hosts it waits for a slot on, and the ledger notes each
 as waiting at the time of the look. A buffer round's look is for every dataset that is <code>waiting-slot</code>,
 also one that never asked because the round knew its host to be full. It names a reservation once, when it begins
@@ -601,7 +624,8 @@ So its datasets do not each ask again for a slot. The round looks once for all o
 <li>A reservation that is told to wait marks its host as full for the round. A refusal by
 <code>max_concurrent_jobs</code>, or for want of room on the share, marks the root.</li>
 <li>While something is marked, the round looks at the marked names. A look that found a slot is followed by one
-five minutes later; one that found none, by one after twice the last interval, up to twenty minutes.</li>
+five minutes later; one that found none, by one after twice the last interval, up to twenty minutes. It also looks
+at once when buffer-api says that a slot was freed, which a job of the round's own that ended does too.</li>
 <li>Each free slot the look finds lets one waiting dataset go on to its stage slot, its lock and its reservation.
 The others wait for the next look.</li>
 <li>A look takes nothing. A dataset that goes on can still be refused, when a job of another round took the slot
@@ -3475,9 +3499,9 @@ last report and the budget of each root request.</p>
 <tr><td><code>PUT /keeper</code></td><td>worker</td><td>report</td><td>saved report</td></tr>
 <tr><td><code>GET /budgets</code></td><td>read</td><td>-</td><td>budgets</td></tr>
 <tr><td><code>GET /budgets/{root}</code></td><td>read</td><td>-</td><td>one budget</td></tr>
-<tr><td><code>POST /budgets/{root}/reserve</code></td><td>worker</td><td>reservation_id, kind; usd, caps, hosts, record</td><td>reservation decision</td></tr>
+<tr><td><code>POST /budgets/{root}/reserve</code></td><td>worker</td><td>reservation_id, kind; usd, caps, hosts, record, namespace, workflow</td><td>reservation decision</td></tr>
 <tr><td><code>POST /budgets/{root}/settle</code></td><td>worker</td><td>reservation_id; usd, fetched_bytes, staged_bytes</td><td>updated budget</td></tr>
-<tr><td><code>POST /budgets/{root}/room</code></td><td>worker</td><td>caps, hosts, waiting</td><td>jobs and host slots free now</td></tr>
+<tr><td><code>POST /budgets/{root}/room</code></td><td>worker</td><td>caps, hosts, waiting, renew, gone, namespace, workflow</td><td>jobs and host slots free now</td></tr>
 </tbody></table>
 <h3 id="reference-api-health">Health, repair and page</h3>
 <p>These routes are about the installation itself: the health of Temporal and the queues, the workers, the open runs,
