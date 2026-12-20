@@ -1,18 +1,22 @@
 # MIA: what the agent jobs cost — Spec
 
-**Status:** v0.1 · 2026-12-19 · draft, not approved. The question is the user's (2026-12-19): where the Claude
+**Status:** v0.2 · 2026-12-19 · draft, not approved. The question is the user's (2026-12-19): where the Claude
 spend goes, and what to change. Everything in §2 was measured: the job records of both installations for
-1 to 19 December 2026, and trial runs on the dev installation on 2026-12-19. Prices are list prices.
+1 to 19 December 2026, and trial runs on the dev installation on 2026-12-19. Prices are list prices. v0.2 adds
+what a review of the developer trial found: its bindings were compared by the tests they pass, not by what
+they hold (§2.3), so the developer's model is decided by a second trial (§3.2).
 
 ## 1. Intent
 
-The agent jobs cost about a quarter less and give the same results. The snippet developer runs on Opus 5.5,
-its job loads only the tools it is allowed, and the three short jobs on the judge's model write a cache that
-lasts five minutes.
+The agent jobs cost less and give the same results. Two changes are safe now and small: the developer's job
+loads only the tools it is allowed, and the three short jobs on the judge's model write a cache that lasts
+five minutes.
 
-A second change is the user's to decide (§4): the match agent is told that a binding holds the whole dataset,
-and runs on Opus 5.5 as well. The trials found that every model, Fable 5.2 included, binds only a sample of
-some datasets, and that with this rule Opus 5.5 and Fable 5.2 end the same way at half the cost.
+The large saving is the model. Opus 5.5 does the developer's and the match agent's work at half the cost, and
+the trials found the condition for it: every model, Fable 5.2 included, binds only a part of some datasets,
+no test sees it, and the cheaper model does it at least as often. So the first change is a rule, for both
+agents, that a binding holds the whole dataset (§4). With it Opus 5.5 and Fable 5.2 end a match the same way.
+For the developer that is still to be shown, by a second trial (§3.2).
 
 The debugger stays on Fable 5.2.
 
@@ -87,6 +91,25 @@ review judge with the evidence of the first run.
 | turns in one run | 35 | 56 |
 | minutes | 20 | 26 |
 
+Those tests do not say what a binding holds, and the example binding of a snippet's pull request is the
+binding its dataset is prepared with. Read side by side:
+
+| Issue | Fable 5.2 | Opus 5.5 |
+|---|---|---|
+| 203 | all 6 tomograms of the archive it could read | the first 2 of the 6, so that a job reads a third of the archive |
+| 301 | 2 tomograms, the 5 annotation files bound to each | 2 tomograms, the 5 files bound to the first only |
+| 39 | 191 fields in two sets that share no field | 191 fields, the 10 with a manual mask bound a second time |
+| 309 | 42 image pairs, one of the record's six zips | all 326 pairs |
+| 73 | 18,952 of 19,239 images, the 287 largest left out | all 19,239, in size classes |
+| 376, 497, 243 | the same files | the same files |
+
+- Opus 5.5 bound less in two issues and Fable 5.2 in two. Each passed the rules, crop, verify and the review
+  judge, which approved the binding of 2 of 6 tomograms with confidence 0.8.
+- So the trial shows that Opus 5.5 passes the gates at half the cost. It does not show that its snippets and
+  bindings are as good: what a binding holds is not tested for either model, and eight issues that Fable 5.2
+  solved in one run are too few and too easy to tell.
+- The runs used the developer's command as it is, without §3.1's tools.
+
 ### 2.4 The debugger on Opus 5.5
 
 Ten debugger jobs were run again on Opus 5.5, at 36% of the cost. Six ended alike and one cannot be compared
@@ -120,31 +143,46 @@ Opus 5.5 wrote no record fix in either case where Fable 5.2 wrote one.
 
 ## 3. Design
 
-1. **The snippet developer runs on Opus 5.5.** The snippets service's `agent.model` is `opus`. No code
-   changes.
-2. **The developer's job has the tools it is allowed.** Its command names them with `--tools` beside
+### 3.1 Now
+
+1. **The developer's job has the tools it is allowed.** Its command names them with `--tools` beside
    `--allowedTools`, and takes `--strict-mcp-config`, as the match agent's and the judges' commands do. A
    developer job then has no web search, no subagent and no connector.
-3. **The jobs on the judge's model write a five-minute cache.** The command of the crop judge, the review
+2. **The jobs on the judge's model write a five-minute cache.** The command of the crop judge, the review
    judge and the repair diagnosis (`mia_core.judge.evidence.command`) starts with
    `CLAUDE_CODE_PROMPT_CACHE_TTL=5m`. The match agent, the debugger and the developer keep the hour: §2.5's
    pauses would cost them what the cheaper writes save.
-4. **The debugger's model is a setting of its own.** mia-data gets `agent.debug_model`, the model of the
+3. **The debugger's model is a setting of its own.** mia-data gets `agent.debug_model`, the model of the
    debugger's job; where it is not set, the debugger runs on `agent.model`. It is `fable` in both
    installations. This is needed only with §4.
 
-What these save, as a share of the agent jobs' cost in December:
+### 3.2 The developer's model, after a second trial
+
+The snippets service's `agent.model` becomes `opus` when a second trial shows what the first did not:
+
+- 40 snippet issues of December, among them issues that took Fable 5.2 two runs or more, each run on both
+  models from the same commit.
+- The command is the one of §3.1 and the issue asks for the whole dataset (§4), for both models.
+- Each pair of bindings is compared by what it holds against what the record names (files, voxels, labels
+  per image) and by what its reasons leave out, besides the tests of §2.3. A binding that holds less than the
+  other for a reason other than a limit of the job is a failure of its model.
+- Opus 5.5 is taken when it fails no more often than Fable 5.2. The trial costs about what 60 developer runs
+  cost.
+
+What the changes save, as a share of the agent jobs' cost in December:
 
 | Change | Saves |
 |---|---|
-| the developer on Opus 5.5 | 21% |
 | the developer's tools | 1.5% |
 | the five-minute cache of the judge's jobs | 2.4% |
+| the developer on Opus 5.5, if the second trial allows it | 21% |
 
 ## 4. A binding holds the whole dataset, and the match agent runs on Opus 5.5
 
-This is one decision, because each half is worse alone: Opus 5.5 without the rule binds a part more often than
-Fable 5.2 does, and the rule on Fable 5.2 asks for more snippets at Fable 5.2's price.
+The rule comes first and stands by itself: it is what makes a cheaper model safe, and it holds for the match
+agent's binding and for the developer's. The match agent's model is decided with it, because each half is
+worse alone: Opus 5.5 without the rule binds a part more often than Fable 5.2 does, and the rule on Fable 5.2
+asks for more snippets at Fable 5.2's price.
 
 1. The match prompt (`prompts/match.md`, step 4) gets this paragraph, the one the trials ran with:
 
@@ -154,7 +192,10 @@ Fable 5.2 does, and the rule on Fable 5.2 asks for more snippets at Fable 5.2's 
    > more files than a binding can list), the outcome is `needs_snippet`, and `what_fails` says what a reader
    > of the whole set must do. Where the record names only part of the files, the outcome is `blocked`.
 
-2. mia-data's `agent.model` is `opus`, and `agent.debug_model` is `fable`.
+2. The snippets issue a round opens says the same of the example binding its pull request brings: it holds
+   every file the record names, and what it leaves out is left out for a limit the binding's reasons state
+   (the job's byte cap, a file no reader opens), never to make a job faster.
+3. mia-data's `agent.model` is `opus`, and `agent.debug_model` is `fable`.
 
 What it changes:
 
@@ -171,9 +212,11 @@ rule.
 
 ## 5. What stays
 
-- **The review judge and the developer are then the same model.** The Reference calls a `judge.model` other
-  than `agent.model` a precaution, not a rule. The gates that do not depend on a model (the snippet rules,
-  the crop job, verify) passed 8 of 8 for both models.
+- **No gate tests what a binding holds.** The snippet rules, crop, verify and both judges passed a binding of
+  a third of a dataset (§2.3). The rule of §4 tells the agents; a check that counts a binding's files against
+  the record's is not part of this spec.
+- **With the developer on Opus 5.5 the review judge and the developer are the same model.** The Reference
+  calls a `judge.model` other than `agent.model` a precaution, not a rule.
 - **The crop judge, the review judge and the diagnosis stay on Opus 5.5**, and the debugger on Fable 5.2.
 - **Effort.** No job names one.
 - **Sonnet 5.5 is not used.** It costs an eighth and binds a part of the dataset in 6 of 14 bindings.
@@ -188,14 +231,15 @@ rule.
 
 ## 7. Rollout
 
-1. §3 on the dev installation: the code on a branch, merged onto `dev`, the snippets service's model in dev's
-   configuration, `mia restart`.
-2. The next request on dev is the check. From its job records: the share of snippet issues that took one
-   developer run (88% in December), the cost of a developer run (the trial: about half), and the first
-   request of a developer job (16,000 tokens fewer).
-3. §4 on dev once the user decided it, checked on the same request by what a binding holds against the
+1. §3.1 on the dev installation: the code on a branch, merged onto `dev`, then `mia restart`. The next
+   request on dev is the check: the first request of a developer job is 16,000 tokens smaller, and the judge's
+   jobs write a five-minute cache.
+2. §4 on dev once the user decided it, checked on the same request by what a binding holds against the
    record's count of files, and by how many datasets end `needs_snippet`.
-4. Prod takes both with the release that follows, and its configuration names the models.
+3. The second developer trial (§3.2), with §3.1 and §4 in place. The snippets service's model changes on dev
+   only when it passed, and then the share of snippet issues that take one developer run (88% in December) is
+   watched on the next request.
+4. Prod takes what dev has with the release that follows, and its configuration names the models.
 
 A model is named in an installation's configuration, so going back is a line there and a restart.
 
