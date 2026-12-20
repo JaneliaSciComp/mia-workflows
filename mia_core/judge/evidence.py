@@ -121,12 +121,17 @@ def fenced_agent_text(label: str, text: str) -> str:
     return fenced_text(label, text, AGENT_TEXT_LABEL)
 
 
+CACHE_FIVE_MINUTES = "CLAUDE_CODE_PROMPT_CACHE_TTL=5m"  # Claude Code's setting for the lifetime of its cache writes
+
+
 def command(model: str, max_budget_usd: float) -> str:
     """The judge's shell command, run with the job workspace as cwd: Claude Code over `evidence/` with read-only
     tools, its whole conversation in claude.jsonl (for the job's record) and the result object in claude.json.
-    Anthropic hosts come from the csub policy's [agents] table."""
+    Anthropic hosts come from the csub policy's [agents] table. A judge's requests follow each other within
+    minutes, so its prompt cache is the one that lasts five minutes, which costs less to write than the hour's;
+    the setting stands in the command because a job's environment holds only what the csub policy names."""
     return (
-        f'claude -p "$(cat {EVIDENCE_DIR}/{QUESTION_FILE})" --model {shlex.quote(model)} '
+        f'{CACHE_FIVE_MINUTES} claude -p "$(cat {EVIDENCE_DIR}/{QUESTION_FILE})" --model {shlex.quote(model)} '
         f"--max-budget-usd {max_budget_usd} {STREAM_FLAGS} \\\n"
         f'  --allowedTools "{JUDGE_TOOLS}" --tools "{JUDGE_TOOLS}" --restricted --strict-mcp-config \\\n'
         f"  --add-dir {EVIDENCE_DIR} > {TRANSCRIPT_FILE} 2> claude.err\n" + keep_result("claude.json")
