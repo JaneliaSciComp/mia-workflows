@@ -819,6 +819,10 @@ class Sweep:
                 elif self.now - waiting["since"] > STEP_WAIT_S and (failure or not _patient(case, step)):
                     hours = STEP_WAIT_S // 3600
                     why = f"kept failing for {hours} h: {failure}" if failure else f"was not possible for {hours} h"
+                    if failure:
+                        log.warning(
+                            "repair: case %s gives up, %s %s", case["id"], plan_words([step]), why, exc_info=failure
+                        )
                     if stage_case:
                         state, note = "dropped", f"{plan_words([step])} {why}"
                         await self._say(case, f"Nothing was run: {note}.", "nothing run")
