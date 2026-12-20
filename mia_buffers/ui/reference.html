@@ -890,6 +890,9 @@ jobs may reach are in <a href="#docs/reference/4">Hosts</a>.</p>
 <p>A round starts with a <code>go</code>, an action the page sends.</p>
 <p><b>Continue</b> on Prepare and <b>Plan a new version</b> send <code>go</code> with
 <code>plan_first: true</code>. Without that flag the workflow can start staging without plan review.
+<b>Stage again</b>, under <b>Actions…</b> of a buffer at <code>staged</code>, sends <code>go</code> without it: the
+round plans, stages and stops at <code>staged</code> again, and a dataset whose pyramid is on disk under the same
+artifact id gets no job.
 Approval to serve is a <a href="#docs/reference/the-approve">separate decision</a>.</p>
 <h3 id="reference-step-2-planning">Step 2: planning</h3>
 <p>Planning is the first stage a round works at. It ends with a plan: the pool of datasets the definition selects, and
@@ -3234,7 +3237,7 @@ saved set revokes it and starts rework.</p>
 <p>A buffer's stage is one of the states of its versions, or <code>new</code> or <code>cancelled</code>.</p>
 <p>The page's buttons:</p>
 <ul>
-<li><i>Continue</i> and <i>Plan a new version</i> send go.</li>
+<li><i>Continue</i>, <i>Plan a new version</i> and <i>Stage again</i> send go.</li>
 <li><i>Run: stage</i> and <i>Approve and serve</i> both send approve, at different stages.</li>
 <li><i>Files are in place</i> sends dropped.</li>
 <li><i>Retire</i> ends all versions.</li>

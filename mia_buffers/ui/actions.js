@@ -100,6 +100,7 @@ export const ACTION_HELP = {
       s.stage === "plan-review"
         ? "Accept the plan and start the jobs: the pool's datasets are staged, then the round stops for your approval."
         : "Serve the buffer as the board shows it. Each group's floor is the lower of its current coverage and the required fraction.",
+    go: "Plan this buffer again over the datasets that are prepared now and stage it without stopping at the plan. A pyramid already staged for the same binding and crop count is reused, so only a dataset that failed, is new or was prepared again gets a job. The version waiting here is ended, and the new one stops for your approval. Refused while a stage job of this round still runs.",
     retire:
       "Retire the buffer from wherever it is: a round in progress is cancelled, every version still registered is released and training jobs are refused from then on. The space can be reclaimed.",
     cancel: "Stop the round in progress: its cluster jobs are killed and its buffer is retired.",
@@ -150,7 +151,9 @@ export const actionWord = (subject, action) =>
   action === "approve" && subject.kind === "buffer" && subject.stage === "plan-review"
     ? "Run" // the plan's gate: this starts the jobs
     : action === "go" && subject.kind === "buffer"
-      ? "Plan"
+      ? subject.stage === "staged"
+        ? "Stage again" // a new round that goes straight on to its stage jobs
+        : "Plan"
       : action === "dropped"
         ? "Files are in place" // a spec's own controls
         : action === "go" && subject.kind === "dataset" && subject.stage === "debugging"
