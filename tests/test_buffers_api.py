@@ -629,7 +629,7 @@ def test_sync_409_while_running(tmp_path):
     s = BufferService(Ledger(tmp_path / "l.sqlite"), storage_root=root)
     with s._sync_lock:
         status, out, _ = call(s, "POST", "/sync/datasets")
-    assert status == 409 and out == {"error": "a datasets sync is running"}
+    assert status == 409 and out == {"error": "a sync is running"}
     assert s.ledger.datasets() == []
 
 

@@ -441,7 +441,7 @@ async def cmd_datasets_sync(cfg: Config, args: argparse.Namespace) -> int:
         with Registry.from_config(cfg.service) as registry:
             counts = registry.sync_datasets()
     except RegistryError as error:
-        print("a datasets sync is running; try again" if error.status == 409 else error.message, file=sys.stderr)
+        print("a sync is running; try again" if error.status == 409 else error.message, file=sys.stderr)
         return 1
     print(", ".join(f"{name} {count}" for name, count in counts.items()))
     return 0
