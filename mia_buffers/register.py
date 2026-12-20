@@ -288,7 +288,7 @@ def check_volume(volume: object) -> str | None:
     if not isinstance(volume, dict):
         return "volume entry is not an object"
     path = volume.get("path")
-    if not (isinstance(path, str) and VOLUME_PATH_RE.fullmatch(path) and path != ".."):
+    if not (isinstance(path, str) and VOLUME_PATH_RE.fullmatch(path)):
         return f"path {path!r} is not a plain directory name"
     try:
         axes, shape = volume["axes"], volume["shape"]

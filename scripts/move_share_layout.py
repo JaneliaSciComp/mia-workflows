@@ -81,11 +81,6 @@ def layouts(config: Path) -> dict[str, Layout]:
     return found
 
 
-def _apps(config: Path) -> dict[str, str]:
-    """The application of each service of the manifest at `config`."""
-    return {name: block["app"] for name, block in read_manifest(config)["services"].items()}
-
-
 def _app(layout: Layout) -> str:
     return next(app for app, kind in PATHS.items() if type(layout) is kind)
 

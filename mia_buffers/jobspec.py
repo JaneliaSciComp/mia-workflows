@@ -132,7 +132,7 @@ def catalog_snapshot(cfg: Config, ref: str, tokens: Callable[[], str | None] = l
     return archive_snapshot(
         cfg,
         mirror="catalog.git",
-        git_url=getattr(github, "catalog_git_url", None) or f"https://github.com/{github.catalog_repo}.git",
+        git_url=github.catalog_git_url or f"https://github.com/{github.catalog_repo}.git",
         sha=ref,
         paths=["datasets"],
         dest=cfg.paths.catalog(ref),

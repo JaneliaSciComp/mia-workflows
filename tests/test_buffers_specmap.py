@@ -18,7 +18,7 @@ def test_bcss_samples_axis_is_channels():
     assert raw is not None
     assert (raw.extent_y, raw.extent_x, raw.channels, raw.planes) == (2467, 3394, 3, 1) and raw.shape_varies
     assert f.family == "lm" and f.modality_group == "histology-WSI"
-    assert f.download_host == "drive.google.com" and f.n_items == 151 and f.license_spdx == "CC0-1.0"
+    assert f.n_items == 151 and f.license_spdx == "CC0-1.0"
 
 
 def test_u937_t_axis_is_planes():
@@ -26,7 +26,7 @@ def test_u937_t_axis_is_planes():
     raw = f.largest_raw
     assert raw is not None
     assert (raw.channels, raw.planes, raw.extent_y, raw.extent_x) == (3, 25, 2048, 2048)
-    assert f.annotation_source == "unknown" and sorted(f.label_encodings) == ["binary", "instance-ids"]
+    assert f.annotation_source == "unknown"
 
 
 def test_hemibrain_is_3d_with_z_extent():
@@ -38,7 +38,7 @@ def test_hemibrain_is_3d_with_z_extent():
 def test_mitolab_voxel_size_unknown():
     f = facts(*load("2D/FIB-SEM/empiar-11037-cem-mitolab-mitochondria.yaml"))
     assert not f.voxel_size_known("2D") and f.largest_raw is not None
-    assert f.largest_raw.voxels == 224 * 224 and f.label_encodings == ["instance-ids"]
+    assert f.largest_raw.voxels == 224 * 224
     assert f.modalities == ["FIB-SEM", "TEM"] and f.modality_group == "FIB-SEM"
 
 

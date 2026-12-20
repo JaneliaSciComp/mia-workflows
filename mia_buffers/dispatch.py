@@ -228,11 +228,11 @@ class Dispatcher:
             if error.status == RPCStatusCode.NOT_FOUND:
                 return None
             raise
-        raw = getattr(description, "raw_description", None)
-        attempt = raw.pending_workflow_task.attempt if raw is not None and raw.HasField("pending_workflow_task") else 0
+        raw = description.raw_description
+        attempt = raw.pending_workflow_task.attempt if raw.HasField("pending_workflow_task") else 0
         return {
             "status": description.status.name if description.status else None,
-            "run_id": getattr(description, "run_id", None),
+            "run_id": description.run_id,
             "task": attempt if attempt > 1 else None,
             "activities": [
                 {
@@ -240,7 +240,7 @@ class Dispatcher:
                     "attempt": pending.attempt,
                     "failure": pending.last_failure.message,
                 }
-                for pending in (raw.pending_activities if raw is not None else ())
+                for pending in raw.pending_activities
             ],
         }
 
