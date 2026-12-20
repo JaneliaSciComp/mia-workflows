@@ -623,7 +623,7 @@ def test_the_banner_says_the_sweeps_findings_and_a_case_is_a_short_row() -> None
             "evidence": "line 3",
         },
     ]
-    assert (stuck["next"], stuck["needs"]) == (["run it again"], "look")
+    assert (stuck["next"], stuck["needs"]) == (["run it again from the beginning"], "look")
     assert stuck["diagnosis"] == {"cause": "defect", "text": "the worker dropped it"}
     assert (job["did"], job["next"], job["needs"], job["diagnosis"]) == ([], ["kill the job"], None, None)
     # each job record a case is about is linked, under the job's name
@@ -1418,7 +1418,7 @@ def test_a_repair_case_is_one_row_of_the_timeline() -> None:
     assert same and " ".join(head.split()).endswith("· Repair agent · Catalog record is incomplete · gave up")
     assert said == [
         "Cause: the catalog record. the link is dead",
-        "Did: run it again.",
+        "Did: run it again from the beginning.",
         "What it takes: correct the record",
     ]
     assert [kind, label, opened, repeated] == ["whole", "the whole case", False, False]
@@ -3884,3 +3884,10 @@ def test_a_jobs_subject_is_read_from_its_address_by_the_served_pattern() -> None
         "snippets #49 round-1",
         "match-1",
     ]
+
+
+def test_the_page_says_a_repair_step_in_the_servers_words() -> None:
+    """A case's plan is shown in the words of the repair agent's own entries: the two tables hold the same steps."""
+    from mia_buffers.repair import STEP_WORDS
+
+    assert run_js("print(STEP_WORDS);", {"operations.js": "STEP_WORDS"}) == STEP_WORDS

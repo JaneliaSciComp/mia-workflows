@@ -90,7 +90,7 @@ STEP_WORDS = {
 
 
 def plan_words(plan: list[dict]) -> str:
-    """A plan as a person reads it: "cancel the round, then run it again"."""
+    """A plan as a person reads it: "cancel the round, then resume it"."""
     return ", then ".join(step.get("text") or STEP_WORDS.get(step["do"], step["do"]) for step in plan) or "nothing"
 
 
