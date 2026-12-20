@@ -1,8 +1,8 @@
 """Where an installation keeps everything: the `paths` block of a service, and every directory under its roots.
 
 A service's `PathsCfg` is a `Layout`, so `cfg.paths` answers for each directory by name or by the id that names
-it. No other module joins a name onto a root. A setting left out is the place of today, so one `mia.yaml`
-describes one layout whether or not it names the newer settings."""
+it. No other module joins a name onto a root. A setting left out has its default, a place in the work root,
+so one `mia.yaml` describes one layout whichever settings it names."""
 
 import os
 from pathlib import Path
@@ -95,8 +95,8 @@ class Layout(BaseModel):
         return self.raw_root / record
 
     def _input(self, kind: str, name: str) -> Path:
-        under, today = INPUTS[kind]
-        return (self.inputs_root / under if self.inputs_root else self.work_root / today) / name
+        under, default = INPUTS[kind]
+        return (self.inputs_root / under if self.inputs_root else self.work_root / default) / name
 
     def copies(self) -> dict[str, Path]:
         """The directory of each kind of copy that jobs read, by kind: one entry per commit in each."""

@@ -194,7 +194,7 @@ class SourcingLimits:
     service_url: str
     poll_minutes: int = 2
     lock_ttl_s: int = 900  # a job lock lapses this long after its last heartbeat (await_job beats every poll)
-    max_tick_minutes: int = 30  # the round's shared ticker backs off from poll_minutes up to this (d-tick)
+    max_tick_minutes: int = 30  # the round's shared ticker backs off from poll_minutes up to this
     per_source: int = 1  # of a round that counts its stage jobs by source itself: those in flight on one host
 
 

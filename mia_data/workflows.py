@@ -1968,8 +1968,8 @@ class MiaDataDataset:
         )
 
     async def _produce(self) -> None:
-        """Pre-I (spec §13): a second, production set after the approve. Replayed by histories that hold one; no
-        new round takes this path. Passing crops stay saved even when the round ends `failed`."""
+        """A run without `one-crop-set` (spec §13): a second, production set after the approve. No round started
+        now takes this path. Passing crops stay saved even when the round ends `failed`."""
         state = self.state
         assert state.pins and state.seed  # set at admission; carried in the durable state across rollovers
         sha = state.pins.snippets_commit
@@ -2401,7 +2401,7 @@ class MiaDataDataset:
         """Make the dataset's set at a PR head (`_on_pr` says which) with the example binding the PR ships, posting the
         `mia-data/crops` status. Returns the PR as it is after the test: only a passing result for a head that is
         still current moves the stage to `review` (spec §14); a failing one goes to the PR as `/revise`, so autodev
-        fixes it. Pre-§14 histories made `test_n` test crops and moved to `pr-ready`."""
+        fixes it. A run without `review-loop` makes `test_n` test crops and moves to `pr-ready`."""
         state, head = self.state, pr.head_sha
         state.revised_at = None  # a head came: whatever was asked for, this is autodev's answer
         loop = workflow.patched("review-loop")
@@ -2467,8 +2467,8 @@ class MiaDataDataset:
     async def _merged(self, pr: PrUpdate) -> None:
         """The snippet PR merged. Spec §14: when the merged snippet tree is an approved head's, the crops that
         were approved are saved under the merge commit; otherwise the merge commit gets its own set, which
-        waits at review like a matched binding's. Pre-§14 histories made the set at the merge commit and
-        saved it without a review."""
+        waits at review like a matched binding's. A run without `review-loop` makes the set at the merge commit and
+        saves it without a review."""
         state, merge_sha = self.state, pr.merge_sha
         if not merge_sha:
             raise RoundFailed(f"snippet PR #{pr.pr} is merged but GitHub reports no merge commit")
@@ -2505,8 +2505,8 @@ class MiaDataDataset:
             await self._refuse_queued(approves=False)
             # a resumed round has the crop judge look at this set too (spec resume-restart §9, call 7)
             return await (self._decide(test) if self.resumed else self._from_review())
-        # Pre-§14: the set is made at the merge commit and published without a review. Pre-I histories skipped the
-        # test when the merged tree was the tested one.
+        # a run without `review-loop`: the set is made at the merge commit and saved without a review. One without
+        # `one-crop-set` skips the test when the merged tree is the tested one.
         carried = tree and any(test.ok and test.sha == pr.head_sha and test.tree_sha == tree for test in state.tests)
         if workflow.patched("one-crop-set") or not carried:
             if state.stage != "testing":

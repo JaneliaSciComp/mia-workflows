@@ -510,7 +510,7 @@ IDLE_EVENTS = (
 
 @contextlib.asynccontextmanager
 async def started(env, m, first=None, runner=None, signal="plan", state=None):
-    """Start a round; `signal="plan"` keeps the plan-review gate the older tests go through (spec §15: a `go` round
+    """Start a round; `signal="plan"` starts a `plan` round, which waits at plan-review (spec §15: a `go` round
     skips it and stops at the staged gate only). `state`: the state a run takes over, as after a rollover."""
     tq = f"tq-{uuid.uuid4()}"
     kw = {"workflow_runner": runner} if runner else {}

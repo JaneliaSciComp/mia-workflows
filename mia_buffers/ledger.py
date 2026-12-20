@@ -1329,7 +1329,7 @@ class Ledger:
             elif not reason:
                 full, reason = self._full_host(db, root, named, limits or {}, now)
                 wait = bool(full)
-            waiting = row.setdefault("waiting", {})  # a row written before the note has none
+            waiting = row.setdefault("waiting", {})  # a row may hold none
             waiting.pop(reservation_id, None)
             db.execute("DELETE FROM host_waits WHERE root = ? AND reservation = ?", (root, reservation_id))
             if wait:
@@ -1685,7 +1685,7 @@ class Ledger:
                     continue
                 new += known is None
                 if "scanned_at" in fields and (known is None or not known[0].get("last_used")):
-                    # a new row (or one from before last_used) was last used when first seen, never later
+                    # a new row, or one with no `last_used`, was last used when first seen, never later
                     fields = {"last_used": fields["scanned_at"], **fields}
                 at_rest = (None, "missing", "evicted") + (("partial", "fetching") if kind == "raw" else ())
                 becomes_ready = known is None or known[0].get("state") in at_rest  # no job holds a raw row

@@ -156,7 +156,7 @@ def server(acts, token_server):  # noqa: F811
 
 
 def posted(acts, kind="buffer", number=7) -> list[str]:
-    """The texts a round wrote to the subject's timeline, in order (they were issue comments before the mirror)."""
+    """The texts a round wrote to the subject's timeline, in order."""
     return [entry["body"] for entry in acts.registry.timeline(kind, number)["entries"]]
 
 

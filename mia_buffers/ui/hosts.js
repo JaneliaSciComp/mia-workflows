@@ -19,8 +19,7 @@ const HOST_HELP = {
     "Take back this dataset's approval of the host. A job that is running keeps it; the dataset's later jobs do not get it.",
 };
 
-// Who approved a row and when, as the card and the tables say it; a row the upgrade took from a line with no date
-// has an empty one.
+// Who approved a row and when, as the card and the tables say it; a row may hold no date.
 const approvedWords = row =>
   [String(row.at || "").slice(0, 10), row.by === "auto" ? "automatically" : `by ${row.by}`].filter(Boolean).join(" ");
 

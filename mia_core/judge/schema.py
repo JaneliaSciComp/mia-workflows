@@ -99,8 +99,8 @@ def effective_verdict(verdict: Verdict, min_confidence: float, suspect_rejects: 
     """What policy makes of the judge's answer: (approve | reject | escalate, why). Low confidence abstains; any
     `bad` finding rejects whatever the judge wrote (spec autonomous-gates §4.2). At a gate that sends a doubted
     subject back for rework (`suspect_rejects`: the crops gate, spec judge-decides §3) one `suspect` finding
-    rejects too. A reject with nothing to show for it is an approve with notes (the user's rule: serious issues
-    only)."""
+    rejects too. A reject with nothing to show for it is an approve with notes: serious issues
+    only."""
     if verdict.verdict == "escalate":
         return "escalate", "escalate"
     if verdict.confidence < min_confidence:
