@@ -1,12 +1,14 @@
 # MIA: what the agent jobs cost — Spec
 
-**Status:** v0.3 · 2026-12-19 · draft, not approved. The question is the user's (2026-12-19): where the Claude
+**Status:** v0.4 · 2026-12-19 · draft, not approved. The question is the user's (2026-12-19): where the Claude
 spend goes, and what to change. Everything in §2 was measured: the job records of both installations for
 1 to 19 December 2026, and trial runs on the dev installation on 2026-12-19. Prices are list prices. v0.2 adds
 what a review of the developer trial found: its bindings were compared by the tests they pass, not by what
 they hold (§2.3), so the developer's model is decided by a second trial (§3.2), which the user put on hold
 (2026-12-19). v0.3 takes the rule about whole bindings out of this spec: what a binding holds is a matter of
-correctness in several places, whichever model runs, and gets a spec of its own (§4).
+correctness in several places, whichever model runs, and gets a spec of its own (§4). v0.4 corrects the
+trial's figures (every replayed job in the means, a job that ended on its budget counted as failed), says
+which savings are projections, and gives the rollout what counts as a failure (§7).
 
 ## 1. Intent
 
@@ -53,16 +55,18 @@ itself. "With the rule" is §4's paragraph added to the prompt.
 
 | What the job ended with | Fable 5.2 | Fable 5.2, low effort | Fable 5.2 with the rule | Opus 5.5 | Opus 5.5 with the rule | Opus 5.5 with the rule, high effort | Sonnet 5.5 |
 |---|---|---|---|---|---|---|---|
-| a binding that passes | 15 | 16 | 10 | 14 | 12 | 11 | 8 |
+| a binding that passes | 14 | 16 | 10 | 14 | 12 | 11 | 8 |
 | a binding of a part | 1 | 1 | 0 | 3 | 0 | 0 | 6 |
 | `needs_snippet` | 7 | 6 | 12 | 6 | 10 | 12 | 8 |
 | `blocked` | 6 | 6 | 6 | 6 | 6 | 6 | 7 |
-| failed, or still running | 0 | 0 | 1 | 0 | 1 | 0 | 0 |
-| one job, list | $1.49 | $1.38 | $1.58 | $0.64 | $0.74 | $0.69 | $0.18 |
+| failed, or did not finish | 1 | 0 | 1 | 0 | 1 | 0 | 0 |
+| one job, list, over all 29 | $1.47 | $1.36 | $1.61 | $0.64 | $0.80 | $0.74 | $0.18 |
 
 - A binding that passes is one the worker's check accepts and whose smoke is clean. It is counted as a
   binding of a part when another arm bound over twice its voxels, so a part that no arm bound whole is not
-  seen here.
+  seen here. The Fable 5.2 job that failed wrote a binding and then ended on its budget of $5, which fails
+  its round. The Fable 5.2 job with the rule that did not finish is the one of 198 slides; it had cost
+  $2.42.
 - **Every model binds a part of some datasets.** Fable 5.2 bound 42 of 326 image pairs in two runs, once
   with the word PARTIAL in its own reasons. Opus 5.5 bound 1 of 326 pairs and 10 of 779 images; Sonnet 5.5
   bound a part in 6 of its 14 bindings. Such a binding passes the check and the smoke, and the dataset ends
@@ -78,7 +82,7 @@ itself. "With the rule" is §4's paragraph added to the prompt.
   (pictures of two sizes, one mask for a stack of 567 pictures, 326 pictures that differ in size, an
   annotation shape no reader fills).
 - Without the rule Opus 5.5 costs 43% of Fable 5.2 and binds a part more often (3 of 17 bindings against
-  1 of 16). With the rule it costs 47% of Fable 5.2 with the rule.
+  1 of 15). With the rule it costs 49% of Fable 5.2 with the rule.
 - Higher effort on Opus 5.5 and lower effort on Fable 5.2 change little. Jobs run at Claude Code's default
   effort, `medium` for both models.
 
@@ -158,6 +162,11 @@ Opus 5.5 wrote no record fix in either case where Fable 5.2 wrote one.
    judge and the repair diagnosis (`mia_core.judge.evidence.command`) starts with
    `CLAUDE_CODE_PROMPT_CACHE_TTL=5m`. The match agent, the debugger and the developer keep the hour: §2.5's
    pauses would cost them what the cheaper writes save.
+3. **A job's record keeps the token counts of its agent run.** The run's last line gives, per model, the
+   tokens read, written to each cache, read from the cache and written as output; the record keeps them
+   beside `cost_usd`. A record stays and a workspace does not, and §2's figures could only be read from the
+   transcripts in workspaces.
+
 ### 3.2 The developer's model, after a second trial (on hold)
 
 The user put this on hold on 2026-12-19: the developer stays on Fable 5.2 and no second trial is run. What
@@ -171,14 +180,19 @@ such a trial has to show, since the first did not:
 - Opus 5.5 is taken when it fails no more often than Fable 5.2. The trial costs about what 60 developer runs
   cost.
 
-What the changes save, as a share of the agent jobs' cost in December:
+What the changes would save, as a share of the agent jobs' cost in December. These are projections from
+December's token counts and the trials' per-job costs, not measurements of a round from start to end:
 
-| Change | Saves |
+| Change | Projected |
 |---|---|
 | the developer's tools | 1.5% |
 | the five-minute cache of the judge's jobs | 2.4% |
-| the developer on Opus 5.5 (on hold, §3.2) | 21% |
-| the match agent on Opus 5.5 (after whole bindings, §4) | 18%, less what the added snippets cost |
+| the developer on Opus 5.5 (on hold, §3.2) | 21%, if it needs no more runs per issue |
+| the match agent on Opus 5.5 (after whole bindings, §4) | not estimated |
+
+A match job on Opus 5.5 costs half, which is 18% of the agent jobs' cost. What whole bindings add is not
+known: more snippets, and crop failures, reworks and debugging rounds of bindings that hold more. It is
+measured from start to end (§7) before a figure is given.
 
 ## 4. Whole bindings come first, in a spec of their own
 
@@ -214,8 +228,9 @@ follows it:
   > of the whole set must do. Where the record names only part of the files, the outcome is `blocked`.
 
 - With it, more datasets get a snippet of their own: 10 to 12 of 29 ended `needs_snippet`, against 7
-  without. Each is a developer run, a review and a second match. About a third of the bindings Fable 5.2 made
-  without it held a part of the dataset or of its annotations.
+  without. Each is a developer run and a review, after which the round takes the pull request's example
+  binding; there is no second match. About a third of the bindings Fable 5.2 made without it held a part of
+  the dataset or of its annotations.
 - With it, Opus 5.5 and Fable 5.2 end a match alike (§2.2) and a match job on Opus 5.5 costs half. Without
   it, Opus 5.5 binds a part more often.
 - A match job that binds many files runs longer: the one that bound 198 slides took 56 minutes.
@@ -238,15 +253,31 @@ change and not before.
 - The developer's command names the same tools with `--tools` as with `--allowedTools` and carries
   `--strict-mcp-config`.
 - The judge's command starts with the cache setting, and so does the diagnosis job's.
+- A record of an agent job holds its token counts per model; a job with no result line holds none.
 
 ## 7. Rollout
 
-1. §3.1 on the dev installation: the code on a branch, merged onto `dev`, then `mia restart`. The next
-   request on dev is the check: the first request of a developer job is 16,000 tokens smaller, and the judge's
-   jobs write a five-minute cache.
-2. Prod takes it with the release that follows.
-3. The models (§3.2, §4) change in an installation's configuration, on dev first, each after what it waits
-   for. Going back is a line there and a restart.
+1. §3.1 on the dev installation: the code on a branch, merged onto `dev`, then `mia restart`. Prod takes it
+   with the release that follows.
+2. It is checked on the first 50 developer runs and the first 200 jobs of the judge's model after the
+   restart, from their records and, for the first request, from the transcripts their workspaces still hold.
+   Each line is a failure when it does not hold, and the change is taken off `dev`:
+   - The first request of a developer run is under 18,000 tokens (December: 32,800).
+   - No developer run ends, or asks for a rework, for want of a tool.
+   - At least 80% of snippet issues take one developer run (December: 88%).
+   - Every cache write of a judge's job is a five-minute write, and a job costs less than in December (crop
+     judge $0.33, review judge $0.44, diagnosis $0.24).
+   - No more verdicts are unreadable than in December.
+3. A model (§3.2, §4) changes in an installation's configuration, on dev first, after what it waits for.
+   Going back is a line there and a restart. It is judged on a request of at least 100 datasets against the
+   same figures of December's records on Fable 5.2, and stays only when none is worse:
+   - what the agent jobs cost per dataset that ends `prepared`, every retry, rework and debugging round
+     counted;
+   - bindings that hold less than the record names, and labels bound to the wrong image, by the check the
+     whole-bindings spec brings and by reading a sample side by side;
+   - the share of snippet issues that take one developer run, and the reworks after it;
+   - the share of datasets that end `prepared`, and the time a dataset takes at the 95th percentile;
+   - jobs that end on their budget or their walltime.
 
 ## 8. Approaches
 
