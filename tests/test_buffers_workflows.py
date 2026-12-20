@@ -1679,6 +1679,20 @@ async def test_a_round_told_that_a_slot_was_freed_looks_at_once(env):
     assert m.of("slot_room") == [(["zenodo.org"],)]
 
 
+async def test_a_round_cancelled_while_a_dataset_waits_for_a_slot_gives_up_the_wait(env):
+    """Spec host-slots §5.3: a buffer round that ended while datasets waited for a host kept their wait notes
+    for 25 minutes, and its root kept the turn on the host that long. The pass that ends names every job that
+    waited as waiting no longer, and buffer-api tells the round that comes next."""
+    m = Mocks(plan=ONLY_U937, reservations={"stage": [ZENODO_FULL]})
+    async with started(env, m, signal="go") as h:
+        await until(lambda: m.of("release_lock"), m=m)
+        await settled(h, m)
+        await h.signal(MiaBuffer.cancel, ev("cancel", "12"))
+        await idle(h, m, "cancelled")
+    key = m.asked[0][0]
+    assert m.of("slot_room") == [([],)] and m.left == [("", [key])] and m.looked == [{}]
+
+
 async def test_a_look_that_found_nothing_free_is_followed_by_one_after_twice_as_long(env):
     """A round whose host stays full looked every five minutes for up to its day limit, some 44,000 events of a
     history Temporal ends at 51,200. Each look that finds nothing free doubles the time to the next, up to
@@ -1795,7 +1809,9 @@ async def test_a_dataset_that_would_start_to_wait_for_a_slot_after_the_timeout_i
         ("dropped", "still waiting-slot after 6e-05 days"),
         ("servable", ""),
     ]
-    assert len(m.of("reserve")) == 2 and len(m.of("submit")) == 1 and not m.of("slot_room")
+    assert len(m.of("reserve")) == 2 and len(m.of("submit")) == 1
+    # no look for room; the pass that ends names the dropped dataset's job as waiting no longer
+    assert m.of("slot_room") == [([],)] and m.left == [("", [m.of("reserve")[1][1]])]
 
 
 async def test_a_job_over_the_roots_jobs_at_once_waits_with_nothing_in_hand(env):

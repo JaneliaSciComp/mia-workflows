@@ -1045,18 +1045,24 @@ class MiaDataDataset:
         (`slot_wait`), and at once when buffer-api says that a slot was freed (`slot_freed`). A look is one
         activity and reserves nothing, so a round that waits for weeks stays within its history, and the
         reservation asked for next can still be refused. Each look renews the ledger's note that the job waits:
-        the repair agent reads a wait, never a round that hangs."""
+        the repair agent reads a wait, never a round that hangs. A round that is cancelled while it waits settles
+        the job it never started: that takes the note away, and buffer-api tells the round that comes next."""
         assert self.state.pins
         quiet, self.told_freed = 0, False  # looks that found nothing free; a slot freed before the wait is no news
-        while True:
-            with contextlib.suppress(TimeoutError):
-                await workflow.wait_condition(lambda: self.told_freed, timeout=slot_wait(quiet))
-            self.told_freed = False
-            look = ("slot_room", self.state.pins.root, [name], {key: [name] if name else []})
-            free = await self._act(*look, result_type=dict[str, int])
-            if free.get(name, 1) > 0:
-                return
-            quiet += 1
+        try:
+            while True:
+                with contextlib.suppress(TimeoutError):
+                    await workflow.wait_condition(lambda: self.told_freed, timeout=slot_wait(quiet))
+                self.told_freed = False
+                look = ("slot_room", self.state.pins.root, [name], {key: [name] if name else []})
+                free = await self._act(*look, result_type=dict[str, int])
+                if free.get(name, 1) > 0:
+                    return
+                quiet += 1
+        except asyncio.CancelledError:
+            if workflow.patched("withdraw-slot-wait"):
+                await self._settle(key)
+            raise
 
     async def _settle(self, key: str, fetched_bytes: int = 0, usd: float | None = None) -> None:
         """Close the job's reservation with what it cost (None when nobody knows: a job that never ended, or no
