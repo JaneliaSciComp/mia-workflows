@@ -605,4 +605,23 @@ started within ten seconds of each other, with the limit 3. Read from the job re
   after its last look; once only the request waited, a free slot stayed unused for 18 minutes. This is what
   the wake of §5.3 answers.
 
-Owed: what §5.3 only counts, the events a look costs; the same check with the wake.
+Owed: what §5.3 only counts, the events a look costs.
+
+### The check under contention, with the wake (2026-12-19)
+
+The same three roots on the same archive, with the wake of §5.3 and the limit 4 (the learned one). Read from
+the ledger's slot rows.
+
+- **A freed slot was taken within two seconds** by the round the settle woke, in 21 of the 37 grants that
+  followed a freed slot; 15 came more than half a minute after it. Every wait note of a dataset or buffer
+  round named its round.
+- **3.60 of 4 slots were held on average** over the 88 minutes in which somebody waited: all four for 66% of
+  the time, three for 29%, two for 6%.
+- **What kept a slot empty**, each time until a timed look:
+  - A settle wakes the one root that comes first. Once that root has taken its slot nothing tells the root
+    that comes next, so a second free slot stayed unused for one to three minutes.
+  - A snippet round is not woken and comes before every root that was given a slot (§5.3). While one
+    waited, a free slot went to no other root: it stayed unused for 110, 284 and 294 seconds.
+- A restart of the workers in the middle kept the four slots and the four open reservations.
+
+Not built: a wake after a reservation that leaves a slot free on the host, and a wake for snippet rounds.
