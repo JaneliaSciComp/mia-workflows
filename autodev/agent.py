@@ -114,6 +114,12 @@ def evidence_folder(cfg: Config, issue: int) -> Path | None:
     return folder if folder.is_dir() and not folder.is_symlink() else None
 
 
+# The only tools a developer job has. Naming them with --tools removes every other one (web search, subagents,
+# tools that act on the login's account), and --strict-mcp-config the connectors of the login: both work
+# outside the job's sandbox.
+DEVELOPER_TOOLS = "Bash,Read,Edit,Write,Glob,Grep"
+
+
 def job_script(cfg: Config, base_sha: str) -> str:
     """The shell script the csub job runs, with cwd = the round directory.
 
@@ -130,7 +136,8 @@ def job_script(cfg: Config, base_sha: str) -> str:
     return f"""set -u
 {path}cd repo || exit 1
 claude -p "$(cat ../prompt.md)" --model {quote(cfg.agent.model)} {STREAM_FLAGS}{budget} \\
-  --allowedTools "Bash,Read,Edit,Write,Glob,Grep" > ../{TRANSCRIPT_FILE} 2> ../claude.err
+  --allowedTools "{DEVELOPER_TOOLS}" --tools "{DEVELOPER_TOOLS}" --strict-mcp-config \\
+  > ../{TRANSCRIPT_FILE} 2> ../claude.err
 rc=$?
 tail -n 1 ../{TRANSCRIPT_FILE} > ../result.json
 git bundle create -q ../result.bundle {quote(base_sha)}..HEAD 2>> ../claude.err

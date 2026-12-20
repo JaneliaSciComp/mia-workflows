@@ -62,6 +62,58 @@ def test_reduce_stream_keeps_the_conversation_and_drops_tool_output():
     assert "TOOL-OUTPUT-1" not in json.dumps(reduced) and "OUT-2" not in json.dumps(reduced)
 
 
+def test_reduce_stream_keeps_the_tokens_of_each_model_and_the_first_request():
+    """The counts are read from `modelUsage`: the line's `usage` can hold the last request alone."""
+    opus = {"inputTokens": 104, "outputTokens": 47836, "cacheReadInputTokens": 5450678, "costUSD": 3.47}
+    opus.update(cacheCreationInputTokens=137868, cacheCreationEphemeral5mInputTokens=0)
+    opus.update(cacheCreationEphemeral1hInputTokens=137868, contextWindow=1000000)
+    haiku = {"inputTokens": 13416, "outputTokens": 621, "costUSD": 0.01}
+    first = {"input_tokens": 2, "cache_creation_input_tokens": 30000, "cache_read_input_tokens": 2798}
+    stream = "\n".join(
+        [
+            line("assistant", message={"content": [], "usage": {"input_tokens": 9}}, parent_tool_use_id="t1"),
+            line("assistant", message={"content": [], "usage": first}),
+            line("assistant", message={"content": [], "usage": {"input_tokens": 5}}),
+            line("result", usage={"cache_creation_input_tokens": 2294}, modelUsage={"opus": opus, "haiku": haiku}),
+        ]
+    )
+    reduced = reduce_stream(stream)
+    assert reduced["first_request_tokens"] == 32800  # the main agent's first answer, not a sub-agent's
+    assert reduced["tokens"]["opus"] == {
+        "input": 104,
+        "output": 47836,
+        "cache_read": 5450678,
+        "cache_write": 137868,
+        "cache_write_5m": 0,
+        "cache_write_1h": 137868,
+        "cost_usd": 3.47,
+    }
+    assert reduced["tokens"]["haiku"] == {"input": 13416, "output": 621, "cost_usd": 0.01}
+
+
+@pytest.mark.parametrize(
+    "usage, kept",
+    [
+        (None, {}),
+        ("a string", {}),
+        ([{"inputTokens": 1}], {}),
+        ({"opus": "no table", "haiku": []}, {}),
+        ({"opus": {"inputTokens": -1, "outputTokens": True, "costUSD": "free"}}, {}),
+        ({"opus": {"inputTokens": 3, "outputTokens": 2.5, "cacheReadInputTokens": None}}, {"opus": {"input": 3}}),
+    ],
+)
+def test_reduce_stream_keeps_what_it_can_read_of_the_tokens(usage, kept):
+    """A result line is a job's output: a count that is no whole number is left out, and the rest is kept."""
+    odd_answer = line("assistant", message={"content": [], "usage": {"input_tokens": "many"}})
+    reduced = reduce_stream(odd_answer + "\n" + line("result", total_cost_usd=0.5, modelUsage=usage))
+    assert (reduced["tokens"], reduced["first_request_tokens"], reduced["cost_usd"]) == (kept, None, 0.5)
+
+
+def test_reduce_stream_of_a_run_with_no_result_line_holds_no_tokens():
+    reduced = reduce_stream(line("assistant", message={"content": [], "usage": {"input_tokens": 7}}))
+    assert (reduced["tokens"], reduced["first_request_tokens"], reduced["cost_usd"]) == ({}, 7, None)
+
+
 @pytest.mark.parametrize("text", ["", "{", '{"type": "assistant", "message": 3}\n{"type": "user"}', "\x00\x01"])
 def test_reduce_stream_survives_a_broken_stream(text):
     assert reduce_stream(text)["turns"] == []

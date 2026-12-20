@@ -41,6 +41,17 @@ USAGE_FIELDS = (
     ("cpu_time_s", "cpu_used", "s"),
     ("run_time_s", "run_time", "s"),
 )
+# the tokens an agent run counted for one model: the record's name for a count, and the result line's
+TOKEN_FIELDS = (
+    ("input", "inputTokens"),
+    ("output", "outputTokens"),
+    ("cache_read", "cacheReadInputTokens"),
+    ("cache_write", "cacheCreationInputTokens"),
+    ("cache_write_5m", "cacheCreationEphemeral5mInputTokens"),
+    ("cache_write_1h", "cacheCreationEphemeral1hInputTokens"),
+)
+REQUEST_FIELDS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")  # what a request sent
+MODELS_KEPT = 16  # a run names a model or two; a result line that names more is cut here
 STREAM_FLAGS = "--output-format stream-json --verbose"  # how an agent command prints its whole conversation
 TRANSCRIPT_FILE = "claude.jsonl"  # where an agent job's script keeps that stream, in its workspace
 
@@ -246,14 +257,48 @@ def _blocks(message: Any) -> list[dict]:
     return [block for block in content if isinstance(block, dict)] if isinstance(content, list) else []
 
 
+def _whole(value: Any) -> int | None:
+    """A count as a job's output gives it: a whole number that is not negative, else None."""
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+def _tokens(usage: Any) -> dict[str, dict]:
+    """The result line's `modelUsage` as the counts a record keeps, per model: each count that is there as a
+    whole number, and the model's cost. The line's `usage` is not read: it has no place for a second model and
+    can hold the last request alone."""
+    kept: dict[str, dict] = {}
+    for model, figures in list(usage.items())[:MODELS_KEPT] if isinstance(usage, dict) else []:
+        if not isinstance(model, str) or not isinstance(figures, dict):
+            continue
+        counts: dict[str, int | float] = {
+            name: figures[field] for name, field in TOKEN_FIELDS if _whole(figures.get(field)) is not None
+        }
+        cost = figures.get("costUSD")
+        if isinstance(cost, int | float) and not isinstance(cost, bool):
+            counts["cost_usd"] = float(cost)
+        if counts:
+            kept[model[:INPUT_CHARS]] = counts
+    return kept
+
+
+def _request_tokens(message: Any) -> int | None:
+    """What one request sent, from the usage of its answer: the tokens read new, written to the cache and read
+    from it. None for an answer that gives none of the three."""
+    usage = message.get("usage") if isinstance(message, dict) else None
+    counts = [_whole(usage.get(name)) for name in REQUEST_FIELDS] if isinstance(usage, dict) else []
+    return sum(count for count in counts if count is not None) if any(c is not None for c in counts) else None
+
+
 def reduce_stream(text: str) -> dict:
     """An agent's `--output-format stream-json` output as the conversation worth keeping: every assistant text
     and thinking block whole, every tool call as its name and input, and no tool output (a failed call is
-    marked). Hook, rate-limit and other bookkeeping lines are dropped. The stream is a job's output: a line
+    marked), with what the run counted: its cost, its turns, the size of its first request and the tokens of
+    each model. Hook, rate-limit and other bookkeeping lines are dropped. The stream is a job's output: a line
     that is not the JSON expected is skipped."""
     turns: list[dict] = []
     calls: dict[str, dict] = {}
     found: dict[str, Any] = {"model": "", "cost_usd": None, "num_turns": None, "duration_ms": None}
+    found.update(first_request_tokens=None, tokens={})
     for line in text.splitlines():
         try:
             event = json.loads(line)
@@ -265,6 +310,8 @@ def reduce_stream(text: str) -> dict:
         if kind == "system" and event.get("subtype") == "init" and isinstance(event.get("model"), str):
             found["model"] = event["model"]
         elif kind == "assistant":
+            if found["first_request_tokens"] is None and not sub:
+                found["first_request_tokens"] = _request_tokens(event.get("message"))
             for block in _blocks(event.get("message")):
                 turn: dict[str, Any] | None = None
                 if block.get("type") == "text" and block.get("text"):
@@ -290,6 +337,7 @@ def reduce_stream(text: str) -> dict:
             for name in ("num_turns", "duration_ms"):
                 if isinstance(event.get(name), int):
                     found[name] = event[name]
+            found["tokens"] = _tokens(usage)
             if not found["model"] and isinstance(usage, dict):
                 found["model"] = next((key for key in usage if isinstance(key, str)), "")
     return {**found, "turns": turns}

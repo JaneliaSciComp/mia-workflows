@@ -3635,7 +3635,9 @@ the artifact's volumes and fails its dataset. The buffer then serves at its floo
 <p>A judge is an agent job that gives a verdict on another agent's work: the crop judge on a set of crops, the review
 judge on a pull request's head.</p>
 <p>A judge job (<code>mia_core/judge</code>) is <code>claude -p</code> with <code>Read,Glob,Grep</code> only and no
-hosts of its own. It runs over an evidence directory that the worker builds (<code>evidence.build</code>). The
+hosts of its own. Its command sets <code>CLAUDE_CODE_PROMPT_CACHE_TTL=5m</code>: a judge's requests follow each
+other within minutes, and a cache that lasts five minutes costs less to write than one that lasts an hour. It runs
+over an evidence directory that the worker builds (<code>evidence.build</code>). The
 directory holds these, listed with sha256 in <code>evidence.json</code>:</p>
 <ul>
 <li>the gate's question, <code>prompts/&lt;gate&gt;.md</code>, versioned by its hash;</li>
@@ -3800,7 +3802,11 @@ job end, it writes:</p>
 <li>what LSF says it used;</li>
 <li>the last 64 kB of stdout and stderr;</li>
 <li>for an agent job (<code>JobSpec.transcript_file</code>), its prompt and its conversation: text, thinking and tool
-calls, no tool output, credentials scrubbed.</li>
+calls, no tool output, credentials scrubbed;</li>
+<li>for an agent job, what its run counted: the cost, the turns, the size of its first request
+(<code>first_request_tokens</code>) and, per model, the tokens read, written as output, written to the prompt cache
+(in all, and to the cache of five minutes and of an hour) and read from it (<code>tokens</code>). The counts are the
+result line's <code>modelUsage</code>; a count that line does not give is left out.</li>
 </ul>
 <p>LSF's reason and what LSF says it used both come from csub's last status of the job. <code>CsubJobs</code> leaves
 them out when csub has none.</p>

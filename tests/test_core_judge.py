@@ -199,6 +199,7 @@ def test_command_is_read_only():
     assert '--allowedTools "Read,Glob,Grep"' in cmd and '--tools "Read,Glob,Grep"' in cmd
     assert "--restricted" in cmd and "--strict-mcp-config" in cmd
     assert "--max-budget-usd 2.0" in cmd and "--model opus" in cmd
+    assert cmd.startswith("CLAUDE_CODE_PROMPT_CACHE_TTL=5m claude -p ")  # a judge's cache lasts five minutes
     # the whole conversation is kept for the job's record; the result object is still read from claude.json
     assert "--output-format stream-json --verbose" in cmd and "> claude.jsonl 2> claude.err" in cmd
     assert cmd.endswith('rc=$?\ntail -n 1 claude.jsonl > claude.json\n(exit "$rc")')

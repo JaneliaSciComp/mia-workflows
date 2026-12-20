@@ -646,6 +646,11 @@ installation's configuration names.</p>
   They neutralize text before posting it to GitHub. Job sandboxes cannot write the job-record directory.
 </p>
 <p>
+  An agent job has only the tools its command names. Claude Code's web search, the connectors of its login and
+  the tools that act on that account do their work on Anthropic's side, where no sandbox and no host approval
+  applies, so no agent command leaves them in.
+</p>
+<p>
   Network access follows the csub broker policy. A person approves a host for one dataset or for all datasets: on a
   dataset's Hosts card, on the Hosts tab or when starting a run. Each approval is a row of the ledger that
   regenerates the broker policy.

@@ -70,6 +70,13 @@ def test_job_script_runs_claude_and_bundles(tmp_path):
     assert run_git("bundle", "list-heads", str(d / "result.bundle"), cwd=d)
 
 
+def test_job_script_gives_the_developer_only_its_tools(tmp_path):
+    """Web search, the login's connectors and its account tools run outside the sandbox: the job has none."""
+    script = job_script(make_cfg(tmp_path), "abc")
+    tools = '"Bash,Read,Edit,Write,Glob,Grep"'
+    assert f"--allowedTools {tools} --tools {tools} --strict-mcp-config" in script
+
+
 def test_job_script_budget_flag(tmp_path):
     assert "--max-budget-usd 5.0" in job_script(make_cfg(tmp_path, agent={"max_budget_usd": 5}), "abc")
     assert "--max-budget-usd" not in job_script(make_cfg(tmp_path), "abc")
