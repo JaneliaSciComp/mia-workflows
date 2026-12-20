@@ -100,6 +100,13 @@ def test_release_to_needs_host_and_root(tmp_path):
         release_to("v2", "prod.example.org", tmp_path, run=fake_run([]))
 
 
+def test_release_to_refuses_a_tag_before_it_pushes(tmp_path):
+    calls = []
+    with pytest.raises(LayoutError, match="release tag"):
+        release_to("v2; rm -rf x", "prod.example.org:/r", tmp_path, run=fake_run(calls))
+    assert calls == []
+
+
 def test_release_rebuilds_a_release_whose_install_never_finished(tmp_path):
     root, calls = layout(tmp_path), []
     (root / "releases/v2").mkdir()  # cloned, but no mia.yaml link: the install did not finish

@@ -236,3 +236,10 @@ def test_release_layout_error_is_one_line(monkeypatch, capsys):
     monkeypatch.setattr(cli.release, "release", refuse)
     with pytest.raises(SystemExit, match="not laid out"):
         cli.main(["release", "v2"])
+
+
+def test_pause_works_while_a_service_block_is_invalid(tmp_path, monkeypatch):
+    manifest = tmp_path / "mia.yaml"
+    manifest.write_text("services: {broken: {app: no-such-app}}\n")
+    monkeypatch.setenv("MIA_CONFIG", str(manifest))
+    assert cli.main(["pause"]) == 0 and "pause: true" in manifest.read_text()

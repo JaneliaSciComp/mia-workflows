@@ -135,20 +135,20 @@ def cmd_init_token(stack: Stack, args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_pause(stack: Stack, args: argparse.Namespace) -> int:
+def cmd_pause(args: argparse.Namespace) -> int:
     """Set `autonomy.pause: true` in the manifest; every worker re-reads it before its next job."""
     set_pause(manifest_path(args.manifest), True)
     print("paused: every workflow stops at its next job; mia resume lifts it")
     return 0
 
 
-def cmd_resume(stack: Stack, args: argparse.Namespace) -> int:
+def cmd_resume(args: argparse.Namespace) -> int:
     set_pause(manifest_path(args.manifest), False)
     print("resumed")
     return 0
 
 
-def cmd_judge(stack: Stack, args: argparse.Namespace) -> int:
+def cmd_judge(args: argparse.Namespace) -> int:
     """`mia judge eval <gate> <dir>`: run the judge over an evaluation set with the manifest's `judge` block
     (spec autonomous-gates §9) and print the per-category table."""
     data = read_manifest(manifest_path(args.manifest))
@@ -185,10 +185,9 @@ COMMANDS = {
     "attach": cmd_attach,
     "exec": cmd_exec,
     "init-token": cmd_init_token,
-    "pause": cmd_pause,
-    "resume": cmd_resume,
-    "judge": cmd_judge,
 }
+# these read mia.yaml themselves and no service block of it, so they work while one is invalid
+MANIFEST_COMMANDS = {"pause": cmd_pause, "resume": cmd_resume, "judge": cmd_judge}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -229,6 +228,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.cmd == "release":  # no manifest: it runs from any checkout with an origin
         return cmd_release(args)
+    if args.cmd in MANIFEST_COMMANDS:
+        return MANIFEST_COMMANDS[args.cmd](args)
     stack = Stack(load_manifest(args.manifest))
     return COMMANDS[args.cmd](stack, args)
 
