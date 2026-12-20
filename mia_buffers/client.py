@@ -276,7 +276,7 @@ class BufferDataset(Base):
         if self._size is None:
             raise ValueError("n_samples is required for the train split (a virtual epoch)")
         super().__init__()
-        if not hasattr(Base, "_sanity_check") or Base is _Base:
+        if Base is _Base:
             self._sanity_check()  # muvit's metaclass runs it on construction; mirror that without muvit
 
     @property
