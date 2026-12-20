@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from collections import Counter
 from pathlib import Path, PurePosixPath
 from urllib.parse import unquote, urlsplit
 
@@ -36,7 +37,7 @@ def drop_names(urls: list[str]) -> list[tuple[str, str]]:
         parts = urlsplit(url)
         name = unquote(parts.path.rsplit("/", 1)[-1]) if not parts.query else ""
         wanted.append(name if "." in name.strip(".") and _SAFE_NAME.fullmatch(name) else "")
-    counts = {name: wanted.count(name) for name in wanted}
+    counts = Counter(wanted)
     return [
         (url, name if name and counts[name] == 1 else f"file-{i}")
         for i, (url, name) in enumerate(zip(files, wanted, strict=True))
