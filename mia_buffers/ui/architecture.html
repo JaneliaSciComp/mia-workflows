@@ -646,9 +646,10 @@ installation's configuration names.</p>
   They neutralize text before posting it to GitHub. Job sandboxes cannot write the job-record directory.
 </p>
 <p>
-  An agent job has only the tools its command names. Claude Code's web search, the connectors of its login and
-  the tools that act on that account do their work on Anthropic's side, where no sandbox and no host approval
-  applies, so no agent command leaves them in.
+  An agent job has only the tools its command names. Claude Code's web search is run by Anthropic, where no
+  sandbox and no host approval applies, and its tools that act on the login's account talk to Anthropic's hosts,
+  which every agent job has. No agent command leaves them in. A connector of the login is reached at its own
+  host, through the job's proxy, so a job uses one only if that host is approved for it; the commands load none.
 </p>
 <p>
   Network access follows the csub broker policy. A person approves a host for one dataset or for all datasets: on a
