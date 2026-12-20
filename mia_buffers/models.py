@@ -74,7 +74,7 @@ class RevokedSignal:
 
 @dataclass
 class RevokedArtifacts:
-    """What a `buffer:revoke` touched: the reject assessments written, the volumes and records they cover."""
+    """What a `revoke` touched: the reject assessments written, the volumes and records they cover."""
 
     assessments: list[str] = field(default_factory=list)
     volumes: list[str] = field(default_factory=list)
@@ -200,14 +200,14 @@ class SourcingLimits:
 
 @dataclass
 class DatasetIssue:
-    """What `nudge_dataset` found or did on the dataset's mia-data issue: its number, its `data:<stage>` (or
-    `new`), whether `data:go` was added now, and a note for the issue comment."""
+    """What a nudge (`Activities._nudge`) found or did about a dataset: the dataset's number, its stage (or
+    `new`), whether an action was sent to it now, and a note for the timeline."""
 
     number: int
     stage: str
     nudged: bool
     note: str = ""
-    folder: str = ""  # the dataset folder under storage_root, where the poller watches for binding.yaml
+    folder: str = ""  # the dataset folder under storage_root
 
 
 @dataclass
@@ -228,8 +228,8 @@ class DatasetStatus:
     status: str = "pending"
     volumes: int = 0
     reason: str = ""
-    issue: int | None = None  # the dataset's issue number in the datasets repo, once looked up
-    folder: str = ""  # <storage_root>/<folder>/binding.yaml is what the poller watches while waiting-dataset
+    issue: int | None = None  # the dataset's number, once looked up
+    folder: str = ""  # <storage_root>/<folder> holds the dataset's binding.yaml
     voxel_size_nm: dict[str, float] | None = None  # from the plan, handed to the stage job
     weight: float = 0.0  # the plan's weight, so the heaviest datasets are staged first
     rebuilds: int = 0  # times a degraded (missing) pyramid was staged again
@@ -239,7 +239,7 @@ class DatasetStatus:
 
 @dataclass
 class BufferState:
-    """The durable state of one buffer issue's workflow, carried across continue_as_new."""
+    """The durable state of one buffer's workflow, carried across continue_as_new."""
 
     issue: int
     schema: int = 1
@@ -318,7 +318,7 @@ class PrepPins:
 @dataclass
 class PrepOutcome:
     """What `prep_nudge` found or did for one record: opened | nudged | in-progress | prepared |
-    shelved | done-unpublished | unknown; `issue` is its dataset issue in the datasets repo, when looked up."""
+    shelved | done-unpublished | unknown; `issue` is the dataset's number, when looked up."""
 
     record: str
     outcome: str

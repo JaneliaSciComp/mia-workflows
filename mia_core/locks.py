@@ -1,4 +1,4 @@
-"""Lock files on host-local disk: one JSON file per (kind, key), taken with O_EXCL, kept alive by heartbeats."""
+"""Lock files on host-local disk: one JSON file per (kind, key), taken by hard-linking a complete file into place, kept alive by heartbeats."""
 
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ class Holder:
 
 
 class LockDir:
-    """Locks under `<root>/<kind>/<key>`; `root` must be host-local disk (O_EXCL is not safe on NFS)."""
+    """Locks under `<root>/<kind>/<key>`; `root` must be host-local disk (a link that fails because the name exists is not safe on NFS)."""
 
     def __init__(self, root: Path, now: Callable[[], float] = time.time) -> None:
         self.root = root

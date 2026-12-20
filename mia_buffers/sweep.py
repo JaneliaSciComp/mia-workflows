@@ -263,8 +263,8 @@ class Sweep:
             evidence.append(await self._evidence(timeline, skipped))
 
     async def _evidence(self, timeline: dict, skipped: set[str]) -> dict:
-        """The subject's evidence: its timeline and actions, and for a working one its run, the jobs of its
-        round and the party it waits for."""
+        """The subject's evidence: its timeline and actions, for a working one its run and the jobs of its
+        round, and for a working one, a dataset or a request the party it waits for."""
         view = timeline["subject"]
         kind, number = view["kind"], view["number"]
         item = {"subject": timeline["subject"], "entries": timeline["entries"], "actions": timeline["actions"]}
@@ -385,8 +385,8 @@ class Sweep:
         return jobs
 
     async def _party(self, item: dict, skipped: set[str]) -> dict | None:
-        """Who the working subject waits for, and whether they are at work: autodev for a dataset whose round
-        waits on a snippet, its datasets for a request. None when it waits for nobody."""
+        """Who the subject waits for, and whether they are at work: autodev for a dataset whose round waits on
+        a snippet or stopped, its datasets for a request. None when it waits for nobody."""
         subject = item["subject"]
         if subject["kind"] == "dataset" and (subject["stage"] in DEVELOP_STAGES or standing(subject) == "stopped"):
             issue = await self._snippet_issue(item)

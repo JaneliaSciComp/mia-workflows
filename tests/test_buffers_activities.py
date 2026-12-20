@@ -2517,7 +2517,7 @@ async def test_a_request_that_says_again_starts_prepared_and_stopped_datasets_to
 
 async def test_a_request_that_says_again_starts_a_dataset_at_review_over(acts, gateway):
     """A set that waits at review is dropped for a new round when the request says `again`; without it the
-    dataset is left to its review (test_nudge_dataset_in_a_round_or_at_review_is_left_alone)."""
+    dataset is left to its review (test_nudge_dataset_in_a_round_is_left_alone)."""
     prep_issue(acts, records=[U937], again=True)
     await acts.prep_admit(8, "21")
     acts.registry.put_dataset(U937, state="in-progress", data_stage="review", issue=5)

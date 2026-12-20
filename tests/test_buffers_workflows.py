@@ -223,7 +223,7 @@ class Mocks(Held):
         async def read_binding(round_id: str, record: str) -> BindingInfo:
             rec("read_binding", record)
             if record in self.unbound and record not in self.bound:
-                return BindingInfo(False, errors=[f"no prepared dataset at /s/{record}: the dataset is not data:done"])
+                return BindingInfo(False, errors=[f"no prepared dataset at /s/{record}: the dataset is not at `done`"])
             manual = next(d.manual for d in self.plan.pool if d.record == record)
             default = (
                 BindingInfo(True, f"/s/{record}.yaml", "bh", [], [[f"manual://{record}/a.zip", "a.zip"]])

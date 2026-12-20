@@ -296,7 +296,7 @@ def withdrawn_snippets(checkout: Path) -> dict[str, str]:
 
 
 class Activities:
-    """The activity implementations, bound to the three GitHub clients (data, snippets and catalog repos),
+    """The activity implementations, bound to the GitHub clients (the data, snippets and catalog repos, and the catalog's writer),
     the csub job runner and the Temporal client.
 
     `bot` is the GitHub login mia-data posts as. `probe` returns the csub policy's allowed_hosts patterns;
@@ -1626,7 +1626,7 @@ class Activities:
         Top-level errors or n == 0 mean nothing was verified. With `crop_workspace`, n_effective, crop_errors and
         host_not_allowed come from the crop job's report.json, and bytes_fetched from it or, for a crop job that
         left none, from its record's transfers (`_bytes_fetched`). With `record` (a trusted crop job that held the raw-cache
-        lock), the record's raw asset row is put to the registry first, with the urls of the crop job's binding."""
+        lock), the record's raw asset row is put to the registry first, as the cache is on disk."""
         if record is not None:
             await asyncio.to_thread(self._put_raw_asset, record)
         report = _job_json(workspace, "verify.json")

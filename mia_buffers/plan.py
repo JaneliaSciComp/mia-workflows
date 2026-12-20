@@ -285,8 +285,7 @@ def bound_access(rows: list[dict]) -> dict[str, list[str]]:
 def gathered(shapes: list[dict[str, int]] | None, access: list[str] | None) -> list[int]:
     """The arrays of a binding whose crops a stage gathers on planes chosen at random, by their place in the
     binding: those a read of costs the plane it lies in (`plane`) and that hold more than one plane, of one frame
-    or of several. None for a dataset whose row says no access, which was prepared before a crop job reported one:
-    its crops are placed each by itself."""
+    or of several. Empty for a dataset whose row says no access: its crops are placed each by itself."""
     if not shapes or not access or len(shapes) != len(access):
         return []
     held = zip(shapes, access, strict=True)

@@ -1,5 +1,6 @@
-"""The `mia-buffers` command line: `plan` (offline planner), `serve` (buffer-api), `register` (plan → buffer) and
-the deployment's `worker`, `schedule` and `init-labels` (which read mia_buffers.yaml)."""
+"""The `mia-buffers` command line: `plan` (offline planner), `raw` (a record's raw cache under its files' names),
+`serve` (buffer-api), `register` (plan → buffer), the syncs `catalog`, `datasets` and `assets`, `retire`, and the
+deployment's `worker`, `schedule`, `check` and `init-labels` (which read mia_buffers.yaml)."""
 
 from __future__ import annotations
 
@@ -449,7 +450,7 @@ async def cmd_datasets_sync(cfg: Config, args: argparse.Namespace) -> int:
 
 async def cmd_retire(cfg: Config, args: argparse.Namespace) -> int:
     """Release a buffer's references and archive its draws by hand, then write its `retired` event (buffer-api then
-    refuses its consumers). The issue's stage stays as it is: this is a `buffer:retire` without the workflow."""
+    refuses its consumers). The subject's stage stays as it is: this is the `retire` action without the workflow."""
     try:
         with Registry.from_config(cfg.service) as registry:
             retired = registry.retire(args.buffer)
@@ -512,7 +513,7 @@ def main(argv: list[str] | None = None) -> int:
     for name, help_text in (
         ("serve", "run buffer-api, the sampler and ledger for buffers (spec §5)"),
         ("worker", "run the Temporal workers (main and await queues)"),
-        ("schedule", "create or update the keeper Schedule (and delete a stray poll Schedule)"),
+        ("schedule", "create or update the keeper and repair Schedules (and delete a stray poll or cleaner Schedule)"),
         ("init-labels", "create the buffer:* labels on the issue repo"),
         (
             "check",

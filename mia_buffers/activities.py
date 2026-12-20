@@ -281,7 +281,7 @@ class Activities:
         """Write the gate verdict as one assessment per staged artifact among the buffer's volumes, then ask the
         policy per artifact; the records of an artifact it does not authorize come back in `refused`. An artifact
         whose newest assessment is a reject (a revocation) gets no approve: only a deliberate re-judgment or a repair
-        publication supersedes that."""
+        publication supersedes that. `issue` and `round_id` are recorded in histories and not read."""
         registry = self.registry
         rows = await asyncio.to_thread(registry.volumes, buffer_id)
         records: dict[str, list[str]] = {}
@@ -334,7 +334,8 @@ class Activities:
     @mia_permanent_errors
     async def revoke_targets(self, issue: int, actor: str, until: str) -> list[str]:
         """The records a revoke names: those of the revoke action whose time is `until` (the workflow passes the
-        event's own time, which is why an action's `at` is stored exactly as sent; spec webapp-actions §6)."""
+        event's own time, which is why an action's `at` is stored exactly as sent; spec webapp-actions §6).
+        `actor` is recorded in histories and not read."""
         found_subject = await asyncio.to_thread(self.registry.timeline, "buffer", issue)
         for action in (found_subject or {}).get("actions", []):
             if action["action"] == "revoke" and action["at"] == until:
@@ -347,7 +348,8 @@ class Activities:
         self, round_id: str, buffer_id: str, records: list[str], by: str, summary: str
     ) -> RevokedArtifacts:
         """For each distinct artifact among the buffer's volumes of `records`: a reject assessment (gate `staged`)
-        and the quarantine mark on its asset row. Records with no volume in this buffer are left out."""
+        and the quarantine mark on its asset row. Records with no volume in this buffer are left out. `round_id`
+        is recorded in histories and not read."""
         registry, at = self.registry, time.time()
         rows = await asyncio.to_thread(registry.volumes, buffer_id)
         wanted = set(records)
@@ -721,7 +723,7 @@ class Activities:
             max_tick_minutes=MAX_POLL_MINUTES,
         )
 
-    # --- the issue ---------------------------------------------------------------------------
+    # --- the timeline ------------------------------------------------------------------------
 
     @activity.defn(name="set_stage")
     @mia_permanent_errors
@@ -1151,7 +1153,7 @@ class Activities:
                 False,
                 errors=[
                     f"no prepared dataset at {dataset_dir}: mia-data saves binding.yaml with a matching manifest.json"
-                    " (the dataset is not data:done)"
+                    " (the dataset is not at `done`)"
                 ],
             )
         if row["record"] != record:
@@ -1447,7 +1449,8 @@ class Activities:
     async def check_quota(self, round_id: str, record: str) -> QuotaCheck:
         """Whether the raw cache, as the registry sums it, is within `quota.raw_bytes` (0 is no limit). The record
         is charged nothing: what its stage adds is known only once its readers have run. A RegistryError
-        propagates: the workflow retries rather than stage past the quota."""
+        propagates: the workflow retries rather than stage past the quota. `round_id` and `record` are recorded
+        in histories and not read."""
         limit = int(self.cfg.quota.raw_bytes)
         if limit == 0:
             return QuotaCheck(True)
@@ -1639,7 +1642,8 @@ class Activities:
     @activity.defn(name="buffer_event")
     @mia_permanent_errors
     async def buffer_event(self, buffer_id: str, kind: str, detail: str = "") -> None:
-        """Append a lifecycle event to a buffer that is not the round's own (a superseded one), best effort."""
+        """Append a lifecycle event to a buffer, best effort: to one that is not the round's own (a superseded
+        one), and in a run without `serving-state` the `approved` of the round's own."""
         registry = self.registry
         await asyncio.to_thread(
             best_effort,
@@ -1670,7 +1674,7 @@ class Activities:
         """Release the buffer's references and archive its draws ({refs, draws, archive}), then write its `retired`
         event (best effort; buffer-api then refuses its consumers). A round that ended before sourcing was never
         registered (its events precede its config): nothing to release, the event alone. A failed retire raises,
-        so the workflow retries."""
+        so the workflow retries. `round_id` is recorded in histories and not read."""
         registry = self.registry
         try:
             retired = await asyncio.to_thread(registry.retire, buffer_id)

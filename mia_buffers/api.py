@@ -1,8 +1,11 @@
-"""buffer-api: the one sampler and ledger for a buffer, as a small HTTP service (spec v0.5 §5).
+"""buffer-api: the installation's registry as one small HTTP service. It holds the subjects (datasets, buffers,
+requests) with their timelines and actions, the prepared datasets, the buffers with their volumes, the sampler
+that serves their crops, the host approvals, the budgets and host slots, the repair agent's cases and the job
+records, and it serves the page.
 
 `BufferService.handle` does all routing and validation without sockets; `make_server` wraps it in the standard
-library's threading HTTP server. Consumers are untrusted (§7): bodies are validated strictly and a consumer can
-only name its split.
+library's threading HTTP server. Consumers are untrusted (spec training-buffers §7): bodies are validated
+strictly and a consumer can only name its split.
 """
 
 from __future__ import annotations

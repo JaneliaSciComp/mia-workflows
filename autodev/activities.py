@@ -284,7 +284,7 @@ class Activities:
         """Submit the round's agent job. Where the worker has a registry, the job first takes a slot on each host
         its issue names (`_slots`); a host with none free leaves the job unsubmitted, and the answer says why
         (`waits`)."""
-        from csub import CsubError  # pixi-only dependency, imported where used (as in agent.csub_client)
+        from csub import CsubError  # pixi-only dependency, imported where used (as in jobs.csub_client)
 
         await refuse_while_paused()
         # an issue names its job's hosts only when a bot this deployment trusts opened it
@@ -452,7 +452,7 @@ class Activities:
     @activity.defn(name="submit_judge")
     @permanent_errors
     async def submit_judge(self, request: SubmitInput) -> JobRef:
-        from csub import CsubError  # pixi-only dependency, imported where used (as in agent.csub_client)
+        from csub import CsubError  # pixi-only dependency, imported where used (as in jobs.csub_client)
 
         await refuse_while_paused()
         try:

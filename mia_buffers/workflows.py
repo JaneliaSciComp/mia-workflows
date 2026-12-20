@@ -315,7 +315,7 @@ class MiaBuffer:
 
     @workflow.signal
     def plan(self, event: LabelEvent) -> None:
-        """`buffer:plan`: a round that waits at the plan too (its event's kind says so; spec §15)."""
+        """The `plan` action: a round that waits at the plan too (its event's kind says so; spec §15)."""
         self.go_events.append(event)
 
     @workflow.signal
@@ -335,7 +335,7 @@ class MiaBuffer:
 
     @workflow.signal
     def revoke(self, event: LabelEvent) -> None:
-        """`buffer:revoke`: the records named as `/revoke <record>` lines by the same person leave this buffer."""
+        """The `revoke` action: the records its payload names leave this buffer."""
         self.lifecycle.append(("revoke", event, ""))
 
     @workflow.signal
@@ -943,7 +943,7 @@ class MiaBuffer:
                 )
                 if self._ready_now() or all(task.done() for task in tasks):
                     break
-                # d-lifecycle: a keep or retire label while sourcing is refused now, not once the buffer is ready
+                # d-lifecycle: a keep or retire while sourcing is refused now, not once the buffer is ready
                 await self._refuse_lifecycle(SOURCING, sum(not task.done() for task in tasks))
         except TimeoutError:
             self.timed_out = True
@@ -972,7 +972,7 @@ class MiaBuffer:
                 "stopped", f"weighting groups below ready.min_fraction {state.min_fraction:g}: {groups}; {reasons}"
             )
             return False
-        await self._refuse_queued()  # labels that arrived while sourcing ran were busy, as in mia-data
+        await self._refuse_queued()  # actions that arrived while sourcing ran were busy, as in mia-data
         return True
 
     # --- the staged gate (staged-gate, spec §15) ------------------------------------------------------
@@ -1084,7 +1084,7 @@ class MiaBuffer:
         return render_staged(rows, self._groups(), state.min_fraction, summary)
 
     async def _staged_gate(self, tasks: list[asyncio.Task], limits: SourcingLimits, deadline: asyncio.Task) -> bool:
-        """Stop at `buffer:staged` with the board and wait: an approve newer than the staged comment serves the
+        """Stop at `staged` with the board and wait: an approve newer than the staged entry serves the
         buffer as it is (True); a go abandons the waiting datasets for a new round, the keeper's retire ends the
         round (False). A dataset that lands meanwhile gets a fresh board; the day limit drops the waiting ones.
         Stage jobs may still run here (`_enough`): they go on through the approve, and a go is refused while
@@ -1286,7 +1286,7 @@ class MiaBuffer:
         return True
 
     async def _revoke_label(self, event: LabelEvent) -> bool:
-        """`buffer:revoke`: the records the actor named in `/revoke` lines (within the pool) have their artifacts
+        """The `revoke` action: the records its payload names (within the pool) have their artifacts
         rejected and quarantined, then the buffer is degraded as the keeper's `revoked` signal would do it."""
         state = self.state
         assert state.round_id and state.buffer_id
@@ -2259,8 +2259,8 @@ class MiaBuffer:
 
 @workflow.defn(name="MiaPrep")
 class MiaPrep:
-    """One preparation request issue: each `prep:go` hands the records it names to mia-data and follows them in
-    the registry to `prep:done` (each prepared or shelved) or `prep:stopped`. One round at a time. A request
+    """One preparation request: each `go` hands the records it names to mia-data and follows them in the
+    registry to `done` (each prepared or shelved) or `stopped`. One round at a time. A request
     resting at `stopped` is told (`recheck`) when one of its datasets settles, and moves to `done` once each
     has."""
 

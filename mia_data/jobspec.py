@@ -509,7 +509,7 @@ def _spec(
 
 
 def match_job(cfg: Config, args: JobArgs) -> JobSpec:
-    """The match agent: Claude Code with the harness's `smoke` and `list` commands as its only tools besides
+    """The match agent: Claude Code with the harness's `smoke`, `list` and `describe` commands as its only tools besides
     reading and writing in its workspace.
 
     The caller has written `prompt.md` (match_prompt), `record.yaml`, `downloads.json`, any `conversion.json`

@@ -1,11 +1,11 @@
-"""The Temporal workflows that take a dataset from its `go` action to published crops.
+"""The Temporal workflows that take a dataset from its `go` action to saved crops.
 
 `MiaDataDataset` lives as long as the dataset's subject does. Each `go` starts a round: an agent matches the
 dataset to a loader snippet, the round's crops are made by the worker's own job and shown in the
-dataset's timeline, and a human approves them (published) or rejects them with feedback (spec §14: autodev
+dataset's timeline, and a human approves them (saved) or rejects them with feedback (spec §14: autodev
 gets the feedback and a superseding snippet's PR is followed). When no snippet fits, the round instead opens an issue in mia-snippets
 for autodev to write one and follows that PR: every head's crops are reviewed the same way, the approve merges
-the PR, and the approved crops are published.
+the PR, and the approved crops are saved.
 
 Workflow code does no I/O: every registry, GitHub, filesystem and cluster interaction is an activity called
 by name (see activities.py). The durable state is a `DatasetState`, handed to continue_as_new at quiet points.
@@ -205,9 +205,9 @@ def _parse_time(iso: str | None) -> datetime | None:
 
 @workflow.defn(name="MiaDataDataset")
 class MiaDataDataset:
-    """One workflow per dataset issue, forever: each new `go` runs a round (match → crops → review →
-    approve → publish those crops) that ends in a dataset stage (done, failed or blocked), then waits for the next
-    `go`. One set of crops per round (spec §13): the crops a human validated are the crops published. Size is no
+    """One workflow per dataset, forever: each new `go` runs a round (match → crops → review →
+    approve → save those crops) that ends in a dataset stage (done, failed or blocked), then waits for the next
+    `go`. One set of crops per round (spec §13): the crops a human validated are the crops saved. Size is no
     verdict of this pipeline: a small raw is cropped whole, and a buffer plan decides what fits it (spec §12)."""
 
     @workflow.init
@@ -231,7 +231,7 @@ class MiaDataDataset:
         self.in_flight = 0  # the round's activities in flight (clean-up not counted)
         self.round_task: asyncio.Future[None] | None = None
         # the crop judge while it looks beside the round's task (see _judged), and whether the round went on to a
-        # person's label before it ended: its verdict is then on record only
+        # person's action before it ended: its verdict is then on record only
         self.judging: asyncio.Future[JudgeResult | None] | None = None
         self.told_judging: str | None = None  # what the subject says of the judge's look, as this run wrote it
         self.verdict_first = False
@@ -255,7 +255,7 @@ class MiaDataDataset:
         `review` it also ends the round that waits there, whichever path made its crops.
 
         An event of kind `resume` asks for the round to be resumed (`_resume`). While the crop judge looks beside
-        the round it is not queued: a queued label ends the wait for the judge and leaves its verdict on record
+        the round it is not queued: a queued action ends the wait for the judge and leaves its verdict on record
         only (`_judged`), and a resume must not cost the set its judge."""
         if event.kind == "resume" and self.judging is not None and not self.judging.done():
             self.busy_resumes.append(event)
@@ -507,11 +507,11 @@ class MiaDataDataset:
                 await self._refuse(CANCEL, NO_ROUND, event)
 
     def _labels(self) -> bool:
-        """Whether any label signal is queued."""
+        """Whether a go, a verdict or a revoke is queued."""
         return bool(self.go_events or self.approve_events or self.reject_events or self.revoke_events)
 
     async def _revokes(self) -> bool:
-        """Act on every queued `data:revoke`; True when one ended the round (a refused label leaves it alone)."""
+        """Act on every queued `revoke`; True when one ended the round (a refused one leaves it alone)."""
         ended = False
         while self.revoke_events:
             event = self.revoke_events.pop(0)
@@ -529,8 +529,8 @@ class MiaDataDataset:
 
     async def _revoke(self, event: LabelEvent) -> bool:
         """Withdraw the dataset: the activity writes the reject assessments, quarantines the staged artifacts and
-        flips the row; the dataset ends `blocked` naming the blast radius. Returns whether the round ended: an
-        issue that never published anything (no round, or no manifest on disk) only has the label refused."""
+        flips the row; the dataset ends `blocked` naming the blast radius. Returns whether the round ended: a
+        dataset that never saved anything (no round, or no manifest on disk) only has the revoke refused."""
         state = self.state
         if not workflow.patched("l-revoke"):
             return False
@@ -559,7 +559,7 @@ class MiaDataDataset:
         return True
 
     def _seen(self, event: LabelEvent) -> bool:
-        """True if this label event was handled before; otherwise record it as handled now."""
+        """True if this action was handled before; otherwise record it as handled now."""
         if event.event_id in self.state.handled:
             return True
         self.state.handled = (self.state.handled + [event.event_id])[-50:]
@@ -677,7 +677,7 @@ class MiaDataDataset:
                 workflow.logger.warning("issue #%d: stage write failed: %s", self.state.issue, error_message(error))
 
     async def _refuse_queued(self, gos: bool = True, approves: bool = True) -> None:
-        """Every label queued now arrived while it couldn't count: answer each new one with refuse_label."""
+        """Every action queued now arrived while it couldn't count: answer each new one with refuse_label."""
         queued: list[tuple[str, str, LabelEvent]] = []
         if approves:  # both verdicts
             queued = [(APPROVE, NOT_REVIEW, event) for event in self.approve_events]
@@ -1077,7 +1077,7 @@ class MiaDataDataset:
 
     async def _hold_raw(self, kind: str) -> list[str]:
         """Take the lock on the round record's raw cache for a `kind` (smoke, crop) job that writes it, waiting while
-        another job holds it; the issue says so once per round. Returns the lock as [kind, key, owner]."""
+        another job holds it; the timeline says so once per round. Returns the lock as [kind, key, owner]."""
         state = self.state
         assert state.round_id and state.pins  # a round is admitted before any job runs
         record, owner, commented, tries = state.pins.record, f"mia-data {state.round_id} {kind}", False, 0
@@ -1121,7 +1121,7 @@ class MiaDataDataset:
         returned so the caller can judge their exit codes; a job whose state is uncertain fails the round.
         `trusted=False` (a PR head: unreviewed code) mounts the dataset cache read-only. A trusted crop job writes the
         cache, so it holds the record's raw lock from before the crop job until after read_verify. `existing`
-        (default: batch > 0) points the jobs at the dataset's published manifest so a later round adds crops.
+        (default: batch > 0) points the jobs at the dataset's saved manifest so a later round adds crops.
 
         `host-slots`: the crop job's reservation is asked for with the lock in hand. Told to wait, the round
         gives the lock back, looks for room, and starts over from the lock: no lock lapses behind a wait."""
@@ -1211,8 +1211,8 @@ class MiaDataDataset:
         self, sha: str, seed: str, trusted: bool = True, notes: tuple = (), n_crops: int | None = None
     ) -> tuple[Test, list[str], str]:
         """Make crops at `sha`, judge them and publish their gallery. With `n_crops` this is the dataset's own set
-        (spec §13: the crops a human validates and the round publishes; at least half must verify, and the jobs
-        dedup against a published manifest); without, a pre-§14 PR head's test crops (`test_n`, every one must
+        (spec §13: the crops a human validates and the round saves; at least half must verify, and the jobs
+        dedup against a saved manifest); without, a pre-§14 PR head's test crops (`test_n`, every one must
         verify), replayed only.
 
         Returns (the Test record, descriptions of failed jobs, the markdown report for the issue)."""
@@ -1583,7 +1583,7 @@ class MiaDataDataset:
         return describe_failure("smoke", job, errors)
 
     async def _from_review(self) -> None:
-        """At `data:review` without a PR to follow: approve publishes the set; reject asks autodev for a snippet
+        """At `review` without a PR to follow: approve saves the set; reject asks autodev for a snippet
         superseding the binding's, with the reviewer's comments, and the round goes on as a develop round
         (spec §14); a new go ends the round and starts the next from matching."""
         kind, event = await self._review()
@@ -1607,8 +1607,8 @@ class MiaDataDataset:
             await self._develop({"what_fails": feedback}, state.snippet_issue, binding=state.binding)
 
     async def _judged(self, test: Test) -> JudgeResult | None:
-        """The crop judge's verdict on a passing set, or None as soon as a person's label is queued
-        (`verdict-first`): the round acts on the label at once, and the judge goes on beside it to the end of its
+        """The crop judge's verdict on a passing set, or None as soon as a person's action is queued
+        (`verdict-first`): the round acts on it at once, and the judge goes on beside it to the end of its
         record, where it decides nothing (`_judge_crops` reads its verdict as shadow). The round closes when that
         is written (`_guard`), and a cancel stops it (`_cancel_round`). A history without the patch waits for the
         judge first."""
@@ -1681,7 +1681,7 @@ class MiaDataDataset:
         """The crop judge over a passing set (spec autonomous-gates §4.2, §9): evidence, the job, the assessment,
         one comment. Off, or a run from before `m-crop-judge`: nothing. In shadow nothing here changes the round's
         course: a failed job or an unreadable verdict is an `escalate` on record and a comment, a refused reservation
-        (the pause, the root budget) skips the judge with a comment, and the human label decides."""
+        (the pause, the root budget) skips the judge with a comment, and a person's verdict decides."""
         if not workflow.patched("m-crop-judge"):
             return None
         limits = await self._limits()
@@ -1837,7 +1837,7 @@ class MiaDataDataset:
     async def _publish_set(self, test: Test | None = None, sha: str | None = None) -> None:
         """Publish the set that was validated: the round's own crops (spec §13), read back from their workspaces;
         `test` is the approved PR head's on the develop path (spec §14), else the round's last, and `sha` the
-        mia-snippets commit to publish under (the merge commit for a PR head's crops). A history without
+        mia-snippets commit to save under (the merge commit for a PR head's crops). A history without
         `one-crop-set`, or a Test record without workspaces, takes the production path instead."""
         state = self.state
         test = test or state.tests[-1]
@@ -1969,7 +1969,7 @@ class MiaDataDataset:
 
     async def _produce(self) -> None:
         """Pre-I (spec §13): a second, production set after the approve. Replayed by histories that hold one; no
-        new round takes this path. Passing crops stay published even when the round ends `failed`."""
+        new round takes this path. Passing crops stay saved even when the round ends `failed`."""
         state = self.state
         assert state.pins and state.seed  # set at admission; carried in the durable state across rollovers
         sha = state.pins.snippets_commit
@@ -2000,9 +2000,7 @@ class MiaDataDataset:
             f"{table}\n**Totals:** {len(published['published'])} new crops saved this round "
             f"({verify.ok_count} of {n_effective} passed); {published['total']} in the dataset\n"
         )
-        if not job_succeeded(
-            crop_job
-        ):  # a limit or a crash: the surviving crops are published, the round needs a human
+        if not job_succeeded(crop_job):  # a limit or a crash: the surviving crops are saved, the round needs a human
             return await self._finish(
                 "failed",
                 f"{describe_failure('crop', crop_job, verify.crop_errors)}; "
@@ -2186,9 +2184,9 @@ class MiaDataDataset:
             await self._from_review()
 
     async def _follow_pr(self) -> None:
-        """The develop round's one wait: wake on pr_update and on labels until the round ends. At `review` (the
+        """The develop round's one wait: wake on pr_update and on actions until the round ends. At `review` (the
         PR head's set passed) an approve or reject is the verdict (spec §14) and a `restart` ends the round; any
-        other label is refused (a plain go is busy throughout). Rolls over only here, idle.
+        other action is refused (a plain go is busy throughout). Rolls over only here, idle.
 
         Away from `review` the round waits for autodev, and that wait is timed: every LOOK_EVERY it looks at the
         snippets issue itself (see _look), so a signal that never came cannot hold it."""
@@ -2324,7 +2322,7 @@ class MiaDataDataset:
 
     async def _approve_pr(self, event: LabelEvent) -> None:
         """The reviewer approved the PR head's set: `/approve <head>` tells autodev to merge it. The merge wakes
-        the round (_merged), which publishes these very crops when the merged snippet is the reviewed one."""
+        the round (_merged), which saves these very crops when the merged snippet is the reviewed one."""
         test = self.state.tests[-1]
         written = await self._assess("approve", event, ("pr_head", test.sha))
         if not written.authorized:
@@ -2468,9 +2466,9 @@ class MiaDataDataset:
 
     async def _merged(self, pr: PrUpdate) -> None:
         """The snippet PR merged. Spec §14: when the merged snippet tree is an approved head's, the crops that
-        were approved are published under the merge commit; otherwise the merge commit gets its own set, which
+        were approved are saved under the merge commit; otherwise the merge commit gets its own set, which
         waits at review like a matched binding's. Pre-§14 histories made the set at the merge commit and
-        published it without a review."""
+        saved it without a review."""
         state, merge_sha = self.state, pr.merge_sha
         if not merge_sha:
             raise RoundFailed(f"snippet PR #{pr.pr} is merged but GitHub reports no merge commit")
