@@ -214,17 +214,22 @@ it ends. The reservation now names the job's hosts and the address its job's rec
 - **A freed slot wakes the round that comes next.** buffer-api frees a slot when its job is settled, and it
   knows who waits and who comes next (§5.2). So a settle tells one round to look now: on each host the job held
   a slot on, the round of the root that could take a slot there, and of that root's waiting jobs the one whose
-  note is oldest. A round that is no longer running is passed over for the next. The woken round does the look
+  note is oldest. A workflow that is no longer running is passed over for the next. The woken round does the look
   it would have done at its next interval, and takes the slot through a reservation like any other: nothing is
   held back for it, and the order of §5.2 is decided where it was.
   - A note names the round to wake: the workflow of the activity that wrote it. A note with no round (a
     snippet round's) wakes nobody.
-  - The wake is sent after the settle is written and apart from it: a settle neither waits for it nor fails
-    with it. A wake that is lost, a limit that rose and a slot the repair agent closed (§5.4) are found by the
-    timed look, which stays as it is.
+  - The wake comes after the settle is written. Choosing the round reads the ledger alone, never the share, and
+    the signal is sent apart from the request: a settle neither waits for Temporal nor fails with a wake. A
+    wake that is lost, a limit that rose and a slot the repair agent closed (§5.4) are found by the timed look,
+    which stays as it is.
   - A wake costs what a look costs, about 11 events, and there is at most one for each slot that is freed:
     its number follows the jobs that ran, not the time that passed.
-  - Nobody is woken while the share is short of room: a look would find nothing free.
+  - While the share is short of room a woken round's look finds nothing free, as a timed one does.
+  - What the wake leaves, each caught by the timed look: a wake that arrives after the refusal and before the
+    round begins to wait is dropped; a settle said twice at the same moment can wake twice; and a dataset round
+    that was cancelled while it waited keeps its note for up to 25 minutes, its workflow still runs, and it
+    takes the wakes of its root on that host meanwhile.
 
 **Between roots, a host's slots go in turn** (§5.2). A buffer round and a preparation request on a host of
 three slots hold two and one, and the third slot goes to each alternately, however many jobs each has

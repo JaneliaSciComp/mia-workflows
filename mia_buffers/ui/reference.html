@@ -571,14 +571,17 @@ to look now (<code>_wake</code> in <code>mia_buffers/api.py</code>):</p>
 <ul>
 <li>The round is one of the root that could take a slot on the host, by the same rule that answers a reservation
 (<code>Ledger.next_waiters</code>). Of that root's waiting jobs, the one noted longest ago comes first. A round
-that is no longer running is passed over for the next.</li>
+whose workflow is no longer running is passed over for the next.</li>
 <li>A note says which round to wake: the workflow of the activity that wrote it (<code>this_round</code> in
 <code>mia_core/temporal.py</code>), sent as <code>namespace</code> and <code>workflow</code> with a reservation
 and with a look. A snippet round's note names none, and it is not woken.</li>
 <li>The round gets the signal <code>slot_freed</code> and does the look it would have done at its next interval.
 Nothing is kept for it: it takes the slot through a reservation like any other.</li>
-<li>The wake is sent after the settle is written. A settle neither waits for it nor fails with it, and nobody is
-woken while the share is short of room.</li>
+<li>The wake comes after the settle is written. Choosing the round reads the ledger alone and the signal is sent
+apart from the request, so a settle neither waits for Temporal nor fails with a wake.</li>
+<li>A dataset round that was cancelled while it waited keeps its note for up to 25 minutes, and its workflow still
+runs. It takes the wakes of its root on that host meanwhile, and the root's other rounds find the slot at their
+timed looks.</li>
 <li>A wake costs the round what a look costs, and there is at most one for each slot that is freed.</li>
 </ul>
 <p>The timed looks stay as they are. They find a slot whose wake was lost, a slot that was free before anyone

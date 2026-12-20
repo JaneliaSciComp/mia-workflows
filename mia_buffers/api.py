@@ -3036,13 +3036,12 @@ class BufferService:
     def _wake(self, hosts: list[str]) -> None:
         """Tell one waiting round for each of `hosts`, on which a slot was just freed, to look now and not at its
         next interval: the first running one of `Ledger.next_waiters`. The round takes the slot through a
-        reservation like any other; nothing is kept for it. Nobody is told while the share is short of room (a
-        look would find nothing free), and a wake that fails is logged: the round's timed look finds the slot."""
+        reservation like any other; nothing is kept for it. Choosing the round reads the ledger alone, never the
+        share, and the signal is sent apart from the request. A wake that fails is logged: the round's timed look
+        finds the slot."""
         if self.dispatcher is None or not hosts:
             return
         try:
-            if self._short():
-                return
             for host in hosts:
                 if rounds := self.ledger.next_waiters(host, self._slot_limit(host)):
                     self.dispatcher.wake(rounds, SLOT_FREED)

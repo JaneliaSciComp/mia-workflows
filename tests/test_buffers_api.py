@@ -1564,19 +1564,18 @@ def test_a_look_names_the_round_to_wake_and_a_renewed_note_keeps_it(tmp_path, mo
     assert gateway.woken == [([("buf-ns", "buffer/8")], "slot_freed")]
 
 
-def test_nobody_is_woken_while_the_share_is_short_and_a_wake_never_fails_a_settle(tmp_path):
-    """Spec host-slots §5.3: a look finds nothing free while the share is short of room, so nobody is told to
-    look; and a settle is an accounting write that Temporal being away must not fail."""
-    s = _disk_service(tmp_path, lambda root: Reading(1000e9, 950e9, 50e9))
+def test_a_settle_reads_no_disk_for_its_wake_and_never_fails_with_it(tmp_path):
+    """Spec host-slots §5.3: a settle is an accounting write. It must not wait for a file server that does not
+    answer, so choosing the round to wake reads the ledger alone, and Temporal being away fails nothing."""
+    reads = []
+    s = _disk_service(tmp_path, lambda root: reads.append(root) or Reading(1000e9, 950e9, 50e9))
     s.dispatcher = gateway = Gateway()
-    s.ledger.reserve(
-        "o/buffers#7", "job-1", "stage", 0.0, {}, hosts=["files.example.org"], limits={"files.example.org": 1}
-    )
-    s.ledger.reserve(
-        "o/prep#8", "job-b", "crop", 0.0, {}, hosts=["files.example.org"], limits={"files.example.org": 1},
-        waiter=("buf-ns", "data/1"),
-    )  # fmt: skip
-    assert _settle(s, "job-1")[0] == 200 and gateway.woken == []
+    limits = {"files.example.org": 1}
+    s.ledger.reserve("o/buffers#7", "job-1", "stage", 0.0, {}, hosts=list(limits), limits=limits)
+    asked = ("o/prep#8", "job-b", "crop", 0.0, {})
+    s.ledger.reserve(*asked, hosts=list(limits), limits=limits, waiter=("buf-ns", "data/1"))
+    assert _settle(s, "job-1")[0] == 200 and reads == []
+    assert gateway.woken == [([("buf-ns", "data/1")], "slot_freed")]
     s = BufferService(Ledger(tmp_path / "other.sqlite"), token="t", dispatcher=Gateway())
     for name in ("job-1", "job-2", "job-3"):
         _reserve_on(s, name, ["files.example.org"])
