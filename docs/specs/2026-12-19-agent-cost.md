@@ -1,6 +1,6 @@
 # MIA: what the agent jobs cost — Spec
 
-**Status:** v0.4 · 2026-12-19 · draft, not approved. The question is the user's (2026-12-19): where the Claude
+**Status:** v0.5 · 2026-12-19 · draft, not approved. The question is the user's (2026-12-19): where the Claude
 spend goes, and what to change. Everything in §2 was measured: the job records of both installations for
 1 to 19 December 2026, and trial runs on the dev installation on 2026-12-19. Prices are list prices. v0.2 adds
 what a review of the developer trial found: its bindings were compared by the tests they pass, not by what
@@ -8,7 +8,10 @@ they hold (§2.3), so the developer's model is decided by a second trial (§3.2)
 (2026-12-19). v0.3 takes the rule about whole bindings out of this spec: what a binding holds is a matter of
 correctness in several places, whichever model runs, and gets a spec of its own (§4). v0.4 corrects the
 trial's figures (every replayed job in the means, a job that ended on its budget counted as failed), says
-which savings are projections, and gives the rollout what counts as a failure (§7).
+which savings are projections, and gives the rollout what counts as a failure (§7). v0.5 makes those
+failure lines means and shares, which a change that works can meet (§7), names where a record's token counts
+are read from (§3.1), and has a model trial judged against what is right, not against the other model (§2.3,
+§3.2).
 
 ## 1. Intent
 
@@ -111,13 +114,23 @@ binding its dataset is prepared with. Read side by side:
 | 39 | 191 fields in two sets that share no field | 191 fields, the 10 with a manual mask bound a second time |
 | 309 | 42 image pairs, one of the record's six zips | all 326 pairs |
 | 73 | 18,952 of 19,239 images, the 287 largest left out | all 19,239, in size classes |
-| 376, 497, 243 | the same files | the same files |
+| 497 | the masks as `auto_pred-spheroid-semantic` | the same files, the masks as `unknown-spheroid-semantic` |
+| 376, 243 | the same files | the same files |
 
 - Opus 5.5 bound less in two issues and Fable 5.2 in two. Each passed the rules, crop, verify and the review
   judge, which approved the binding of 2 of 6 tomograms with confidence 0.8.
 - So the trial shows that Opus 5.5 passes the gates at half the cost. It does not show that its snippets and
   bindings are as good: what a binding holds is not tested for either model, and eight issues that Fable 5.2
   solved in one run are too few and too easy to tell.
+- **The same files are not the same binding.** In issue 497 the catalog's record says that the masks come
+  from a U-Net, and its `annotations.source` is `mixed` because of scores a pathologist gave. The snippets
+  issue shows the developer the record's `imaging`, `data` and `technical` blocks, not `annotations` and not
+  the record's notes. Fable 5.2 kept the label key of the match agent's draft, which is right. Opus 5.5 wrote
+  `unknown`, with the reason that the record it was given does not say how the masks were made, which is
+  true of its prompt and wrong of the data. No count of files and no crop sees the difference, and neither
+  model could have checked it.
+- So two bindings are compared with what is right, which someone has to establish from the whole record and
+  the data, and not with each other: where they differ, either may be the better one.
 - The runs used the developer's command as it is, without §3.1's tools.
 
 ### 2.4 The debugger on Opus 5.5
@@ -137,11 +150,14 @@ Opus 5.5 wrote no record fix in either case where Fable 5.2 wrote one.
 ### 2.5 What a job loads, and how long it pauses
 
 - The developer's job is started with `--allowedTools` only, which approves tools and removes none. The first
-  request of a developer job is 32,800 tokens. A job with a one-line prompt and the developer's flags starts
-  at 25,500, and at 9,200 with `--tools` naming the same six tools and `--strict-mcp-config`: 16,300 tokens
-  are definitions of tools and lists of connectors, read again with every request. Of 6,198 tool calls in 150
-  developer jobs, 22 were of another tool (a tool search, the stop of a background command, a web fetch, a
-  web search, a subagent); 27 of 1,162 jobs started a subagent.
+  request of a developer job is 32,800 tokens in the mean of dev's newest 100 first runs, and 33,300 in its
+  72 later runs, whose prompt carries the revision request (up to 47,000). A job with a one-line prompt and
+  the developer's flags starts at 25,500, and at 9,200 with `--tools` naming the same six tools and
+  `--strict-mcp-config`: 16,300 tokens are definitions of tools and lists of connectors, read again with
+  every request. Taken off each of those runs, 16,300 leaves a mean of 16,500 for first runs and 17,000 for
+  later ones, with 16 of the 100 and 20 of the 72 still over 18,000: an issue's length varies.
+- Of 6,198 tool calls in 150 developer jobs, 22 were of another tool (a tool search, the stop of a
+  background command, a web fetch, a web search, a subagent); 27 of 1,162 jobs started a subagent.
 - `CLAUDE_CODE_PROMPT_CACHE_TTL=5m` before `claude` in a job's command makes its cache writes last five
   minutes. It stands in the command: a job's environment holds only the variables the csub policy names.
 - A request that comes over five minutes after the one before finds a five-minute cache gone and writes the
@@ -162,10 +178,13 @@ Opus 5.5 wrote no record fix in either case where Fable 5.2 wrote one.
    judge and the repair diagnosis (`mia_core.judge.evidence.command`) starts with
    `CLAUDE_CODE_PROMPT_CACHE_TTL=5m`. The match agent, the debugger and the developer keep the hour: §2.5's
    pauses would cost them what the cheaper writes save.
-3. **A job's record keeps the token counts of its agent run.** The run's last line gives, per model, the
-   tokens read, written to each cache, read from the cache and written as output; the record keeps them
-   beside `cost_usd`. A record stays and a workspace does not, and §2's figures could only be read from the
-   transcripts in workspaces.
+3. **A job's record keeps the token counts of its agent run.** The run's last line gives, per model
+   (`modelUsage`), the tokens read, written to the five-minute and to the hour's cache, read from the cache
+   and written as output, and the cost; `reduce_stream` keeps them beside `cost_usd`, and the size of the
+   run's first request (input, cache write and cache read of the first answer in the stream). It does not
+   read the last line's `usage`: in one developer run that held 2,294 tokens written to the cache where
+   `modelUsage` held 189,937, and it has no place for a second model. A record stays and a workspace does
+   not, and §2's figures could only be read from the transcripts in workspaces.
 
 ### 3.2 The developer's model, after a second trial (on hold)
 
@@ -174,9 +193,13 @@ such a trial has to show, since the first did not:
 
 - 40 snippet issues of December, among them issues that took Fable 5.2 two runs or more, each run on both
   models from the same commit, with the command of §3.1 and after §4's spec is in place.
-- Each pair of bindings is compared by what it holds against what the record names (files, voxels, labels
-  per image) and by what its reasons leave out, besides the tests of §2.3. A binding that holds less than the
-  other for a reason other than a limit of the job is a failure of its model.
+- What is right is written down for each issue before the two bindings are read, from the whole record of
+  the catalog and the data: which files, which voxels, which labels on which image, and for each label how
+  it was made, how it is encoded and what it means (its `label_key` and `segmentation_type`).
+- Each binding is compared with that, and with what its reasons leave out, besides the tests of §2.3. A
+  binding fails when it holds less for a reason other than a limit of the job, pairs a label with the wrong
+  image, or names a label as something it is not. The two models are not compared with each other: Opus 5.5
+  may differ from Fable 5.2 and be right.
 - Opus 5.5 is taken when it fails no more often than Fable 5.2. The trial costs about what 60 developer runs
   cost.
 
@@ -206,15 +229,17 @@ and none of them asks for the whole dataset:
   at the head and at the merge. What the developer is asked for is the snippets issue a round opens.
 - The checks: `check_binding` looks at the record's id, the snippets and the hosts; smoke, crop and verify
   read what the binding names; the review judge and the crop judge are not asked what is missing.
+- What the developer is shown: the snippets issue leaves out the record's `annotations` block and its notes,
+  so a developer cannot check how a label was made (§2.3, issue 497).
 
 So a spec about whole bindings covers, besides the match prompt: the debugger's prompt, the snippets issue
-and the review judge's criteria, a check of a binding's count against the record's where the record gives one
-(`data.n_items` is a number in 95% of the catalog's records; what it counts is to be looked at), and what a
-binding may leave out and how it says so: a file no reader opens, a dataset larger than a job's byte cap,
-images with no annotation, the same data in two forms. It also has to answer the 198 slides: a binding of
-many arrays on a host that fails now and then needs jobs that do not open every array, or that survive one
-failed open. Two cases of this spec's trials are its first tests: the archive of six tomograms of which two
-were bound (§2.3, issue 203), and the 198 slides.
+(what it asks for and how much of the record it shows), the review judge's criteria, a check of a binding's
+count against the record's where the record gives one (`data.n_items` is a number in 95% of the catalog's
+records; what it counts is to be looked at), and what a binding may leave out and how it says so: a file no
+reader opens, a dataset larger than a job's byte cap, images with no annotation, the same data in two forms.
+It also has to answer the 198 slides: a binding of many arrays on a host that fails now and then needs jobs
+that do not open every array, or that survive one failed open. Two cases of this spec's trials are its first
+tests: the archive of six tomograms of which two were bound (§2.3, issue 203), and the 198 slides.
 
 That spec is not written. This one keeps what its trials measured about the rule, for the decision that
 follows it:
@@ -246,35 +271,43 @@ change and not before.
   judges and the diagnosis on Opus 5.5.
 - **No gate tests what a binding holds** (§2.3, §4). Nothing in this spec changes that.
 - **Effort.** No job names one.
-- **Sonnet 5.5 is not used.** It costs an eighth and binds a part of the dataset in 6 of 14 bindings.
+- **Sonnet 5.5 is not used.** It costs an eighth and binds a part of the dataset in 6 of 14 bindings. It was
+  not run with the rule; a trial of the match agent's model after §4 may run it again.
 
 ## 6. Tests
 
 - The developer's command names the same tools with `--tools` as with `--allowedTools` and carries
   `--strict-mcp-config`.
 - The judge's command starts with the cache setting, and so does the diagnosis job's.
-- A record of an agent job holds its token counts per model; a job with no result line holds none.
+- A record of an agent job holds its token counts per model and its first request's size: for a run of two
+  models, each with its own counts; for a last line whose `modelUsage` is missing, is no table or lacks a
+  field, what can be read and nothing else, and the record is written all the same; for a job with no
+  result line, none. A record written before this change is read and shown as before.
 
 ## 7. Rollout
 
 1. §3.1 on the dev installation: the code on a branch, merged onto `dev`, then `mia restart`. Prod takes it
    with the release that follows.
-2. It is checked on the first 50 developer runs and the first 200 jobs of the judge's model after the
-   restart, from their records and, for the first request, from the transcripts their workspaces still hold.
-   Each line is a failure when it does not hold, and the change is taken off `dev`:
-   - The first request of a developer run is under 18,000 tokens (December: 32,800).
-   - No developer run ends, or asks for a rework, for want of a tool.
-   - At least 80% of snippet issues take one developer run (December: 88%).
-   - Every cache write of a judge's job is a five-minute write, and a job costs less than in December (crop
-     judge $0.33, review judge $0.44, diagnosis $0.24).
-   - No more verdicts are unreadable than in December.
+2. The two changes are two commits, and each is checked by itself, from the records alone. A line that does
+   not hold is a failure of its change, which is then taken off `dev`; the other stays.
+   - The developer's tools, on the first 50 snippet issues that end (merged or stopped) after the restart:
+     - The first request of their first developer runs is at least 14,000 tokens smaller in the mean than
+       December's 32,800, and that of their later runs than December's 33,300.
+     - No developer run ends, or asks for a rework, for want of a tool.
+     - At least 80% of the 50 issues took one developer run (December: 88%).
+   - The five-minute cache, on the first 200 jobs of the judge's model after the restart:
+     - Every cache write is a five-minute write.
+     - For each kind of job, the mean cost is below December's (crop judge $0.33, review judge $0.44,
+       diagnosis $0.24).
+     - The share of verdicts that cannot be read is no higher than in December's records.
 3. A model (§3.2, §4) changes in an installation's configuration, on dev first, after what it waits for.
    Going back is a line there and a restart. It is judged on a request of at least 100 datasets against the
    same figures of December's records on Fable 5.2, and stays only when none is worse:
    - what the agent jobs cost per dataset that ends `prepared`, every retry, rework and debugging round
      counted;
-   - bindings that hold less than the record names, and labels bound to the wrong image, by the check the
-     whole-bindings spec brings and by reading a sample side by side;
+   - bindings that hold less than the record names, labels bound to the wrong image and labels named as
+     something they are not, by the check the whole-bindings spec brings and by reading a sample against
+     what was written down as right for it (§3.2);
    - the share of snippet issues that take one developer run, and the reworks after it;
    - the share of datasets that end `prepared`, and the time a dataset takes at the 95th percentile;
    - jobs that end on their budget or their walltime.
