@@ -1685,26 +1685,6 @@ def test_an_approval_travels_with_the_start_action() -> None:
     assert has("approve_hosts") and not has('"/hosts/approve"')
 
 
-HOSTS_DOM = """
-class FakeNode {
-  constructor(tag) { this.tag = tag; this.attrs = {}; this.kids = []; this.listeners = {}; this.checked = false; this.disabled = false; }
-  setAttribute(name, value) { this.attrs[name] = value; }
-  set className(value) { this.attrs.class = value; }
-  addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
-  fire(type) { (this.listeners[type] || []).forEach(fn => fn({})); }
-  append(...kids) { this.kids.push(...kids); }
-  remove() { body.kids = body.kids.filter(kid => kid !== this); }
-  showModal() {}
-  close(value) { this.returnValue = value; this.fire("close"); }
-}
-const body = new FakeNode("body");
-const document = { createElement: tag => new FakeNode(tag), body };
-const walk = (node, found = []) => { if (typeof node === "string") return found; found.push(node); node.kids.forEach(kid => walk(kid, found)); return found; };
-const textOf = node => typeof node === "string" ? node : node.kids.map(textOf).join("");
-const byText = (root, text) => walk(root).find(node => node.tag === "button" && textOf(node) === text);
-"""
-
-
 def hosts_dialog(scenarios: list[dict]) -> list[dict]:
     """Run the page's `askHosts` over the fake DOM and a fake service: for each scenario (`hosts`, or
     `fail: [status, message]`, then `steps` on the dialog) report what `send` got, the banner, the dialog and settling."""

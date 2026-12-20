@@ -2339,19 +2339,12 @@ async def test_a_resumed_round_starts_its_wait_for_autodev_afresh(env):
 
 
 class PollGH(FakeGH):
-    def __init__(self, repo, issues=None, events=None, perms=None, prs=None, changed=None, status=None):
+    def __init__(self, repo, issues=None, prs=None, changed=None, status=None):
         super().__init__(repo, issues=issues)
-        self.events, self.perms, self.prs = events or {}, perms or {}, prs or []
-        self.changed, self.status, self.set = changed or {}, status or {}, []
+        self.prs, self.changed, self.status, self.set = prs or [], changed or {}, status or {}, []
 
     async def list_issues(self, labels=None, state=None, **_):
         return [i for i in self.issues.values() if not labels or labels in {x["name"] for x in i["labels"]}]
-
-    async def label_event(self, n, label):
-        return self.events[(n, label)]
-
-    async def permission(self, login):
-        return self.perms.get(login, "none")
 
     async def list_prs(self, state="all", per_page=50):
         return self.prs
@@ -2368,10 +2361,7 @@ class PollGH(FakeGH):
 
 class FakeClient:
     def __init__(self):
-        self.started, self.signals = [], []
-
-    async def start_workflow(self, wf, arg, **kw):
-        self.started.append((wf, arg, kw))
+        self.signals = []
 
     def get_workflow_handle(self, wid):
         signals = self.signals

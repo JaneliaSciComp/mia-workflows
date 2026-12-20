@@ -337,7 +337,7 @@ def test_volume_levels_are_validated_and_errors_never_drop_the_connection(tmp_pa
     short["levels"] = short["levels"][:2]
     status, out, _ = call(s, "PUT", "/buffers/b/volumes/a", payload=short)
     assert status == 422 and "levels" in out["error"] and "4" in out["error"]
-    s.ledger.put_volume = lambda *a, **k: 1 / 0  # type: ignore[method-assign]
+    s.ledger.put_volume = lambda *a, **k: 1 / 0
     status, out, _ = call(s, "PUT", "/buffers/b/volumes/a", payload=body())
     assert status == 500 and out["error"].startswith("ZeroDivisionError")
 

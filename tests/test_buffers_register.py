@@ -190,6 +190,7 @@ def server(tmp_path):
     threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     yield f"http://127.0.0.1:{srv.server_address[1]}"
     srv.shutdown()
+    srv.server_close()
 
 
 class SentActions:
@@ -228,6 +229,7 @@ def token_server(tmp_path):
     url.gateway, url.service = stand_in, service
     yield url
     srv.shutdown()
+    srv.server_close()
 
 
 def test_register_end_to_end(tmp_path, spec_2d, token_server):  # noqa: F811

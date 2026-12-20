@@ -1460,7 +1460,6 @@ async def test_timeout_lets_a_staging_job_finish_then_announces_ready(env):
 # --- the raw-cache lock, the quota wait, the stage ---------------------------------------
 
 ONLY_U937 = PlanResult(True, [], [DatasetPlan("u937", "confocal", 1.0, False)], 1, levels=[1], patch=64)
-U937_URL = "https://zenodo.org/u937.zip"
 OWNER = "mia-buffers i7-e11 u937"
 HELD = LockTaken(False, "mia-buffers i9-e9 rec")
 

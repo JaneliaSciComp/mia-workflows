@@ -173,7 +173,7 @@ def test_init_token_writes_once_with_mode_600(tmp_path, fake, monkeypatch, capsy
     assert cli.main(["init-token"]) == 0 and "exists" in capsys.readouterr().err
 
 
-def test_pause_and_resume_edit_the_manifest(stack, tmp_path, monkeypatch):  # noqa: F811
+def test_pause_and_resume_edit_the_manifest(stack, tmp_path, monkeypatch):
     manifest = tmp_path / "mia.yaml"
     manifest.write_text("services: {}\n")
     monkeypatch.setenv("MIA_CONFIG", str(manifest))
@@ -181,7 +181,7 @@ def test_pause_and_resume_edit_the_manifest(stack, tmp_path, monkeypatch):  # no
     assert cli.main(["resume"]) == 0 and "pause: false" in manifest.read_text()
 
 
-def test_judge_eval_cli(stack, tmp_path, monkeypatch, capsys):  # noqa: F811
+def test_judge_eval_cli(stack, tmp_path, monkeypatch, capsys):
     from mia_core.judge.eval import EvalRow
     from mia_ops import cli as ops_cli
 
