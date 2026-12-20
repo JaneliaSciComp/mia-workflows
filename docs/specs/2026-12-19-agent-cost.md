@@ -1,10 +1,12 @@
 # MIA: what the agent jobs cost — Spec
 
-**Status:** v0.2 · 2026-12-19 · draft, not approved. The question is the user's (2026-12-19): where the Claude
+**Status:** v0.3 · 2026-12-19 · draft, not approved. The question is the user's (2026-12-19): where the Claude
 spend goes, and what to change. Everything in §2 was measured: the job records of both installations for
 1 to 19 December 2026, and trial runs on the dev installation on 2026-12-19. Prices are list prices. v0.2 adds
 what a review of the developer trial found: its bindings were compared by the tests they pass, not by what
-they hold (§2.3), so the developer's model is decided by a second trial (§3.2).
+they hold (§2.3), so the developer's model is decided by a second trial (§3.2), which the user put on hold
+(2026-12-19). v0.3 takes the rule about whole bindings out of this spec: what a binding holds is a matter of
+correctness in several places, whichever model runs, and gets a spec of its own (§4).
 
 ## 1. Intent
 
@@ -12,11 +14,11 @@ The agent jobs cost less and give the same results. Two changes are safe now and
 loads only the tools it is allowed, and the three short jobs on the judge's model write a cache that lasts
 five minutes.
 
-The large saving is the model. Opus 5.5 does the developer's and the match agent's work at half the cost, and
-the trials found the condition for it: every model, Fable 5.2 included, binds only a part of some datasets,
-no test sees it, and the cheaper model does it at least as often. So the first change is a rule, for both
-agents, that a binding holds the whole dataset (§4). With it Opus 5.5 and Fable 5.2 end a match the same way.
-For the developer that is still to be shown, by a second trial (§3.2).
+The large saving is the model: Opus 5.5 does the match agent's and the developer's work at half the cost. It
+is not taken yet. The trials found that bindings of a part of a dataset come out of this system with every
+model, that no test sees one, and that the cheaper model makes them at least as often. Whole bindings come
+first, in a spec of their own (§4). The match agent's model is decided after that, and the developer's by a
+second trial, which is on hold.
 
 The debugger stays on Fable 5.2.
 
@@ -61,16 +63,20 @@ itself. "With the rule" is §4's paragraph added to the prompt.
 - A binding that passes is one the worker's check accepts and whose smoke is clean. It is counted as a
   binding of a part when another arm bound over twice its voxels, so a part that no arm bound whole is not
   seen here.
-- **Every model binds a sample of some datasets.** Fable 5.2 bound 4 of 198 slides in all three of its runs
-  without the rule, and 42 of 326 image pairs in two runs, once with the word PARTIAL in its own reasons.
-  Opus 5.5 bound 1 of 326 pairs and 10 of 779 images; Sonnet 5.5 bound a part in 6 of its 14 bindings. Such
-  a binding passes the check and the smoke, and the dataset ends `prepared` with a few percent of its data.
-  Nothing in the prompt says how much a binding holds.
+- **Every model binds a part of some datasets.** Fable 5.2 bound 42 of 326 image pairs in two runs, once
+  with the word PARTIAL in its own reasons. Opus 5.5 bound 1 of 326 pairs and 10 of 779 images; Sonnet 5.5
+  bound a part in 6 of its 14 bindings. Such a binding passes the check and the smoke, and the dataset ends
+  `prepared` with a few percent of its data. Nothing in the prompt says how much a binding holds.
+- **The debugger asks for a part, too.** Every arm without the rule bound 4 of one dataset's 198 slides,
+  because the round's debugger had written "bind 4 slides, not 24": the host answered about one open in 20
+  with a 502, a job opens every array of its binding, and one 502 ends the job. Both Opus 5.5 arms with the
+  rule bound all 198 against that advice, and their smoke passed. Whether a crop job on 198 arrays would
+  have passed was not run.
 - **With the rule the two models agree.** Fable 5.2 and Opus 5.5 with the rule end alike on 25 of the 27
   datasets both finished. For the four datasets that Fable 5.2 bound without the rule and asked for a snippet
   with it, Opus 5.5 with the rule asked for one too, and each `what_fails` says what could not be read whole
   (pictures of two sizes, one mask for a stack of 567 pictures, 326 pictures that differ in size, an
-  annotation shape no reader fills). Opus 5.5 with the rule bound all 198 slides.
+  annotation shape no reader fills).
 - Without the rule Opus 5.5 costs 43% of Fable 5.2 and binds a part more often (3 of 17 bindings against
   1 of 16). With the rule it costs 47% of Fable 5.2 with the rule.
 - Higher effort on Opus 5.5 and lower effort on Fable 5.2 change little. Jobs run at Claude Code's default
@@ -152,17 +158,13 @@ Opus 5.5 wrote no record fix in either case where Fable 5.2 wrote one.
    judge and the repair diagnosis (`mia_core.judge.evidence.command`) starts with
    `CLAUDE_CODE_PROMPT_CACHE_TTL=5m`. The match agent, the debugger and the developer keep the hour: §2.5's
    pauses would cost them what the cheaper writes save.
-3. **The debugger's model is a setting of its own.** mia-data gets `agent.debug_model`, the model of the
-   debugger's job; where it is not set, the debugger runs on `agent.model`. It is `fable` in both
-   installations. This is needed only with §4.
+### 3.2 The developer's model, after a second trial (on hold)
 
-### 3.2 The developer's model, after a second trial
-
-The snippets service's `agent.model` becomes `opus` when a second trial shows what the first did not:
+The user put this on hold on 2026-12-19: the developer stays on Fable 5.2 and no second trial is run. What
+such a trial has to show, since the first did not:
 
 - 40 snippet issues of December, among them issues that took Fable 5.2 two runs or more, each run on both
-  models from the same commit.
-- The command is the one of §3.1 and the issue asks for the whole dataset (§4), for both models.
+  models from the same commit, with the command of §3.1 and after §4's spec is in place.
 - Each pair of bindings is compared by what it holds against what the record names (files, voxels, labels
   per image) and by what its reasons leave out, besides the tests of §2.3. A binding that holds less than the
   other for a reason other than a limit of the job is a failure of its model.
@@ -175,49 +177,59 @@ What the changes save, as a share of the agent jobs' cost in December:
 |---|---|
 | the developer's tools | 1.5% |
 | the five-minute cache of the judge's jobs | 2.4% |
-| the developer on Opus 5.5, if the second trial allows it | 21% |
+| the developer on Opus 5.5 (on hold, §3.2) | 21% |
+| the match agent on Opus 5.5 (after whole bindings, §4) | 18%, less what the added snippets cost |
 
-## 4. A binding holds the whole dataset, and the match agent runs on Opus 5.5
+## 4. Whole bindings come first, in a spec of their own
 
-The rule comes first and stands by itself: it is what makes a cheaper model safe, and it holds for the match
-agent's binding and for the developer's. The match agent's model is decided with it, because each half is
-worse alone: Opus 5.5 without the rule binds a part more often than Fable 5.2 does, and the rule on Fable 5.2
-asks for more snippets at Fable 5.2's price.
+What a binding holds is not a question of the model and not of one prompt. It is decided in several places,
+and none of them asks for the whole dataset:
 
-1. The match prompt (`prompts/match.md`, step 4) gets this paragraph, the one the trials ran with:
+- The match agent's binding (`prompts/match.md`).
+- The debugger's advice (`prompts/advise.md`), which may tell the match agent to bind fewer files so that a
+  job survives a host that fails now and then (§2.2).
+- The example binding of a snippet's pull request, which `adopt_pr_binding` takes as the dataset's binding,
+  at the head and at the merge. What the developer is asked for is the snippets issue a round opens.
+- The checks: `check_binding` looks at the record's id, the snippets and the hosts; smoke, crop and verify
+  read what the binding names; the review judge and the crop judge are not asked what is missing.
 
-   > **A binding holds the whole dataset.** Every image file the record names is in the binding, with every
-   > annotation of it: a set of files through a glob or an entry per file, never one file or a few as a
-   > sample. Where no snippet in `catalog/` reads the set whole (files that differ in size and do not stack,
-   > more files than a binding can list), the outcome is `needs_snippet`, and `what_fails` says what a reader
-   > of the whole set must do. Where the record names only part of the files, the outcome is `blocked`.
+So a spec about whole bindings covers, besides the match prompt: the debugger's prompt, the snippets issue
+and the review judge's criteria, a check of a binding's count against the record's where the record gives one
+(`data.n_items` is a number in 95% of the catalog's records; what it counts is to be looked at), and what a
+binding may leave out and how it says so: a file no reader opens, a dataset larger than a job's byte cap,
+images with no annotation, the same data in two forms. It also has to answer the 198 slides: a binding of
+many arrays on a host that fails now and then needs jobs that do not open every array, or that survive one
+failed open. Two cases of this spec's trials are its first tests: the archive of six tomograms of which two
+were bound (§2.3, issue 203), and the 198 slides.
 
-2. The snippets issue a round opens says the same of the example binding its pull request brings: it holds
-   every file the record names, and what it leaves out is left out for a limit the binding's reasons state
-   (the job's byte cap, a file no reader opens), never to make a job faster.
-3. mia-data's `agent.model` is `opus`, and `agent.debug_model` is `fable`.
+That spec is not written. This one keeps what its trials measured about the rule, for the decision that
+follows it:
 
-What it changes:
+- The paragraph the trials ran with, in step 4 of the match prompt:
 
-- A dataset that is bound is bound whole. In the trial about a third of the bindings Fable 5.2 made without
-  the rule held a part of the dataset or of its annotations.
-- More datasets get a snippet of their own: 10 to 12 of 29 ended `needs_snippet` with the rule, against 7
-  without. Each is a developer run, a review and a second match.
-- A match job costs half. Together with the snippets the rule asks for, the cost of a dataset falls by a few
-  percent of the agent jobs' cost, between 3% and 9% on the trial's numbers.
+  > **A binding holds the whole dataset.** Every image file the record names is in the binding, with every
+  > annotation of it: a set of files through a glob or an entry per file, never one file or a few as a
+  > sample. Where no snippet in `catalog/` reads the set whole (files that differ in size and do not stack,
+  > more files than a binding can list), the outcome is `needs_snippet`, and `what_fails` says what a reader
+  > of the whole set must do. Where the record names only part of the files, the outcome is `blocked`.
+
+- With it, more datasets get a snippet of their own: 10 to 12 of 29 ended `needs_snippet`, against 7
+  without. Each is a developer run, a review and a second match. About a third of the bindings Fable 5.2 made
+  without it held a part of the dataset or of its annotations.
+- With it, Opus 5.5 and Fable 5.2 end a match alike (§2.2) and a match job on Opus 5.5 costs half. Without
+  it, Opus 5.5 binds a part more often.
 - A match job that binds many files runs longer: the one that bound 198 slides took 56 minutes.
 
-A dataset that is `prepared` today with a binding of a part stays as it is. A Restart binds it again under the
-rule.
+**The match agent's model** is decided once whole bindings are in place: mia-data's `agent.model` becomes
+`opus` if a run of the same 29 datasets then ends as the Fable 5.2 run does. The debugger then needs a
+setting of its own, `agent.debug_model` (unset, the debugger runs on `agent.model`), which is added with that
+change and not before.
 
 ## 5. What stays
 
-- **No gate tests what a binding holds.** The snippet rules, crop, verify and both judges passed a binding of
-  a third of a dataset (§2.3). The rule of §4 tells the agents; a check that counts a binding's files against
-  the record's is not part of this spec.
-- **With the developer on Opus 5.5 the review judge and the developer are the same model.** The Reference
-  calls a `judge.model` other than `agent.model` a precaution, not a rule.
-- **The crop judge, the review judge and the diagnosis stay on Opus 5.5**, and the debugger on Fable 5.2.
+- **Every agent job's model.** The developer, the match agent and the debugger stay on Fable 5.2, the
+  judges and the diagnosis on Opus 5.5.
+- **No gate tests what a binding holds** (§2.3, §4). Nothing in this spec changes that.
 - **Effort.** No job names one.
 - **Sonnet 5.5 is not used.** It costs an eighth and binds a part of the dataset in 6 of 14 bindings.
 
@@ -226,22 +238,15 @@ rule.
 - The developer's command names the same tools with `--tools` as with `--allowedTools` and carries
   `--strict-mcp-config`.
 - The judge's command starts with the cache setting, and so does the diagnosis job's.
-- With `agent.debug_model` unset the debugger's command carries `agent.model`; set, it carries the setting,
-  and the match agent's command does not.
 
 ## 7. Rollout
 
 1. §3.1 on the dev installation: the code on a branch, merged onto `dev`, then `mia restart`. The next
    request on dev is the check: the first request of a developer job is 16,000 tokens smaller, and the judge's
    jobs write a five-minute cache.
-2. §4 on dev once the user decided it, checked on the same request by what a binding holds against the
-   record's count of files, and by how many datasets end `needs_snippet`.
-3. The second developer trial (§3.2), with §3.1 and §4 in place. The snippets service's model changes on dev
-   only when it passed, and then the share of snippet issues that take one developer run (88% in December) is
-   watched on the next request.
-4. Prod takes what dev has with the release that follows, and its configuration names the models.
-
-A model is named in an installation's configuration, so going back is a line there and a restart.
+2. Prod takes it with the release that follows.
+3. The models (§3.2, §4) change in an installation's configuration, on dev first, each after what it waits
+   for. Going back is a line there and a restart.
 
 ## 8. Approaches
 
