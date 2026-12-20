@@ -1010,7 +1010,7 @@ open and close is a round trip.</p></li>
 <li><b><code>sourcing.parallel</code> stage jobs run at a time</b>, the heaviest datasets first. A dataset that waits for a lock, for
 quota or for a host holds no slot.</li>
 <li><b>Each job takes a slot on every host it is given.</b> buffer-api counts the slots of a host over all rounds, and a job that finds a
-host full waits with nothing in hand. When a job ends, buffer-api tells the round that comes next on its hosts to look for the freed slot.</li>
+host full waits with nothing in hand. When a job ends, takes a slot or gives up its wait, buffer-api tells the round that comes next on its hosts to look for a free slot.</li>
 <li><b>The staged gate opens at <code>ready.finished_weight</code></b> of the sampling weight in play, so approval can precede the slowest datasets. They can join later.</li>
 </ul>
 <h3 id="architecture-throughput">A trainer's reads</h3>
