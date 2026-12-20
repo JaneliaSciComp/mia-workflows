@@ -639,5 +639,19 @@ the ledger's slot rows.
 - A restart of the workers in the middle kept the four slots and the four open reservations.
 
 Both are answered by v0.14 (§5.3): a reservation that takes a slot wakes the next round, and a snippet round
-is woken. Owed: the same check again, with slots occupied, the time from a slot's freeing to its grant, and
-wakes per slot given.
+is woken.
+
+### The check under contention, with v0.14 (2026-12-20)
+
+Two buffers of twelve datasets each and a request of eight on the same archive, with the limit 5 (the learned
+one). Read from the ledger's slot rows and from the rounds' histories.
+
+- **4.99 of 5 slots were held on average** over the 54 minutes in which two or more roots waited: all five for
+  99% of the time, four for the rest.
+- **Every freed slot was taken within two seconds**: 34 grants followed a freed slot, the slowest after 1.8
+  seconds. One of them went to a snippet round.
+- **37 wakes for the 33 slots given to a dataset or buffer round**: 1.1 a slot. The rounds' histories hold
+  them as `slot_freed` signals; buffer-api's log does not hold the line the dispatcher writes for one.
+- After the last root but one stopped waiting, slots stayed empty with nobody waiting for one: the dataset
+  left over waited for its record's lock, which another round's job held.
+- No error and no warning in the three workers' logs over the run.
