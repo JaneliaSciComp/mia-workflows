@@ -1,5 +1,6 @@
 """IssueWorkflow on Temporal's time-skipping server, with every activity mocked."""
 
+import asyncio
 import json
 import os
 import re
@@ -214,6 +215,14 @@ async def start(env, m, inp=None, runner=None):
         return await h.result(), h
 
 
+async def until(cond, timeout=10.0):
+    for _ in range(int(timeout / 0.02)):
+        if cond():
+            return
+        await asyncio.sleep(0.02)
+    raise AssertionError("timed out")
+
+
 async def run(env, m, inp=None, runner=None):
     return (await start(env, m, inp, runner))[0]
 
@@ -241,6 +250,24 @@ async def test_a_round_whose_job_is_refused_a_host_slot_asks_again_after_five_mi
         if event.event_type == EventType.EVENT_TYPE_TIMER_STARTED
     ]
     assert timers[:4] == [300, 600, 1200, 1200]
+
+
+async def test_a_round_told_that_a_slot_was_freed_asks_again_at_once(env):
+    """Spec host-slots §5.3, the check of 2026-12-19: a snippet round that came first on a host slept until
+    its next try, and a free slot went to nobody for up to five minutes. buffer-api tells the round, and the
+    round asks again then; a wake that arrives while its ask is still under way counts too."""
+    m = Mocks([snap(), snap(approved=True, checks="success")], slot_waits=1)
+    tq = f"tq-{uuid.uuid4()}"
+    main = Worker(env.client, task_queue=tq, workflows=[IssueWorkflow], activities=m.acts())
+    waits = Worker(env.client, task_queue=tq + "-await", activities=m.await_act())
+    async with main, waits:
+        h = await env.client.start_workflow(
+            IssueWorkflow.execute, IssueInput(7), id=f"wf-{uuid.uuid4()}", task_queue=tq
+        )
+        await until(lambda: m.of("submit"))  # the first ask was refused; no time is skipped while the test looks
+        await h.signal("slot_freed")
+        await until(lambda: len(m.of("submit")) == 2)
+        assert await h.result() == "merged"
 
 
 async def test_existing_pr_is_resumed_not_redone(env):

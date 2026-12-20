@@ -33,6 +33,7 @@ from mia_core.judge.evidence import evidence_digest, fenced_text, read_claude_js
 from mia_core.judge.policy import POLICY_VERSION, new_assessment
 from mia_core.judge.schema import Verdict, effective_verdict, parse_verdict, prompt_text, prompt_version
 from mia_core.registry import Registry, best_effort
+from mia_core.temporal import this_round
 from mia_core.untrusted import neutralize as neutralize
 from mia_core.untrusted import write_atomic
 
@@ -309,13 +310,15 @@ class Activities:
         """Take the agent job's slot on each host its issue names, in the ledger's one count per host: a
         reservation under the root `<repo>#<issue>` with no caps, whose id is the address of the job's record.
         "" when the job has its slots or needs none (no registry, no host, no record); else the reason of the
-        host that has none free: nothing was taken. A repeated call for a job that has its slots takes nothing."""
+        host that has none free: nothing was taken, and the wait is noted with this round, which buffer-api
+        tells when a slot there is freed. A repeated call for a job that has its slots takes nothing."""
         hosts = [host for host in (name.lower() for name in named) if is_host_or_pattern(host)]
         where = self.cfg.paths.address(workspace.dir)
         if self.registry is None or not hosts or not where:
             return ""
         root = f"{self.cfg.github.repo}#{issue}"
-        answer = await asyncio.to_thread(self.registry.reserve, root, where, "snippet", 0.0, {}, hosts, where)
+        asked = (root, where, "snippet", 0.0, {}, hosts, where, this_round())
+        answer = await asyncio.to_thread(self.registry.reserve, *asked)
         return "" if answer.get("ok") else str(answer.get("reason") or "a host has no slot free")
 
     async def _free_slots(self, issue: int, workspace: Workspace) -> None:

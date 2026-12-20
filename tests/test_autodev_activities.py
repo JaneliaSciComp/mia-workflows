@@ -778,6 +778,22 @@ async def test_a_snippet_job_refused_a_host_is_not_submitted(tmp_path, gh):
 
 
 @respx.mock
+async def test_a_snippet_job_refused_a_host_says_which_round_to_wake(tmp_path, gh):
+    """Spec host-slots §5.3, the check of 2026-12-19: a snippet round's wait named no round, so buffer-api
+    could not tell it of a freed slot while it held the turn on the host. The note names the workflow whose
+    activity asked."""
+    from temporalio.testing import ActivityEnvironment
+
+    a, ledger, workspace = _slotted(tmp_path, gh)
+    for name in ("a", "b", "c"):
+        ledger.reserve("o/data#1", name, "crop", 0.0, {}, hosts=["zenodo.org"], limits={"zenodo.org": 3})
+    env = ActivityEnvironment()
+    assert (await env.run(a.submit_agent, SubmitInput(7, K, 1, workspace))).waits
+    ledger.settle("o/data#1", "a")
+    assert ledger.next_waiters("zenodo.org", 3) == [(env.info.workflow_namespace, env.info.workflow_id)]
+
+
+@respx.mock
 async def test_a_snippet_job_reserves_nothing_without_a_registry_or_a_host(tmp_path, gh):
     a, ledger, workspace = _slotted(tmp_path, gh, hosts=())
     assert (await a.submit_agent(SubmitInput(7, K, 1, workspace))).job_id == "job-1"

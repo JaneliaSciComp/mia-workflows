@@ -8,6 +8,7 @@ its durable state in an `IssueInput` and hands that to continue_as_new when its 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from datetime import timedelta
 from typing import Any
 
@@ -80,6 +81,13 @@ class IssueWorkflow:
         self.last_error: str | None = None
         self.workspace: Workspace | None = None
         self.judge_task: asyncio.Task[None] | None = None  # the review judge running beside the PR watch
+        self.told_freed = False  # buffer-api said that a slot this round's job waits for was freed
+
+    @workflow.signal
+    def slot_freed(self) -> None:
+        """buffer-api freed a slot on a host this round's job waits for, and the round comes next there: it asks
+        again now and not at its next interval. Nothing is kept for it: the ask can still be refused."""
+        self.told_freed = True
 
     @workflow.query(name="status")
     def status(self) -> Status:
@@ -158,10 +166,15 @@ class IssueWorkflow:
             result_type=Workspace,
         )
         submit = SubmitInput(state.issue, state.key, state.round, workspace)
+        self.told_freed = False  # a slot freed before this round asked is no news
         job, refused = await self._act("submit_agent", submit, result_type=JobRef), 0
         while job.waits:  # a host the job is given has no slot free: nothing was submitted
             self.phase = "WAITING"
-            await workflow.sleep(slot_wait(refused))  # five minutes, doubling up to twenty: a wait of weeks fits
+            # five minutes, doubling up to twenty: a wait of weeks fits. Sooner when buffer-api says that a slot
+            # was freed (`slot_freed`), also one freed while the ask before was under way
+            with contextlib.suppress(TimeoutError):
+                await workflow.wait_condition(lambda: self.told_freed, timeout=slot_wait(refused))
+            self.told_freed = False
             job, refused = await self._act("submit_agent", submit, result_type=JobRef), refused + 1
         self.phase, self.job_id = "RUNNING", job.job_id
         await self._comment(
