@@ -1,7 +1,9 @@
 # MIA: one limit per host for every job, learned from what the host does — Spec
 
-**Status:** v0.13 · 2026-12-19 · approved 2026-12-18 with the defaults of §10; built on the branch
-`host-slots-spec` (§12 says what the build settled). v0.13: a freed slot wakes the round that comes next
+**Status:** v0.14 · 2026-12-20 · approved 2026-12-18 with the defaults of §10; built on the branch
+`host-slots-spec` (§12 says what the build settled). v0.14: a slot that is taken and a wait that is given up
+wake the next round too, snippet rounds are woken, and a round that stops waiting gives up its wait (§5.3; the
+check with the wake, §12, a review's points and the user's go 2026-12-20). v0.13: a freed slot wakes the round that comes next
 (§5.3, §5.6; the check under contention, §12, and the user's go 2026-12-19). v0.12: the setting that makes the learned limit hold is
 `adaptive`, not `learn`: a limit is learned either way (§5.7, §9, §10; the user's, 2026-12-19). v0.11: what a
 trial is and how several levels decide
@@ -211,25 +213,37 @@ it ends. The reservation now names the job's hosts and the address its job's rec
 - A job that names several hosts needs a slot on each at the same moment, and jobs that need one of them can
   pass it.
 
-- **A freed slot wakes the round that comes next.** buffer-api frees a slot when its job is settled, and it
-  knows who waits and who comes next (§5.2). So a settle tells one round to look now: on each host the job held
-  a slot on, the round of the root that could take a slot there, and of that root's waiting jobs the one whose
-  note is oldest. A workflow that is no longer running is passed over for the next. The woken round does the look
-  it would have done at its next interval, and takes the slot through a reservation like any other: nothing is
-  held back for it, and the order of §5.2 is decided where it was.
-  - A note names the round to wake: the workflow of the activity that wrote it. A note with no round (a
-    snippet round's) wakes nobody.
-  - The wake comes after the settle is written. Choosing the round reads the ledger alone, never the share, and
-    the signal is sent apart from the request: a settle neither waits for Temporal nor fails with a wake. A
-    wake that is lost, a limit that rose and a slot the repair agent closed (§5.4) are found by the timed look,
-    which stays as it is.
-  - A wake costs what a look costs, about 11 events, and there is at most one for each slot that is freed:
-    its number follows the jobs that ran, not the time that passed.
+- **Whatever changes who may take a slot wakes the round that comes next.** buffer-api knows who waits and
+  who comes next (§5.2), and it writes every change of that. So after each such write it tells one round to
+  look now: on each host concerned, the round of the root that could take a slot there, and of that root's
+  waiting jobs the one whose note is oldest. A full host has no such root, and nobody is told. A workflow that
+  is no longer running is passed over for the next. The woken round does the look it would have done at its
+  next interval (a snippet round asks for its reservation again), and takes the slot through a reservation
+  like any other: nothing is held back for it, and the order of §5.2 is decided where it was.
+  - The writes that wake: a settle that frees a slot; a reservation that takes one, because the turn then
+    moves on while another slot may be free; and a wait that is given up, because the root behind it comes
+    next.
+  - A round that stops waiting gives up its wait. A dataset round that is cancelled while it waits settles the
+    job it never started; a buffer round's sourcing pass that ends names every job that waited as waiting no
+    longer. The note of a run that was force-stopped still lasts its 25 minutes.
+  - A note names the round to wake: the workflow of the activity that wrote it, a snippet round's too.
+    buffer-api signals a round in the namespace of any worker of the installation.
+  - The wake comes after the write. Choosing the round reads the ledger alone, never the share, and the signal
+    is sent apart from the request: no settle, reservation or look waits for Temporal or fails with a wake. A
+    wake that is lost and a limit that rose are found by the timed look, which stays as it is.
+  - A wake costs what a look costs, about 11 events, and there is at most one for each slot that is freed or
+    taken and each wait given up: its number follows the jobs that ran, not the time that passed. buffer-api
+    logs each wake, so wakes per slot given can be counted.
   - While the share is short of room a woken round's look finds nothing free, as a timed one does.
-  - What the wake leaves, each caught by the timed look: a wake that arrives after the refusal and before the
-    round begins to wait is dropped; a settle said twice at the same moment can wake twice; and a dataset round
-    that was cancelled while it waited keeps its note for up to 25 minutes, its workflow still runs, and it
-    takes the wakes of its root on that host meanwhile.
+  - What the wake leaves, each caught by the timed look: a dataset or buffer round drops a wake that arrives
+    after its refusal and before it begins to wait; a settle said twice at the same moment can wake twice; and
+    a root that has the turn and cannot use it (its job needs a second host that is full) keeps every other
+    root from the slot.
+  - Not built: a wake when a round is refused a slot that is free because another root has the turn. It would
+    help only where that root would take the slot if told, a look could then cause a wake that causes a look,
+    and a root that cannot use its turn would be told at every other round's look. If the next check still
+    shows free slots with rounds waiting, it is added with a bound: at most one such wake per host and root
+    in five minutes.
 
 **Between roots, a host's slots go in turn** (§5.2). A buffer round and a preparation request on a host of
 three slots hold two and one, and the third slot goes to each alternately, however many jobs each has
@@ -238,8 +252,8 @@ this leaves:
 
 - A slot that was free before anyone waited for it, or that the woken round did not take, stays unused
   until a root that may have it looks, up to twenty minutes.
-- A waiter whose round ended without saying so holds a slot back for 25 minutes. A buffer round names the
-  jobs that wait no longer; a dataset round that is cancelled does not.
+- A waiter whose run was force-stopped holds a slot back for 25 minutes: a round that ends or is cancelled
+  gives up its wait itself.
 - A buffer round's dataset that waits for a host and for its root's concurrency cap is noted on the host, and
   holds other roots back from it while only the cap keeps the dataset.
 - A snippet round's root is its issue, so each snippet job is a root of its own. A request whose datasets
@@ -624,4 +638,6 @@ the ledger's slot rows.
     waited, a free slot went to no other root: it stayed unused for 110, 284 and 294 seconds.
 - A restart of the workers in the middle kept the four slots and the four open reservations.
 
-Not built: a wake after a reservation that leaves a slot free on the host, and a wake for snippet rounds.
+Both are answered by v0.14 (§5.3): a reservation that takes a slot wakes the next round, and a snippet round
+is woken. Owed: the same check again, with slots occupied, the time from a slot's freeing to its grant, and
+wakes per slot given.

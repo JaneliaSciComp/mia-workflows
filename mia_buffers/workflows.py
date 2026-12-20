@@ -1407,8 +1407,10 @@ class MiaBuffer:
 
     def _set(self, dataset: DatasetStatus, status: str, reason: str = "") -> None:
         """Set a dataset's status; a change bumps `progress` and goes to the status board (d-lifecycle)."""
-        if status != "waiting-slot":  # the look renews its wait note no more
-            self.slot_waits.pop(dataset.record, None)
+        if status != "waiting-slot" and (waited := self.slot_waits.pop(dataset.record, None)):
+            # the look renews its wait note no more, and the ledger may hold one: the next look, or the end of
+            # the pass, names it as waiting no longer
+            self.noted.setdefault(waited[0], [])
         changed = dataset.status != status
         dataset.status, dataset.reason = status, reason
         if changed:
@@ -1455,9 +1457,13 @@ class MiaBuffer:
             self._ticker = asyncio.create_task(self._tick_forever(limits))
 
     async def _stop_ticker(self) -> None:
-        """End the sourcing pass's ticker and its look for room; what a look found is of no use to the next pass."""
+        """End the sourcing pass's ticker and its look for room; what a look found is of no use to the next pass.
+        The jobs of the pass that the ledger may hold as waiting are named to it as waiting no longer (a pass
+        that was cancelled or abandoned leaves some): their root keeps no turn at a host, and buffer-api tells
+        the round that comes next there."""
         ticker, self._ticker = self._ticker, None
         looker, self._looker = self._looker, None
+        waited = sorted({*self.noted, *(key for key, _ in self.slot_waits.values())})
         self.room.clear()
         self.slot_waits.clear()
         self.full_under.clear()
@@ -1466,6 +1472,12 @@ class MiaBuffer:
             if task is not None:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
+        if waited and self.state.pins and workflow.patched("withdraw-slot-waits"):
+            root, found = self.state.pins.root, dict[str, int]  # a look at no name, for no new waiter
+            try:
+                await self._act("slot_room", root, [], {}, "", waited, seconds=300, result_type=found, cleanup=True)
+            except ActivityError as error:  # the notes lapse by themselves
+                workflow.logger.warning("issue #%d: waits not withdrawn: %s", self.state.issue, error_message(error))
 
     def _watch_room(self) -> None:
         """Start the look for room unless it runs: something has nothing free."""

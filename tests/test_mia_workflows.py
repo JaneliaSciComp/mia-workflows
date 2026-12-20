@@ -2989,6 +2989,20 @@ async def test_a_round_told_that_a_slot_was_freed_looks_at_once(env):
     assert m.of("slot_room") == [(["files.example.org"],)]
 
 
+async def test_a_round_cancelled_while_it_waits_for_a_slot_gives_up_its_wait(env):
+    """Spec host-slots §5.3: a round that was cancelled while it waited kept its wait note for 25 minutes, and
+    its root kept the turn on the host that long. The cancelled round settles the job it never started, which
+    takes the note away and lets buffer-api tell the round behind it."""
+    m = Mocks(reservations={"match": [HOST_FULL]})
+    async with started(env, m) as h:
+        await until(lambda: m.of("reserve"))
+        await settled(h, m)
+        await h.signal(MiaDataDataset.cancel, ev("cancel", "12"))
+        await idle(h, m, "cancelled")
+    assert [call[:2] for call in m.of("settle")] == [("o/data#7", "mia-7-i7-e11-match-1")]
+    assert m.of("kill_job") == [] and not m.of("slot_room")
+
+
 async def test_a_job_told_to_wait_looks_after_five_minutes_then_ten_and_asks_when_a_slot_is_free(env):
     """Spec host-slots §5.2, §5.3: a job's reservation carries the job, whose hosts it takes a slot on. Told to
     wait, the round looks whether the host has a slot free, one activity a look, and asks again once it has. It

@@ -1586,6 +1586,57 @@ def test_a_settle_reads_no_disk_for_its_wake_and_never_fails_with_it(tmp_path):
     assert _settle(s, "job-2")[0] == 200
 
 
+def _had_a_slot(s, root):
+    """`root` was given a slot on the host and gave it back: it comes after a root that never had one."""
+    assert _waits_on(s, root, "earlier", "data/0")["ok"]
+    _settle(s, "earlier", root=root)
+
+
+def test_a_slot_taken_while_another_is_free_wakes_the_round_that_comes_next(tmp_path):
+    """Spec host-slots §5.3, the check of 2026-12-19: a settle woke the one root whose turn it was, and once
+    that root had its slot nobody told the next, so a second free slot stood empty until a timed look. A
+    reservation that takes a slot tells the round that comes next while the host has a slot left."""
+    gateway = Gateway()
+    s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t", dispatcher=gateway)
+    _had_a_slot(s, "o/prep#9")
+    for name in ("job-1", "job-2", "job-3"):
+        _reserve_on(s, name, ["files.example.org"])
+    assert _waits_on(s, "o/buffers#8", "job-b", "buffer/8")["wait"]
+    assert _waits_on(s, "o/prep#9", "job-c", "data/1")["wait"]
+    _settle(s, "job-1")
+    _settle(s, "job-2")
+    assert gateway.woken == [([("buf-ns", "buffer/8")], "slot_freed")] * 2  # two slots free, one root has the turn
+    assert _waits_on(s, "o/buffers#8", "job-b", "buffer/8")["ok"]
+    assert gateway.woken[2:] == [([("buf-ns", "data/1")], "slot_freed")]  # a slot is left, and the turn moved on
+    assert _waits_on(s, "o/prep#9", "job-c", "data/1")["ok"]
+    assert len(gateway.woken) == 3  # the host is full: nobody is told
+
+
+def test_a_round_that_waits_no_longer_wakes_the_round_behind_it(tmp_path):
+    """Spec host-slots §5.3: the root whose turn it is keeps every other root from a free slot. When its round
+    stops waiting (a cancelled dataset round settles the job it never started, a buffer round's look names it
+    `gone`), the root behind it may take the slot, and is told so."""
+    gateway = Gateway()
+    s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t", dispatcher=gateway)
+    _had_a_slot(s, "o/prep#9")
+    for name in ("job-1", "job-2", "job-3"):
+        _reserve_on(s, name, ["files.example.org"])
+    on = ["files.example.org"]
+    assert _waits_on(s, "o/buffers#8", "job-b", "buffer/8")["wait"]
+    assert _waits_on(s, "o/prep#9", "job-c", "data/1")["wait"]
+    _settle(s, "job-1")
+    assert gateway.woken == [([("buf-ns", "buffer/8")], "slot_freed")]
+    assert worker(s, "POST", "/budgets/o%2Fprep%239/room", {"hosts": on})[1]["hosts"] == {"files.example.org": 0}
+    assert _settle(s, "job-b", root="o/buffers#8")[0] == 200  # root 8's round was cancelled while it waited
+    assert gateway.woken[1:] == [([("buf-ns", "data/1")], "slot_freed")]
+    assert _waits_on(s, "o/buffers#8", "buf-8-r1-stage-a", "buffer/8", ["other.example.org"])["ok"]  # its budget row
+    look = {"hosts": on, "waiting": {"buf-8-r1-stage-b": on}, "namespace": "buf-ns", "workflow": "buffer/8"}
+    worker(s, "POST", "/budgets/o%2Fbuffers%238/room", look)
+    assert len(gateway.woken) == 2  # a look that notes a wait tells nobody
+    worker(s, "POST", "/budgets/o%2Fbuffers%238/room", {"hosts": [], "gone": ["buf-8-r1-stage-b"]})
+    assert gateway.woken[2:] == [([("buf-ns", "data/1")], "slot_freed")]
+
+
 def test_a_host_under_a_pattern_the_job_also_names_takes_the_patterns_slot_alone(tmp_path):
     """A job reads `abc.dl.files.example` under the approved `*.dl.files.example` and is given both names: it is
     one job on one archive, so it takes one slot, where the pattern's limit is learned."""

@@ -164,6 +164,21 @@ def test_a_wake_reaches_the_first_round_that_is_running_and_no_namespace_but_the
     assert dispatcher.wake([("data-ns", "data/1")], "slot_freed").result(5) is None  # nobody runs: nothing to tell
 
 
+def test_a_wake_reaches_a_snippet_round_in_the_namespace_of_its_worker():
+    """Spec host-slots §5.3, the check of 2026-12-19: a snippet round came first on a host and was never told,
+    so a free slot went to nobody until its timed look. A round is told in the namespace of any worker of the
+    installation, the snippets worker's too."""
+    calls = []
+
+    async def connect(namespace):
+        return FakeClient(namespace, calls, open_runs={"snippets/604", "elsewhere/1"})
+
+    dispatcher = Dispatcher(connect, TARGETS, {"snippets": "snip-ns"})
+    rounds = [("other-ns", "elsewhere/1"), ("snip-ns", "snippets/604")]
+    assert dispatcher.wake(rounds, "slot_freed").result(5) is None
+    assert calls == [("snip-ns", "signal", "snippets/604", "slot_freed", [])]
+
+
 def test_terminate_ends_a_running_workflow_and_says_when_there_is_none():
     calls = []
     dispatcher, _ = gateway(calls, open_runs={"buffer/8"})

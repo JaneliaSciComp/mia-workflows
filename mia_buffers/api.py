@@ -2985,7 +2985,9 @@ class BufferService:
             for name, hosts in parsed.waiting.items()
         }
         waiter = (parsed.namespace, parsed.workflow)
+        left = self.ledger.waited_hosts(root, parsed.gone)
         free = self.ledger.room(root, parsed.caps, limits, waiting, renew=parsed.renew, gone=parsed.gone, waiter=waiter)
+        self._wake(left)
         if self._short():
             free = {
                 "jobs": min(free["jobs"] or 0, 0),
@@ -3016,13 +3018,16 @@ class BufferService:
             short=self._short(parsed.kind),
             waiter=(parsed.namespace, parsed.workflow),
         )
+        self._wake(answer["hosts"])
         return 200, answer, {}
 
     def _settle(self, root: str, *, query: dict[str, str], body: bytes) -> Response:
         """Close a job's reservation and free its slots, then tell the round that comes next on each host it
-        held a slot on (`_wake`)."""
+        held a slot on or was noted as waiting for (`_wake`): a round that is cancelled while it waits settles
+        the job it never started."""
         parsed = _parse(SettleBody, body)
-        freed = self.ledger.slot_hosts(root, parsed.reservation_id)
+        held = self.ledger.slot_hosts(root, parsed.reservation_id)
+        freed = sorted({*held, *self.ledger.waited_hosts(root, [parsed.reservation_id])})
         row = self.ledger.settle(
             root,
             parsed.reservation_id,
@@ -3034,19 +3039,21 @@ class BufferService:
         return 200, row, {}
 
     def _wake(self, hosts: list[str]) -> None:
-        """Tell one waiting round for each of `hosts`, on which a slot was just freed, to look now and not at its
-        next interval: the first running one of `Ledger.next_waiters`. The round takes the slot through a
-        reservation like any other; nothing is kept for it. Choosing the round reads the ledger alone, never the
-        share, and the signal is sent apart from the request. A wake that fails is logged: the round's timed look
-        finds the slot."""
+        """Tell one waiting round for each of `hosts` to look now and not at its next interval: the first running
+        one of `Ledger.next_waiters`, which names nobody while the host is full. Called for the hosts on which
+        who may take a slot just changed: a slot was freed, a slot was taken (the turn moves on while another is
+        free), or a waiting round gave up its wait. The round takes the slot through a reservation like any
+        other; nothing is kept for it. Choosing the round reads the ledger alone, never the share, and the
+        signal is sent apart from the request. A wake that fails is logged: the round's timed look finds the
+        slot."""
         if self.dispatcher is None or not hosts:
             return
         try:
             for host in hosts:
                 if rounds := self.ledger.next_waiters(host, self._slot_limit(host)):
                     self.dispatcher.wake(rounds, SLOT_FREED)
-        except Exception as error:  # a settle is an accounting write: it never fails for a wake
-            log.warning("no wake after a settle on %s: %s", ", ".join(hosts), error)
+        except Exception as error:  # the request is an accounting write: it never fails for a wake
+            log.warning("no wake on %s: %s", ", ".join(hosts), error)
 
     def _get_budget(self, root: str, *, query: dict[str, str], body: bytes) -> Response:
         row = self.ledger.budget(root)

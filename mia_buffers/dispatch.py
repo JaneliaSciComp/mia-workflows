@@ -138,20 +138,22 @@ class Dispatcher:
 
     def wake(self, rounds: Sequence[tuple[str, str]], signal: str) -> Future[None]:
         """Send `signal` to the first of `rounds`, each a (namespace, workflow id), that is running, and to no
-        workflow outside the namespaces of `targets`. Returns at once; a wake that fails is logged, and the
-        round it was for finds what it waits for at its next look."""
+        workflow outside the namespaces of the installation's workers (`queues`: a snippet round's is among
+        them). Returns at once; a wake that fails is logged, and the round it was for finds what it waits for
+        at its next look."""
         return self._submit(self._wake(rounds, signal))
 
     async def _wake(self, rounds: Sequence[tuple[str, str]], signal: str) -> None:
         from temporalio.service import RPCError, RPCStatusCode
 
-        ours = {target.namespace for target in self.targets.values()}
+        ours = set(self.queues.values())
         for namespace, workflow_id in rounds:
             if namespace not in ours:
                 continue
             try:
                 client = await self._client(namespace)
                 await client.get_workflow_handle(workflow_id).signal(signal)
+                log.info("%s told %s", workflow_id, signal)  # counted against the slots given: wakes per grant
             except RPCError as error:
                 if error.status == RPCStatusCode.NOT_FOUND:  # its run is over: the next round is told
                     continue
