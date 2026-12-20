@@ -153,6 +153,17 @@ def test_a_plain_signal_reaches_a_running_workflow_and_says_when_there_is_none()
     assert dispatcher.run_status("dataset", 234) == "RUNNING" and dispatcher.run_status("dataset", 235) is None
 
 
+def test_a_wake_reaches_the_first_round_that_is_running_and_no_namespace_but_the_services():
+    """Spec host-slots §5.3: a settle wakes one round; a round that ended with its wait still noted is passed
+    over for the next, and a note can name no workflow outside the namespaces the service starts rounds in."""
+    calls = []
+    dispatcher, _ = gateway(calls, open_runs={"data/2", "data/3", "elsewhere/1"})
+    rounds = [("other-ns", "elsewhere/1"), ("data-ns", "data/1"), ("data-ns", "data/2"), ("data-ns", "data/3")]
+    assert dispatcher.wake(rounds, "slot_freed").result(5) is None
+    assert calls == [("data-ns", "signal", "data/2", "slot_freed", [])]
+    assert dispatcher.wake([("data-ns", "data/1")], "slot_freed").result(5) is None  # nobody runs: nothing to tell
+
+
 def test_terminate_ends_a_running_workflow_and_says_when_there_is_none():
     calls = []
     dispatcher, _ = gateway(calls, open_runs={"buffer/8"})

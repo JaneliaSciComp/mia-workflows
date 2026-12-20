@@ -1664,6 +1664,21 @@ async def test_a_dataset_refused_a_host_gives_back_its_lock_and_its_slot_and_ask
     assert [args[1] for args in m.of("settle")] == [key]
 
 
+async def test_a_round_told_that_a_slot_was_freed_looks_at_once(env):
+    """Spec host-slots §5.3: on dev a third of a host's slots stood empty while rounds slept until their next
+    look, a buffer round also after a job of its own ended. buffer-api tells the round that comes next when a
+    slot is freed, and the round looks then."""
+    m = Mocks(plan=ONLY_U937, reservations={"stage": [ZENODO_FULL, Reservation(True)]})
+    async with started(env, m, signal="go") as h:
+        await until(lambda: m.of("release_lock"), m=m)
+        await settled(h, m)
+        assert not m.of("slot_room")
+        await h.signal("slot_freed")
+        await until(lambda: m.of("submit"), m=m)  # no time has passed: the look found the slot
+        await idle(h, m, "staged")
+    assert m.of("slot_room") == [(["zenodo.org"],)]
+
+
 async def test_a_look_that_found_nothing_free_is_followed_by_one_after_twice_as_long(env):
     """A round whose host stays full looked every five minutes for up to its day limit, some 44,000 events of a
     history Temporal ends at 51,200. Each look that finds nothing free doubles the time to the next, up to

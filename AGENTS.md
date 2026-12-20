@@ -243,13 +243,16 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   for all its datasets), and
   each look says which jobs wait for which hosts, which the ledger notes as waiting (a buffer round names a job
   once and then keeps its round's notes by their prefix): the repair
-  agent reads those notes, and a round with a fresh one waits and is not quiet. A job is given no host its
+  agent reads those notes, and a round with a fresh one waits and is not quiet. A note also names the round
+  that wrote it (`this_round` in `mia_core/temporal.py`), and a settle that frees a slot tells the round that
+  comes next on the host to look now (`_wake` in `mia_buffers/api.py`, the rounds' signal `slot_freed`): the
+  slot is not kept for it, and the timed look stays for a wake that is lost. A job is given no host its
   reservation holds no slot on (`JobArgs.slot_hosts`). A host's limit is `network.host_slots.start` until `adaptive` is on; the learned
   limit (`mia_buffers/hostlimits.py`) is computed from the slots and the transfers and stored nowhere. The repair
   agent closes a reservation left open by the record it names, and one whose record has no end once the cluster
   no longer knows its job (`_left_slots`). Anything new that submits a job
   which reads a host reserves with the job's hosts as the last thing before the submit, and anything new that
-  waits for a slot waits through a look.
+  waits for a slot waits through a look and looks when it is told `slot_freed`.
 - **A buffer reads what its crops touch.** No job of a buffer round downloads a record or a file ahead of its reads: the
   stage job is online and its readers decide (`io.open` by range, `io.fetch` whole), within `limits.job_bytes`: what
   writing a kept crop reads is read when the crop is kept, so a stage that reaches the cap writes the crops it kept and

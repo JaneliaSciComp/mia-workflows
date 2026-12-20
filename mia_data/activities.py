@@ -53,7 +53,7 @@ from mia_core.judge.schema import (
 from mia_core.layout import Layout
 from mia_core.locks import LockLost, heartbeat_through, release_or_log, take_or_holder
 from mia_core.registry import Registry, RegistryError, best_effort
-from mia_core.temporal import heartbeats
+from mia_core.temporal import heartbeats, this_round
 from mia_core.untrusted import loads as _loads
 from mia_core.untrusted import neutralize, read_untrusted
 from mia_core.untrusted import text as _text
@@ -838,7 +838,8 @@ class Activities:
         caps, paid = self.cfg.autonomy.caps(), usd * self.cfg.autonomy.price_factor
         given = await self._slot_hosts(kind, args) if args else []
         record = (self.cfg.paths.address(args.workspace) or "") if args else ""
-        out = await asyncio.to_thread(self.registry.reserve, root, reservation_id, kind, paid, caps, given, record)
+        asked = (root, reservation_id, kind, paid, caps, given, record, this_round())
+        out = await asyncio.to_thread(self.registry.reserve, *asked)
         if out.get("ok"):  # a reservation taken by an earlier try holds what that try was given
             return Reservation(True, hosts=[str(host) for host in out.get("hosts", given)] if args else None)
         return Reservation(False, str(out.get("reason", "")), wait=bool(out.get("wait")), host=str(out.get("host", "")))
@@ -851,7 +852,7 @@ class Activities:
         name a host's slots. A round that was told to wait reads this before it asks again; `waiting` are the
         reservations it looks for, each with the hosts it waits for a slot on: the ledger notes them as waiting."""
         caps = self.cfg.autonomy.caps()
-        return await asyncio.to_thread(self.registry.free, root, caps, names, waiting or {})
+        return await asyncio.to_thread(self.registry.free, root, caps, names, waiting or {}, "", (), this_round())
 
     @activity.defn(name="settle")
     async def settle(self, root: str, reservation_id: str, usd: float | None = None, fetched_bytes: int = 0) -> None:

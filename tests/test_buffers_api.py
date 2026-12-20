@@ -1504,6 +1504,89 @@ def test_a_rounds_look_keeps_its_notes_by_their_names_and_says_each_waiter_once(
     ]
 
 
+def _waits_on(s, root, name, round_id, hosts=("files.example.org",)):
+    """Ask for a reservation under `root` as an activity of the round `round_id` does; the answer."""
+    body = {"reservation_id": name, "kind": "stage", "hosts": list(hosts), "namespace": "buf-ns", "workflow": round_id}
+    return worker(s, "POST", f"/budgets/{quote(root, safe='')}/reserve", body)[1]
+
+
+def _settle(s, name, root="o/buffers#7"):
+    return worker(s, "POST", f"/budgets/{quote(root, safe='')}/settle", {"reservation_id": name})
+
+
+def test_a_settle_wakes_the_round_that_comes_next_on_the_host_it_freed(tmp_path):
+    """Spec host-slots §5.3: a waiting round looked every 5 to 20 minutes, and on dev a third of a host's slots
+    stood empty while jobs waited. buffer-api frees the slot and knows who waits, so it tells that round."""
+    gateway = Gateway()
+    s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t", dispatcher=gateway)
+    for name in ("job-1", "job-2", "job-3"):
+        _reserve_on(s, name, ["files.example.org", "other.example.org"])
+    assert _waits_on(s, "o/buffers#8", "job-b", "buffer/8")["wait"]
+    assert _settle(s, "job-1")[0] == 200
+    assert gateway.woken == [([("buf-ns", "buffer/8")], "slot_freed")]  # nobody waits for the other host
+    _settle(s, "job-1")  # said again, it frees nothing
+    assert len(gateway.woken) == 1
+
+
+def test_a_settle_wakes_the_root_whose_turn_it_is_and_each_round_once(tmp_path, monkeypatch):
+    """Spec host-slots §5.2, §5.3: the share between roots decides who may take the freed slot, and only a round
+    of that root is told; of its rounds the one that has waited longest is tried first, and a round with several
+    waiting jobs is named once. A note that names no round (a snippet round's) wakes nobody."""
+    gateway = Gateway()
+    s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t", dispatcher=gateway)
+    start = api_module.time.time()
+    monkeypatch.setattr(api_module.time, "time", lambda: start)
+    assert _waits_on(s, "o/buffers#9", "holds-one", "buffer/9")["ok"]
+    for name in ("job-1", "job-2"):
+        _reserve_on(s, name, ["files.example.org"])
+    assert _waits_on(s, "o/buffers#9", "nine-waits", "buffer/9")["wait"]  # holds one: behind a root that holds none
+    _reserve_on(s, "no-round", ["files.example.org"])  # root 7 itself waits, with a note that names no round
+    for at, (name, round_id) in enumerate([("b-1", "data/2"), ("b-2", "data/1"), ("b-3", "data/2")]):
+        monkeypatch.setattr(api_module.time, "time", lambda at=at: start + 1 + at)
+        assert _waits_on(s, "o/prep#8", name, round_id)["wait"]
+    _settle(s, "job-1")
+    assert gateway.woken == [([("buf-ns", "data/2"), ("buf-ns", "data/1")], "slot_freed")]
+
+
+def test_a_look_names_the_round_to_wake_and_a_renewed_note_keeps_it(tmp_path, monkeypatch):
+    """Spec host-slots §5.3: a buffer round's datasets that never asked are noted by its look, which names each
+    once and renews the rest by their names; each such note still says which round to wake."""
+    gateway = Gateway()
+    s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t", dispatcher=gateway)
+    for name in ("job-1", "job-2", "job-3"):
+        _reserve_on(s, name, ["files.example.org"])
+    assert _waits_on(s, "o/buffers#8", "buf-8-r1-stage-z", "buffer/8", ["other.example.org"])["ok"]  # its budget row
+    on = ["files.example.org"]
+    look = {"hosts": on, "waiting": {"buf-8-r1-stage-a": on}, "renew": "buf-8-r1-"}
+    worker(s, "POST", "/budgets/o%2Fbuffers%238/room", look | {"namespace": "buf-ns", "workflow": "buffer/8"})
+    worker(s, "POST", "/budgets/o%2Fbuffers%238/room", {"hosts": on, "renew": "buf-8-r1-"})
+    _settle(s, "job-2")
+    assert gateway.woken == [([("buf-ns", "buffer/8")], "slot_freed")]
+
+
+def test_nobody_is_woken_while_the_share_is_short_and_a_wake_never_fails_a_settle(tmp_path):
+    """Spec host-slots §5.3: a look finds nothing free while the share is short of room, so nobody is told to
+    look; and a settle is an accounting write that Temporal being away must not fail."""
+    s = _disk_service(tmp_path, lambda root: Reading(1000e9, 950e9, 50e9))
+    s.dispatcher = gateway = Gateway()
+    s.ledger.reserve(
+        "o/buffers#7", "job-1", "stage", 0.0, {}, hosts=["files.example.org"], limits={"files.example.org": 1}
+    )
+    s.ledger.reserve(
+        "o/prep#8", "job-b", "crop", 0.0, {}, hosts=["files.example.org"], limits={"files.example.org": 1},
+        waiter=("buf-ns", "data/1"),
+    )  # fmt: skip
+    assert _settle(s, "job-1")[0] == 200 and gateway.woken == []
+    s = BufferService(Ledger(tmp_path / "other.sqlite"), token="t", dispatcher=Gateway())
+    for name in ("job-1", "job-2", "job-3"):
+        _reserve_on(s, name, ["files.example.org"])
+    _waits_on(s, "o/prep#8", "job-b", "data/1")
+    s.dispatcher.fail = "Temporal is away"
+    assert _settle(s, "job-1")[0] == 200 and s.ledger.slots_held() == {"files.example.org": 2}
+    s.dispatcher = None
+    assert _settle(s, "job-2")[0] == 200
+
+
 def test_a_host_under_a_pattern_the_job_also_names_takes_the_patterns_slot_alone(tmp_path):
     """A job reads `abc.dl.files.example` under the approved `*.dl.files.example` and is given both names: it is
     one job on one archive, so it takes one slot, where the pattern's limit is learned."""
@@ -1957,6 +2040,7 @@ class Gateway(Kicks):
     def __init__(self, running=True):
         super().__init__()
         self.sent, self.fail, self.running, self.terminated = [], None, running, []
+        self.woken: list[tuple[list[tuple[str, str]], str]] = []  # each wake: the rounds to try, the signal
 
     def terminate(self, kind, number, reason, run_id=None):
         self.terminated.append((kind, number, run_id) if run_id else (kind, number))
@@ -1977,6 +2061,11 @@ class Gateway(Kicks):
         if self.running:
             self.sent.append((kind, number, signal, *args))
         return self.running
+
+    def wake(self, rounds, signal):
+        if self.fail:
+            raise DispatchError(self.fail)
+        self.woken.append((rounds, signal))
 
     def health(self):
         return {"temporal": True, "queues": {"mia-data": True, "mia-buffers": False}}

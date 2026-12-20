@@ -2655,6 +2655,20 @@ async def test_reserve_and_settle_charge_the_root(acts):
     assert (await acts.reserve("", "k", "stage", 0.0)) == Reservation(True, "no budget")
 
 
+async def test_a_refused_stage_job_and_a_look_say_which_round_to_wake(acts):
+    """Spec host-slots §5.3: buffer-api wakes a waiting round when a slot is freed, so the note of a wait names
+    the workflow whose activity wrote it, whether a refused reservation or a look did."""
+    root, env = "o/buffers#7", ActivityEnvironment()
+    for key in ("stage-a", "stage-b", "stage-c"):
+        assert await acts.reserve(root, key, "stage", 0.0, ["zenodo.org"]) == Reservation(True)
+    assert (await env.run(acts.reserve, root, "stage-d", "stage", 0.0, ["zenodo.org"])).wait
+    first = (env.info.workflow_namespace, env.info.workflow_id)
+    assert Ledger(acts.ledger_path).next_waiters("zenodo.org", 4) == [first]
+    env.info = dataclasses.replace(env.info, workflow_id="another-round")
+    await env.run(acts.slot_room, root, ["zenodo.org"], {"stage-e": ["zenodo.org"]})
+    assert Ledger(acts.ledger_path).next_waiters("zenodo.org", 4) == [first, (first[0], "another-round")]
+
+
 async def test_a_stage_job_asks_for_the_hosts_it_is_given(acts):
     """Spec host-slots §5.1, §5.2: the reservation names the hosts the job is given, the package hosts aside, and
     the address its record will have. A full host answers `wait` and is named."""

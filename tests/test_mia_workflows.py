@@ -2974,6 +2974,21 @@ HOST_FULL = Reservation(
 )
 
 
+async def test_a_round_told_that_a_slot_was_freed_looks_at_once(env):
+    """Spec host-slots §5.3: on dev a third of a host's slots stood empty while rounds slept until their next
+    look. buffer-api tells the round that comes next when a slot is freed, and the round looks then."""
+    took = Reservation(True, hosts=["files.example.org"])
+    m = Mocks(reservations={"match": [HOST_FULL, took]})
+    async with started(env, m) as h:
+        await until(lambda: m.of("reserve"))
+        await settled(h, m)
+        assert not m.of("slot_room")
+        await h.signal("slot_freed")
+        await until(lambda: len(m.of("reserve")) == 2)  # no time has passed: the look found the slot
+        await idle(h, m, "review")
+    assert m.of("slot_room") == [(["files.example.org"],)]
+
+
 async def test_a_job_told_to_wait_looks_after_five_minutes_then_ten_and_asks_when_a_slot_is_free(env):
     """Spec host-slots §5.2, §5.3: a job's reservation carries the job, whose hosts it takes a slot on. Told to
     wait, the round looks whether the host has a slot free, one activity a look, and asks again once it has. It

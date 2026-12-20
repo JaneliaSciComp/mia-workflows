@@ -39,7 +39,7 @@ from mia_core.jobrecord import job_link
 from mia_core.judge import policy
 from mia_core.locks import LockLost, heartbeat_through, release_or_log, take_or_holder
 from mia_core.registry import Registry, RegistryError, best_effort
-from mia_core.temporal import heartbeats
+from mia_core.temporal import heartbeats, this_round
 from mia_core.untrusted import loads, neutralize, read_untrusted, text, texts, write_atomic
 from mia_data.activities import mia_permanent_errors
 from mia_data.binding import hosts as job_hosts
@@ -397,7 +397,8 @@ class Activities:
         packages = {host.lower() for host in self.cfg.network.package_hosts}
         named = [host for host in hosts or [] if host.lower() not in packages]
         record = (self.cfg.paths.address(workspace) or "") if workspace else ""
-        out = await asyncio.to_thread(self.registry.reserve, root, reservation_id, kind, usd, caps, named, record)
+        asked = (root, reservation_id, kind, usd, caps, named, record, this_round())
+        out = await asyncio.to_thread(self.registry.reserve, *asked)
         ok = bool(out.get("ok"))
         if ok:
             return Reservation(True)
@@ -418,7 +419,8 @@ class Activities:
         for a slot on: the ledger notes them as waiting. It keeps as waiting every noted reservation whose name
         begins with `renew`, the round's, and takes away the notes of `gone`, which wait no longer."""
         caps = self.cfg.autonomy.caps()
-        return await asyncio.to_thread(self.registry.free, root, caps, names, waiting or {}, renew, gone or [])
+        look = (root, caps, names, waiting or {}, renew, gone or [], this_round())
+        return await asyncio.to_thread(self.registry.free, *look)
 
     @activity.defn(name="settle")
     async def settle(self, root: str, reservation_id: str, usd: float | None = None, fetched_bytes: int = 0) -> None:

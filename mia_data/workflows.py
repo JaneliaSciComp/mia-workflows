@@ -242,6 +242,7 @@ class MiaDataDataset:
         self.stopped_as = "failed"  # ... and the stage it rests at if that cycle cannot run it again
         self.stopped_for = ""  # ... and what outside a round that stop waits for (`WAITS_FOR`)
         self.filed_fix = 0  # the pull request that holds the record fix of this round's debugger (0: none)
+        self.told_freed = False  # buffer-api said that a slot this round waits for was freed (see `_free`)
 
     @workflow.signal
     def go(self, event: LabelEvent) -> None:
@@ -286,6 +287,12 @@ class MiaDataDataset:
         """End the round in progress now (spec webapp-actions §5): see `_guard`. With no round running it is
         refused."""
         self.cancel_events.append(event)
+
+    @workflow.signal
+    def slot_freed(self) -> None:
+        """buffer-api freed a slot on a host a job of this round waits for, and the round comes next there: the
+        round looks now and not at its next interval (`_free`). The slot is not kept for it."""
+        self.told_freed = True
 
     @workflow.signal
     def pr_update(self, update: PrUpdate) -> None:
@@ -1035,13 +1042,16 @@ class MiaDataDataset:
     async def _free(self, name: str, key: str) -> None:
         """After the job `key` was told to wait under `name` (a host, or "" for the root's jobs at once): look
         until a slot is free, after five minutes and then at twice the interval each time, up to twenty
-        (`slot_wait`). A look is one activity and reserves nothing, so a round that waits for weeks stays within
-        its history, and the reservation asked for next can still be refused. Each look renews the ledger's note
-        that the job waits: the repair agent reads a wait, never a round that hangs."""
+        (`slot_wait`), and at once when buffer-api says that a slot was freed (`slot_freed`). A look is one
+        activity and reserves nothing, so a round that waits for weeks stays within its history, and the
+        reservation asked for next can still be refused. Each look renews the ledger's note that the job waits:
+        the repair agent reads a wait, never a round that hangs."""
         assert self.state.pins
-        quiet = 0  # looks that found nothing free
+        quiet, self.told_freed = 0, False  # looks that found nothing free; a slot freed before the wait is no news
         while True:
-            await workflow.sleep(slot_wait(quiet))
+            with contextlib.suppress(TimeoutError):
+                await workflow.wait_condition(lambda: self.told_freed, timeout=slot_wait(quiet))
+            self.told_freed = False
             look = ("slot_room", self.state.pins.root, [name], {key: [name] if name else []})
             free = await self._act(*look, result_type=dict[str, int])
             if free.get(name, 1) > 0:

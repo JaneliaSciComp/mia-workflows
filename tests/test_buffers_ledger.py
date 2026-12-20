@@ -1317,3 +1317,22 @@ def test_the_arrival_of_a_jobs_transfers_is_noted_on_its_slots(tmp_path):
     assert [row["transfers"] for row in led.host_slots("files.example.org")] == [0]
     led.put_transfers("a/stage-x", "mia-buffers", [])  # a job with no rows delivers an empty list
     assert [row["transfers"] for row in led.host_slots("files.example.org")] == [1]
+
+
+def test_a_ledger_whose_wait_notes_name_no_round_gets_the_columns_and_keeps_its_notes(tmp_path):
+    """Spec host-slots §5.3, §5.6: a wait note names the round to wake. A ledger written before notes did keeps
+    the waits it holds, which wake nobody, and takes a note that names one."""
+    path = tmp_path / "l.sqlite"
+    with sqlite3.connect(path) as db:
+        db.execute(
+            "CREATE TABLE host_waits (host TEXT, reservation TEXT, root TEXT, at REAL, PRIMARY KEY (host, reservation))"
+        )
+        db.execute("INSERT INTO host_waits VALUES ('files.example.org', 'old-wait', 'o/prep#8', ?)", (time.time(),))
+    ledger = Ledger(path)
+    limits = {"files.example.org": 1}
+    assert ledger.reserve("o/buffers#7", "job-1", "stage", 0.0, {}, hosts=list(limits), limits=limits)["ok"]
+    asked = ("o/prep#8", "job-b", "crop", 0.0, {})
+    assert ledger.reserve(*asked, hosts=list(limits), limits=limits, waiter=("data-ns", "data/1"))["wait"]
+    assert [wait["reservation"] for wait in ledger.host_waits("files.example.org")] == ["old-wait", "job-b"]
+    ledger.settle("o/buffers#7", "job-1")
+    assert ledger.next_waiters("files.example.org", 1) == [("data-ns", "data/1")]
