@@ -1439,6 +1439,16 @@ class Ledger:
         with self._lock:
             return [host for (host,) in self._db.execute(query, (root, reservation_id)).fetchall()]
 
+    def waited_hosts(self, root: str, reservations: Sequence[str]) -> list[str]:
+        """The hosts on which any of the root's `reservations` is noted as waiting: those where another root may
+        come next once these notes are gone."""
+        if not reservations:
+            return []
+        marks = ", ".join("?" * len(reservations))
+        query = f"SELECT DISTINCT host FROM host_waits WHERE root = ? AND reservation IN ({marks}) ORDER BY host"
+        with self._lock:
+            return [host for (host,) in self._db.execute(query, (root, *reservations)).fetchall()]
+
     def next_waiters(self, host: str, limit: int, now: float | None = None) -> list[tuple[str, str]]:
         """The rounds to tell that a slot of `host` was freed, the one to try first first, each as (Temporal
         namespace, workflow id): those of the waits noted there within `WAIT_FRESH_S` whose root could take a
