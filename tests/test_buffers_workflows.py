@@ -527,7 +527,7 @@ async def started(env, m, first=None, runner=None, signal="plan", state=None):
             start_signal_args=[first or ev(signal, "11")],
         )
         h = env.client.get_workflow_handle(h0.id)  # follows continue-as-new
-        h.first_run_id = h0.run_id
+        h.first_run_id = h0.result_run_id  # the run this call started; `run_id` is unset on such a handle
         try:
             yield h
         finally:
