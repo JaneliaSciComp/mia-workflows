@@ -7,6 +7,7 @@ turns that into a rule, not a crash. Approximations the record schema forces (sp
 from __future__ import annotations
 
 from dataclasses import dataclass
+from urllib.parse import urlparse
 
 from mia_data.catalog import FAMILIES, dataset_folder
 
@@ -51,10 +52,12 @@ class Facts:
     annotations_present: bool
     annotation_types: list[str]
     annotation_source: str | None
+    label_encodings: list[str]
     raw_arrays: list[ArrayFacts]
     voxel_size_nm: dict[str, float | None]
     n_items: int
     size_bytes: int | None
+    download_host: str | None  # read by nothing; building it refuses a record whose `download_url` is no string
     doi: str | None
     folder: str | None = None  # mia-data's dataset folder; None where mia-data could not place the dataset
     label_dtypes: tuple[str | None, ...] = ()  # of each label array the record lists, with or without a shape
@@ -106,6 +109,7 @@ def facts(path: str, record: dict) -> Facts:
     entries = (record.get("technical") or {}).get("arrays") or []
     arrays = [array for entry in entries if (array := array_facts(entry))]
     modalities = list(imaging.get("modality") or [])
+    url = data.get("download_url")
     record_id = record.get("id") or path.rsplit("/", 1)[-1].removesuffix(".yaml")
     try:
         folder = dataset_folder(record, record_id)
@@ -123,10 +127,12 @@ def facts(path: str, record: dict) -> Facts:
         annotations_present=bool(annotations.get("present")),
         annotation_types=list(annotations.get("types") or []),
         annotation_source=annotations.get("source"),
+        label_encodings=sorted({array.encoding for array in arrays if array.role == "label" and array.encoding}),
         raw_arrays=[array for array in arrays if array.role == "raw"],
         voxel_size_nm=dict(imaging.get("voxel_size_nm") or {}),
         n_items=int(data.get("n_items") or 1),
         size_bytes=data.get("size_bytes"),
+        download_host=urlparse(url).hostname if url else None,
         doi=record.get("doi"),
         folder=folder,
         label_dtypes=tuple(entry.get("dtype") for entry in entries if entry.get("role") == "label"),
