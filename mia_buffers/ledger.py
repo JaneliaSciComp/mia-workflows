@@ -26,6 +26,8 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 
+from mia_core.judge.policy import set_commit
+
 from .config import OLD_WORDS, VERSION_STATES
 from .sampler import Level, Volume, servable
 
@@ -52,7 +54,9 @@ def head_of(subject: dict) -> str | None:
     PR head's ref begins with it. A person's verdict on the crops of a PR head is recorded on the head, the crop
     judge's on the crop set, and this joins the two."""
     kind, ref = subject.get("kind"), str(subject.get("ref") or "")
-    head = ref.rsplit("-", 1)[-1] if kind == "crop_set" else ref[:12] if kind == "pr_head" else ""
+    if kind == "crop_set":
+        return found[0] if (found := set_commit(ref)) else None
+    head = ref[:12] if kind == "pr_head" else ""
     return head if HEAD_RE.fullmatch(head) else None
 
 

@@ -295,6 +295,18 @@ def test_collect_judge_set(monkeypatch, tmp_path, capsys):
     assert "reasons" not in yaml.safe_load((item / "evidence" / "binding.yaml").read_text())
     assert "skipped i8-e12:i8-e12-bbbbbbbbbbbb" in out and "1 items in" in out
 
+    # the set a resumed round made at the same commit: its id ends -a<attempt>, its workspaces with the attempt
+    crop_ws.rename(round_ws / f"crop-{sha}-2")
+    verify_ws.rename(round_ws / f"verify-{sha}-2")
+    again = f"i7-e11:i7-e11-{sha[:12]}-a2"
+    rows.append(
+        policy.new_assessment(
+            gate="crops", subject_kind="crop_set", subject_ref=again, verdict="reject", by="human:a", at=40.0
+        )
+    )
+    assert main(["collect-judge-set", str(tmp_path / "again")]) == 0
+    assert json.loads((tmp_path / "again" / again.replace(":", "_") / "expected.json").read_text())["by"] == "human:a"
+
 
 def test_only_the_catalogs_writer_gets_tokens_of_the_catalogs_installation(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "token_fn", lambda cfg: "shared")

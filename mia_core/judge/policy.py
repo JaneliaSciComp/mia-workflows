@@ -3,6 +3,7 @@ authorization (spec autonomous-gates §5). Pure functions; the registry stores t
 
 from __future__ import annotations
 
+import re
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -15,6 +16,15 @@ SUBJECT_KINDS = ("pr_head", "crop_set", "artifact")
 VERDICTS = ("approve", "reject", "escalate", "audited")
 # who decides in a person's place: the judge, and the approval that follows a developer's "nothing to change"
 MACHINE_AUTHORS = ("judge", "policy:developer")
+SET_REF_RE = re.compile(r"-([0-9a-f]{12})(?:-a(\d+))?$")
+
+
+def set_commit(ref: str) -> tuple[str, int] | None:
+    """The snippets commit, as its first 12 hex digits, and the attempt that a crop set's ref ends with:
+    `<round>-<sha12>` for a round's first attempt and `<round>-<sha12>-a<N>` for a later one. None for a ref
+    that names no commit."""
+    found = SET_REF_RE.search(ref)
+    return (found[1], int(found[2] or 1)) if found else None
 
 
 def assessment_id(at: float) -> str:
