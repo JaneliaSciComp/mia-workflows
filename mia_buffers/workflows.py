@@ -255,7 +255,8 @@ def _pass_begun(state: BufferState | PrepState, stage: str, opened: bool, carrie
 
 @workflow.defn(name="MiaBuffer")
 class MiaBuffer:
-    """One buffer issue: go → planning → plan-review → (approve) → sourcing → staged → serving, or stopped."""
+    """One buffer: go → planning → sourcing → staged → (approve) → serving, or stopped. A `plan` round waits at
+    plan-review for an approve before it sources."""
 
     @workflow.init
     def __init__(self, state: BufferState) -> None:
@@ -772,7 +773,8 @@ class MiaBuffer:
     # --- the round -------------------------------------------------------------------------
 
     async def _round(self, event: LabelEvent) -> None:
-        """Admit, plan, post the plan, wait for review; an approve continues into sourcing."""
+        """Admit, plan and post the plan. A `plan` round waits at plan-review, and an approve continues into
+        sourcing; a `go` round sources at once and asks at the staged gate."""
         state = self.state
         # a staged round a go supersedes is retired like a failed one (a cancelled round retired its own already)
         over = state.stage in ("stopped", "staged")
@@ -904,8 +906,9 @@ class MiaBuffer:
         return sorted(group for group, (servable, total) in groups.items() if servable / total < self._floor(group))
 
     async def _sourcing(self) -> bool:
-        """Create the buffer, source every dataset in parallel, announce ready when the groups allow it. True when
-        the buffer is ready and every dataset settled."""
+        """Create the buffer and source every dataset in parallel: through the staged gate, or in a run without
+        `staged-gate` until the groups allow the buffer to be announced ready. True when the buffer is ready and
+        every dataset settled."""
         state = self.state
         assert state.round_id
         self.timed_out = False
