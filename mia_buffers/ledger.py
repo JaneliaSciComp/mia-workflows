@@ -1746,21 +1746,13 @@ class Ledger:
     def record_draws(self, buffer: str, consumer_id: str, descriptors: list[dict]) -> list[dict]:
         """Assign the next sequence numbers and store the draws, atomically; returns the descriptors with seq."""
         now = time.time()
-        with self._lock:
-            self._db.execute("BEGIN IMMEDIATE")
-            try:
-                (last,) = self._db.execute(
-                    "SELECT COALESCE(MAX(seq), 0) FROM draws WHERE buffer = ?", (buffer,)
-                ).fetchone()
-                out = [{**descriptor, "seq": last + i + 1} for i, descriptor in enumerate(descriptors)]
-                self._db.executemany(
-                    "INSERT INTO draws VALUES (?, ?, ?, ?, ?)",
-                    [(buffer, d["seq"], consumer_id, json.dumps(d), now) for d in out],
-                )
-                self._db.execute("COMMIT")
-            except Exception:
-                self._db.execute("ROLLBACK")
-                raise
+        with self._transaction() as db:
+            (last,) = db.execute("SELECT COALESCE(MAX(seq), 0) FROM draws WHERE buffer = ?", (buffer,)).fetchone()
+            out = [{**descriptor, "seq": last + i + 1} for i, descriptor in enumerate(descriptors)]
+            db.executemany(
+                "INSERT INTO draws VALUES (?, ?, ?, ?, ?)",
+                [(buffer, d["seq"], consumer_id, json.dumps(d), now) for d in out],
+            )
         return out
 
     def frozen(self, buffer: str, split: str) -> list[dict]:
@@ -1771,11 +1763,11 @@ class Ledger:
         return [json.loads(row[0]) for row in rows]
 
     def extend_frozen(self, buffer: str, split: str, descriptors: list[dict]) -> None:
-        with self._lock:
-            (start,) = self._db.execute(
+        with self._transaction() as db:
+            (start,) = db.execute(
                 "SELECT COUNT(*) FROM frozen WHERE buffer = ? AND split = ?", (buffer, split)
             ).fetchone()
-            self._db.executemany(
+            db.executemany(
                 "INSERT INTO frozen VALUES (?, ?, ?, ?)",
                 [(buffer, split, start + i, json.dumps(d)) for i, d in enumerate(descriptors)],
             )
