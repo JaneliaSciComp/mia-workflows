@@ -1959,9 +1959,10 @@ class Activities:
             any_round = self.cfg.marker(f"issue={int(issue)} round=").removesuffix(" -->")
             if remembered.get("state") != "closed" and ours(remembered, any_round):
                 return await found(remembered)
-        # ponytail: lists every issue; one call per round.
-        for existing in await gh.list_issues(state="all"):
-            # a closed one is done with (merged, or answered "nothing needs changing"): what is asked now is new
+        # a closed one is done with (merged, or answered "nothing needs changing"): what is asked now is new
+        # ponytail: lists every open issue of the snippets repo, once per round; search by the marker when
+        # that list takes more than a few pages
+        for existing in await gh.list_issues(state="open"):
             if existing.get("state") != "closed" and ours(existing, marker):
                 return await found(existing)
         data_format = _text(((record.get("data") or {}).get("formats") or ["unknown"])[0], 40)
