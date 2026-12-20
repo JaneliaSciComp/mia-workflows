@@ -1473,9 +1473,9 @@ class MiaBuffer:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
         if waited and self.state.pins and workflow.patched("withdraw-slot-waits"):
-            gone = ("slot_room", self.state.pins.root, [], {}, "", waited)
+            root, found = self.state.pins.root, dict[str, int]  # a look at no name, for no new waiter
             try:
-                await self._act(*gone, seconds=300, result_type=dict[str, int], cleanup=True)
+                await self._act("slot_room", root, [], {}, "", waited, seconds=300, result_type=found, cleanup=True)
             except ActivityError as error:  # the notes lapse by themselves
                 workflow.logger.warning("issue #%d: waits not withdrawn: %s", self.state.issue, error_message(error))
 

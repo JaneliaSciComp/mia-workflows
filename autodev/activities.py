@@ -317,7 +317,8 @@ class Activities:
         if self.registry is None or not hosts or not where:
             return ""
         root = f"{self.cfg.github.repo}#{issue}"
-        asked = (root, where, "snippet", 0.0, {}, hosts, where, this_round())
+        no_caps: dict[str, float] = {}
+        asked = (root, where, "snippet", 0.0, no_caps, hosts, where, this_round())
         answer = await asyncio.to_thread(self.registry.reserve, *asked)
         return "" if answer.get("ok") else str(answer.get("reason") or "a host has no slot free")
 
