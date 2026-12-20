@@ -3802,7 +3802,11 @@ job end, it writes:</p>
 <li>what LSF says it used;</li>
 <li>the last 64 kB of stdout and stderr;</li>
 <li>for an agent job (<code>JobSpec.transcript_file</code>), its prompt and its conversation: text, thinking and tool
-calls, no tool output, credentials scrubbed.</li>
+calls, no tool output, credentials scrubbed;</li>
+<li>for an agent job, what its run counted: the cost, the turns, the size of its first request
+(<code>first_request_tokens</code>) and, per model, the tokens read, written as output, written to the prompt cache
+(in all, and to the cache of five minutes and of an hour) and read from it (<code>tokens</code>). The counts are the
+result line's <code>modelUsage</code>; a count that line does not give is left out.</li>
 </ul>
 <p>LSF's reason and what LSF says it used both come from csub's last status of the job. <code>CsubJobs</code> leaves
 them out when csub has none.</p>

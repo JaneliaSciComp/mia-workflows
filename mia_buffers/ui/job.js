@@ -25,6 +25,14 @@ const USAGE_LABELS = [
   ["slots", "slots"],
 ];
 
+// the counts a record keeps of an agent's tokens for one model, in the order shown
+const TOKEN_LABELS = [
+  ["input", "in"],
+  ["output", "out"],
+  ["cache_write", "written to the cache"],
+  ["cache_read", "read from the cache"],
+];
+
 // a value of a record as text: a string as it is, anything else as JSON
 const text = value => (typeof value === "string" ? value : JSON.stringify(value));
 const shown = value => value != null && value !== "";
@@ -44,8 +52,18 @@ const rows = object =>
     .map(([key, value]) => [key, text(value)]);
 const block = value => el("pre", {}, text(value));
 
+function tokenRows(agent) {
+  // what each model of an agent's run read and wrote, as its record counts it; none for a record with no counts
+  return Object.entries(part(agent.tokens)).map(([model, counts]) => [
+    `tokens, ${model}`,
+    TOKEN_LABELS.filter(([name]) => typeof part(counts)[name] === "number")
+      .map(([name, label]) => `${num(part(counts)[name])} ${label}`)
+      .join(" · "),
+  ]);
+}
+
 function summaryRows(record) {
-  // how the job ended and what it used; for an agent also its model, cost and number of turns
+  // how the job ended and what it used; for an agent also its model, cost, number of turns and tokens
   const outcome = part(record.outcome),
     usage = part(record.usage),
     agent = part(record.agent);
@@ -64,6 +82,11 @@ function summaryRows(record) {
     ["model", agent.model],
     ["cost", typeof agent.cost_usd === "number" ? "$" + agent.cost_usd.toFixed(2) : null],
     ["turns", agent.num_turns],
+    [
+      "first request",
+      typeof agent.first_request_tokens === "number" ? `${num(agent.first_request_tokens)} tokens` : null,
+    ],
+    ...tokenRows(agent),
   ];
   return [
     ...(state ? [["state", state]] : []),
