@@ -91,12 +91,20 @@ tests check chosen examples: a cut gives every voxel of a volume to one split, a
 inside its split, a status follows from the phase, the hold and the case, a person's verdict outranks a judge's
 whatever the order, a plan kept of an agent's answer holds only steps of the menu, and a host a dataset's job is
 given is one the generated policy allows. A small domain is gone through whole (`itertools.product`); a large one
-is drawn `CASES` times, each case from `random.Random(seed)`, so a failed case is named by its seed
-(`test_...[461]`) and runs again alone under that id. Nothing here needs a package beyond pytest.
+is drawn `CASES` times, each case from `random.Random(seed)`, inside one test (`every_seed`): a failure ends with
+`seed 461 of a_volume`, and `a_volume(461)` is that case alone. Nothing here needs a package beyond pytest.
 
-A function that decides something from plain values gets its property here when it is written: say what holds of
-every input, draw small inputs (small numbers reach the edges often), and break the function once by hand to see
-the property fail.
+A function that decides something from plain values gets its property here when it is written:
+
+- Say what the function must answer, worked out another way, and not only what it must never answer: a function
+  that always refuses passes every "never".
+- Build an input as its reader takes it. A descriptor is read by the harness, so the test reads one as
+  `Pyramid.locate` does, from the descriptor's own fields, not from the buffer's.
+- Draw small inputs: small numbers reach the edges often.
+- Break the function by hand, once to always answer no and once at each rule, and see the property fail.
+
+A defect a property finds also gets a test of its own beside the module's others, so that it stays covered whatever
+the draws are.
 
 ## Before committing
 

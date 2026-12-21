@@ -1,9 +1,11 @@
 """Properties of the pure decision functions, checked over every input of a small domain or over many inputs drawn
 with a fixed seed: the cut of a volume, the candidates a cut accepts, a subject's status, the acceptance policy,
-what is kept of a diagnosis, and the hosts a dataset may use. A failed case names its seed, which rebuilds it."""
+what is kept of a diagnosis, and the hosts a dataset may use. Each says what the function must answer, worked out
+here another way, and not only what it must never answer."""
 
 import random
 import tomllib
+from collections.abc import Callable
 from itertools import combinations, pairwise, product
 
 import pytest
@@ -21,6 +23,17 @@ from mia_data.config import PHASES, NetworkCfg
 from mia_data.config import STAGE_ACTIONS as DATASET_STAGE_ACTIONS
 
 CASES = 3000  # drawn inputs per property
+
+
+def every_seed(check: Callable, *given: object, cases: int = CASES) -> None:
+    """Run `check(seed, *given)` for each seed. A failure carries the seed, and `check(<seed>)` is that case alone."""
+    for seed in range(cases):
+        try:
+            check(seed, *given)
+        except Exception as error:
+            error.add_note(f"seed {seed} of {check.__name__}")
+            raise
+
 
 # ---- the cut of a volume (`register._split_ranges`) ----
 
@@ -44,16 +57,11 @@ def drawn_cut(seed: int) -> tuple[str, dict[str, int], dict[str, int], dict]:
     names = list(rng.choice(FRACTIONS).items())
     rng.shuffle(names)
     policy = "holdout" if rng.random() < 0.1 else "fractions"
-    return (
-        f"r/v{seed}.zarr",
-        extents,
-        footprints,
-        {"policy": policy, "fractions": dict(names), "seed": rng.randint(0, 9)},
-    )
+    split = {"policy": policy, "fractions": dict(names), "seed": rng.randint(0, 9)}
+    return f"r/v{seed}.zarr", extents, footprints, split
 
 
-@pytest.mark.parametrize("seed", range(CASES))
-def test_a_cut_gives_each_split_whole_footprints_and_every_voxel_to_one_split(seed):
+def a_cut(seed: int) -> None:
     volume_id, extents, footprints, split = drawn_cut(seed)
     fractions = split["fractions"]
     axis, ranges = _split_ranges(volume_id, extents, footprints, split)
@@ -86,6 +94,10 @@ def test_a_cut_gives_each_split_whole_footprints_and_every_voxel_to_one_split(se
     assert _split_ranges(volume_id, extents, footprints, again) == (axis, ranges)
 
 
+def test_a_cut_gives_each_split_whole_footprints_and_every_voxel_to_one_split():
+    every_seed(a_cut)
+
+
 # ---- the candidates a cut accepts (`sampler.misplaced` over `register._cut`) ----
 
 SHAPES = (  # a volume's axes, and the sizes its crops may have beyond y and x
@@ -96,9 +108,26 @@ SHAPES = (  # a volume's axes, and the sizes its crops may have beyond y and x
 )
 
 
-def drawn_volume(seed: int) -> tuple[Volume, int, dict[str, set[int]], bool]:
-    """A small volume with its cut and a few candidates per split, the patch, the source voxels along the cut
-    axis that each split's candidates cover, and whether each candidate was placed inside its split's range."""
+def read_along(descriptor: dict, axes: str, axis: str) -> set[int]:
+    """The source voxels along `axis` that a reader of the descriptor takes, as the harness places a crop
+    (`Pyramid.locate`): the index its `plane` names, or at each of its levels the voxels from the start its
+    `starts` name, over its own `patch` along y and x and its own `size` along t and z. A level never scales time."""
+    deep = descriptor.get("size") or {}
+    if axis in descriptor["plane"]:
+        return {descriptor["plane"][axis]}
+    placed = [name for name in axes if name in "yx" or name in deep]
+    voxels = descriptor["patch"] if axis in "yx" else deep[axis]
+    found: set[int] = set()
+    for level in descriptor["levels"]:
+        step = 1 if axis == "t" else level
+        start = descriptor["starts"][str(level)][placed.index(axis)]
+        found |= set(range(start * step, (start + voxels) * step))
+    return found
+
+
+def drawn_volume(seed: int) -> tuple[Volume, int]:
+    """A small volume with its cut and a few whole descriptors per split, and the buffer's patch. Most descriptors
+    lie inside their split's range; some are placed anywhere in the volume, and some have a patch of their own."""
     rng = random.Random(seed)
     axes, sizes = rng.choice(SHAPES)
     size, patch, levels = dict(rng.choice(sizes)), rng.randint(1, 3), rng.choice(([1], [1, 2], [1, 2, 4]))
@@ -106,68 +135,85 @@ def drawn_volume(seed: int) -> tuple[Volume, int, dict[str, set[int]], bool]:
     reach = {axis: size.get(axis, 1) * (coarsest if axis == "z" and axis in size else 1) for axis in axes}
     reach |= {"y": patch * coarsest, "x": patch * coarsest}
     shape = [reach[axis] * rng.randint(1, 8) + rng.randint(0, reach[axis] - 1) for axis in axes]
-    fractions = dict(rng.choice(FRACTIONS[:5]))
     rule = {"patch": patch, "levels": levels} | ({"size": size} if size else {})
-    cut = _cut(
-        f"r/v{seed}.zarr",
-        {"axes": axes, "shape": shape},
-        rule,
-        {"policy": "fractions", "fractions": fractions, "seed": seed},
-    )
+    split = {"policy": "fractions", "fractions": dict(rng.choice(FRACTIONS[:5])), "seed": seed}
+    cut = _cut(f"r/v{seed}.zarr", {"axes": axes, "shape": shape}, rule, split)
     extent = dict(zip(axes, shape, strict=True))
     placed = [*(axis for axis in "tz" if axis in size), "y", "x"]
-    voxels = {axis: size.get(axis, patch) for axis in placed}
-    samples: dict[str, list[dict]] = {}
-    covered: dict[str, set[int]] = {}
-    inside = True
-    for split, (low, high) in cut["ranges"].items():
-        if high <= low:
-            continue
-        samples[split], covered[split] = [], set()
-        for _ in range(rng.randint(1, 3)):
-            stray = rng.random() < 0.3  # placed anywhere in the volume, whatever its split's range
+    samples: dict[str, tuple[dict, ...]] = {}
+    for name, (low, high) in cut["ranges"].items():
+        found = []
+        for _ in range(rng.randint(1, 3) if high > low else 0):
+            stray = rng.random() < 0.2  # placed anywhere in the volume, whatever its split's range
+            own = patch if rng.random() < 0.85 else max(1, patch + rng.choice((-1, 1, 2)))
+            voxels = {axis: size.get(axis, own) for axis in placed}
             bounds = {axis: (low, high) if axis == cut["axis"] and not stray else (0, extent[axis]) for axis in axes}
-            plane = {axis: rng.randrange(*bounds[axis]) for axis in axes if axis not in placed}
             starts = {}
             for level in levels:
                 step = {axis: 1 if axis == "t" else level for axis in placed}
                 first = {axis: -(-bounds[axis][0] // step[axis]) for axis in placed}
                 last = {axis: bounds[axis][1] // step[axis] - voxels[axis] for axis in placed}
                 starts[str(level)] = [rng.randint(first[axis], max(first[axis], last[axis])) for axis in placed]
-            touched = {plane[cut["axis"]]} if cut["axis"] in plane else set()
-            for level, start in starts.items():
-                at = dict(zip(placed, start, strict=True)).get(cut["axis"])
-                if at is not None:
-                    step = 1 if cut["axis"] == "t" else int(level)
-                    touched |= set(range(at * step, (at + voxels[cut["axis"]]) * step))
-            inside = inside and touched <= set(range(low, high))
-            covered[split] |= touched
-            samples[split].append(
-                {"plane": plane, "levels": levels, "starts": starts} | ({"size": size} if size else {})
+            found.append(
+                {
+                    "plane": {axis: rng.randrange(*bounds[axis]) for axis in axes if axis not in placed},
+                    "centre_nm": [0.0] * (2 + ("z" in size)),
+                    "levels": levels,
+                    "patch": own,
+                    "starts": starts,
+                }
+                | ({"size": size} if size else {})
             )
+        if found:
+            samples[name] = tuple(found)
     volume = Volume(
         id="v", path="p", record="r", axes=axes, shape=tuple(shape), levels=(), split_planes={}, labels={}, weight=1.0,
-        channels_stored=1, recipe=None, voxel_size_nm={}, samples={name: tuple(found) for name, found in samples.items()},
-        size=size, cut=cut,
+        channels_stored=1, recipe=None, voxel_size_nm={}, samples=samples, size=size, cut=cut,
     )  # fmt: skip
-    return volume, patch, covered, inside
+    return volume, patch
 
 
-@pytest.mark.parametrize("seed", range(CASES))
-def test_a_cut_accepts_the_candidates_inside_their_splits_range_and_no_two_splits_share_a_voxel(seed):
-    volume, patch, covered, inside = drawn_volume(seed)
+def reads_its_split(volume: Volume, patch: int) -> tuple[bool, bool]:
+    """Whether a reader of the volume's descriptors stays inside the volume and each split's range, and whether
+    every descriptor has the buffer's patch: what `misplaced` has to find out."""
+    assert volume.cut is not None
+    stays = True
+    for split, candidates in volume.samples.items():
+        low, high = volume.cut["ranges"][split]
+        for candidate in candidates:
+            for axis in volume.axes:
+                read = read_along(candidate, volume.axes, axis)
+                within = (low, high) if axis == volume.cut["axis"] else (0, volume.extent(axis))
+                stays = stays and min(read) >= max(0, within[0]) and max(read) < min(within[1], volume.extent(axis))
+    return stays, all(candidate["patch"] == patch for found in volume.samples.values() for candidate in found)
+
+
+def a_volume(seed: int) -> None:
+    volume, patch = drawn_volume(seed)
+    assert volume.cut is not None
+    stays, alike = reads_its_split(volume, patch)
     reason = misplaced(volume, patch, dict(volume.size))
-    assert (reason is None) == inside, reason
-    if reason is None:
-        assert all(not covered[one] & covered[other] for one, other in combinations(covered, 2))
+    assert (reason is None) == (stays and alike), reason
+    if reason is not None:
+        return
+    # what the readers of two splits take never meets
+    read = {
+        split: set().union(*(read_along(candidate, volume.axes, volume.cut["axis"]) for candidate in candidates))
+        for split, candidates in volume.samples.items()
+    }
+    assert all(not read[one] & read[other] for one, other in combinations(read, 2))
+
+
+def test_a_cut_accepts_the_volumes_whose_readers_stay_in_their_split_and_no_two_splits_share_a_voxel():
+    every_seed(a_volume)
 
 
 def test_the_drawn_volumes_hold_accepted_and_refused_ones_of_every_shape():
     drawn = [drawn_volume(seed) for seed in range(CASES)]
+    found = {(volume.axes, str(volume.size), *reads_its_split(volume, patch)) for volume, patch in drawn}
     for axes, sizes in SHAPES:
-        for size in sizes:
-            found = {inside for volume, _, _, inside in drawn if volume.axes == axes and volume.size == size}
-            assert found == {True, False}, (axes, size)
+        for size in sizes:  # accepted, refused for its range, and refused for its patch alone
+            assert {(axes, str(size), *kind) for kind in ((True, True), (False, True), (True, False))} <= found
 
 
 # ---- who moves a subject next (`api.status_of`) ----
@@ -178,137 +224,149 @@ def test_every_status_follows_from_the_phase_the_hold_and_the_case():
     tables = (STAGE_ACTIONS, PREP_STAGE_ACTIONS, DATASET_STAGE_ACTIONS)
     assert {phase for table in tables for phase, _ in table.values()} <= set(PHASES)
     cases = [None, *({"state": state, "awaits": awaits} for state in CASE_STATES for awaits in (None, CATALOG))]
+    seen = set()
     for phase, shelved, repair, acting, busy in product(PHASES, (False, True), cases, (False, True), (False, True)):
         status = status_of(phase, shelved, repair, acting, busy)
         where = (phase, shelved, repair, acting, busy, status)
         state = repair["state"] if repair else None
+        rests = phase in ("waiting", "stopped")
+        seen.add(status)
         assert status in STATUSES, where
         assert (status == "shelved") == shelved, where
         if shelved:
             continue
-        # a human is needed only where the agent gave up, or where a round rests and nothing else has the move
-        if status == "needs human":
-            assert state == "gave-up" or (phase in ("waiting", "stopped") and not busy), where
-        if state == "gave-up":
-            assert status == "needs human", where
-        # a case moves a subject only while the agent carries its cases out, and only one that is in work
-        if status in ("in repair", "needs catalog"):
-            assert acting and state in ("open", "working", "waiting"), where
-        if status == "needs catalog":
-            assert repair is not None and repair["awaits"] == CATALOG and phase in ("waiting", "stopped"), where
-        if state in ("resolved", "dropped") or (not acting and state != "gave-up"):
-            assert status == status_of(phase, shelved, None, acting, busy), where
-        if repair is None:
-            rests = "working" if busy else "needs human"
-            assert status == (rests if phase in ("waiting", "stopped") else phase), where
-        # automation that has the next move changes nothing but a `needs human` into `working`
-        idle = status_of(phase, shelved, repair, acting, False)
-        assert status == idle or (busy and (idle, status) == ("needs human", "working")), where
+        # a case in work moves the subject while the agent carries its cases out: one with a step running at any
+        # phase, an open one until the subject is done, one that waits where the subject rests
+        works = acting and (
+            state == "working" or (state == "open" and phase not in ("done", "not started")) or (state == "waiting" and rests)
+        )  # fmt: skip
+        # the catalog has the move where the case's next step waits for it and the subject rests
+        catalog = works and state != "waiting" and repair is not None and repair["awaits"] == CATALOG and rests
+        assert (status == "needs catalog") == catalog, where
+        assert (status == "in repair") == (works and not catalog), where
+        if works:
+            continue
+        # a human is needed where the agent gave up, and where a round rests and nothing else has the move
+        assert (status == "needs human") == (state == "gave-up" or (rests and not busy)), where
+        if status != "needs human":
+            assert status == ("working" if rests else phase), where
+    assert seen == set(STATUSES)
 
 
 # ---- the acceptance policy (`judge.policy.authorized`) ----
 
 AUTHORS = ("judge", "policy:developer", "policy:other", "human:alice", "human:bob")
+GATES = ("crops", "review")
 
 
 def drawn_assessments(seed: int, authors: tuple[str, ...] = AUTHORS) -> list[dict]:
     """Up to six assessments of one set, each at a time of its own, in no order."""
     rng = random.Random(seed)
-    times = rng.sample(range(1, 40), rng.randint(0, 6))
     rows = [
         new_assessment(
-            gate=rng.choice(("crops", "review")),
+            gate=rng.choice(GATES),
             subject_kind="crop_set",
             subject_ref="i7-e11:s-t",
-            verdict=rng.choice(VERDICTS),
+            verdict=rng.choice((*VERDICTS, "approve")),
             by=rng.choice(authors),
             at=float(at),
             summary="s",
         )  # fmt: skip
-        for at in times
+        for at in rng.sample(range(1, 40), rng.randint(0, 6))
     ]
     for row in rows:
         if rng.random() < 0.1:
             row["policy_version"] = 0
-        if row["verdict"] == "reject" and rows and rng.random() < 0.3:
+        if row["verdict"] == "reject" and rng.random() < 0.3:
             row["supersedes"] = rng.choice(rows)["id"]
     return rows
 
 
-def spoke(row: dict) -> bool:
-    return row["by"].startswith("human:")
+def standing_approve(rows: list[dict], gates: frozenset[str]) -> dict | None:
+    """The approve an authorization rests on, or None: of what counts (once a person spoke, nothing the judge or
+    the developer wrote), the newest approve under this policy that a person, a policy or a judge whose gate is
+    on gave, when no reject was written after it and none supersedes it."""
+    spoken = any(row["by"].startswith("human:") for row in rows)
+    counted = [row for row in rows if not (spoken and row["by"] in MACHINE_AUTHORS)]
+    approves = [
+        row
+        for row in counted
+        if row["verdict"] == "approve" and row["policy_version"] == 1 and (row["by"] != "judge" or row["gate"] in gates)
+    ]
+    if not approves:
+        return None
+    newest = max(approves, key=lambda row: row["at"])
+    rejected = any(
+        row["verdict"] == "reject" and (row["at"] > newest["at"] or row.get("supersedes") == newest["id"])
+        for row in counted
+    )
+    return None if rejected else newest
 
 
-@pytest.mark.parametrize("seed", range(CASES))
-def test_an_authorization_rests_on_an_approve_that_counts_and_no_reject_after_it(seed):
+def an_authorization(seed: int, outcomes: set[bool]) -> None:
     rng = random.Random(seed)
     rows = drawn_assessments(seed)
-    gates = frozenset(rng.sample(("crops", "review"), rng.randint(0, 2)))
+    gates = frozenset(rng.sample(GATES, rng.randint(0, 2)))
     answer = authorized(rows, enabled_gates=gates)
-    shuffled = rng.sample(rows, len(rows))
-    assert authorized(shuffled, enabled_gates=gates) == answer  # the order they are listed in decides nothing
+    approve = standing_approve(rows, gates)
+    assert answer.ok == (approve is not None), answer
+    assert answer.assessment == (approve["id"] if approve else None)
+    outcomes.add(answer.ok)
+    assert authorized(rng.sample(rows, len(rows)), enabled_gates=gates) == answer  # the order listed decides nothing
     assert not authorized(rows, enabled_gates=gates, checks_green=False).ok
     assert not authorized(rows, enabled_gates=gates, budget_ok=False).ok
-    counted = [row for row in rows if not (any(map(spoke, rows)) and row["by"] in MACHINE_AUTHORS)]
-    # a person outranks the judge and the developer, whenever each wrote
-    assert authorized(counted, enabled_gates=gates) == answer
-    newest = max(counted, key=lambda row: row["at"], default=None)
-    if newest and newest["verdict"] == "reject":
-        assert not answer.ok
-    if not answer.ok:
-        return
-    (approve,) = (row for row in rows if row["id"] == answer.assessment)
-    assert approve in counted and approve["verdict"] == "approve" and approve["policy_version"] == 1
-    assert approve["by"] != "judge" or approve["gate"] in gates  # a judge's approve counts only for a gate that is on
-    later = [row for row in counted if row["at"] >= approve["at"] or row.get("supersedes") == approve["id"]]
-    assert not any(row["verdict"] == "reject" for row in later)
-    same = {**approve, "id": "at-its-time", "verdict": "reject", "by": "human:carol"}
-    assert not authorized([*rows, same], enabled_gates=gates).ok  # a reject at the approve's own time stands
+    # a person's approve after everything authorizes, whatever was written before; so does a judge's at a gate
+    # that is on while no person has spoken, and at no other gate
+    last = dict(gate="crops", subject_kind="crop_set", subject_ref="i7-e11:s-t", verdict="approve", at=50.0)
+    by_person = new_assessment(by="human:carol", **last)
+    assert authorized([*rows, by_person], enabled_gates=gates).assessment == by_person["id"]
+    by_judge = new_assessment(by="judge", **last)
+    spoken = any(row["by"].startswith("human:") for row in rows)
+    counts = "crops" in gates and not spoken
+    assert authorized([*rows, by_judge], enabled_gates=gates).assessment == (
+        by_judge["id"] if counts else answer.assessment
+    )
+    # a person's reject after everything, or at the approve's own time, refuses
+    assert not authorized([*rows, {**by_person, "verdict": "reject"}], enabled_gates=gates).ok
+    if approve:
+        same = {**approve, "id": "at-its-time", "verdict": "reject", "by": "human:carol"}
+        assert not authorized([*rows, same], enabled_gates=gates).ok
 
 
-@pytest.mark.parametrize("seed", range(CASES // 10))
-def test_no_judge_authorizes_at_a_gate_that_is_off_and_nothing_is_approved_by_silence(seed):
-    rows = drawn_assessments(seed, authors=("judge",))
-    assert not authorized(rows).ok
-    assert not authorized([row for row in drawn_assessments(seed) if row["verdict"] != "approve"]).ok
+def test_an_authorization_rests_on_the_newest_approve_that_counts_and_no_reject_after_it():
+    outcomes: set[bool] = set()
+    every_seed(an_authorization, outcomes)
+    assert outcomes == {True, False}
+
+
+def test_nothing_is_approved_by_silence():
+    for seed in range(CASES // 10):
+        assert not authorized([row for row in drawn_assessments(seed) if row["verdict"] != "approve"]).ok
 
 
 # ---- what is kept of a diagnosis (`diagnose.reduce_outcome`) ----
 
-# the steps a plan may hold for each kind of subject, the worker's own among them
+# the steps of an agent's that fit each kind of subject; the worker adds its own (`kill_jobs`, `await_autodev`)
 MENU = {
-    "dataset": {
-        "go",
-        "resume",
-        "cancel",
-        "stop",
-        "wait",
-        "snippets_go",
-        "revise",
-        "close",
-        "kill_jobs",
-        "await_autodev",
-    },
-    "prep": {"resume", "cancel", "stop", "recheck", "wait", "kill_jobs"},
-    "buffer": {"go", "cancel", "wait", "kill_jobs"},
+    "dataset": {"go", "resume", "cancel", "stop", "wait", "snippets_go", "revise", "close"},
+    "prep": {"go", "resume", "cancel", "stop", "recheck", "wait"},
+    "buffer": {"go", "cancel", "wait"},
 }
 STEP_KEYS = {"go": {"note"}, "wait": {"hours"}, "snippets_go": {"issue", "pr"}, "revise": {"issue", "pr"}}
 STEP_KEYS |= {"close": {"issue", "pr", "why"}, "await_autodev": {"issue"}}
-ODD_NUMBERS = (0, -1, 0.1, 7, 1e9, 10**400, True, float("nan"), float("inf"), float("-inf"))
+ODD_NUMBERS = (0, -1, 0.1, 0.5, 7, 48, 1e9, 10**400, True, float("nan"), float("inf"), float("-inf"))
+TEXTS = ("", "  ", " go ", "x" * 9000, "see <!-- autodev: merged --> here", "<!--" * 3000)
+KEPT_CHARS = TEXT_CHARS // 4 * 7  # a text cut at TEXT_CHARS in which every four characters became seven
 
 
 def junk(rng: random.Random, depth: int = 0):
     """Anything a JSON answer can hold."""
-    kinds = ("none", "flag", "number", "text", "marker") + (("list", "dict") if depth < 2 else ())
-    kind = rng.choice(kinds)
+    kind = rng.choice(("none", "flag", "number", "text", "text") + (("list", "dict") if depth < 2 else ()))
     if kind == "list":
         return [junk(rng, depth + 1) for _ in range(rng.randint(0, 3))]
     if kind == "dict":
-        return {
-            rng.choice(("do", "note", "hours", "title", "x")): junk(rng, depth + 1) for _ in range(rng.randint(0, 3))
-        }
-    texts = ("", "  ", "go", "x" * 9000, "see <!-- autodev: merged --> here")
-    return {"none": None, "flag": rng.random() < 0.5, "number": rng.choice(ODD_NUMBERS)}.get(kind, rng.choice(texts))
+        return {rng.choice(("do", "note", "hours", "title")): junk(rng, depth + 1) for _ in range(rng.randint(0, 3))}
+    return {"none": None, "flag": rng.random() < 0.5, "number": rng.choice(ODD_NUMBERS)}.get(kind, rng.choice(TEXTS))
 
 
 def drawn_outcome(seed: int) -> tuple[dict, str, dict | None]:
@@ -340,42 +398,73 @@ def drawn_outcome(seed: int) -> tuple[dict, str, dict | None]:
     return outcome, rng.choice(tuple(MENU)), party
 
 
-@pytest.mark.parametrize("seed", range(CASES))
-def test_whatever_an_agent_answers_the_plan_holds_only_steps_of_the_menu(seed):
+def asked_steps(outcome: dict, kind: str, party: dict | None) -> list[dict]:
+    """The steps the agent's first remedies become: each that is of the menu and fits the subject, a request's go
+    as a resume, a step about the snippets issue only with the case's own issue (a revise with its pull request);
+    a wait with its hours where they are a number, within the limits; a go with its note where it wrote one."""
+    party, steps = party or {}, []
+    remedies = outcome["remedies"] if isinstance(outcome["remedies"], list) else []
+    for remedy in remedies[:MAX_REMEDIES]:
+        do = remedy.get("do") if isinstance(remedy, dict) else None
+        if not isinstance(do, str) or do not in MENU[kind]:
+            continue
+        if do in ("snippets_go", "revise", "close") and not (
+            party.get("issue") and (do != "revise" or party.get("pr"))
+        ):
+            continue
+        step = {"do": "resume" if (kind, do) == ("prep", "go") else do}
+        hours, note = remedy.get("hours"), remedy.get("note")
+        if do == "wait":
+            real = type(hours) in (int, float) and hours == hours
+            step["hours"] = max(WAIT_HOURS[0], min(WAIT_HOURS[1], hours)) if real else 1.0
+        if step["do"] == "go" and isinstance(note, str) and note.strip():
+            step["note"] = note.strip()[:TEXT_CHARS]
+        steps.append(step)
+    return steps
+
+
+def a_diagnosis(seed: int) -> None:
     outcome, kind, party = drawn_outcome(seed)
     kept = reduce_outcome(outcome, kind, party)
     assert set(kept) == {"diagnosis", "cause", "plan", "needs", "defect"}
-    assert kept["cause"] in CAUSES and kept["diagnosis"] and isinstance(kept["needs"], str)
+    assert kept["cause"] == (outcome["cause"] if outcome["cause"] in CAUSES else "unknown")
+    assert kept["diagnosis"] and isinstance(kept["needs"], str)
     assert kept["defect"] is None or (set(kept["defect"]) == {"title", "evidence"} and kept["defect"]["title"])
     texts = [kept["diagnosis"], kept["needs"], *(kept["defect"] or {}).values()]
-    assert all(isinstance(text, str) and len(text) <= TEXT_CHARS + 3 and "<!--" not in text for text in texts)
+    assert all(isinstance(text, str) and len(text) <= KEPT_CHARS and "<!--" not in text for text in texts)
+    if isinstance(outcome["diagnosis"], str) and outcome["diagnosis"].strip():
+        assert kept["diagnosis"].replace("&lt;!--", "<!--") == outcome["diagnosis"].strip()[:TEXT_CHARS]
     plan = kept["plan"]
-    assert len(plan) <= 2 * MAX_REMEDIES
+    # every step the agent asked for that fits the subject is kept, in its order, and nothing else of the agent's
+    own = [{name: step[name] for name in step if name in ("do", "hours", "note")} for step in plan]
+    assert [step for step in own if step["do"] not in ("kill_jobs", "await_autodev")] == asked_steps(
+        outcome, kind, party
+    )
     ended = False  # a step of the plan ended a round, and its jobs were not yet seen dead
     for index, step in enumerate(plan):
         do = step["do"]
-        assert do in MENU[kind], step
         assert set(step) - {"do"} <= STEP_KEYS.get(do, set()), step
         # the issue and the pull request are the case's own, never numbers the agent wrote
-        assert step.get("issue") in (None, (party or {}).get("issue")) and step.get("pr") in (
-            None,
-            (party or {}).get("pr"),
-        )
-        if do in ("snippets_go", "revise", "close", "await_autodev"):
-            assert step["issue"] == 72
+        if "issue" in step:
+            assert kind == "dataset" and step["issue"] == 72, step
+        if "pr" in step:
+            assert step["pr"] == (party or {}).get("pr"), step
         if do in ("snippets_go", "revise"):
             assert plan[index + 1] == {"do": "await_autodev", "issue": 72}
-        if do == "revise":
-            assert step["pr"] == 44
-        if do == "wait":
-            assert WAIT_HOURS[0] <= step["hours"] <= WAIT_HOURS[1], step
-        if "note" in step or "why" in step:
-            text = step.get("note") or step.get("why")
-            assert isinstance(text, str) and text.strip() and len(text) <= TEXT_CHARS
-        # no round is set going while a job of the round the plan ended may be alive
+        if do == "await_autodev":
+            assert plan[index - 1]["do"] in ("snippets_go", "revise")
+        if "why" in step:
+            assert isinstance(step["why"], str) and step["why"].strip() and len(step["why"]) <= 300
+        # no round is set going while a job of a round the plan ended may be alive, and jobs are ended for that alone
         if do in ("go", "resume"):
             assert not ended, plan
+        if do == "kill_jobs":
+            assert ended and plan[index + 1]["do"] in ("go", "resume"), plan
         ended = (ended or do in ("cancel", "stop")) and do != "kill_jobs"
+
+
+def test_of_whatever_an_agent_answers_the_plan_keeps_the_steps_of_the_menu_that_fit_the_subject():
+    every_seed(a_diagnosis)
 
 
 # ---- the hosts a dataset may use (`hosts.HostCheck` against the generated policy) ----
@@ -398,26 +487,25 @@ def host_check(tmp_path) -> HostCheck:
 def drawn_rows(rng: random.Random) -> list[dict]:
     """Approval rows for all datasets and for the datasets `a` and `b`, some withdrawn."""
     return [
-        {"host": rng.choice(NAMES), "record": rng.choice(("", "a", "b")), "state": rng.choice(("approved", "approved", "withdrawn"))}
+        {
+            "host": rng.choice(NAMES),
+            "record": rng.choice(("", "a", "b")),
+            "state": rng.choice(("approved", "approved", "withdrawn")),
+        }
         for _ in range(rng.randint(0, 6))
-    ]  # fmt: skip
+    ]
 
 
-@pytest.fixture(scope="module")
-def policies(tmp_path_factory) -> dict[int, object]:
-    """Each base policy as a file, by its place in BASES."""
-    folder = tmp_path_factory.mktemp("bases")
-    files = {}
-    for index, allowed in enumerate(BASES):
-        files[index] = folder / f"base-{index}.toml"
-        files[index].write_text(f"[broker]\nallowed_hosts = {allowed!r}\n".replace("'", '"'))
-    return files
+def stands_for(entry: str, host: str) -> bool:
+    """Whether an approved or a given entry opens the host: the host itself, or for a pattern `*.<domain>` a name
+    under the domain or the domain. A pattern that is asked about is opened by itself alone."""
+    if entry == host:
+        return True
+    return entry.startswith("*.") and not host.startswith("*.") and (host.endswith(entry[1:]) or host == entry[2:])
 
 
-@pytest.mark.parametrize("seed", range(CASES))
-def test_a_host_a_dataset_is_given_is_one_the_broker_allows_and_one_approved_for_it(seed, tmp_path_factory, policies):
+def a_datasets_hosts(seed: int, check: HostCheck, policies: dict) -> None:
     rng = random.Random(seed)
-    check = host_check(tmp_path_factory.getbasetemp())
     index = rng.randrange(len(BASES))
     base, rows = BASES[index], drawn_rows(rng)
     asked = rng.sample(NAMES, rng.randint(1, len(NAMES)))
@@ -426,35 +514,35 @@ def test_a_host_a_dataset_is_given_is_one_the_broker_allows_and_one_approved_for
     given = check.usable("a", asked, rows, base)
     # the broker, which checks every job against one list, allows what the worker gives the dataset's job
     assert not missing_hosts(given, allowed) and not missing_hosts(csub_hosts(given), allowed)
-    # what it is given is what it asked for, or the pattern of a row that stands for it
-    assert set(given) <= set(asked) | set(approved)
-    # another dataset's rows and withdrawn rows give it nothing, and a withdrawal never gives it more
-    own = [row for row in rows if row["state"] == "approved" and row["record"] in ("", "a")]
-    assert check.usable("a", asked, own, base) == given
-    assert check.usable("a", asked, [], base) == sorted(host for host in asked if not missing_hosts([host], base))
+    # a host is approved for the dataset by the base policy, or by an approved row for all datasets or of its own
+    own = [row["host"] for row in rows if row["state"] == "approved" and row["record"] in ("", "a")]
+    for host in asked:
+        opened = not missing_hosts([host], base) or any(stands_for(entry, host) for entry in own)
+        assert (check.approved_as(host, "a", rows, base) is not None) == opened, host
+        # the job is given each such host, as itself or as the pattern that stands for it, and no other
+        assert any(stands_for(entry, host) for entry in given) == opened, host
+    assert set(given) <= set(asked) | set(own)
+    # a withdrawal never gives it more
     fewer = [{**row, "state": "withdrawn"} if rng.random() < 0.5 else row for row in rows]
     assert {host for host in asked if check.approved_as(host, "a", fewer, base)} <= {
         host for host in asked if check.approved_as(host, "a", rows, base)
     }
-    for host in asked:
-        scope = check.approved_as(host, "a", rows, base)
-        assert (scope is not None) == bool(check.usable("a", [host], rows, base))
-        assert scope != "dataset" or any(row["record"] == "a" for row in own)
+
+
+def test_a_dataset_is_given_the_hosts_approved_for_it_and_the_broker_allows_each(tmp_path):
+    policies = {}
+    for index, allowed in enumerate(BASES):
+        policies[index] = tmp_path / f"base-{index}.toml"
+        policies[index].write_text(f"[broker]\nallowed_hosts = {allowed!r}\n".replace("'", '"'))
+    every_seed(a_datasets_hosts, host_check(tmp_path), policies)
 
 
 def test_no_address_and_no_name_that_opens_the_deployments_own_host_is_ever_approved(tmp_path):
     check = host_check(tmp_path)
-    opens = {
-        "mia.int.example.org",
-        "int.example.org",
-        "example.org",
-        "org",
-        "MIA.int.example.org.",
-        "temporal.int.example.org",
-    }
+    opens = {"mia.int.example.org", "int.example.org", "example.org", "org", "MIA.int.example.org."}
     opens |= {f"*.{name}" for name in ("mia.int.example.org", "int.example.org", "example.org")}
     addresses = {"10.0.0.1", "127.1", "0x7f.1", "::1", "2130706433", "*.10.0.0.1", "data.lab.0x10"}
-    for host in opens | addresses:
+    for host in opens | addresses | {"temporal.int.example.org"}:
         assert check.never_approved(host), host
         assert check.group({"a": [host]}) == {}, host
         with pytest.raises(ValueError):
