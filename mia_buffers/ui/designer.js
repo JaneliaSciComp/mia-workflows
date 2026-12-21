@@ -1,6 +1,6 @@
 // Step 1 of a buffer: its definition as controls and as YAML, the plan of that definition as numbers,
 // charts and a table, and the check that takes a dataset out.
-import { cropsLine, DIMS, fromSpec, levelsOf, LIC, SRC, specDiff, toSpecYaml } from "./spec.js";
+import { DIMS, fromSpec, levelsOf, LIC, SRC, specDiff, toSpecYaml } from "./spec.js";
 import {
   $,
   assetPill,
@@ -531,9 +531,7 @@ function renderDesigner() {
   $("tVal").textContent = C.T.toFixed(2);
   renderPlanMessages();
   const plan = S.plan,
-    m = plan?.summary || {},
-    dims = m.dims || [];
-  $("tabList").textContent = plan ? `Datasets that fit (${num(m.fitting)})` : "Datasets that fit";
+    m = plan?.summary || {};
   $("kpis").replaceChildren(
     tile(
       "Datasets that fit",
@@ -547,16 +545,11 @@ function renderDesigner() {
       num(m.unprepared || 0),
       `${num(m.needs_human || 0)} that fit ${m.needs_human === 1 ? "needs" : "need"} a human`,
     ),
+    tile("Size upstream", fmtBytes(m.bytes_fitting || 0), "total size of every fitting dataset's files"),
     tile(
-      "Size upstream",
-      `${fmtBytes(m.bytes_pool || 0)} / ${fmtBytes(m.bytes_fitting || 0)}`,
-      "the prepared datasets now / every fitting dataset; a buffer reads only what its crops touch",
-    ),
-    tile(
-      "Dimensionalities",
-      dims.length ? dims.join(" · ") : "none",
-      cropsLine(plan) || "one buffer, one model",
-      "text",
+      "Est. staging size",
+      m.bytes_staged == null ? "—" : fmtBytes(m.bytes_staged),
+      "at most, uncompressed, for the prepared datasets",
     ),
     tile("Capacity", fmt(m.capacity || 0), "non-overlapping coarsest crops in the fitting datasets"),
     tile(

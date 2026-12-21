@@ -2483,9 +2483,9 @@ const later = ms => new Promise(done => setTimeout(done, ms));
 """
 
 
-def designer(body: str, texts: dict[str, str]) -> Any:
+def designer(body: str, texts: dict[str, str], more: dict | None = None) -> Any:
     """Run `body` over designer.js with its controls bound and the service stubbed; `texts` name the definitions
-    the stub can parse (`input.texts.<name>`)."""
+    the stub can parse (`input.texts.<name>`), and `more` is read as `input.<name>` too."""
     from mia_buffers.spec import load_spec_text
 
     def parsed(text: str) -> dict:
@@ -2499,6 +2499,7 @@ def designer(body: str, texts: dict[str, str]) -> Any:
             "texts": texts,
             "parsed": {text: parsed(text) for text in texts.values()},
             "fallback": parsed(next(iter(texts.values()))),
+            **(more or {}),
         },
     )
 
@@ -2569,12 +2570,13 @@ def test_a_redraw_leaves_a_number_being_typed_alone() -> None:
 
 
 def test_the_plan_of_a_definition_is_a_summary_or_its_datasets() -> None:
-    """Under the definition its plan has two tabs: Summary (the numbers and charts) and Datasets that fit (the list, where
-    a dataset is taken out). One shows at a time, and the list's tab says how many datasets fit."""
-    panes, label = designer(
+    """Under the definition its plan has two tabs: Summary (the numbers and charts) and Datasets (the list, where
+    a dataset is taken out). One shows at a time. The summary says the size upstream of every dataset that fits,
+    in PB from 1000 TB on, and what staging the pool is estimated to write."""
+    panes, tiles = designer(
         "const service = globalThis.fetch;\n"
         "globalThis.fetch = async (path, options) => path === '/plan'\n"
-        "  ? { ok: true, status: 200, text: async () => JSON.stringify({ rows: [], total: 0, summary: { fitting: 186 } }) }\n"
+        "  ? { ok: true, status: 200, text: async () => JSON.stringify({ rows: [], total: 0, summary: input.summary }) }\n"
         "  : service(path, options);\n"
         "const pane = id => document.getElementById(id);\n"
         "const shown = () => ['paneSummary', 'paneList', 'paneControls'].map(id => !pane(id).hidden);\n"
@@ -2582,11 +2584,16 @@ def test_the_plan_of_a_definition_is_a_summary_or_its_datasets() -> None:
         "pane('tabList').fire('click');\n"
         "const list = shown();\n"
         "pane('tabSummary').fire('click');\n"
-        "print([[list, shown()], pane('tabList').textContent]);",
+        "print([[list, shown()], pane('kpis').children.map(tile => tile.children.map(textOf))]);",
         _definitions(),
+        {"summary": {"fitting": 186, "bytes_pool": 1e9, "bytes_fitting": 2.5e15, "bytes_staged": 92.4e9}},
     )
     assert panes == [[False, True, True], [True, False, True]]  # the definition's own tabs stay as they were
-    assert label == "Datasets that fit (186)"
+    assert ">Datasets</button>" in FILES["index.html"] and "Datasets that fit (" not in FILES["designer.js"]
+    by_label = {label: (value, note) for label, value, note in tiles}
+    assert by_label["Size upstream"] == ("2.5 PB", "total size of every fitting dataset's files")
+    assert by_label["Est. staging size"] == ("92.4 GB", "at most, uncompressed, for the prepared datasets")
+    assert "Dimensionalities" not in by_label
 
 
 def test_the_list_is_the_datasets_that_fit_and_nothing_narrows_it() -> None:

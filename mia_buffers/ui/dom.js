@@ -13,6 +13,7 @@ export const plural = (n, one) => `${num(n)} ${Number(n) === 1 ? one : one + "s"
 export const fmtBytes = b => {
   b = Number(b) || 0;
   for (const [s, u] of [
+    [1e15, "PB"],
     [1e12, "TB"],
     [1e9, "GB"],
     [1e6, "MB"],
