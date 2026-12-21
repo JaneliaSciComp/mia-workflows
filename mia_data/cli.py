@@ -41,21 +41,6 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("mia_data")
 
-# the catalog's data hosts a mia-data job may need: approved for a dataset or for all on the page, or in the base policy
-DATA_HOSTS = [
-    "zenodo.org",
-    "ftp.ebi.ac.uk",
-    "www.ebi.ac.uk",
-    "data.broadinstitute.org",
-    "files.cryoetdataportal.cziscience.com",
-    "huggingface.co",
-    "*.huggingface.co",
-    "ndownloader.figshare.com",
-    "figshare.com",
-    "allencell.s3.amazonaws.com",
-    "s3.amazonaws.com",
-]
-
 
 def _lsf_queues() -> set[str] | None:
     """The cluster's LSF queue names, or None where bqueues is not installed (then the check is skipped)."""
@@ -69,21 +54,16 @@ def _gh(cfg: Config, repo: str, tokens: Callable[[], str | None] | None = None) 
     return GitHub(repo, tokens or token_fn(cfg), api_url=cfg.github.api_url)
 
 
-def _wanted_hosts(cfg: Config) -> list[str]:
-    """Every host a mia-data job may need: package indexes and the data hosts."""
-    return [*cfg.network.package_hosts, *DATA_HOSTS]
-
-
 def _csub_problems(cfg: Config, probe: Any, lsf_queues: set[str] | None) -> list[str]:
-    """Everything in the broker policy (`csub probe`) that would stop mia-data's jobs: hosts, the agent, env
-    vars, mounts, queues. Each message says what to change: a host is approved on the page when a run is started
-    (or added to the base policy), everything else is a base policy edit."""
+    """Everything in the broker policy (`csub probe`) that would stop every mia-data job: a package host, the
+    agent, env vars, mounts, queues. Each message says what to change in the base policy. A dataset's own hosts
+    are not looked at: they are approved in the ledger, for the dataset or for all."""
     from .binding import missing_hosts
     from .jobspec import HARNESS_ENV
 
-    hint = "approve it on the page when a run is started, or add it to the base policy"
     problems = [
-        f"host not allowed: {host} ({hint})" for host in missing_hosts(_wanted_hosts(cfg), list(probe.allowed_hosts))
+        f"package host not allowed: {host} (add it to the base policy)"
+        for host in missing_hosts(cfg.network.package_hosts, list(probe.allowed_hosts))
     ]
     if "claude" not in probe.agents:
         problems.append(
@@ -167,7 +147,7 @@ async def cmd_check(cfg: Config, args: argparse.Namespace) -> int:
         lsf_queues = await asyncio.to_thread(_lsf_queues)
         if bad := _csub_problems(cfg, probe, lsf_queues):
             raise RuntimeError("; ".join(bad))
-        return f"broker user {probe.user}, {len(_wanted_hosts(cfg))} hosts ok"
+        return f"broker user {probe.user}, {len(cfg.network.package_hosts)} package hosts ok"
 
     async def dirs():
         # the work root holds what lies in it; a root with a place of its own is probed there

@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from mia_helpers import make_cfg
 
 from mia_data import cli
-from mia_data.cli import DATA_HOSTS, main
+from mia_data.cli import main
 
 
 def _run(monkeypatch, tmp_path, argv, **cfg_over):
@@ -109,12 +109,9 @@ def test_check_reports_every_row_and_fails_on_one(monkeypatch, tmp_path, capsys)
     assert "github snippets" in out[1] and "RuntimeError" in out[1]
 
 
-def test_check_flags_unallowed_data_host(monkeypatch, tmp_path, capsys):
-    _fake_env(
-        monkeypatch,
-        [h for h in DATA_HOSTS if h != "zenodo.org"]
-        + ["pypi.org", "files.pythonhosted.org", "conda.anaconda.org", "repo.prefix.dev"],
-    )
+def test_check_flags_a_package_host_that_is_not_allowed_and_no_data_host(monkeypatch, tmp_path, capsys):
+    """A dataset's hosts are approved in the ledger: the check asks the policy for the package hosts alone."""
+    _fake_env(monkeypatch, ["files.pythonhosted.org", "conda.anaconda.org", "repo.prefix.dev"])
     monkeypatch.setattr(_GH, "request", lambda self, m, p: _ok(self))
     for d in ("state", "work", "storage"):
         (tmp_path / d).mkdir()
@@ -122,7 +119,8 @@ def test_check_flags_unallowed_data_host(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(cli, "load_config", lambda _: cfg)
     monkeypatch.setattr(cli, "_setup_logging", lambda *a: None)
     assert main(["check"]) == 1
-    assert "host not allowed: zenodo.org" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "package host not allowed: pypi.org" in out and "zenodo" not in out
 
 
 async def _ok(gh):
