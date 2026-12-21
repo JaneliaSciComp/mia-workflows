@@ -166,8 +166,9 @@ is the rework. The note says what failed and where, and nothing about the fix. B
   as well: say what the host answered; the harness gets no branch for one host.
 - `advice` must stand alone: its reader has not seen the history. It replaces every earlier advice and note, so
   carry forward what still holds and drop what does not.
-- Write only `outcome.json`, `probe.yaml`, draft bindings and the harness's own output files. Never write, copy
-  or alter snippet code, and change nothing under `snapshot/` or `history/`.
+- Write only `outcome.json`, `probe.yaml`, `record.fixed.yaml`, draft bindings and the harness's own output
+  files, among them the text files `harness describe --text` writes. Never write, copy or alter snippet code,
+  and change nothing under `snapshot/` or `history/`.
 - Your only network access is the harness (`harness smoke`, `harness list`, `harness describe`), on the record's
   hosts. If the harness reports `host_not_allowed`, that host is the finding: report `blocked` naming it, and list
   it in `hosts` (a person is then asked to approve it before the next run). Don't work around it.
