@@ -1,6 +1,6 @@
 """The `mia-buffers` command line: `plan` (offline planner), `raw` (a record's raw cache under its files' names),
 `serve` (buffer-api), `register` (plan → buffer), the syncs `catalog`, `datasets` and `assets`, `retire`, and the
-deployment's `worker`, `schedule` and `check` (which read mia_buffers.yaml)."""
+deployment's `worker`, `schedule` and `check` (which read the service's block of mia.yaml)."""
 
 from __future__ import annotations
 
@@ -34,6 +34,8 @@ from .drop import cached_files
 from .jobspec import catalog_snapshot
 from .plan import build_plan, load_records, plan_hash
 from .spec import SpecError, load_spec, spec_hash
+
+CONFIG_HELP = "path to mia.yaml (default: $MIA_CONFIG or ./mia.yaml)"
 
 log = logging.getLogger("mia_buffers")
 
@@ -442,7 +444,7 @@ async def cmd_retire(cfg: Config, args: argparse.Namespace) -> int:
 
 
 def _deployment(args: argparse.Namespace) -> int:
-    """Run a command that needs mia_buffers.yaml and Temporal."""
+    """Run a command that needs the service's config and Temporal."""
     cfg = load_config(args.config)
     _setup_logging(cfg, args.command if args.command == "worker" else None)
     command = {
@@ -485,7 +487,7 @@ def main(argv: list[str] | None = None) -> int:
     reg.add_argument("--buffer", required=True, help="buffer id")
     reg.add_argument("--token-file", type=Path, help="the service's worker token (needed when buffer-api has one)")
     reg.add_argument("--tensorizer", default="muvit-2d")
-    reg.add_argument("--config", help="path to mia.yaml, for the harness pin (default: $MIA_CONFIG or ./mia.yaml)")
+    reg.add_argument("--config", help=f"{CONFIG_HELP}, for the harness pin")
     reg.add_argument("--plan-hash", help="the plan's hash (default: sha256 of the plan file's text)")
     reg.set_defaults(func=_register)
     for name, help_text in (
@@ -499,9 +501,7 @@ def main(argv: list[str] | None = None) -> int:
         ),
     ):
         command = sub.add_parser(name, help=help_text)
-        command.add_argument(
-            "--config", help="path to mia_buffers.yaml (default: $MIA_BUFFERS_CONFIG or ./mia_buffers.yaml)"
-        )
+        command.add_argument("--config", help=CONFIG_HELP)
         if name == "schedule":
             command.add_argument("action", choices=["apply"])
         command.set_defaults(func=_serve if name == "serve" else _deployment)
@@ -512,7 +512,7 @@ def main(argv: list[str] | None = None) -> int:
     ):
         group = sub.add_parser(name, help=f"sync {help_text} into buffer-api's registry")
         sync = group.add_subparsers(dest="action", required=True).add_parser("sync", help=f"sync {help_text}")
-        sync.add_argument("--config", help="path to mia.yaml (default: $MIA_CONFIG or ./mia.yaml)")
+        sync.add_argument("--config", help=CONFIG_HELP)
         if name == "catalog":
             sync.add_argument("--ref", help="catalog commit to load (default: head of main)")
         if name == "assets":
@@ -520,7 +520,7 @@ def main(argv: list[str] | None = None) -> int:
         sync.set_defaults(func=_deployment)
     retire = sub.add_parser("retire", help="release a buffer's references and archive its draws (buffer-api)")
     retire.add_argument("buffer", help="buffer id (the round id, i<issue>-e<event>)")
-    retire.add_argument("--config", help="path to mia.yaml (default: $MIA_CONFIG or ./mia.yaml)")
+    retire.add_argument("--config", help=CONFIG_HELP)
     retire.set_defaults(func=_deployment)
     args = parser.parse_args(argv)
     return int(args.func(args))

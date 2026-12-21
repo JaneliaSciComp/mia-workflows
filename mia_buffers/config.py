@@ -1,4 +1,5 @@
-"""mia-buffers configuration: mia_buffers.yaml, mia-data's sections plus the buffer roots and the service.
+"""mia-buffers configuration: the service's block of mia.yaml, mia-data's sections plus the buffer roots and the
+service.
 
 The buffer worker reuses mia-data's job machinery, so its config is mia-data's `Config` with a different issue
 repo (`github.buffers_repo`), two more roots (`raw_root` for the shared raw cache, `staged_root` for the pyramids),
@@ -140,7 +141,7 @@ class GitHubCfg(mia_data_config.GitHubCfg):
     `datasets_repo`, where a dataset without a binding gets its `data:go` (spec §3 step 1)."""
 
     data_repo: str = Field(alias="buffers_repo")
-    datasets_repo: str  # mia-data's issue repo (mia_data.yaml `data_repo`)
+    datasets_repo: str  # mia-data's issue repo (its `github.data_repo`)
     catalog_git_url: str | None = None  # clone URL override for the catalog mirror (default: GitHub https)
 
     @property
@@ -190,7 +191,7 @@ class PipelineCfg(BaseModel):
 
 
 class Config(mia_data_config.Config):
-    """The whole mia_buffers.yaml, validated."""
+    """A mia-buffers service's config, validated."""
 
     deployment: str = "mia-buffers"
     github: GitHubCfg
@@ -237,12 +238,11 @@ class Config(mia_data_config.Config):
 
 
 def load_config(path: str | os.PathLike | None = None, *, service: str | None = None) -> Config:
-    """Load and validate mia_buffers.yaml ($MIA_BUFFERS_CONFIG), exiting with a readable message on failure."""
+    """Load and validate a mia-buffers service of mia.yaml (`mia_data.config.load_config` says which), exiting
+    with a readable message on failure."""
     cfg = mia_data_config.load_config(
         path,
         cls=Config,
-        env_var="MIA_BUFFERS_CONFIG",
-        default_name="mia_buffers.yaml",
         prog="mia-buffers",
         overrides=_ENV_OVERRIDES,
         service=service,

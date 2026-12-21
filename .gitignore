@@ -3,9 +3,6 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 .env
-autodev*.yaml
-mia_data.yaml
-mia_buffers.yaml
 mia.yaml
 # where a release of the client is built (`pixi run pypi-build`)
 client/dist/

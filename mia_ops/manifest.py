@@ -30,7 +30,6 @@ class ServiceCfg(BaseModel):
     model_config = ConfigDict(extra="allow")  # the service's own sections, validated by its application
 
     app: Literal["autodev", "mia-data", "mia-buffers"]
-    config: Path | None = None  # deprecated: a separate per-app config file, relative to the repo
 
 
 class Manifest(BaseModel):
@@ -39,7 +38,7 @@ class Manifest(BaseModel):
     temporal: TemporalCfg = TemporalCfg()
     services: dict[str, ServiceCfg]
     csub: CsubCfg = CsubCfg()
-    path: Path | None = None  # the file this was loaded from (set by load_manifest)
+    path: Path  # the file this was loaded from (set by load_manifest)
 
     @model_validator(mode="after")
     def _finish(self) -> Manifest:
@@ -52,14 +51,6 @@ class Manifest(BaseModel):
                 raise ValueError(f"services: {name!r}: use 2-31 chars of a-z, 0-9, '-'")
         self.sandbox_dir = (PROJECT_DIR / self.sandbox_dir).resolve()
         self.temporal.state_dir = self.temporal.state_dir.expanduser().resolve()
-        seen: dict[Path, str] = {}
-        for name, service in self.services.items():
-            if service.config is None:
-                continue
-            service.config = (PROJECT_DIR / service.config).resolve()
-            if service.config in seen:
-                raise ValueError(f"services: {name!r} and {seen[service.config]!r} use the same config file")
-            seen[service.config] = name
         return self
 
 

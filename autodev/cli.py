@@ -316,7 +316,7 @@ async def cmd_schedule(cfg: Config, args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="autodev", description=__doc__)
-    parser.add_argument("--config", help="path to autodev.yaml (default: $AUTODEV_CONFIG or ./autodev.yaml)")
+    parser.add_argument("--config", help="path to mia.yaml (default: $MIA_CONFIG or ./mia.yaml)")
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("check", help="verify GitHub identity, Temporal, csub policy and directories")
     sub.add_parser("init-labels", help="create the stage labels")

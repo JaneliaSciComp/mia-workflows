@@ -506,7 +506,7 @@ async def cmd_collect_judge_set(cfg: Config, args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="mia-data", description=__doc__)
-    parser.add_argument("--config", help="path to mia_data.yaml (default: $MIA_DATA_CONFIG or ./mia_data.yaml)")
+    parser.add_argument("--config", help="path to mia.yaml (default: $MIA_CONFIG or ./mia.yaml)")
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("check", help="verify GitHub, Temporal, csub policy, directories and the harness pin")
     sub.add_parser("crops-by-snippet", help="list crops made with a snippet").add_argument("name")

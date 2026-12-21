@@ -16,10 +16,9 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import ClassVar, Literal
 
-import yaml
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
-from autodev.config import PROJECT_DIR, AgentCfg, TemporalCfg, load_dotenv
+from autodev.config import AgentCfg, TemporalCfg, load_dotenv
 from mia_core.config import AutonomyCfg, JudgeCfg, ServiceCfg, load_service_config, manifest_path
 from mia_core.layout import Layout
 
@@ -213,7 +212,7 @@ class EvaluateCfg(BaseModel):
 
 
 class Config(BaseModel):
-    """The whole mia_data.yaml, validated, plus the derived names (labels, markers, queues) built from it."""
+    """A mia-data service's config, validated, plus the derived names (labels, markers, queues) built from it."""
 
     deployment: str = "mia-data"
     github: GitHubCfg
@@ -308,30 +307,17 @@ def load_config(
     path: str | os.PathLike | None = None,
     *,
     cls: type[Config] = Config,
-    env_var: str = "MIA_DATA_CONFIG",
-    default_name: str = "mia_data.yaml",
     prog: str = "mia-data",
     overrides: Mapping[str, tuple[str, ...]] = _ENV_OVERRIDES,
     service: str | None = None,
 ) -> Config:
-    """Load and validate the config file, exiting with a readable message if it is missing or invalid.
+    """Load and validate service `service` (else $MIA_SERVICE) of the mia.yaml at `path` (else $MIA_CONFIG, else
+    mia.yaml in the checkout), exiting with a readable message if it is missing or invalid.
 
-    With a service name (or $MIA_SERVICE) the config is that service's block of mia.yaml instead of the file.
-    mia_buffers loads its `Config` subclass through the same function (`cls`, its own env var and file name)."""
+    mia_buffers loads its `Config` subclass through the same function (`cls`, its own name and overrides)."""
     load_dotenv()
-    service = service or os.environ.get("MIA_SERVICE")
-    source: str | Path
-    if service:
-        source = f"{manifest_path(path)} (service {service})"
-        data = load_service_config(service, path)
-    else:
-        path = Path(path or os.environ.get(env_var) or PROJECT_DIR / default_name)
-        if not path.is_file():
-            sys.exit(
-                f"{prog}: config not found at {path} (copy mia.yaml.example to mia.yaml and set MIA_SERVICE, or set ${env_var})"
-            )
-        source = path
-        data = yaml.safe_load(path.read_text()) or {}
+    data = load_service_config(service, path)
+    source = f"{manifest_path(path)} (service {data['deployment']})"
     for env_name, key_path in overrides.items():
         if os.environ.get(env_name):
             node = data

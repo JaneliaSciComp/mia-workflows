@@ -9,8 +9,7 @@ from autodev.config import PROJECT_DIR, load_config
 EXAMPLE = PROJECT_DIR / "mia.yaml.example"
 
 
-def test_example_loads_and_derives_names(monkeypatch):
-    monkeypatch.delenv("AUTODEV_DEPLOYMENT", raising=False)
+def test_example_loads_and_derives_names():
     cfg = load_config(EXAMPLE, service="autodev")
     assert cfg.github.auth == "token"
     assert cfg.label("go") == "autodev:go"
@@ -22,19 +21,12 @@ def test_example_loads_and_derives_names(monkeypatch):
     assert cfg.repo_slug == "JaneliaSciComp__mia-workflows"
 
 
-def test_deployment_override_isolates_a_personal_instance(monkeypatch):
-    monkeypatch.setenv("AUTODEV_DEPLOYMENT", "autodev-kr")
-    cfg = load_config(EXAMPLE, service="autodev")
-    assert cfg.task_queue == "autodev-kr"
-    assert cfg.label("go") == "autodev-kr:go"
-    assert cfg.branch(3) == "autodev-kr/issue-3"
-
-
 def test_app_auth_requires_key_settings(tmp_path):
-    p = tmp_path / "c.yaml"
-    p.write_text(yaml.safe_dump({"github": {"repo": "o/r", "auth": "app"}, "paths": {"work_root": str(tmp_path)}}))
+    p = tmp_path / "mia.yaml"
+    shared = {"github": {"repo": "o/r", "auth": "app"}, "paths": {"work_root": str(tmp_path)}}
+    p.write_text(yaml.safe_dump({**shared, "services": {"autodev": {"app": "autodev"}}}))
     with pytest.raises(SystemExit, match="app_id"):
-        load_config(p)
+        load_config(p, service="autodev")
 
 
 def test_deployment_name_is_restricted(tmp_path):
@@ -103,10 +95,12 @@ def test_paths_are_canonical(tmp_path):
 
 
 def test_env_override_into_an_empty_section(tmp_path, monkeypatch):
-    p = tmp_path / "c.yaml"
-    p.write_text(f"github: {{repo: o/r}}\npaths: {{work_root: {tmp_path}}}\ntemporal:\n")
+    p = tmp_path / "mia.yaml"
+    p.write_text(
+        f"github: {{repo: o/r}}\npaths: {{work_root: {tmp_path}}}\ntemporal:\nservices: {{autodev: {{app: autodev}}}}\n"
+    )
     monkeypatch.setenv("TEMPORAL_ADDRESS", "example:7233")
-    assert load_config(p).temporal.address == "example:7233"
+    assert load_config(p, service="autodev").temporal.address == "example:7233"
 
 
 def test_trusted_bots_take_the_app_slug_and_add_the_bot_suffix(tmp_path):
@@ -134,7 +128,6 @@ def test_load_config_from_a_mia_yaml_service(tmp_path, monkeypatch):
     (tmp_path / "mia.yaml").write_text(MIA_YAML)
     monkeypatch.setenv("MIA_SERVICE", "snippets")
     monkeypatch.setenv("MIA_CONFIG", str(tmp_path / "mia.yaml"))
-    monkeypatch.delenv("AUTODEV_DEPLOYMENT", raising=False)
     monkeypatch.setenv("TEMPORAL_ADDRESS", "env:1")
     cfg = load_config()
     assert cfg.deployment == "snippets" and cfg.github.repo == "o/snips" and cfg.temporal.address == "env:1"

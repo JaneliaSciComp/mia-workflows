@@ -1,4 +1,4 @@
-"""mia_buffers.config: mia_buffers.yaml, mia-data's sections plus the buffer roots, the service and sourcing knobs."""
+"""mia_buffers.config: mia-data's sections plus the buffer roots, the service and sourcing knobs."""
 
 from pathlib import Path
 
@@ -82,7 +82,7 @@ def test_bad_sourcing_values_are_refused(tmp_path, override):
         make_cfg(tmp_path, **override)
 
 
-def test_load_config_reads_env_path(tmp_path, monkeypatch):
+def test_load_config_reads_the_file_and_the_service_the_environment_names(tmp_path, monkeypatch):
     (tmp_path / "harness").mkdir()
     path = tmp_path / "b.yaml"
     path.write_text(
@@ -90,8 +90,10 @@ def test_load_config_reads_env_path(tmp_path, monkeypatch):
         f"paths: {{state_dir: {tmp_path}/state, work_root: {tmp_path}/work, storage_root: {tmp_path}/store,"
         f" raw_root: {tmp_path}/raw, staged_root: {tmp_path}/staged}}\n"
         f"harness: {{dir: {tmp_path}/harness}}\nservice: {{url: http://svc:1}}\n"
+        "services: {buffers: {app: mia-buffers}}\n"
     )
-    monkeypatch.setenv("MIA_BUFFERS_CONFIG", str(path))
+    monkeypatch.setenv("MIA_CONFIG", str(path))
+    monkeypatch.setenv("MIA_SERVICE", "buffers")
     monkeypatch.setenv("MIA_BUFFERS_TEMPORAL_VIA_PROXY", "true")
     monkeypatch.delenv("TEMPORAL_ADDRESS", raising=False)
     cfg = load_config()

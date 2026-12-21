@@ -1,4 +1,4 @@
-"""autodev configuration: autodev.yaml, with a few environment-variable overrides.
+"""autodev configuration: the service's block of mia.yaml, with a few environment-variable overrides.
 
 Secrets are never in the YAML file. They come from the environment, from ./.env, or from key files whose
 paths the YAML names. The pydantic models validate the file and normalize paths on load, so the rest of the
@@ -13,7 +13,6 @@ import sys
 from pathlib import Path
 from typing import Literal, Protocol
 
-import yaml
 from pydantic import BaseModel, ValidationError, model_validator
 
 from mia_core.config import PROJECT_DIR as PROJECT_DIR
@@ -24,7 +23,6 @@ from mia_core.layout import Layout
 
 # environment variable -> the YAML key path it overrides
 _ENV_OVERRIDES = {
-    "AUTODEV_DEPLOYMENT": ("deployment",),
     "TEMPORAL_ADDRESS": ("temporal", "address"),
     "AUTODEV_TEMPORAL_VIA_PROXY": ("temporal", "via_https_proxy"),
 }
@@ -120,7 +118,7 @@ class Deployment(Protocol):
 
 
 class Config(BaseModel):
-    """The whole autodev.yaml, validated, plus the derived names (labels, branches, markers) built from it."""
+    """An autodev service's config, validated, plus the derived names (labels, branches, markers) built from it."""
 
     deployment: str = "autodev"
     github: GitHubCfg
@@ -242,23 +240,11 @@ class Config(BaseModel):
 
 
 def load_config(path: str | os.PathLike | None = None, *, service: str | None = None) -> Config:
-    """Load and validate the config, exiting with a readable message if it is missing or invalid.
-
-    With a service name (or $MIA_SERVICE) the config is that service's block of mia.yaml; otherwise autodev.yaml."""
+    """Load and validate service `service` (else $MIA_SERVICE) of the mia.yaml at `path` (else $MIA_CONFIG, else
+    mia.yaml in the checkout), exiting with a readable message if it is missing or invalid."""
     load_dotenv()
-    service = service or os.environ.get("MIA_SERVICE")
-    source: str | Path
-    if service:
-        source = f"{manifest_path(path)} (service {service})"
-        data = load_service_config(service, path)
-    else:
-        path = Path(path or os.environ.get("AUTODEV_CONFIG") or PROJECT_DIR / "autodev.yaml")
-        if not path.is_file():
-            sys.exit(
-                f"autodev: config not found at {path} (copy mia.yaml.example to mia.yaml and set MIA_SERVICE, or set $AUTODEV_CONFIG)"
-            )
-        source = path
-        data = yaml.safe_load(path.read_text()) or {}
+    data = load_service_config(service, path)
+    source = f"{manifest_path(path)} (service {data['deployment']})"
     for env_var, key_path in _ENV_OVERRIDES.items():
         if os.environ.get(env_var):
             node = data
