@@ -49,7 +49,7 @@ suppressing: a `type: ignore` or `noqa` comment needs a reason next to it, and s
 |---|---|
 | `mia_core/` | what every package shares: the `mia.yaml` loader and shared config models (`config.py`), the host-local-disk and secret-file checks (`fs.py`), the lock directory (`locks.py`), the worker-side client of buffer-api's registry (`registry.py`), the untrusted-output helpers (`untrusted.py`), the record every job leaves and its transfer rows (`jobrecord.py`, `transfers.py`), the generated csub policy (`hosts.py`), the pause switch (`autonomy.py`), what a worker says of its code and how it stops (`checkout.py`, `temporal.py`), and the judge (`judge/`: the acceptance policy, the verdict schema, the evidence builder, the prompts, the comment, `mia judge eval`). Imports no application package; every package may import it |
 | `autodev/` | the issue → PR loop. Also home to the pieces the others reuse: the GitHub client (`github.py`), auth (`auth.py`), the csub job runner (`jobs.py`), git operations (`gitops.py`), and the Temporal connection and logging (`cli.py`) |
-| `mia_data/` | the dataset → crops loop (`MiaDataDataset`), the poll of snippet PRs, and the mirror that copied timelines to GitHub issues (`mirror.py`, switched off). Imports from `autodev`, never the other way round |
+| `mia_data/` | the dataset → crops loop (`MiaDataDataset`) and the poll of snippet PRs. Imports from `autodev`, never the other way round |
 | `mia_buffers/` | training buffers: the `MiaBuffer` workflow (a spec → plan → sourcing → staged → serving), `MiaPrep` (a preparation request), `MiaCacheKeeper` and `MiaRepair` (the repair agent: `sweep.py`, `repair.py`, `diagnose.py`); the planner (`mia-buffers plan`); buffer-api (`mia-buffers serve`: the sampler, the SQLite ledger, the registry, the action routes and the page under `ui/`); `mia-buffers register` (plan + staged volumes → a buffer); and `mia_buffers.client.BufferDataset` (a MuViT dataset over a buffer). Imports from `mia_data` and `autodev`, never the other way round |
 | `mia_ops/` | `pixi run mia`: the services manifest (`mia.yaml`), the Temporal and app-service recipes under tmux and agentic-sandbox, and `mia exec` for app commands |
 | `tests/` | `test_<package>_<module>.py` for a module, and a file of its own for a rule that spans modules (`test_layout.py`, `test_activity_arguments.py`, `test_buffers_ui.py`); `autodev_helpers.py` and `mia_helpers.py` build configs and fake repos, `temporal_helpers.py` waits for a workflow, `layout_helpers.py` builds a layout, `conftest.py` keeps every test off the live `mia.yaml`; `fixtures/` holds recorded workflow histories and sample catalog data |
@@ -87,7 +87,7 @@ over with the commands the code issues now, and every test still passes.
 ## Before committing
 
 **No real paths or hostnames in tracked files.** Configs use placeholders; the real `mia.yaml` is git-ignored.
-Before committing, `git diff | grep -n 'rokickik\|/nrs/'` should find nothing.
+Before committing, `git diff | grep -n 'rokickik\|/nrs/\|/groups/'` should find nothing.
 
 ## Style
 

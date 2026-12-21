@@ -141,7 +141,7 @@ LINES = {kind: [stage for stage in table if stage not in OFF_LINE] for kind, tab
 SHELVABLE = ("not started", "stopped", "done")
 HOLD_ACTIONS = ("shelve", "unshelve")  # carried out by this service: the subject's workflow hears of neither
 ISSUE_URL_RE = re.compile(r"^https://github\.com/([^/]+/[^/]+)/issues/(\d+)")
-RECORD_ID_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,120}")  # a catalog record id (mia_data.seed.ID_RE)
+RECORD_ID_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,120}")  # a catalog record id (mia_data.catalog.ID_RE)
 MAX_ASKED = 64  # GET /datasets/<record>/hosts: the most hosts one `ask` may name
 DROP_QUIET_S = 60  # `dropped` is refused while a file under incoming/ changed this recently
 # a key sent again this soon is the same click again (a retry after a lost answer) and is not checked a second
@@ -299,7 +299,7 @@ class SubjectBody(_Strict):
 
 
 class AdoptBody(_Strict):
-    """An existing issue adopted as a subject: its key, the stage its label names, what its body carried."""
+    """A subject written under the number its route names: its key, its stage and what it carries."""
 
     key: str
     stage: str = "new"
@@ -326,10 +326,6 @@ class EntryBody(_Strict):
         return self
 
 
-class MirroredBody(_Strict):
-    comment_url: str | None = None
-
-
 def _action_entry(action: dict) -> tuple[str, str]:
     """The timeline entry (body, marker) of an action that was carried out: who asked for what, and with what."""
     payload = action["payload"]
@@ -341,7 +337,7 @@ def _action_entry(action: dict) -> tuple[str, str]:
     if payload.get("record"):
         text += f": `{neutralize(payload['record'])}`"
     if note := payload.get("note"):
-        # the mirror posts this under the bot's name: it must ping nobody (no mentions; spec §2 non-goals)
+        # a note is quoted in the entry and mentions nobody (spec §2 non-goals)
         quiet = neutralize(note)[:16000].replace("@", "@\u200b")
         text += "\n\n" + "\n".join(f"> {line}" for line in quiet.splitlines())
     if spec := payload.get("spec"):  # the timeline, and so the issue, says exactly what ran
@@ -400,10 +396,6 @@ class SpecBody(_Strict):
 class RefusalBody(_Strict):
     state: Literal["refused"]
     detail: str
-
-
-class IssueBody(_Strict):
-    issue: int
 
 
 # a case is in work (`open`, `working`, `waiting`) or has ended: `resolved`, `dropped` (somebody acted), or
@@ -793,7 +785,6 @@ ROUTES = [
     ("GET", re.compile(r"^/stream$"), "stream", "read"),
     ("POST", re.compile(r"^/timeline/([a-z]+)/(\d+)$"), "append_entry", "worker"),
     ("GET", re.compile(r"^/timeline/([a-z]+)/(\d+)$"), "timeline", "read"),
-    ("PUT", re.compile(r"^/timeline/([a-z]+)/(\d+)/(\d+)$"), "mark_mirrored", "worker"),
     # the routes the page's buttons call: no token; JSON from this origin only (`_guard_action`)
     ("POST", re.compile(r"^/datasets/([^/]+)/actions$"), "dataset_action", "action"),
     ("POST", re.compile(r"^/specs$"), "put_spec", "action"),
@@ -802,7 +793,6 @@ ROUTES = [
     ("POST", re.compile(r"^/prep/(\d+)/actions$"), "prep_action", "action"),
     ("GET", re.compile(r"^/actions/(\d+)$"), "get_action", "read"),
     ("PUT", re.compile(r"^/actions/(\d+)$"), "refuse_action", "worker"),
-    ("PUT", re.compile(r"^/subjects/([a-z]+)/(\d+)/issue$"), "set_subject_issue", "worker"),
     ("GET", re.compile(r"^/health$"), "health", "read"),
     ("GET", re.compile(r"^/run/([a-z]+)/(\d+)$"), "run_status", "read"),
     ("POST", re.compile(r"^/hosts/missing$"), "hosts_missing", "read"),
@@ -1502,8 +1492,7 @@ class BufferService:
     def _dataset_issues(self, record: str | None = None) -> dict[str, int | None]:
         """Each dataset's GitHub issue, or that of `record` alone. A dataset row's `issue` is the number of the
         workflow that prepares it: for a dataset a label started that is its issue, but for one started from the
-        page it is the subject's number, and the issue is the one the mirror opened for the subject (none until
-        it has)."""
+        page it is the subject's number, and its issue is the subject's, where the subject has one."""
         issues = {row["id"]: row.get("issue") for row in self._dataset_reads(record)}
         return issues | {row["key"]: row["issue"] for row in self.ledger.find_subjects(kind="dataset", key=record)}
 
@@ -1845,7 +1834,7 @@ class BufferService:
         headers = {"Content-Type": "text/event-stream", "Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
         return 200, self.changes.stream(), headers
 
-    # --- the timeline: what happened to a subject; rounds write it, the page reads it, the mirror copies it ---
+    # --- the timeline: what happened to a subject; rounds write it, the page reads it ---
 
     def _numbered(self, kind: str, number: str) -> dict:
         found = self.ledger.find_subjects(kind=kind, number=int(number)) if kind in SUBJECT_RULES else []
@@ -1854,14 +1843,8 @@ class BufferService:
         return found[0]
 
     def _changed(self, kind: str, number: int) -> None:
-        """Tell the page's stream that something was written. The mirror is off: no write kicks one."""
+        """Tell the page's stream that something was written."""
         self.changes.announce(kind, number)
-
-    def kick_unmirrored(self) -> None:
-        """Kick the mirror of every subject with an entry not yet posted. Nothing calls it: the mirror is off."""
-        if self.dispatcher is not None:
-            for kind, number in self.ledger.unmirrored_subjects():
-                self.dispatcher.kick_mirror(kind, number)
 
     def _append_entry(self, kind: str, number: str, *, query: dict[str, str], body: bytes) -> Response:
         self._numbered(kind, number)
@@ -2676,13 +2659,6 @@ class BufferService:
         self.changes.announce(action["kind"], action["number"])
         return 200, action, {}
 
-    def _set_subject_issue(self, kind: str, number: str, *, query: dict[str, str], body: bytes) -> Response:
-        subject = self.ledger.set_subject_issue(kind, int(number), _parse(IssueBody, body).issue)
-        if subject is None:
-            raise HttpError(404, f"no {kind} #{number}")
-        self.changes.announce(kind, int(number))
-        return 200, self._subject_view(subject), {}
-
     def _health(self, *, query: dict[str, str], body: bytes) -> Response:
         """Whether Temporal answers and whether a worker polls each task queue: the page's banner (spec §8.3)."""
         if self.dispatcher is None:
@@ -2832,13 +2808,6 @@ class BufferService:
 
     def _workers(self, *, query: dict[str, str], body: bytes) -> Response:
         return 200, {"workers": self.ledger.kv("workers") or {}}, {}
-
-    def _mark_mirrored(self, kind: str, number: str, seq: str, *, query: dict[str, str], body: bytes) -> Response:
-        parsed = _parse(MirroredBody, body)
-        if not self.ledger.mark_mirrored(kind, int(number), int(seq), parsed.comment_url):
-            raise HttpError(404, f"no entry {seq} of {kind} #{number}")
-        self.changes.announce(kind, int(number))
-        return 200, {"ok": True}, {}
 
     # --- assessments and budgets: what the gates decided and what each root request has spent ------
 

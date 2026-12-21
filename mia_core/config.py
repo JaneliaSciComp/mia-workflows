@@ -247,11 +247,16 @@ def service_config(manifest: dict, name: str) -> dict:
     block = services[name]
     if not isinstance(block, dict) or not isinstance(block.get("app"), str):
         raise ValueError(f"services.{name}: needs app: autodev | mia-data | mia-buffers")
+    if "config" in block:  # a file name is no section, and nothing would read the file
+        raise ValueError(
+            f"services.{name}.config: a service reads its block of mia.yaml and no file of its own; "
+            f"move that file's sections into services.{name}"
+        )
     result = copy.deepcopy({key: value for key, value in manifest.items() if key not in MANIFEST_ONLY})
     if isinstance(result.get("temporal"), dict):
         result["temporal"] = {k: v for k, v in result["temporal"].items() if k not in TEMPORAL_MANIFEST_ONLY}
     for key, value in block.items():
-        if key in ("app", "config"):  # `config` is the legacy per-service file pointer
+        if key == "app":
             continue
         if not isinstance(value, dict):
             raise ValueError(f"services.{name}.{key}: a service block holds sections; {key!r} is not a mapping")
@@ -300,8 +305,6 @@ SHARED_ROOTS = ("raw_root", "storage_root", "inputs_root", "evidence_root", "rec
 def _named(config: dict, root: str) -> str | None:
     """Where service config `config` has `root`, as its layout resolves it; None when it has none."""
     paths = config.get("paths") or {}
-    if not paths.get("work_root"):  # a service with a config file of its own: the manifest does not say
-        return None
     value = getattr(Layout(**{"state_dir": "/", **paths}), root) if root in Layout.model_fields else paths.get(root)
     value = value.get("path") if isinstance(value, dict) else value
     return os.path.normpath(os.path.expanduser(str(value))) if value else None
@@ -311,10 +314,10 @@ def layouts_disagree(manifest: dict) -> list[str]:
     """A sentence for each directory that two services of `manifest` share and name differently: a service's
     `paths` block may override the shared one, and two services with two raw caches would each be right alone.
     Of the autodev services only the one on mia-data's snippets repo is asked, and only where it names its
-    evidence itself: one that names none looks for none. A service with a config file of its own is not asked."""
+    evidence itself: one that names none looks for none."""
     services = manifest.get("services")
     services = services if isinstance(services, dict) else {}
-    asked = [name for name, block in services.items() if isinstance(block, dict) and "config" not in block]
+    asked = [name for name, block in services.items() if isinstance(block, dict)]
     configs = {name: service_config(manifest, name) for name in asked}
     by_app = {app: [name for name in asked if _app_of(services[name]) == app] for app in APP_NAMESPACE}
     pairs = [
@@ -342,8 +345,12 @@ def layouts_disagree(manifest: dict) -> list[str]:
     return lines
 
 
-def load_service_config(name: str, path: str | os.PathLike | None = None) -> dict:
-    """`service_config` of the manifest on disk, exiting with a readable message instead of raising."""
+def load_service_config(name: str | None = None, path: str | os.PathLike | None = None) -> dict:
+    """`service_config` of service `name` (else $MIA_SERVICE) of the manifest on disk, exiting with a readable
+    message instead of raising."""
+    name = name or os.environ.get("MIA_SERVICE")
+    if not name:
+        sys.exit("mia: no service is named: run `mia exec <service> ...`, or set $MIA_SERVICE to a service of mia.yaml")
     try:
         return service_config(read_manifest(manifest_path(path)), name)
     except ValueError as err:

@@ -16,6 +16,7 @@ import yaml
 if TYPE_CHECKING:
     from autodev.github import GitHub
 
+ID_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,120}")  # a record's id
 FILES = {"state/downloads.json": "tensorswitch", "state/downloads-native.json": "native"}  # path -> downloader name
 
 

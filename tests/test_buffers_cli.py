@@ -99,39 +99,8 @@ def test_help_lists_commands(capsys):
         main(["--help"])
     assert error.value.code == 0
     out = capsys.readouterr().out
-    for command in ("plan", "serve", "register", "worker", "schedule", "init-labels"):
+    for command in ("plan", "serve", "register", "worker", "schedule"):
         assert command in out
-
-
-def test_init_labels_creates_buffer_labels(tmp_path, monkeypatch, capsys):
-    from test_buffers_config import make_cfg
-
-    from mia_buffers import cli
-
-    created = []
-
-    class FakeGitHub:
-        def __init__(self, repo):
-            self.repo = repo
-
-        async def ensure_label(self, name, color, description=""):
-            created.append((self.repo, name, color))
-            return True
-
-        async def aclose(self):
-            pass
-
-    cfg = make_cfg(tmp_path)
-    monkeypatch.setattr(cli, "load_config", lambda path=None: cfg)
-    monkeypatch.setattr(cli, "_gh", lambda cfg_, repo, tokens=None: FakeGitHub(repo))
-    assert main(["init-labels"]) == 0
-    names = [name for _, name, _ in created]
-    assert len(names) == 13 and {"buffer:new", "buffer:serving", "prep:requested"} <= set(names)
-    assert not {"buffer:go", "buffer:revoke", "prep:go"} & set(names)  # no label is a command
-    assert {"buffer:cancelled", "prep:cancelled"} <= set(names)  # the stage a cancelled round ends in
-    assert not {"buffer:ready", "buffer:idle", "buffer:retire", "buffer:plan"} & set(names) and "buffer:staged" in names
-    assert {"prep:requested", "prep:done", "prep:stopped"} <= set(names) and "prep:new" not in names
-    assert all(repo == "o/buffers" for repo, _, _ in created) and "created buffer:serving" in capsys.readouterr().out
 
 
 class _CheckGitHub:
@@ -184,14 +153,14 @@ def test_check_reports_every_row_and_fails_on_the_bad_ones(tmp_path, monkeypatch
     monkeypatch.setattr(cli.httpx, "get", lambda url, timeout: SimpleNamespace(status_code=404))
     assert cli.main(["check"]) == 1
     rows = capsys.readouterr().out.rstrip("\n").split("\n")
-    assert [r[:3] for r in rows] == ["ok ", "ok ", "ok ", "BAD", "BAD", "ok ", "ok ", "ok ", "ok ", "ok ", "ok "]
-    assert rows[3].startswith("BAD  github catalog") and "down" in rows[4]
-    assert rows[9].startswith("ok   harness stage") and rows[10].startswith("ok   buffer-api")
-    assert "http://svc:1" in rows[10]
+    assert [r[:3] for r in rows] == ["ok ", "BAD", "BAD", "ok ", "ok ", "ok ", "ok ", "ok ", "ok "]
+    assert rows[1].startswith("BAD  github catalog") and "down" in rows[2]
+    assert rows[7].startswith("ok   harness stage") and rows[8].startswith("ok   buffer-api")
+    assert "http://svc:1" in rows[8]
     python.write_text("#!/bin/sh\necho 'invalid choice: stage' >&2; exit 2\n")  # a checkout without the command
     assert cli.main(["check"]) == 1
     rows = capsys.readouterr().out.rstrip("\n").split("\n")
-    assert rows[9].startswith("BAD  harness stage") and "exited 2: invalid choice: stage" in rows[9]
+    assert rows[7].startswith("BAD  harness stage") and "exited 2: invalid choice: stage" in rows[7]
 
 
 def test_serve_takes_config_only(capsys):

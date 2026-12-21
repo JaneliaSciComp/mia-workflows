@@ -2,7 +2,6 @@
 failure reaches the caller."""
 
 import asyncio
-import logging
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -89,33 +88,6 @@ def gateway(calls, **client_kwargs):
         return FakeClient(namespace, calls, **client_kwargs)
 
     return Dispatcher(connect, TARGETS), connected
-
-
-def test_kick_mirror_starts_or_signals_the_mirror_on_its_pipelines_queue():
-    calls = []
-    dispatcher, connected = gateway(calls)
-    for kind, number in (("dataset", 234), ("buffer", 8), ("prep", 9)):
-        dispatcher.kick_mirror(kind, number).result(5)
-    assert calls == [
-        ("data-ns", "MiaMirror", ["dataset", 234], "mirror/dataset/234", "data-q", "kick", []),
-        ("buf-ns", "MiaMirror", ["buffer", 8], "mirror/buffer/8", "buf-q", "kick", []),
-        ("buf-ns", "MiaMirror", ["prep", 9], "mirror/prep/9", "buf-q", "kick", []),
-    ]
-    assert connected == ["data-ns", "buf-ns"]  # one client per namespace, made on first use
-
-
-def test_a_kick_that_fails_is_logged_and_the_next_one_connects_again(caplog):
-    attempts = []
-
-    async def connect(namespace):
-        attempts.append(namespace)
-        raise OSError("temporal is away")
-
-    dispatcher = Dispatcher(connect, TARGETS)
-    with caplog.at_level(logging.WARNING):
-        assert dispatcher.kick_mirror("dataset", 1).result(5) is None
-        dispatcher.kick_mirror("dataset", 1).result(5)
-    assert "temporal is away" in caplog.text and attempts == ["data-ns", "data-ns"]
 
 
 def test_send_starts_the_kinds_workflow_with_the_action_as_its_signal():

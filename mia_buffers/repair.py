@@ -24,7 +24,6 @@ WORKFLOW_TYPES = frozenset(
         "PollWorkflow",
         "MiaDataDataset",
         "MiaDataPoll",
-        "MiaMirror",
         "MiaBuffer",
         "MiaPrep",
         "MiaCacheKeeper",

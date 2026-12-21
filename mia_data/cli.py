@@ -33,28 +33,13 @@ from mia_core.registry import report_worker
 from mia_core.temporal import job_workers, until_stopped
 from mia_core.transfers import TRANSFERS_ENV
 
-from .config import EXTRA_LABELS, STAGES, load_config
+from .config import load_config
 
 if TYPE_CHECKING:
     from .activities import Activities
     from .config import Config
 
 log = logging.getLogger("mia_data")
-
-# the catalog's data hosts a mia-data job may need: approved for a dataset or for all on the page, or in the base policy
-DATA_HOSTS = [
-    "zenodo.org",
-    "ftp.ebi.ac.uk",
-    "www.ebi.ac.uk",
-    "data.broadinstitute.org",
-    "files.cryoetdataportal.cziscience.com",
-    "huggingface.co",
-    "*.huggingface.co",
-    "ndownloader.figshare.com",
-    "figshare.com",
-    "allencell.s3.amazonaws.com",
-    "s3.amazonaws.com",
-]
 
 
 def _lsf_queues() -> set[str] | None:
@@ -69,21 +54,16 @@ def _gh(cfg: Config, repo: str, tokens: Callable[[], str | None] | None = None) 
     return GitHub(repo, tokens or token_fn(cfg), api_url=cfg.github.api_url)
 
 
-def _wanted_hosts(cfg: Config) -> list[str]:
-    """Every host a mia-data job may need: package indexes and the data hosts."""
-    return [*cfg.network.package_hosts, *DATA_HOSTS]
-
-
 def _csub_problems(cfg: Config, probe: Any, lsf_queues: set[str] | None) -> list[str]:
-    """Everything in the broker policy (`csub probe`) that would stop mia-data's jobs: hosts, the agent, env
-    vars, mounts, queues. Each message says what to change: a host is approved on the page when a run is started
-    (or added to the base policy), everything else is a base policy edit."""
+    """Everything in the broker policy (`csub probe`) that would stop every mia-data job: a package host, the
+    agent, env vars, mounts, queues. Each message says what to change in the base policy. A dataset's own hosts
+    are not looked at: they are approved in the ledger, for the dataset or for all."""
     from .binding import missing_hosts
     from .jobspec import HARNESS_ENV
 
-    hint = "approve it on the page when a run is started, or add it to the base policy"
     problems = [
-        f"host not allowed: {host} ({hint})" for host in missing_hosts(_wanted_hosts(cfg), list(probe.allowed_hosts))
+        f"package host not allowed: {host} (add it to the base policy)"
+        for host in missing_hosts(cfg.network.package_hosts, list(probe.allowed_hosts))
     ]
     if "claude" not in probe.agents:
         problems.append(
@@ -167,7 +147,7 @@ async def cmd_check(cfg: Config, args: argparse.Namespace) -> int:
         lsf_queues = await asyncio.to_thread(_lsf_queues)
         if bad := _csub_problems(cfg, probe, lsf_queues):
             raise RuntimeError("; ".join(bad))
-        return f"broker user {probe.user}, {len(_wanted_hosts(cfg))} hosts ok"
+        return f"broker user {probe.user}, {len(cfg.network.package_hosts)} package hosts ok"
 
     async def dirs():
         # the work root holds what lies in it; a root with a place of its own is probed there
@@ -204,9 +184,8 @@ async def cmd_check(cfg: Config, args: argparse.Namespace) -> int:
 
         return check
 
-    repos = [
-        (f"github {kind}", repo_check(getattr(cfg.github, f"{kind}_repo"))) for kind in ("data", "snippets", "catalog")
-    ]
+    # the repositories a round reads; `data_repo` only names workflows and budget roots, and nothing asks it
+    repos = [(f"github {kind}", repo_check(getattr(cfg.github, f"{kind}_repo"))) for kind in ("snippets", "catalog")]
     rows = [*repos, ("temporal", temporal), ("csub broker", csub), ("directories", dirs), ("harness pin", pin)]
     if cfg.paths.local_root:
         rows.append(("local root", local_root_check(cfg.paths.local_root)))
@@ -237,19 +216,6 @@ async def cmd_reindex(cfg: Config, args: argparse.Namespace) -> int:
     return 0
 
 
-async def cmd_init_labels(cfg: Config, args: argparse.Namespace) -> int:
-    gh = _gh(cfg, cfg.github.data_repo)
-    # stage labels only: they filter issue lists and the mirror sets them; nothing reads a label as a command
-    labels = {**{cfg.label(kind): spec for kind, spec in STAGES.items()}, **EXTRA_LABELS}
-    try:
-        for name, (color, description) in labels.items():
-            if await gh.ensure_label(name, color, description):
-                print(f"created {name}")
-    finally:
-        await gh.aclose()
-    return 0
-
-
 async def run_test_pr(activities: Activities, pr: int, binding_file: Path, record_id: str) -> int:
     """Run the test crops on a snippets PR's head with a binding from disk, synchronously, and post the
     `mia-data/crops` status and a result comment on the PR. Returns 0 if the crops passed.
@@ -258,10 +224,10 @@ async def run_test_pr(activities: Activities, pr: int, binding_file: Path, recor
     from . import catalog
     from .activities import write_atomic
     from .binding import check_binding, https
+    from .catalog import ID_RE
     from .crop_test import judge, run_crop_test
     from .jobspec import SHA_RE, harness_pin
     from .models import Pins
-    from .seed import ID_RE
 
     if not ID_RE.fullmatch(record_id):
         raise ValueError(f"bad record id {record_id!r}")
@@ -388,13 +354,12 @@ async def cmd_test_pr(cfg: Config, args: argparse.Namespace) -> int:
 
 async def cmd_worker(cfg: Config, args: argparse.Namespace) -> int:
     """Run the Temporal workers until SIGTERM: one for workflows and short activities, one for the long-running
-    job waits, one that ends the mirror runs still open (`mirror_off`)."""
+    job waits."""
 
     from autodev.jobs import CsubJobs
 
     from .activities import Activities
-    from .mirror import mirror_off, mirror_worker
-    from .workflows import MiaDataDataset, MiaDataPoll, MiaMirror
+    from .workflows import MiaDataDataset, MiaDataPoll
 
     client = await _client(cfg)
     clients, writer = _github_clients(cfg), _catalog_writer(cfg)
@@ -412,28 +377,26 @@ async def cmd_worker(cfg: Config, args: argparse.Namespace) -> int:
         cfg.temporal,
         cfg.task_queue,
         cfg.await_queue,
-        workflows=[MiaDataDataset, MiaDataPoll, MiaMirror],
+        workflows=[MiaDataDataset, MiaDataPoll],
         activities=activities.all(),
         watch=activities.await_job,
     )
-    mirror_passes = mirror_worker(client, cfg.mirror_queue, mirror_off)
     task = asyncio.current_task()
     assert task is not None  # we are inside the worker coroutine
     asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, task.cancel)
     log.info(
-        "worker up as %s: %s ns=%s queues %s, %s, %s",
+        "worker up as %s: %s ns=%s queues %s, %s",
         bot,
         cfg.temporal.address,
         cfg.temporal.namespace,
         cfg.task_queue,
         cfg.await_queue,
-        cfg.mirror_queue,
     )
     # the code this worker's activities were loaded from: the repair agent says when a restart is owed
     report = asyncio.create_task(report_worker(activities.registry, cfg.task_queue, log, paths=cfg.paths))
     try:
-        async with main_worker, await_worker, mirror_passes:
-            await until_stopped(main_worker, await_worker, mirror_passes)
+        async with main_worker, await_worker:
+            await until_stopped(main_worker, await_worker)
     except asyncio.CancelledError:
         log.info("worker shutting down")
     finally:
@@ -543,14 +506,13 @@ async def cmd_collect_judge_set(cfg: Config, args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="mia-data", description=__doc__)
-    parser.add_argument("--config", help="path to mia_data.yaml (default: $MIA_DATA_CONFIG or ./mia_data.yaml)")
+    parser.add_argument("--config", help="path to mia.yaml (default: $MIA_CONFIG or ./mia.yaml)")
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("check", help="verify GitHub, Temporal, csub policy, directories and the harness pin")
     sub.add_parser("crops-by-snippet", help="list crops made with a snippet").add_argument("name")
     sub.add_parser("reindex", help="rebuild manifest.json with current WITHDRAWN marks").add_argument(
         "dataset", nargs="?"
     )
-    sub.add_parser("init-labels", help="create the stage and extra labels on the data repo")
     test_pr = sub.add_parser("test-pr", help="run the test crops on a snippets PR head and post mia-data/crops")
     test_pr.add_argument("pr", type=int)
     test_pr.add_argument("--binding", required=True, help="binding YAML to test (e.g. the PR's examples/<record>.yaml)")
@@ -570,7 +532,6 @@ def main(argv: list[str] | None = None) -> int:
         "check": cmd_check,
         "crops-by-snippet": cmd_crops_by_snippet,
         "reindex": cmd_reindex,
-        "init-labels": cmd_init_labels,
         "worker": cmd_worker,
         "test-pr": cmd_test_pr,
         "schedule": cmd_schedule,

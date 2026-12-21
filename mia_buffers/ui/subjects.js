@@ -18,9 +18,9 @@ import {
   when,
 } from "./dom.js";
 import { api, load, S } from "./api.js";
-import { pagedTable, pageOf } from "./table.js";
+import { pagedTable, pageOf, reloadTables, searching } from "./table.js";
 import { cropsOf, gist, leadOf, markdown, mdInline, underHeading } from "./markdown.js";
-import { actionBar, BUTTON_HELP, onScreen, undelivered } from "./actions.js";
+import { actionBar, onScreen, undelivered } from "./actions.js";
 import { datasetCards } from "./datasets.js";
 import { caseDetail, caseRows, foundOf } from "./operations.js";
 import { hostsCard } from "./hosts.js";
@@ -48,26 +48,6 @@ function subjectLinks(subject) {
       link(S.meta.datasets_workflow_url + subject.number, "temporal", "this dataset's workflow in the Temporal UI"),
     );
   return out;
-}
-// A view a person is typing into (an edited spec, checked records) is not rebuilt under them: it says that
-// something changed, and waits for them. Any input in the view sets `root.dataset.dirty` and the start of a redraw
-// clears it, so a load that ends finds it set when someone typed while it ran. True when the view is to be kept.
-export function keepTyping(root, reload) {
-  if (!root.dataset.dirty) return false;
-  if (!root.querySelector(".stale"))
-    root.prepend(
-      el(
-        "div",
-        { class: "notice stale" },
-        "This changed while you were typing; what you typed is kept. ",
-        el(
-          "button",
-          { type: "button", class: "btn", title: BUTTON_HELP.showChange, onclick: reload },
-          "Show the change",
-        ),
-      ),
-    );
-  return true;
 }
 // A dataset whose catalog record lacks what a round needs (`gaps`, on its row and on its subject) cannot be started:
 // the service offers no Start for it and refuses a go. The service reads the record from the synced catalog each
@@ -122,8 +102,7 @@ export async function viewSubject(kind, key, refresh) {
   const root = $("subjectBody"),
     hash = location.hash,
     redraw = () => viewSubject(kind, key, true);
-  if (refresh === "stream" && keepTyping(root, redraw)) return;
-  delete root.dataset.dirty;
+  if (refresh && searching(root)) return reloadTables(root);
   if (!refresh) root.replaceChildren(el("div", { class: "empty" }, "loading…"));
   onScreen.subject = {
     kind,
@@ -153,7 +132,7 @@ export async function viewSubject(kind, key, refresh) {
   ]);
   if (location.hash !== hash || turn !== subjectTurn) return; // the reader moved on, or a later load started, while this loaded
   if (subject === undefined || detail === undefined) return failed();
-  if (keepTyping(root, redraw)) return; // someone typed while this loaded
+  if (refresh && searching(root)) return reloadTables(root); // a search begun while this loaded
   const about = detail ? datasetCards(detail) : [];
   const [links = null, ...cards] = about; // a dataset's links stand right under its name, its cards at the end
   const hostsNode = detail ? hostsCard(key, hosts, redraw) : null; // every dataset's, at every stage
@@ -216,7 +195,7 @@ export async function viewSubject(kind, key, refresh) {
   ]);
   if (location.hash !== hash || turn !== subjectTurn) return;
   if (timeline === undefined) return failed();
-  if (keepTyping(root, redraw)) return;
+  if (refresh && searching(root)) return reloadTables(root);
   const entries = timeline?.entries || [];
   const flow = lifecycle(
     S.meta.lines?.[kind],

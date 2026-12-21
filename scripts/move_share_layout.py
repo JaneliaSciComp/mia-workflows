@@ -65,14 +65,12 @@ class Move:
 
 def layouts(config: Path) -> dict[str, Layout]:
     """Each service's layout as the manifest at `config` gives it, its paths absolute and no link followed.
-    A manifest whose services disagree, or one with a service that has a config file of its own, ends the run."""
+    A manifest whose services disagree ends the run."""
     manifest = read_manifest(config)
     if lines := layouts_disagree(manifest):
         raise SystemExit("\n".join(f"{config.name}: {line}" for line in lines))
     found = {}
     for name, block in manifest["services"].items():
-        if "config" in block:
-            raise SystemExit(f"{config.name}: service {name} has a config file of its own; this reads mia.yaml alone")
         layout = PATHS[block["app"]](**service_config(manifest, name)["paths"])
         for field, value in vars(layout).items():
             if isinstance(value, Path):

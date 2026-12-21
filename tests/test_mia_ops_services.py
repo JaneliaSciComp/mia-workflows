@@ -1,5 +1,6 @@
 """mia_ops.services against a fake tmux / temporal CLI: subprocess.run is replaced by a recorder."""
 
+import json
 import re
 import shlex
 import subprocess
@@ -9,30 +10,17 @@ from types import SimpleNamespace
 
 import pytest
 
-from mia_core.config import CsubCfg
 from mia_core.hosts import allowed_patterns
 from mia_ops import services
-from mia_ops.manifest import Manifest
+from mia_ops.manifest import load_manifest
 from mia_ops.services import Stack, Temporal
 
-
-def write_configs(tmp_path, address="localhost:7233"):
-    (tmp_path / "token").write_text("t")
-    (tmp_path / "harness").mkdir(exist_ok=True)
-    (tmp_path / "autodev.yaml").write_text(
-        f"deployment: autodev\ngithub: {{repo: o/r, token_file: {tmp_path}/token}}\n"
-        f"temporal: {{address: {address}, namespace: autodev}}\n"
-        f"paths: {{state_dir: {tmp_path}/ad-state, work_root: {tmp_path}/ad-work}}\n"
-    )
-    (tmp_path / "mia_data.yaml").write_text(
-        f"github: {{data_repo: o/d, snippets_repo: o/s, catalog_repo: o/c, token_file: {tmp_path}/token}}\n"
-        f"temporal: {{address: {address}, namespace: mia-data}}\n"
-        f"paths: {{state_dir: {tmp_path}/md-state, work_root: {tmp_path}/md-work, storage_root: {tmp_path}/store}}\n"
-        f"harness: {{dir: {tmp_path}/harness}}\n"
-    )
+API_URL = "http://buffer-host.example.org:8765"
 
 
-def write_mia_yaml(tmp_path, address="localhost:7233", token_mode=0o600, local_root=None, csub=None):
+def write_mia_yaml(
+    tmp_path, address="localhost:7233", managed=True, token_mode=0o600, local_root=None, csub=None, url=API_URL
+):
     """A mia.yaml; `local_root=""` leaves the key out; `csub` is the text of a csub block."""
     (tmp_path / "token").write_text("t" * 64)
     (tmp_path / "token").chmod(token_mode)
@@ -43,10 +31,10 @@ def write_mia_yaml(tmp_path, address="localhost:7233", token_mode=0o600, local_r
         f"staged_root: {tmp_path}/staged" + (f", local_root: {local}" if local else "")
     )
     (tmp_path / "mia.yaml").write_text(
-        f"temporal: {{managed: true, state_dir: {tmp_path}/temporal, address: {address}}}\n"
+        f"temporal: {{managed: {str(managed).lower()}, state_dir: {tmp_path}/temporal, address: {address}}}\n"
         f"github: {{auth: token, token_file: {tmp_path}/token, catalog_repo: o/c, snippets_repo: o/s}}\n"
         f"paths: {{{paths}}}\nharness: {{dir: {tmp_path}/harness}}\n"
-        f"service: {{url: http://buffer-host.example.org:8765, token_file: {tmp_path}/token}}\n"
+        f"service: {{url: {url}, token_file: {tmp_path}/token}}\n"
         "services:\n"
         "  autodev: {app: autodev, github: {repo: o/r}, temporal: {namespace: autodev}}\n"
         "  snippets: {app: autodev, github: {repo: o/s2}}\n"
@@ -57,28 +45,11 @@ def write_mia_yaml(tmp_path, address="localhost:7233", token_mode=0o600, local_r
     return tmp_path / "mia.yaml"
 
 
-def make_stack_v2(tmp_path, **kw):
-    from mia_ops.manifest import load_manifest
-
+def make_stack(tmp_path, **kw):
+    """The stack of the mia.yaml that `write_mia_yaml` writes: four services, one of each app and a second autodev."""
     manifest = load_manifest(write_mia_yaml(tmp_path, **kw))
     manifest.sandbox_dir = tmp_path / "sandbox"
     return Stack(manifest)
-
-
-def make_stack(tmp_path, managed=True, address="localhost:7233", csub=None):
-    write_configs(tmp_path, address)
-    return Stack(
-        Manifest(
-            sandbox_dir=tmp_path / "sandbox",
-            csub=csub
-            or CsubCfg(base_policy=tmp_path / ".config/csub/broker.toml", policy_dir=tmp_path / "csub-policy"),
-            temporal={"managed": managed, "state_dir": tmp_path / "temporal"},
-            services={
-                "autodev": {"app": "autodev", "config": tmp_path / "autodev.yaml"},
-                "mia-data": {"app": "mia-data", "config": tmp_path / "mia_data.yaml"},
-            },
-        )
-    )
 
 
 @pytest.fixture
@@ -158,32 +129,24 @@ def tmux_calls(fake, verb):
 
 def test_stack_loads_each_service_with_its_app(tmp_path, fake):
     s = make_stack(tmp_path)
-    assert list(s.services) == ["autodev", "mia-data"] and s.temporal_address == "localhost:7233"
+    assert list(s.services) == ["autodev", "snippets", "mia-data", "mia-buffers"]
+    assert s.temporal_address == "localhost:7233"
     assert s.services["mia-data"].cfg.harness.dir == tmp_path / "harness"
     assert s.services["autodev"].secret == tmp_path / "token"
     assert s.services["autodev"].run == tmp_path / "scratch/me/autodev"
 
 
 def test_stack_rejects_disagreeing_temporal_addresses(tmp_path, fake):
-    write_configs(tmp_path)
-    (tmp_path / "mia_data.yaml").write_text(
-        (tmp_path / "mia_data.yaml").read_text().replace("localhost:7233", "other:1")
-    )
+    path = write_mia_yaml(tmp_path)
+    path.write_text(path.read_text().replace("{namespace: mia-data}", "{namespace: mia-data, address: other:1}"))
     with pytest.raises(SystemExit, match="disagree"):
-        Stack(
-            Manifest(
-                services={
-                    "autodev": {"app": "autodev", "config": tmp_path / "autodev.yaml"},
-                    "mia-data": {"app": "mia-data", "config": tmp_path / "mia_data.yaml"},
-                }
-            )
-        )
+        Stack(load_manifest(path))
 
 
 def test_select(tmp_path, fake):
     s = make_stack(tmp_path)
     want_t, picked = s.select([])
-    assert want_t and [p.name for p in picked] == ["autodev", "mia-data"]
+    assert want_t and [p.name for p in picked] == ["autodev", "snippets", "mia-data", "mia-buffers"]
     want_t, picked = s.select(["mia-data"])
     assert not want_t and [p.name for p in picked] == ["mia-data"]
     assert s.select(["temporal"]) == (True, [])
@@ -291,21 +254,21 @@ def test_up_starts_temporal_then_broker_and_worker(tmp_path, fake):
     worker = worker_command(fake, "autodev")
     for piece in (
         f"--ro {services.PROJECT_DIR}",
-        f"--ro {tmp_path}/autodev.yaml",
+        f"--ro {tmp_path}/mia.yaml",
         f"--ro {tmp_path}/token",
-        f"--rw {tmp_path}/ad-work",
+        f"--rw {tmp_path}/w",
         f"--rw {tmp_path}/scratch/me/autodev",
         "--allow github.com --allow api.github.com --allow localhost",
-        f"AUTODEV_CONFIG={tmp_path}/autodev.yaml",
+        f"MIA_SERVICE=autodev MIA_CONFIG={tmp_path}/mia.yaml",
         f"CSUB_TRANSPORT=unix CSUB_SOCKET={tmp_path}/scratch/me/autodev/csub.sock AUTODEV_TEMPORAL_VIA_PROXY=1",
         "-m autodev.cli worker",
     ):
         assert piece in worker, piece
-    assert worker.startswith(f"cd {tmp_path}/ad-state &&")
+    assert worker.startswith(f"cd {tmp_path}/state/autodev &&")
     assert "harness" not in worker
     ((argv, kw),) = schedule_calls(fake)
-    assert kw["env"]["AUTODEV_CONFIG"] == f"{tmp_path}/autodev.yaml"
-    assert (tmp_path / "ad-state/logs").is_dir() and (tmp_path / "ad-state-host/logs").is_dir()
+    assert kw["env"]["MIA_SERVICE"] == "autodev" and kw["env"]["MIA_CONFIG"] == f"{tmp_path}/mia.yaml"
+    assert (tmp_path / "state/autodev/logs").is_dir() and (tmp_path / "state/autodev-host/logs").is_dir()
 
 
 def test_up_mia_data_mounts_harness_and_storage(tmp_path, fake):
@@ -313,7 +276,7 @@ def test_up_mia_data_mounts_harness_and_storage(tmp_path, fake):
     services.service_up(s.services["mia-data"], s, Temporal(s))
     worker = worker_command(fake, "mia-data")
     assert f"--ro {tmp_path}/harness" in worker and f"--rw {tmp_path}/store" in worker
-    assert f"MIA_DATA_CONFIG={tmp_path}/mia_data.yaml" in worker and "MIA_DATA_TEMPORAL_VIA_PROXY=1" in worker
+    assert "MIA_DATA_TEMPORAL_VIA_PROXY=1" in worker
     assert "-m mia_data.cli worker" in worker and (tmp_path / "store").is_dir()
 
 
@@ -389,24 +352,14 @@ def test_status_never_downloads_the_cli(tmp_path, fake, monkeypatch):
 
 
 def test_stack_rejects_services_sharing_a_state_dir(tmp_path, fake):
-    write_configs(tmp_path)
-    (tmp_path / "autodev2.yaml").write_text(
-        (tmp_path / "autodev.yaml").read_text().replace("deployment: autodev", "deployment: other")
-    )
-    with pytest.raises(SystemExit, match="share paths.state_dir"):
-        Stack(
-            Manifest(
-                services={
-                    "autodev": {"app": "autodev", "config": tmp_path / "autodev.yaml"},
-                    "other": {"app": "autodev", "config": tmp_path / "autodev2.yaml"},
-                }
-            )
-        )
+    path = write_mia_yaml(tmp_path)
+    own = f"github: {{repo: o/s2}}, paths: {{state_dir: {tmp_path}/state/autodev}}"
+    path.write_text(path.read_text().replace("github: {repo: o/s2}", own))
+    with pytest.raises(SystemExit, match="'autodev' and 'snippets' share paths.state_dir"):
+        Stack(load_manifest(path))
 
 
 def test_stack_rejects_services_that_name_a_shared_directory_differently(tmp_path, fake):
-    from mia_ops.manifest import load_manifest
-
     path = write_mia_yaml(tmp_path)
     Stack(load_manifest(path))  # as written the services agree
     own = f"mia-data: {{app: mia-data, paths: {{raw_root: {tmp_path}/elsewhere}},"
@@ -415,26 +368,12 @@ def test_stack_rejects_services_that_name_a_shared_directory_differently(tmp_pat
         Stack(load_manifest(path))
 
 
-def test_stack_rejects_services_sharing_a_deployment(tmp_path, fake):
-    write_configs(tmp_path)
-    (tmp_path / "autodev2.yaml").write_text((tmp_path / "autodev.yaml").read_text().replace("ad-state", "ad2-state"))
-    with pytest.raises(SystemExit, match="share deployment"):
-        Stack(
-            Manifest(
-                services={
-                    "autodev": {"app": "autodev", "config": tmp_path / "autodev.yaml"},
-                    "other": {"app": "autodev", "config": tmp_path / "autodev2.yaml"},
-                }
-            )
-        )
-
-
 def test_mia_buffers_app_mounts(tmp_path):
     from test_buffers_config import make_cfg
 
     cfg = make_cfg(tmp_path)
     app = services.APPS["mia-buffers"]
-    assert app.module == "mia_buffers.cli" and app.config_env == "MIA_BUFFERS_CONFIG"
+    assert app.module == "mia_buffers.cli"
     assert app.extra_mounts(cfg) == [
         ("--ro", cfg.harness.dir),
         ("--rw", cfg.paths.raw_root),
@@ -444,50 +383,30 @@ def test_mia_buffers_app_mounts(tmp_path):
     ]
 
 
-def make_buffers_stack(tmp_path, url="http://buffer-host.example.org:8765"):
-    write_configs(tmp_path)
-    (tmp_path / "mia_buffers.yaml").write_text(
-        f"github: {{buffers_repo: o/b, datasets_repo: o/d, snippets_repo: o/s, catalog_repo: o/c, "
-        f"token_file: {tmp_path}/token}}\n"
-        "temporal: {address: localhost:7233, namespace: mia-buffers}\n"
-        f"paths: {{state_dir: {tmp_path}/mb-state, work_root: {tmp_path}/mb-work, storage_root: {tmp_path}/store, "
-        f"raw_root: {tmp_path}/raw, staged_root: {tmp_path}/staged}}\n"
-        f"service: {{url: {url}}}\n"
-        f"harness: {{dir: {tmp_path}/harness}}\n"
-    )
-    return Stack(
-        Manifest(
-            sandbox_dir=tmp_path / "sandbox",
-            csub=CsubCfg(base_policy=tmp_path / ".config/csub/broker.toml", policy_dir=tmp_path / "csub-policy"),
-            temporal={"managed": True, "state_dir": tmp_path / "temporal"},
-            services={"mia-buffers": {"app": "mia-buffers", "config": tmp_path / "mia_buffers.yaml"}},
-        )
-    )
-
-
 def test_up_mia_buffers_starts_buffer_api_on_the_host_and_lets_the_worker_reach_it(tmp_path, fake):
-    s = make_buffers_stack(tmp_path)
+    s = make_stack(tmp_path)
     services.service_up(s.services["mia-buffers"], s, Temporal(s))
     windows_ = [(c[c.index("-n") + 1], c[c.index("-n") + 2]) for c in tmux_calls(fake, "new-window")]
     assert [name for name, _ in windows_] == ["api", "worker"]
     api = dict(windows_)["api"]
     assert "sandbox-run.sh" not in api
-    assert "-m mia_buffers.cli serve" in api and "--state-dir" not in api and "MIA_BUFFERS_CONFIG=" in api
-    assert f"{tmp_path}/mb-state-host/logs/api.log" in api
+    assert "-m mia_buffers.cli serve" in api and "--state-dir" not in api
+    assert f"MIA_SERVICE=mia-buffers MIA_CONFIG={tmp_path}/mia.yaml" in api
+    assert f"{tmp_path}/state/mia-buffers-host/logs/api.log" in api
     assert "--allow localhost --allow buffer-host.example.org" in worker_command(fake, "mia-buffers")
-    assert s.services["mia-buffers"].logs()["api"] == tmp_path / "mb-state-host/logs/api.log"
+    assert s.services["mia-buffers"].logs()["api"] == tmp_path / "state/mia-buffers-host/logs/api.log"
 
 
 def test_only_mia_buffers_has_an_api_window(tmp_path, fake):
     s = make_stack(tmp_path)
-    assert "api" not in s.services["autodev"].logs() and "api" not in s.services["mia-data"].logs()
+    assert [name for name, svc in s.services.items() if "api" in svc.logs()] == ["mia-buffers"]
 
 
 @pytest.mark.parametrize("url", ["http://localhost:8765", "http://127.0.0.1:8765"])
 def test_up_mia_buffers_refuses_a_loopback_service_url(tmp_path, fake, url):
     """Inside the sandbox localhost is the sandbox's own loopback (the proxy is bypassed for it), so a worker could
     never reach buffer-api there; refuse before anything starts."""
-    s = make_buffers_stack(tmp_path, url)
+    s = make_stack(tmp_path, url=url)
     with pytest.raises(SystemExit, match="service.url"):
         services.service_up(s.services["mia-buffers"], s, Temporal(s))
     assert not tmux_calls(fake, "new-session")
@@ -497,22 +416,22 @@ def test_up_mia_buffers_refuses_a_loopback_service_url(tmp_path, fake, url):
 
 
 def test_stack_builds_each_service_from_its_block(tmp_path, fake):
-    s = make_stack_v2(tmp_path)
-    assert [svc.legacy for svc in s.services.values()] == [False] * 4
+    s = make_stack(tmp_path)
     assert s.services["mia-data"].cfg.github.data_repo == "o/d"
     assert s.services["mia-data"].state == tmp_path / "state/mia-data"
     assert s.services["snippets"].env() == {"MIA_SERVICE": "snippets", "MIA_CONFIG": str(tmp_path / "mia.yaml")}
 
 
-def test_legacy_config_files_still_load_with_a_deprecation_line(tmp_path, fake, capsys):
-    s = make_stack(tmp_path)
-    assert s.services["mia-data"].legacy
-    assert s.services["mia-data"].env() == {"MIA_DATA_CONFIG": f"{tmp_path}/mia_data.yaml"}
-    assert "services.mia-data.config is deprecated" in capsys.readouterr().err
+def test_a_service_that_names_a_config_file_of_its_own_is_refused(tmp_path, fake):
+    path = write_mia_yaml(tmp_path)
+    path.write_text(path.read_text().replace("mia-data: {app: mia-data,", "mia-data: {app: mia-data, config: d.yaml,"))
+    with pytest.raises(SystemExit, match=r"^mia: services\.mia-data\.config: .*move that file's sections") as refused:
+        Stack(load_manifest(path))
+    assert "\n" not in str(refused.value)
 
 
 def test_up_passes_the_service_name_and_mounts_locks_and_token(tmp_path, fake):
-    s = make_stack_v2(tmp_path)
+    s = make_stack(tmp_path)
     services.service_up(s.services["mia-data"], s, Temporal(s))
     worker = worker_command(fake, "mia-data")
     for piece in (
@@ -524,7 +443,6 @@ def test_up_passes_the_service_name_and_mounts_locks_and_token(tmp_path, fake):
         "-m mia_data.cli worker",
     ):
         assert piece in worker, piece
-    assert "MIA_DATA_CONFIG" not in worker
     assert worker.count(f"--ro {tmp_path}/token") == 1  # the GitHub secret and the worker token are one file here
     assert (tmp_path / "local/locks").is_dir() and (tmp_path / "local/service").is_dir()
     ((argv, kw),) = schedule_calls(fake)
@@ -532,7 +450,7 @@ def test_up_passes_the_service_name_and_mounts_locks_and_token(tmp_path, fake):
 
 
 def test_up_refuses_a_network_local_root(tmp_path, fake, monkeypatch):
-    s = make_stack_v2(tmp_path)
+    s = make_stack(tmp_path)
 
     def on_nfs(path):
         raise RuntimeError(f"{path} is on nfs, a network filesystem; it must be host-local disk")
@@ -544,7 +462,7 @@ def test_up_refuses_a_network_local_root(tmp_path, fake, monkeypatch):
 
 
 def test_temporal_up_refuses_a_network_state_dir(tmp_path, fake, monkeypatch):
-    s = make_stack_v2(tmp_path)
+    s = make_stack(tmp_path)
 
     def on_nfs(path):
         raise RuntimeError(f"{path} is on nfs, a network filesystem; it must be host-local disk")
@@ -606,7 +524,7 @@ def test_a_worker_that_does_not_stop_is_killed_with_its_session(fake, monkeypatc
 def test_no_worker_starts_before_buffer_api_answers(tmp_path, fake, capsys):
     """Every worker writes to buffer-api, its own too: the worker window opens once the service takes
     connections, and a service that never does is reported instead."""
-    s = make_buffers_stack(tmp_path)
+    s = make_stack(tmp_path)
     fake.api_starts = False
     assert services.service_up(s.services["mia-buffers"], s, Temporal(s)) == 1
     assert [c[c.index("-n") + 1] for c in tmux_calls(fake, "new-window")] == ["api"]
@@ -614,20 +532,20 @@ def test_no_worker_starts_before_buffer_api_answers(tmp_path, fake, capsys):
 
 
 def test_up_refuses_a_missing_local_root_for_data_and_buffers(tmp_path, fake):
-    s = make_stack_v2(tmp_path, local_root="")  # the builder omits the key when empty
+    s = make_stack(tmp_path, local_root="")  # the builder omits the key when empty
     with pytest.raises(SystemExit, match="paths.local_root"):
         services.service_up(s.services["mia-data"], s, Temporal(s))
     services.service_up(s.services["autodev"], s, Temporal(s))  # autodev needs none
 
 
 def test_up_refuses_a_loose_token_file(tmp_path, fake):
-    s = make_stack_v2(tmp_path, token_mode=0o644)
+    s = make_stack(tmp_path, token_mode=0o644)
     with pytest.raises(SystemExit, match="mode 600"):
         services.service_up(s.services["mia-buffers"], s, Temporal(s))
 
 
 def test_mia_buffers_app_mounts_include_the_lock_directory(tmp_path, fake):
-    s = make_stack_v2(tmp_path)
+    s = make_stack(tmp_path)
     cfg = s.services["mia-buffers"].cfg
     assert ("--rw", cfg.paths.local_root / "locks") in services.APPS["mia-buffers"].extra_mounts(cfg)
 
@@ -640,7 +558,7 @@ def broker_command(fake):
 
 
 def test_up_generates_the_policy_and_starts_the_broker_on_it(tmp_path, fake):
-    stack = make_stack_v2(tmp_path)
+    stack = make_stack(tmp_path)
     services.service_up(stack.service("mia-data"), stack, Temporal(stack))
     policy = tmp_path / "state/csub/broker.toml"
     assert f"--policy {policy} --serve" in broker_command(fake)
@@ -676,7 +594,7 @@ def approval_row(host):
 
 
 def test_up_reads_the_approved_hosts_from_the_ledger(tmp_path, fake):
-    stack = make_stack_v2(tmp_path)
+    stack = make_stack(tmp_path)
     ledger_with(stack, [approval_row("ledger.example.org")])
     (tmp_path / "state/csub").mkdir(parents=True)
     (tmp_path / "state/csub/approved-hosts.jsonl").write_text('{"host": "file.example.org"}\n')
@@ -686,7 +604,7 @@ def test_up_reads_the_approved_hosts_from_the_ledger(tmp_path, fake):
 
 
 def test_up_reads_the_approvals_file_until_the_upgrade_ran(tmp_path, fake):
-    stack = make_stack_v2(tmp_path)
+    stack = make_stack(tmp_path)
     ledger_with(stack, [approval_row("ledger.example.org")], imported=False)
     (tmp_path / "state/csub").mkdir(parents=True)
     (tmp_path / "state/csub/approved-hosts.jsonl").write_text('{"host": "file.example.org"}\n')
@@ -696,7 +614,7 @@ def test_up_reads_the_approvals_file_until_the_upgrade_ran(tmp_path, fake):
 
 
 def test_up_names_the_ledger_when_it_cannot_read_its_approvals(tmp_path, fake):
-    stack = make_stack_v2(tmp_path)
+    stack = make_stack(tmp_path)
     path = stack.service("mia-buffers").cfg.paths.local_root / "service" / "buffers.sqlite"
     path.parent.mkdir(parents=True)
     path.write_bytes(b"not a database, though it has a name like one" * 100)
@@ -706,7 +624,7 @@ def test_up_names_the_ledger_when_it_cannot_read_its_approvals(tmp_path, fake):
 
 
 def test_up_refuses_a_ledger_a_worker_can_write(tmp_path, fake):
-    stack = make_stack_v2(tmp_path, local_root=f"{tmp_path}/w/local")
+    stack = make_stack(tmp_path, local_root=f"{tmp_path}/w/local")
     with pytest.raises(SystemExit, match=r"paths\.local_root"):
         services.service_up(stack.service("mia-data"), stack, Temporal(stack))
     assert not tmux_calls(fake, "new-session")
@@ -717,7 +635,7 @@ def test_up_refuses_a_policy_dir_outside_home(tmp_path, fake, monkeypatch):
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
     outside = tmp_path / "elsewhere/csub"
-    stack = make_stack_v2(tmp_path, csub=f"{{policy_dir: {outside}}}")
+    stack = make_stack(tmp_path, csub=f"{{policy_dir: {outside}}}")
     with pytest.raises(SystemExit, match=r"csub\.policy_dir.*home"):
         services.service_up(stack.service("mia-data"), stack, Temporal(stack))
     assert not tmux_calls(fake, "new-session") and not outside.exists()
@@ -725,14 +643,14 @@ def test_up_refuses_a_policy_dir_outside_home(tmp_path, fake, monkeypatch):
 
 @pytest.mark.parametrize("where", ["state/mia-data", "w", "store", "staged"])
 def test_up_refuses_a_policy_dir_a_worker_can_write(tmp_path, fake, where):
-    stack = make_stack_v2(tmp_path, csub=f"{{policy_dir: {tmp_path}/{where}/csub}}")
+    stack = make_stack(tmp_path, csub=f"{{policy_dir: {tmp_path}/{where}/csub}}")
     with pytest.raises(SystemExit, match=r"csub\.policy_dir"):
         services.service_up(stack.service("mia-data"), stack, Temporal(stack))
     assert not tmux_calls(fake, "new-session")
 
 
 def test_writable_mounts_are_the_rw_binds_of_every_worker(tmp_path, fake):
-    stack = make_stack_v2(tmp_path)
+    stack = make_stack(tmp_path)
     temporal = Temporal(stack)
     for svc in stack.services.values():
         services.service_up(svc, stack, temporal)
@@ -749,7 +667,7 @@ def test_writable_mounts_are_the_rw_binds_of_every_worker(tmp_path, fake):
 def test_up_refuses_a_policy_dir_that_holds_the_base_policy(tmp_path, fake):
     base = tmp_path / ".config/csub/broker.toml"
     before = base.read_bytes()
-    stack = make_stack_v2(tmp_path, csub=f"{{policy_dir: {tmp_path}/.config/csub}}")
+    stack = make_stack(tmp_path, csub=f"{{policy_dir: {tmp_path}/.config/csub}}")
     with pytest.raises(SystemExit, match=r"csub\.policy_dir.*csub\.base_policy|csub\.base_policy.*csub\.policy_dir"):
         services.service_up(stack.service("mia-data"), stack, Temporal(stack))
     assert base.read_bytes() == before and not tmux_calls(fake, "new-session")
@@ -757,13 +675,13 @@ def test_up_refuses_a_policy_dir_that_holds_the_base_policy(tmp_path, fake):
 
 def test_up_refuses_a_missing_base_policy(tmp_path, fake):
     (tmp_path / ".config/csub/broker.toml").unlink()
-    stack = make_stack_v2(tmp_path)
+    stack = make_stack(tmp_path)
     with pytest.raises(SystemExit, match=r"csub\.base_policy"):
         services.service_up(stack.service("mia-data"), stack, Temporal(stack))
 
 
 def test_up_on_a_running_service_regenerates_the_policy(tmp_path, fake):
-    stack = make_stack_v2(tmp_path)
+    stack = make_stack(tmp_path)
     svc = stack.service("mia-data")
     services.service_up(svc, stack, Temporal(stack))
     policy = tmp_path / "state/csub/broker.toml"
@@ -775,18 +693,17 @@ def test_up_on_a_running_service_regenerates_the_policy(tmp_path, fake):
 # ---- the relay and the socket dir
 
 
-def relay_csub(tmp_path, **kw) -> CsubCfg:
-    return CsubCfg(
-        base_policy=tmp_path / ".config/csub/broker.toml", policy_dir=tmp_path / "csub-policy", broker="relay", **kw
+def relay_csub(**kw) -> str:
+    """The text of a csub block whose broker is a relay to the submit host."""
+    return json.dumps(
+        {"broker": "relay", "ssh_host": "submit.example.org", **{key: str(value) for key, value in kw.items()}}
     )
 
 
 def test_up_relay_runs_csub_relay_on_the_sock_and_probes_it(tmp_path, fake):
     (tmp_path / "csub").write_text("#!/bin/sh\n")
     (tmp_path / "csub").chmod(0o755)
-    s = make_stack(
-        tmp_path, csub=relay_csub(tmp_path, ssh_host="submit.example.org", ssh_user="svc", run_dir=tmp_path / "run")
-    )
+    s = make_stack(tmp_path, csub=relay_csub(ssh_user="svc", run_dir=tmp_path / "run"))
     assert services.service_up(s.services["autodev"], s, Temporal(s)) == 0
     broker_call = tmux_calls(fake, "new-session")[1]
     broker = broker_call[broker_call.index("-n") + 2]
@@ -796,7 +713,7 @@ def test_up_relay_runs_csub_relay_on_the_sock_and_probes_it(tmp_path, fake):
         "CSUB_SSH_HOST=submit.example.org",
         "CSUB_SSH_USER=svc",
         f"CSUB_SSH_KEY={tmp_path}/.ssh/csub_ed25519",
-        shlex.quote(f"CSUB_BROKER_CMD={tmp_path}/csub-broker --policy {tmp_path}/csub-policy/broker.toml"),
+        shlex.quote(f"CSUB_BROKER_CMD={tmp_path}/csub-broker --policy {tmp_path}/state/csub/broker.toml"),
         f"{tmp_path}/csub relay {sock}",
         "broker.log",
     ):
@@ -813,7 +730,7 @@ def test_up_relay_fails_when_the_submit_host_does_not_answer(tmp_path, fake, cap
     (tmp_path / "csub").write_text("#!/bin/sh\n")
     (tmp_path / "csub").chmod(0o755)
     fake.probe_rc, fake.probe_err = 1, "ssh submit.example.org: Permission denied (publickey)\n"
-    s = make_stack(tmp_path, csub=relay_csub(tmp_path, ssh_host="submit.example.org"))
+    s = make_stack(tmp_path, csub=relay_csub())
     assert services.service_up(s.services["autodev"], s, Temporal(s)) == 1
     assert "Permission denied" in capsys.readouterr().err
     assert "autodev" in fake.running  # the session stays: mia logs autodev broker shows why
@@ -826,13 +743,13 @@ def test_up_relay_removes_the_socket_a_dead_relay_left_before_probing(tmp_path, 
     stale = tmp_path / "run/autodev/csub.sock"
     stale.parent.mkdir(parents=True)
     stale.touch()  # tmux's SIGHUP gave the old relay no chance to unlink it
-    s = make_stack(tmp_path, csub=relay_csub(tmp_path, ssh_host="submit.example.org", run_dir=tmp_path / "run"))
+    s = make_stack(tmp_path, csub=relay_csub(run_dir=tmp_path / "run"))
     assert services.service_up(s.services["autodev"], s, Temporal(s)) == 0
     assert fake.stale_sock is False  # gone before the relay started, so the probe cannot reach the old file
 
 
 def test_up_relay_needs_the_csub_cli(tmp_path, fake):
-    s = make_stack(tmp_path, csub=relay_csub(tmp_path, ssh_host="submit.example.org"))
+    s = make_stack(tmp_path, csub=relay_csub())
     with pytest.raises(SystemExit, match="csub not found"):
         services.service_up(s.services["autodev"], s, Temporal(s))
 
@@ -842,9 +759,6 @@ def test_run_dir_is_host_local(tmp_path, fake, monkeypatch):
         raise RuntimeError(f"{path} is on nfs")
 
     monkeypatch.setattr(services, "require_local_dir", refuse)
-    csub = CsubCfg(
-        base_policy=tmp_path / ".config/csub/broker.toml", policy_dir=tmp_path / "csub-policy", run_dir=tmp_path / "run"
-    )
-    s = make_stack(tmp_path, csub=csub)
+    s = make_stack(tmp_path, csub=f"{{run_dir: {tmp_path}/run}}")
     with pytest.raises(SystemExit, match="csub.run_dir"):
         services.service_up(s.services["autodev"], s, Temporal(s))

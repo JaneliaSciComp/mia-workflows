@@ -1127,7 +1127,7 @@ async def test_set_stage_writes_the_subjects_stage_and_one_entry(acts):
     assert f"name: {SPEC_NAME}" in subject["data"]["spec"] and subject["status"] == "needs human"
     bodies = posted(acts)
     assert len(bodies) == 1 and "`buffer:plan-review`" in bodies[0] and "approve the plan" in bodies[0]
-    assert [x["name"] for x in acts.gh.issues[7]["labels"]] == ["buffer:planning"]  # the label is the mirror's
+    assert [x["name"] for x in acts.gh.issues[7]["labels"]] == ["buffer:planning"]  # a round writes no label
     await acts.set_stage(7, "serving")  # outside a round: the stage alone
     assert acts.registry.timeline("buffer", 7)["subject"]["stage"] == "serving" and len(posted(acts)) == 1
 
@@ -1222,7 +1222,7 @@ async def test_refusing_an_event_that_is_no_action_explains_and_touches_no_label
     prep_issue(acts)
     await acts.refuse_label(8, "prep:go", "busy", "13")  # MiaPrep refuses a go while its round runs
     assert "Ignoring `prep:go`: busy" in posted(acts, "prep", 8)[0]
-    assert acts.gh.removed == [] and acts.gh.comments == {}  # the issue is the mirror's
+    assert acts.gh.removed == [] and acts.gh.comments == {}  # nothing is written to the issue
     with pytest.raises(ApplicationError):
         await acts.refuse_label(7, "data:go", "x", "12")
 
@@ -2591,7 +2591,7 @@ async def test_set_prep_stage_writes_the_requests_stage_and_one_entry(acts):
     assert (subject["key"], subject["stage"]) == ("prep-8", "done") and "kind: preparation" in subject["data"]["spec"]
     (comment,) = posted(acts, "prep", 8)
     assert "`prep:done`" in comment and "every record is prepared" in comment
-    assert [x["name"] for x in acts.gh.issues[8]["labels"]] == ["prep:requested"]  # the label is the mirror's
+    assert [x["name"] for x in acts.gh.issues[8]["labels"]] == ["prep:requested"]  # a round writes no label
     with pytest.raises(ApplicationError):
         await acts.set_prep_stage(8, "new", state, "")
 

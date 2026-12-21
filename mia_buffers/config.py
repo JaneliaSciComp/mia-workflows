@@ -1,4 +1,5 @@
-"""mia-buffers configuration: mia_buffers.yaml, mia-data's sections plus the buffer roots and the service.
+"""mia-buffers configuration: the service's block of mia.yaml, mia-data's sections plus the buffer roots and the
+service.
 
 The buffer worker reuses mia-data's job machinery, so its config is mia-data's `Config` with a different issue
 repo (`github.buffers_repo`), two more roots (`raw_root` for the shared raw cache, `staged_root` for the pyramids),
@@ -19,39 +20,34 @@ from autodev.config import TemporalCfg
 from mia_core.config import CsubCfg, KeeperCfg, QuotaCfg, ServiceCfg
 from mia_data import config as mia_data_config
 
-# stage -> (label color, description); labels are `buffer:<stage>` (spec §1)
-STAGES = {
-    "new": ("ededed", "mia-buffers: spec saved, nothing has run yet"),
-    "planning": ("fbca04", "mia-buffers: resolving the spec against the catalog"),
-    "plan-review": ("1d76db", "mia-buffers: plan posted, waiting for Run on the page"),
-    "sourcing": ("fbca04", "mia-buffers: staging datasets"),
-    "staged": ("1d76db", "mia-buffers: staged, waiting for Approve on the page"),
-    "serving": ("5319e7", "mia-buffers: the service is serving this buffer"),
-    "retired": ("cccccc", "mia-buffers: staged data released"),
-    "stopped": ("d93f0b", "mia-buffers: the round stopped"),
-    "cancelled": ("cccccc", "mia-buffers: the round was cancelled"),
-}
-HUMAN_LABELS = {  # the actions a person takes, each the workflow signal of the same name
-    "go": (
-        "0e8a16",
-        "Plan and stage this buffer, then wait for an approve (or run it again after editing the spec)",
-    ),
-    "plan": ("0e8a16", "Plan this buffer and wait for approval before staging"),
-    "approve": ("0e8a16", "Approve the plan; start sourcing"),
-    "retire": ("b60205", "Retire this buffer: release its staged data"),
-    "revoke": ("b60205", "Revoke the records the action names: their volumes leave"),
-}
-# a preparation request's stages and its one action; its issue's stage label is `prep:<stage>`
-PREP_STAGES = {
-    "requested": ("fbca04", "mia-buffers: the request's datasets are handed to mia-data"),
-    "done": ("5319e7", "mia-buffers: every requested dataset is settled"),
-    "stopped": ("d93f0b", "mia-buffers: the request's round stopped"),
-    "cancelled": ("cccccc", "mia-buffers: the request was cancelled"),
-}
-PREP_HUMAN_LABELS = {
-    "go": ("0e8a16", "Prepare the datasets this request names, each from scratch"),
-    "resume": ("0e8a16", "Prepare the datasets this request names: each runs what it has left"),
-}
+STAGES = (  # a buffer's stages (spec §1)
+    "new",  # spec saved, nothing has run yet
+    "planning",  # resolving the spec against the catalog
+    "plan-review",  # plan posted, waiting for Run on the page
+    "sourcing",  # staging datasets
+    "staged",  # staged, waiting for Approve on the page
+    "serving",  # the service is serving this buffer
+    "retired",  # staged data released
+    "stopped",  # the round stopped
+    "cancelled",  # the round was cancelled
+)
+HUMAN_LABELS = (  # the actions a person takes, each the workflow signal of the same name
+    "go",  # plan and stage this buffer, then wait for an approve (or run it again after editing the spec)
+    "plan",  # plan this buffer and wait for approval before staging
+    "approve",  # approve the plan; start sourcing
+    "retire",  # retire this buffer: release its staged data
+    "revoke",  # revoke the records the action names: their volumes leave
+)
+PREP_STAGES = (  # a preparation request's stages
+    "requested",  # the request's datasets are handed to mia-data
+    "done",  # every requested dataset is settled
+    "stopped",  # the request's round stopped
+    "cancelled",  # the request was cancelled
+)
+PREP_HUMAN_LABELS = (  # a request's actions
+    "go",  # prepare the datasets this request names, each from scratch
+    "resume",  # prepare the datasets this request names: each runs what it has left
+)
 # stage -> (phase, the actions it accepts), as `mia_data.config.STAGE_ACTIONS` (spec webapp-actions §5.1).
 # A round in progress (`working`) accepts `cancel`, `retire` (which ends the round as a cancel does, then
 # releases every version the buffer still has), what feeds it (`dropped`) and the force stop; a new go or a
@@ -93,7 +89,6 @@ OLD_WORDS = {
     "created": "planning",
     "planned": "plan-review",
 }
-OLD_STAGES = (OLD_STOPPED, "ready", "idle")  # those of them that were a buffer's stage, with a label of their own
 
 
 def stage_word(stage: str) -> str:
@@ -146,7 +141,7 @@ class GitHubCfg(mia_data_config.GitHubCfg):
     `datasets_repo`, where a dataset without a binding gets its `data:go` (spec §3 step 1)."""
 
     data_repo: str = Field(alias="buffers_repo")
-    datasets_repo: str  # mia-data's issue repo (mia_data.yaml `data_repo`)
+    datasets_repo: str  # mia-data's issue repo (its `github.data_repo`)
     catalog_git_url: str | None = None  # clone URL override for the catalog mirror (default: GitHub https)
 
     @property
@@ -196,7 +191,7 @@ class PipelineCfg(BaseModel):
 
 
 class Config(mia_data_config.Config):
-    """The whole mia_buffers.yaml, validated."""
+    """A mia-buffers service's config, validated."""
 
     deployment: str = "mia-buffers"
     github: GitHubCfg
@@ -243,12 +238,11 @@ class Config(mia_data_config.Config):
 
 
 def load_config(path: str | os.PathLike | None = None, *, service: str | None = None) -> Config:
-    """Load and validate mia_buffers.yaml ($MIA_BUFFERS_CONFIG), exiting with a readable message on failure."""
+    """Load and validate a mia-buffers service of mia.yaml (`mia_data.config.load_config` says which), exiting
+    with a readable message on failure."""
     cfg = mia_data_config.load_config(
         path,
         cls=Config,
-        env_var="MIA_BUFFERS_CONFIG",
-        default_name="mia_buffers.yaml",
         prog="mia-buffers",
         overrides=_ENV_OVERRIDES,
         service=service,

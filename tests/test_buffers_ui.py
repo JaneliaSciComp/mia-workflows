@@ -1182,7 +1182,7 @@ def test_a_judges_findings_show_the_crops_they_name_behind_a_fold() -> None:
 def test_a_github_issue_is_the_mark_with_a_tooltip() -> None:
     """No link to GitHub is spelled out in words ("log on GitHub"): it is the mark, and the tooltip says what it is."""
     assert not has("log on GitHub") and not has("ghIssue")
-    assert has("a read-only copy of the timeline")
+    assert has("a copy of the timeline that is no longer written")
 
 
 def test_the_gist_of_an_entry_is_its_sentence_cut_between_words() -> None:
@@ -1226,7 +1226,6 @@ def timeline_entries(*rows: tuple[str, str, str | None, str | None, str]) -> lis
             "round": round_id,
             "stage": stage,
             "body": body,
-            "mirrored_at": "2026-12-11T17:00:00+00:00",
         }
         for seq, (minute, words, round_id, stage, body) in enumerate(rows, start=1)
     ]
@@ -1585,34 +1584,38 @@ def test_an_asked_action_holds_the_buttons_until_its_workflow_answers() -> None:
     assert has("turn !== subjectTurn")
 
 
-def test_what_is_typed_while_a_subjects_page_loads_is_kept() -> None:
-    """A redraw the stream asked for leaves a view someone is typing into alone. So does a load that ends after
-    someone typed into the view: it is not painted over them, one notice offers the change, and taking the offer
-    draws the page."""
-    kept, shown = run_js(
+def test_a_subjects_page_reloads_its_tables_while_someone_searches_in_one() -> None:
+    """A redraw nobody clicked for rebuilds nothing while the cursor is in a table's search box of the page: the
+    tables load their rows again where they stand, also when the search began while the redraw loaded. The first
+    redraw after the cursor left draws the page, so the page goes on following its subject."""
+    searched, shown = run_js(
         """
-        const root = document.getElementById("subjectBody"), was = el("p", {}, "what was there");
-        root.append(was);
-        let answer;  // the service answers when the test says so: no request named k
+        const root = document.getElementById("subjectBody"), table = el("div", { class: "paged" }), was = el("p", {}, "what was there");
+        let reloads = 0, answer;  // the service answers when the test says so: no request named k
+        table.reload = () => reloads++;
+        root.append(was, table);
+        root.contains = () => true;
         globalThis.fetch = () => new Promise(settle => { answer = () => settle({ ok: false, status: 404, statusText: "Not Found", text: async () => "" }); });
         globalThis.location = { hash: "#requests/k" };
-        const typing = [];
-        for (let turn = 0; turn < 2; turn++) {  // typed during the load, then before a later stream redraw
-            const drawn = viewSubject("prep", "k", "stream");
-            root.dataset.dirty = "1";
-            if (answer) answer();
-            answer = null;
-            await drawn;
-            typing.push(root.kids.map(kid => kid.attrs.class || textOf(kid)));
-        }
-        const offered = viewSubject("prep", "k", true);  // Show the change
+        const box = { matches: selector => selector === "input[type=search]" }, searched = [];
+        document.activeElement = box;  // the cursor is in the search box when the stream asks
+        await viewSubject("prep", "k", "stream");
+        searched.push([reloads, root.kids.length, !!answer]);
+        document.activeElement = null;  // the search begins while the redraw loads
+        const drawn = viewSubject("prep", "k", "stream");
+        document.activeElement = box;
         answer();
-        await offered;
-        print([typing, root.kids.map(textOf)]);
+        await drawn;
+        searched.push([reloads, root.kids.length]);
+        document.activeElement = null;  // the cursor left: the next redraw draws the page
+        const later = viewSubject("prep", "k", "stream");
+        answer();
+        await later;
+        print([searched, root.kids.map(textOf)]);
         """,
         {"dom.js": "el", "subjects.js": "viewSubject"},
     )
-    assert kept == [["notice stale", "what was there"], ["notice stale", "what was there"]]
+    assert searched == [[1, 2, False], [2, 2]]
     assert shown == ["k", "No such request."]
 
 
@@ -2298,7 +2301,6 @@ def test_a_buffer_is_one_page_and_the_tabs_name_no_spec_and_no_preparation() -> 
     # an old address of a buffer's page still opens it
     assert not has('"#specs/"') and has('if (name === "specs" && rest.length)')
     assert has('buffer: key => "#buffer/" + encodeURIComponent(key)')
-    assert "/#buffer/" in (UI_DIR.parent / "mirror.py").read_text()
     # the strip, and what is not a step
     assert has("stripOf(subject?.stage, step, shown.far)", flow)
     assert has("stepToShow(subject.stage, asked || (shown.named ? null : stepOf(subject.stage)), shown.far)", flow)

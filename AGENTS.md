@@ -64,9 +64,9 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   once per key and finds what it waits for by id. One that a workflow gives a heartbeat timeout (`beats=True`
   in `_act`) carries `@heartbeats`, never one without the other. buffer-api stops last and starts first, and
   `mia restart` leaves Temporal alone unless it is named.
-- **No real paths or hostnames in tracked files.** `git diff | grep -n 'rokickik\|/nrs/'` must be empty.
-- **One config file.** Deployments read their block of `mia.yaml` (`MIA_SERVICE`, `MIA_CONFIG`); the per-app YAML
-  files are deprecated. `paths.local_root` and a managed `temporal.state_dir` must be host-local disk.
+- **No real paths or hostnames in tracked files.** `git diff | grep -n 'rokickik\|/nrs/\|/groups/'` must be empty.
+- **One config file.** Deployments read their block of `mia.yaml` (`MIA_SERVICE`, `MIA_CONFIG`) and no other
+  file. `paths.local_root` and a managed `temporal.state_dir` must be host-local disk.
 - **Worker routes of buffer-api take the bearer token.** Every PUT/POST/DELETE other than the consumer and action
   routes needs `Authorization: Bearer <service.token_file>`; use `mia_core.registry.Registry`, never a bare httpx
   call.
@@ -220,8 +220,7 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   dataset (`stage_sighting`): always diagnosed, answered only by a `go` with a note for the cause `data`, and never a
   `needs human` on a dataset at `done`. A new remedy is a rule with a test named after its incident.
 - **A round writes the registry, never its issue.** Stages, comments and refusals are timeline entries
-  (`Activities._post`). The mirror that copied them to GitHub issues is off (`mirror_off` in
-  `mia_data/mirror.py`): nothing opens or writes an issue of a dataset, a buffer or a request.
+  (`Activities._post`): nothing opens or writes an issue of a dataset, a buffer or a request.
 - **Nothing reads a data or buffers issue.** No label, comment, body, close or reopen is input: nothing polls
   those repos, and a new feature gets an action route and a button, never a label. autodev and the snippets repo
   stay on GitHub.

@@ -40,7 +40,6 @@ export const BUTTON_HELP = {
   startUnapproved:
     "Start with the policy as it is. A dataset on one of these hosts stops and needs a human; a buffer waits for that dataset's files to be copied in by hand, or refuses its job.",
   cancelHosts: "Close this without starting anything.",
-  showChange: "Redraw the page with what changed; what you typed here is dropped.",
   toDefinition: "Back to step 1: the definition and the datasets it takes.",
   nextPrepare: "Go on to step 2: prepare the datasets.",
   checkUnprepared:

@@ -127,7 +127,7 @@ HOST_APPROVAL_COLUMNS = ("host", "record", "state", "at", "by", "kind", "number"
 ACTION_COLUMNS = ("id", "kind", "number", "action", "actor", "at", "key", "payload", "state", "detail")
 NUMBER_EPOCH = 1767225600  # 2026-01-01T00:00:00Z: a new subject's number is the whole seconds since then
 
-TIMELINE_COLUMNS = ("seq", "at", "round", "stage", "body", "marker", "mirrored_at", "comment_url")
+TIMELINE_COLUMNS = ("seq", "at", "round", "stage", "body", "marker")
 UNSHELVED_BY_RETIRE = "unshelved: the buffer was retired"  # the entry of a hold that ended with a `retired` write
 
 SUBJECT_COLUMNS = ("kind", "number", "key", "stage", "revision", "issue", "data", "updated")
@@ -821,7 +821,7 @@ class Ledger:
         with self._lock:
             return self._subjects(self._db, where, tuple(value for _, value in filters))
 
-    # --- timeline: what happened to a subject, in order; what the page shows and the mirror copies (§4.3) ---
+    # --- timeline: what happened to a subject, in order; what the page shows (§4.3) ---
 
     @staticmethod
     def _entries(db: sqlite3.Connection, where: str, values: tuple) -> list[dict]:
@@ -895,23 +895,6 @@ class Ledger:
             ).fetchone()
         return found[0] if found else None
 
-    def mark_mirrored(self, kind: str, number: int, seq: int, comment_url: str | None) -> bool:
-        """The mirror's write-back for one entry; False when there is no such entry."""
-        with self._transaction() as db:
-            done = db.execute(
-                "UPDATE timeline SET mirrored_at = ?, comment_url = ? WHERE kind = ? AND number = ? AND seq = ?",
-                (datetime.now(UTC).isoformat(), comment_url, kind, number, seq),
-            )
-            return done.rowcount > 0
-
-    def unmirrored_subjects(self) -> list[tuple[str, int]]:
-        """The subjects with an entry the mirror has not posted: what the service kicks when it starts."""
-        with self._lock:
-            rows = self._db.execute(
-                "SELECT DISTINCT kind, number FROM timeline WHERE mirrored_at IS NULL ORDER BY kind, number"
-            )
-            return [(kind, number) for kind, number in rows]
-
     # --- new subjects and actions: the ids the registry issues (spec webapp-actions §4.1, §4.2) ---
 
     @staticmethod
@@ -957,10 +940,6 @@ class Ledger:
         """Replace what the subject carries (a buffer's definition text); None when there is no such subject.
         `revise` raises the revision, so an action decided on the text as it was is refused."""
         return self._set_subject(kind, number, "data", json.dumps(data), revise=revise)
-
-    def set_subject_issue(self, kind: str, number: int, issue: int) -> dict | None:
-        """The mirror's write-back: the GitHub issue it opened for the subject."""
-        return self._set_subject(kind, number, "issue", issue)
 
     @staticmethod
     def _actions(db: sqlite3.Connection, where: str, values: tuple) -> list[dict]:

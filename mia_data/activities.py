@@ -119,7 +119,6 @@ from .models import (
 )
 from .poll import run_poll
 from .publish import CROP_ID_RE, REVOKED_FILE, Conflict
-from .seed import ID_RE
 from .status import (
     PLACED,
     render_binding,
@@ -414,9 +413,8 @@ class Activities:
         data: dict | None = None,
     ) -> None:
         """Write what a round has to say about its dataset: a stage, a text (once per marker), or both. It is the
-        subject's stage and a timeline entry in the registry, a required write, and no GitHub call: the mirror
-        copies it to the issue whenever GitHub answers (spec webapp-actions §6, §7). `data` rides with a stage:
-        the keys of the subject's data it replaces."""
+        subject's stage and a timeline entry in the registry, a required write, and no GitHub call (spec
+        webapp-actions §6). `data` rides with a stage: the keys of the subject's data it replaces."""
         write = functools.partial(
             self.registry.append_entry,
             "dataset",
@@ -543,7 +541,7 @@ class Activities:
             except RegistryError:
                 found = None
             record = str(((found or {}).get("subject") or {}).get("key") or "")
-            if not ID_RE.fullmatch(record):
+            if not catalog.ID_RE.fullmatch(record):
                 log.warning("round %s: registry write skipped: %s", round_id, err)
                 return
         try:
@@ -578,7 +576,7 @@ class Activities:
         if action is None:
             raise ValueError(f"event {event_id} is not an action: a round is started by one")
         record_id = action["subject"]["key"]
-        if not ID_RE.fullmatch(record_id):
+        if not catalog.ID_RE.fullmatch(record_id):
             raise ValueError(f"dataset #{issue} has no valid record id: {record_id!r}")
         root = action["payload"].get("root") or self.cfg.root_of(issue)
         entry = (await catalog.downloaded(self.gh_catalog)).get(record_id)
@@ -1585,7 +1583,7 @@ class Activities:
 
     def _put_raw_asset(self, record: str) -> None:
         """Report the record's raw cache (what `_spec` mounts) to the registry as it is on disk, best effort."""
-        if not ID_RE.fullmatch(record):
+        if not catalog.ID_RE.fullmatch(record):
             raise ValueError(f"bad record id {record!r}")
         registry = self.registry
         row = {**raw_asset(self.cfg.paths.raw(record)), "last_used": time.time()}

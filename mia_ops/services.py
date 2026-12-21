@@ -167,7 +167,6 @@ def shell(*parts: object) -> str:
 @dataclass(frozen=True)
 class App:
     package: str  # `python -m <package>.cli`; `<package>.config.load_config`
-    config_env: str  # names the deprecated per-app config file
     proxy_env: str
 
     @property
@@ -178,8 +177,8 @@ class App:
     def has_local_root(self) -> bool:  # host-local disk for the lock directory and the service state
         return self.package in ("mia_data", "mia_buffers")
 
-    def load_config(self, path: Path, service: str | None = None) -> Any:
-        """The app's Config: service `service` of mia.yaml at `path`, or the legacy per-app file when None."""
+    def load_config(self, path: Path, service: str) -> Any:
+        """The app's Config: service `service` of mia.yaml at `path`."""
         return importlib.import_module(f"{self.package}.config").load_config(path, service=service)
 
     def extra_mounts(self, cfg: Any) -> list[tuple[str, Path]]:
@@ -202,9 +201,9 @@ class App:
 
 
 APPS = {
-    "autodev": App("autodev", "AUTODEV_CONFIG", "AUTODEV_TEMPORAL_VIA_PROXY"),
-    "mia-data": App("mia_data", "MIA_DATA_CONFIG", "MIA_DATA_TEMPORAL_VIA_PROXY"),
-    "mia-buffers": App("mia_buffers", "MIA_BUFFERS_CONFIG", "MIA_BUFFERS_TEMPORAL_VIA_PROXY"),
+    "autodev": App("autodev", "AUTODEV_TEMPORAL_VIA_PROXY"),
+    "mia-data": App("mia_data", "MIA_DATA_TEMPORAL_VIA_PROXY"),
+    "mia-buffers": App("mia_buffers", "MIA_BUFFERS_TEMPORAL_VIA_PROXY"),
 }
 
 
@@ -212,15 +211,12 @@ APPS = {
 class Service:
     name: str  # also the tmux session
     app: App
-    config_path: Path  # the file the worker reads: mia.yaml, or the legacy per-app file
+    config_path: Path  # the file the worker reads: mia.yaml
     cfg: Any  # the app's validated Config
-    legacy: bool = False  # mia.yaml named a per-app config file (`services.<name>.config`)
     run_dir: Path | None = None  # csub.run_dir: where the broker sockets go; None: /scratch/<user>
 
     def env(self) -> dict[str, str]:
         """The variables that point the app's CLI at its config."""
-        if self.legacy:
-            return {self.app.config_env: str(self.config_path)}
         return {"MIA_SERVICE": self.name, "MIA_CONFIG": str(self.config_path)}
 
     @property
@@ -261,31 +257,22 @@ class Stack:
         self.services: dict[str, Service] = {}
         for name, block in manifest.services.items():
             app = APPS[block.app]
-            run_dir = manifest.csub.run_dir
-            if block.config:
-                print(f"{name}: services.{name}.config is deprecated; move its sections into mia.yaml", file=sys.stderr)
-                cfg = app.load_config(block.config)
-                self.services[name] = Service(name, app, block.config, cfg, legacy=True, run_dir=run_dir)
-            elif manifest.path is None:
-                sys.exit(f"mia: service {name!r} has no config: file and the manifest was not loaded from a file")
-            else:
-                cfg = app.load_config(manifest.path, service=name)
-                self.services[name] = Service(name, app, manifest.path, cfg, run_dir=run_dir)
+            cfg = app.load_config(manifest.path, name)
+            self.services[name] = Service(name, app, manifest.path, cfg, run_dir=manifest.csub.run_dir)
         # a service's `paths` block may override the shared one: two that share a directory must name the same
-        if manifest.path is not None and (lines := layouts_disagree(read_manifest(manifest.path))):
+        if lines := layouts_disagree(read_manifest(manifest.path)):
             sys.exit("mia: " + "\nmia: ".join(lines))
         addresses = {s.cfg.temporal.address for s in self.services.values()}
         if len(addresses) != 1:
             sys.exit(f"mia: services disagree on temporal.address: {sorted(addresses)}")
         self.temporal_address: str = addresses.pop()
-        # Two workers binding one state dir read-write, or two deployments with one label prefix, would corrupt
-        # each other: the usual slip is copying a config and forgetting to change these.
-        seen: dict[tuple[str, object], str] = {}
+        # Two workers binding one state dir read-write would corrupt each other: the usual slip is copying a
+        # service's block and forgetting to change it.
+        seen: dict[Path, str] = {}
         for name, svc in self.services.items():
-            for key, value in (("paths.state_dir", svc.state), ("deployment", svc.cfg.deployment)):
-                if (key, value) in seen:
-                    sys.exit(f"mia: services {seen[key, value]!r} and {name!r} share {key} {value}")
-                seen[key, value] = name
+            if svc.state in seen:
+                sys.exit(f"mia: services {seen[svc.state]!r} and {name!r} share paths.state_dir {svc.state}")
+            seen[svc.state] = name
 
     def service(self, name: str) -> Service:
         if name not in self.services:
@@ -548,19 +535,17 @@ def service_up(svc: Service, stack: Stack, temporal: Temporal) -> int:
                  "sandbox's own loopback, where nothing listens")  # fmt: skip
     if svc.app.has_local_root:
         local_root = cfg.paths.local_root
-        # ponytail: a legacy per-app file may omit local_root (no lock dir); drop the exemption with `config:`
-        if local_root is None and not svc.legacy:
+        if local_root is None:
             sys.exit(f"{svc.name}: set paths.local_root in mia.yaml (host-local disk for the lock directory and the "
                      "service state)")  # fmt: skip
-        if local_root is not None:
-            try:
-                require_local_dir(local_root)
-            except RuntimeError as error:
-                sys.exit(f"{svc.name}: {error}")
-            for d in (cfg.paths.locks, cfg.paths.ledger_file.parent):
-                d.mkdir(parents=True, exist_ok=True)
+        try:
+            require_local_dir(local_root)
+        except RuntimeError as error:
+            sys.exit(f"{svc.name}: {error}")
+        for d in (cfg.paths.locks, cfg.paths.ledger_file.parent):
+            d.mkdir(parents=True, exist_ok=True)
     token_file = svc.token_file
-    if svc.app.package == "mia_buffers" and token_file is None and not svc.legacy:
+    if svc.app.package == "mia_buffers" and token_file is None:
         sys.exit(f"{svc.name}: set service.token_file in mia.yaml and run `mia init-token`")
     if token_file is not None:
         try:

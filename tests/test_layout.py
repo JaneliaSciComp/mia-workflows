@@ -145,11 +145,6 @@ def test_only_the_snippets_service_is_asked_for_its_evidence():
     assert layouts_disagree(changed) == []
 
 
-def test_a_service_with_a_config_file_of_its_own_is_not_compared():
-    legacy = manifest(**{"mia-data": {"config": "mia-data.yaml"}, "buffers": {"paths": {"raw_root": "/elsewhere"}}})
-    assert layouts_disagree(legacy) == []
-
-
 def test_a_buffers_service_learns_the_paths_of_the_snippets_service():
     theirs = service_config(MANIFEST, "buffers")["snippets_paths"]
     assert (theirs["work_root"], theirs["state_dir"]) == ("/snips", "/state/snippets")

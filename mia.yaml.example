@@ -139,8 +139,7 @@ csub:
 # buffer-api (`mia-buffers serve`) and its clients. The port is required in `url`. `token_file` holds the worker
 # token its write routes need (chmod 600; `mia init-token` creates it). buffer-api also reaches Temporal (the
 # `temporal.address` above), on mia-buffers' namespace and on that of the service whose app is mia-data: an action
-# from the page starts, signals or stops the subject's workflow, and it starts the workflow that copies each
-# dataset's, buffer's and request's timeline to its GitHub issue.
+# from the page starts, signals or stops the subject's workflow.
 service:
   url: http://host.example.org:8765
   # public_url: https://host.example.org   # where people open the page when a proxy serves it; every link to the
