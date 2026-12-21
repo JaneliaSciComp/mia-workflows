@@ -321,8 +321,10 @@ def reduce_outcome(outcome: dict, kind: str, party: dict | None) -> dict:
                 plan.append({"do": "go"})
         elif do == "wait":
             hours = remedy.get("hours")
-            hours = float(hours) if isinstance(hours, int | float) and not isinstance(hours, bool) else 1.0
-            plan.append({"do": "wait", "hours": min(max(hours, WAIT_HOURS[0]), WAIT_HOURS[1])})
+            # JSON holds NaN, which no limit bounds and no wait outlasts, and whole numbers no float holds
+            if not isinstance(hours, int | float) or isinstance(hours, bool) or hours != hours:
+                hours = 1.0
+            plan.append({"do": "wait", "hours": float(min(max(hours, WAIT_HOURS[0]), WAIT_HOURS[1]))})
         elif do in ("snippets_go", "revise", "close"):
             if kind != "dataset" or not party.get("issue") or (do == "revise" and not party.get("pr")):
                 continue
