@@ -818,10 +818,11 @@ export function restLine(board, limits) {
       .map(status => `${num(counts[status])} ${DOING[status] || status}${status === "pending" ? slots : ""}`);
   return rest.length ? ` ${parts.join(", ")}.` : "";
 }
-// At the staged gate a round may still run stage jobs: enough of the sampling weight in play has finished, and
-// the rest joins the version as it lands. In play is a dataset that waits for nothing outside the round.
-const RUNNING = new Set(["staging", "pending"]),
-  OUTSIDE = new Set(["blocked", "waiting-lock", "waiting-slot", "waiting-drop", "waiting-dataset"]);
+// At the staged gate a round may still have datasets to stage: enough of the sampling weight in play has
+// finished, and the rest joins the version as it lands. In play is a dataset that waits for nothing outside the
+// round; one that waits for a slot on a host is still to be staged, as one with a job is.
+const RUNNING = new Set(["staging", "pending", "waiting-slot"]),
+  OUTSIDE = new Set(["blocked", "waiting-lock", "waiting-drop", "waiting-dataset"]);
 const stillRunning = board => board.filter(dataset => RUNNING.has(dataset.status));
 const weightOf = rows => rows.reduce((sum, dataset) => sum + (dataset.weight || 0), 0);
 // `rows`' share of the board's weight in play as a percentage, or "" for a board whose plan gives no weights
@@ -829,21 +830,30 @@ const shareOf = (rows, board) => {
   const inPlay = weightOf(board.filter(dataset => !OUTSIDE.has(dataset.status)));
   return inPlay ? `${Math.round((100 * weightOf(rows)) / inPlay)}%` : "";
 };
-// What an approve at the gate serves: the shares of the weight in play that are on disk and that failed, and the
-// datasets still being staged with theirs. A board whose plan gives no weights names the datasets alone.
+// What becomes of a version's sampling weight, in the order a round passes it: every dataset is in one part
+const WEIGHT_PARTS = [
+  ["is on disk", dataset => dataset.status === "servable"],
+  ["failed", dataset => dataset.status === "failed"],
+  ["was left out", dataset => dataset.status === "dropped"],
+  ["is still to be staged", dataset => RUNNING.has(dataset.status)],
+  ["waits for files, a lock or room in the raw cache", dataset => OUTSIDE.has(dataset.status)],
+];
+// What an approve at the gate serves: how the version's sampling weight is split (a few datasets may hold most
+// of it, so the shares are not those of the counts before them), and how many datasets are still to be staged.
+// A board whose plan gives no weights names the datasets alone.
 export function gateLine(board) {
-  const running = stillRunning(board);
-  if (!running.length) return " All staging jobs done.";
-  const share = rows => shareOf(rows, board),
-    settled = board.filter(dataset => !RUNNING.has(dataset.status) && !OUTSIDE.has(dataset.status)),
-    onDisk = settled.filter(dataset => dataset.status === "servable"),
-    one = running.length === 1,
-    joins = `${one ? "is" : "are"} still being staged and ${one ? "joins" : "join"} the buffer as ${one ? "it lands" : "they land"}.`;
-  return share(running)
-    ? ` Enough has finished to approve: ${share(onDisk)} of the sampling weight in play is on disk and ` +
-        `${share(settled.filter(dataset => dataset.status !== "servable"))} failed. ` +
-        `${plural(running.length, "dataset")} with ${share(running)} ${joins}`
-    : ` ${plural(running.length, "dataset")} ${joins}`;
+  const running = stillRunning(board).length,
+    total = weightOf(board),
+    parts = WEIGHT_PARTS.map(([what, has]) => [what, board.filter(has)])
+      .filter(([, rows]) => rows.length)
+      .map(([what, rows]) => `${Math.round((100 * weightOf(rows)) / total)}% ${what}`),
+    one = running === 1;
+  return (
+    (total ? ` By sampling weight: ${parts.join(", ")}.` : "") +
+    (running
+      ? ` The ${plural(running, "dataset")} still to be staged ${one ? "joins" : "join"} the buffer as ${one ? "it lands" : "they land"}.`
+      : " All staging jobs done.")
+  );
 }
 // What the approve leaves to land, beside what it serves.
 export const joinLater = board => {
@@ -871,8 +881,6 @@ async function sourceStep(pane, subject, redraw, wanted) {
   const here = shown.live && stepOf(subject.stage) === "source",
     count = status => board.filter(d => d.status === status).length,
     onDisk = count("servable"),
-    staging = count("staging"),
-    queued = count("pending"), // the two statuses with a job running or still to run: sourcing lasts while any is left
     share = status => `${board.length ? (100 * count(status)) / board.length : 0}%`,
     bar = el("i"),
     failedBar = el("i", { class: "bad" }), // the failed datasets, after those on disk
@@ -905,7 +913,7 @@ async function sourceStep(pane, subject, redraw, wanted) {
     here
       ? subject.stage === "staged"
         ? "Approval serves what is on disk now." + joinLater(board)
-        : `Sourcing: ${num(staging + queued)} datasets to go.`
+        : `Sourcing: ${num(stillRunning(board).length)} datasets to go.`
       : null,
     here
       ? el(

@@ -790,6 +790,34 @@ def test_status_board_routes(tmp_path):
     assert [event["kind"] for event in call(s, "GET", "/buffers/early/events")[1]["events"]] == ["planning"]
 
 
+def test_a_buffer_at_the_staged_gate_reads_working_while_datasets_are_still_to_be_staged(tmp_path):
+    """A round is offered at `staged` once enough of its weight has finished, and its other datasets go on being
+    staged: nothing waits for a person until the last of them landed. The buffer reads `working` while the board
+    of its version at `staged` holds a dataset with a job or waiting for a slot, and `needs human` once it holds
+    none; Approve is offered throughout. The page hears of the board row that changes the status."""
+    s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t")
+    worker(s, "PUT", "/subjects/buffer/9", {"key": "pool", "stage": "staged"})
+    worker(s, "PUT", "/buffers/i9-e4", CFG)
+    worker(s, "POST", "/buffers/i9-e4/events", {"kind": "staged", "issue": 9})
+    worker(s, "PUT", "/buffers/i9-e4/datasets/a", {"status": "servable"})
+    worker(s, "PUT", "/buffers/i9-e4/datasets/locked", {"status": "waiting-lock"})  # waits outside the round
+    worker(s, "PUT", "/buffers/i9-e2", CFG)  # an earlier round's version, ended with a job on its board
+    worker(s, "POST", "/buffers/i9-e2/events", {"kind": "retired", "issue": 9})
+    worker(s, "PUT", "/buffers/i9-e2/datasets/a", {"status": "staging"})
+    assert call(s, "GET", "/subjects/buffer/pool")[1]["status"] == "needs human"
+    for unfinished in ("pending", "staging", "waiting-slot"):
+        worker(s, "PUT", "/buffers/i9-e4/datasets/b", {"status": unfinished})
+        view = call(s, "GET", "/subjects/buffer/pool")[1]
+        assert (view["status"], view["phase"]) == ("working", "waiting") and "approve" in view["actions"]
+    assert call(s, "GET", "/subjects", {"status": "working"})[1]["counts"]["buffer"] == {"working": 1}
+    told = len(s.changes._recent)
+    worker(s, "PUT", "/buffers/i9-e4/datasets/b", {"status": "servable"})
+    assert call(s, "GET", "/subjects/buffer/pool")[1]["status"] == "needs human"
+    assert [change[1:] for change in list(s.changes._recent)[told:]] == [("buffer", 9)]
+    worker(s, "PUT", "/buffers/i9-e4/datasets/a", {"status": "failed"})  # a row that changes no status: no word
+    assert len(s.changes._recent) == told + 1
+
+
 def test_retire_route_archives_and_frees_refs(tmp_path):
     s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t", archive_dir=tmp_path / "archive")
     worker(s, "PUT", "/buffers/b", CFG)
@@ -2309,9 +2337,10 @@ def test_who_moves_a_subject_next(phase, shelved, state, acting, status):
 
     repair = {"id": 1, "rule": "diagnosis", "state": state, "needs": None} if state else None
     assert status_of(phase, shelved, repair, acting) == status
-    # a set the crop judge still looks at makes a subject that would need a human `working`, and nothing else
+    # automation that has the next move (a crop judge's look, a buffer's datasets still to be staged) makes a
+    # subject that would need a human `working`, and nothing else
     judged = "working" if status == "needs human" and state != "gave-up" else status
-    assert status_of(phase, shelved, repair, acting, judging=True) == judged
+    assert status_of(phase, shelved, repair, acting, busy=True) == judged
 
 
 @pytest.mark.parametrize(

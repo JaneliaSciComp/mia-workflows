@@ -426,7 +426,7 @@ def with_status(row: dict, statuses: dict[str, str]) -> dict:
     return {**row, "status": status} if status else row
 
 
-def status_of(phase: str, shelved: bool, repair: dict | None, acting: bool, judging: bool = False) -> str:
+def status_of(phase: str, shelved: bool, repair: dict | None, acting: bool, busy: bool = False) -> str:
     """Who moves the subject next, the one word a person reads and the only one that says a human is needed
     (spec overview §3.2): `shelved`, `needs catalog`, `in repair`, `needs human`, `done`, `not started` or
     `working`. `repair` is the repair agent's case about the subject as it stands (`BufferService._repair_of`),
@@ -434,8 +434,8 @@ def status_of(phase: str, shelved: bool, repair: dict | None, acting: bool, judg
     any phase: a stage its own step produced (`cancelled` before its resume) is part of the repair. A case that
     waits for the catalog to take a fix of the subject's record (`awaits`) makes it `needs catalog`: the person
     who has to act is outside this system. One the agent gave up on needs a human wherever it left the
-    subject. `judging` (`judge_looks`): the subject waits for the crop judge, not for a person, so it is
-    `working`."""
+    subject. `busy` (`BufferService._busy`): at a stage that waits, automation has the next move and no person
+    is needed yet, so the subject is `working`."""
     if shelved:
         return "shelved"
     state = repair["state"] if repair else None
@@ -452,7 +452,7 @@ def status_of(phase: str, shelved: bool, repair: dict | None, acting: bool, judg
         return "needs human"
     if phase in ("done", "not started", "working"):
         return phase
-    return "working" if judging else "needs human"
+    return "working" if busy else "needs human"
 
 
 REPAIR_REPORT = "repair"  # the ledger's key of the repair agent's last sweep (`PUT /repair`)
@@ -1630,7 +1630,14 @@ class BufferService:
         hold = holds.get((row["kind"], row["number"]))
         repair = self._repair_of(row, repairs.cases.get((row["kind"], row["number"])))
         phase = SUBJECT_RULES[row["kind"]][row["stage"]][0]
-        return status_of(phase, hold is not None, repair, repairs.acting, judge_looks(row))
+        return status_of(phase, hold is not None, repair, repairs.acting, self._busy(row))
+
+    def _busy(self, row: dict) -> bool:
+        """Automation has the next move at a stage that waits for a person: an active crop judge owes its verdict
+        (`judge_looks`), or a buffer's round that is offered at `staged` still has datasets to stage
+        (`Ledger.still_staging`). A person may act there, and nothing waits for one."""
+        staged = row["kind"] == "buffer" and row["stage"] == "staged"
+        return judge_looks(row) or (staged and self.ledger.still_staging(row["number"]))
 
     def _dataset_statuses(self, record: str | None = None) -> dict[str, str]:
         """Each dataset's status, by record, for every dataset that has a subject (or for `record` alone)."""
@@ -1656,7 +1663,7 @@ class BufferService:
         asked = self._asking(row["kind"], row["number"])
         repairs = self._repairs() if repairs is None else repairs
         repair = self._repair_of(row, repairs.cases.get((row["kind"], row["number"])))
-        status = status_of(phase, hold is not None, repair, repairs.acting, judge_looks(row))
+        status = status_of(phase, hold is not None, repair, repairs.acting, self._busy(row))
         view = {**row, "phase": phase, "status": status, "repair": repair}
         view |= {"actions": sorted(actions), "asked": asked, "gaps": gaps, "shelved": hold}
         needed = status == "needs human"
@@ -3216,7 +3223,12 @@ class BufferService:
         row = _parse(BoardBody, body)
         if row.status not in BOARD_STATUSES:
             raise HttpError(422, f"status must be one of {list(BOARD_STATUSES)}, got {row.status!r}")
-        return 200, self.ledger.put_buffer_dataset(buffer, record, row.status, row.reason, row.job, row.at), {}
+        number = _round_of(buffer)[0]
+        was_staging = self.ledger.still_staging(number)
+        held = self.ledger.put_buffer_dataset(buffer, record, row.status, row.reason, row.job, row.at)
+        if self.ledger.still_staging(number) != was_staging:  # the buffer's status changed with the row (`_busy`)
+            self._changed("buffer", number)
+        return 200, held, {}
 
     def _board(self, buffer: str, *, query: dict[str, str], body: bytes) -> Response:
         self._config(buffer)

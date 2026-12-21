@@ -671,7 +671,7 @@ reported in <code>act</code> mode and that report is not overdue by three of its
 subject's record (the case's <code>awaits</code>). The person who has to act is outside this system.</li>
 <li>A case the agent gave up on makes the status <code>needs human</code> until the subject's revision moves.</li>
 <li>A phase of <code>waiting</code> or <code>stopped</code> with neither of these cases is
-<code>needs human</code>.</li>
+<code>needs human</code>. The two sections below name the subjects that wait and are <code>working</code>.</li>
 </ul>
 <h3 id="reference-a-set-the-crop-judge-is-looking-at">A set the crop judge is looking at</h3>
 <p>A dataset at <code>review</code> waits for a verdict on a set of crops. An active crop judge gives its verdict
@@ -682,6 +682,14 @@ dataset at <code>review</code>, the dataset reads <code>working</code> (<code>ju
 write that puts the set under review. The round writes the sets again, alone, before it waits for a person.</p>
 <p>A verdict of the judge that takes the round on is an approval or a set sent back. The stage write that follows
 says it.</p>
+<h3 id="reference-a-buffer-with-datasets-still-to-be-staged">A buffer with datasets still to be staged</h3>
+<p>A buffer round is offered at <code>staged</code> once enough of its sampling weight has finished, and its other
+datasets go on being staged. Approve is offered from then on, and nothing waits for a person yet.</p>
+<p>A buffer at <code>staged</code> reads <code>working</code> while its round still has datasets to stage
+(<code>Ledger.still_staging</code>). That is read from the status board of the version whose state is
+<code>staged</code>: a row that is <code>pending</code>, <code>staging</code> or <code>waiting-slot</code>.
+The buffer reads <code>needs human</code> once the board holds no such row.</p>
+<p>The board write that changes the answer is announced on <code>GET /stream</code> for the buffer.</p>
 <h3 id="reference-why-a-person-is-needed">Why a person is needed</h3>
 <p>The page says why a subject has the status <i>needs human</i>.</p>
 <p>A view whose status is <code>needs human</code> carries <code>stage_entry</code>. It is the body of the newest
@@ -1008,10 +1016,12 @@ its status is one of these:</p>
 <li><code>waiting-drop</code>;</li>
 <li><code>blocked</code> (quota);</li>
 <li><code>waiting-lock</code>;</li>
-<li><code>waiting-slot</code>;</li>
 <li><code>waiting-dataset</code>.</li>
 </ul>
-<p>So a plan larger than the disk opens on what can run now. At 1 the gate opens when no dataset has a job left.</p>
+<p>A dataset that is <code>pending</code>, <code>staging</code> or <code>waiting-slot</code> is in play and
+unfinished: the round still has to stage it.</p>
+<p>So a plan larger than the disk opens on what can run now. At 1 the gate opens when no dataset in play is
+unfinished.</p>
 <p>With something servable the stage is <code>staged</code>, and the round posts the board. The board holds:</p>
 <ul>
 <li>each dataset's outcome, a failure with its <code>stage.json</code> error;</li>
@@ -1867,8 +1877,8 @@ the status of a dataset as a subject.</p>
 <p><code>pending</code> is a dataset that waits for one of the round's own stage slots.
 <code>waiting-slot</code> is one that waits for a slot on a host its stage job reads, under its root's
 <code>max_concurrent_jobs</code>, or for room on the share (the Cache tab shows the share's free space): jobs of
-other rounds may hold those, so the dataset has no job, holds nothing,
-and the staged gate opens over it as over a dataset that waits for a lock.</p>
+other rounds may hold those, and most often the round's own do. The dataset has no job and holds nothing. It is
+unfinished at the staged gate, as a <code>pending</code> one is.</p>
 <p>The round drops a <code>blocked</code>, <code>waiting-drop</code> or <code>waiting-slot</code> dataset at
 <code>sourcing.dataset_timeout_days</code>, and a new go abandons one. It does not drop a
 <code>waiting-lock</code> dataset.</p>

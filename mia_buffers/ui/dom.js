@@ -198,7 +198,7 @@ const STAGE_HELP = {
   "plan-review": "The plan is in the timeline and waits for an approval; no job has run yet.",
   "stopped": "The round stopped.",
   "staged":
-    "Enough has finished to decide; the round waits for Approve. The step lists what is on disk and what is still being staged.",
+    "Enough has finished to approve. The step lists what is on disk and what is still to be staged; the buffer reads needs human once nothing is.",
   "requested": "The request's datasets are handed to the preparation pipeline; it follows them until each has settled.",
   "cancelled": "A person cancelled the round.",
   "failed": "A step of the round failed.",
