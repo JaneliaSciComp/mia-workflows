@@ -77,7 +77,7 @@ MAX_ROUNDS_PER_EXECUTION = 20  # roll the history over between rounds at the lat
 WAITING = ("waiting-dataset", "waiting-drop", "blocked", "waiting-slot")
 NO_HOST_SLOT = "{host}: no slot was free at the round's last look"
 NO_JOB_SLOT = "the round's budget ran as many jobs as it may at the round's last look"
-GATE_WAITING = WAITING + ("waiting-lock",)  # no job of its own: the staged gate opens over these (spec §15)
+GATE_WAITING = WAITING + ("waiting-lock",)  # no job of its own: a go at the gate abandons these (spec §15)
 SETTLED = ("servable", "failed", "dropped")
 ABANDONED = "abandoned: a new buffer:go started another round"
 CANCELLED = "abandoned: the round was cancelled"
@@ -263,6 +263,7 @@ class MiaBuffer:
         self.lifecycle: list[tuple[str, Any, str]] = []  # (retire|degraded|revoke…, event or signal, buffer)
         self.lifecycle_on = False  # this run takes the d-lifecycle path, decided once at its start
         self.gate_on = False  # this run stages before it asks (staged-gate, spec §15), decided once at its start
+        self.slots_in_play = False  # a dataset that waits for a slot is unfinished at this run's gate (`_outside`)
         self.gate_mark = 0  # at the staged gate: the progress count the board last showed
         self.board: list[asyncio.Task] = []  # fire-and-forget status board writes, awaited before the round goes on
         self.progress = 0  # bumped by every dataset status change; the ticker backs off while it stays put
@@ -381,6 +382,7 @@ class MiaBuffer:
         rounds = 0
         self.lifecycle_on = workflow.patched("d-lifecycle")
         self.gate_on = workflow.patched("staged-gate")
+        self.slots_in_play = workflow.patched("slots-in-play")
         if state.stage == "plan-review":  # rolled over while waiting for an approve
             await self._guard(self._from_review())
         elif self.lifecycle_on and state.stage == "serving" and state.buffer_id:  # rolled over serving
@@ -983,12 +985,24 @@ class MiaBuffer:
             for task, dataset in self._pairs(tasks)
         )
 
+    def _outside(self, dataset: DatasetStatus) -> bool:
+        """The dataset waits for something outside the round (a person, mia-data, quota, another owner's lock):
+        it is not in play, and the staged gate opens over it. One that waits for a slot is in play: the slot is
+        the round's to take, and most often its own jobs hold it."""
+        return dataset.status in GATE_WAITING and not (self.slots_in_play and dataset.status == "waiting-slot")
+
+    def _idle(self, tasks: list[asyncio.Task]) -> bool:
+        """Nothing in play is unfinished: every dataset is settled or waits for something outside the round."""
+        return all(
+            task.done() or self._outside(dataset) or dataset.status in SETTLED for task, dataset in self._pairs(tasks)
+        )
+
     def _shares(self, tasks: list[asyncio.Task]) -> dict[str, float]:
-        """The weight in play (of the datasets that wait for nothing outside the round), split into the shares
-        that are servable, failed or dropped, and unfinished; empty when no weight is in play."""
+        """The weight in play (of the datasets that wait for nothing outside the round, `_outside`), split into
+        the shares that are servable, failed or dropped, and unfinished; empty when no weight is in play."""
         weights = {"servable": 0.0, "failed": 0.0, "unfinished": 0.0}
         for task, dataset in self._pairs(tasks):
-            if dataset.status in GATE_WAITING:
+            if self._outside(dataset):
                 continue
             settled = dataset.status in SETTLED or task.done()
             weights["unfinished" if not settled else "servable" if dataset.status == "servable" else "failed"] += (
@@ -999,10 +1013,10 @@ class MiaBuffer:
 
     def _enough(self, tasks: list[asyncio.Task]) -> bool:
         """The finished datasets carry `ready.finished_weight` of the weight in play (spec finished-weight §5.1).
-        At 1, and where no weight is in play, that is `_quiet`: nothing runs."""
+        At 1, and where no weight is in play, that is `_idle`: nothing in play is unfinished."""
         shares = self._shares(tasks)
         if self.state.finished_weight >= 1 or not shares:
-            return self._quiet(tasks)
+            return self._idle(tasks)
         return shares["unfinished"] <= 1 - self.state.finished_weight + 1e-9
 
     def _gate_open(self, tasks: list[asyncio.Task]) -> bool:
@@ -1067,11 +1081,11 @@ class MiaBuffer:
         state = self.state
         assert state.buffer_id
         summary = await self._act("staged_summary", state.buffer_id, seconds=300, result_type=StagedSummary)
-        summary.waiting = [d.record for d in state.datasets if d.status in GATE_WAITING]
+        summary.waiting = [d.record for d in state.datasets if self._outside(d)]
         summary.running = [
             dataset.record
             for task, dataset in self._pairs(tasks)
-            if not task.done() and dataset.status not in GATE_WAITING + SETTLED
+            if not task.done() and not self._outside(dataset) and dataset.status not in SETTLED
         ]
         if summary.running:
             summary.shares, summary.finished_weight = self._shares(tasks), state.finished_weight

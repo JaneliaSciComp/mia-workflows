@@ -237,7 +237,8 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   reservation id answers `ok` and takes nothing, so the reservation is the last thing a job takes and is only
   settled after that. A job that is told to wait holds no lock and no stage slot: a dataset round gives the record's
   lock back (`_crop` in `mia_data/workflows.py`), a buffer round's dataset its lock and its stage slot
-  (`_source_slot_first`) and is `waiting-slot` from then on, which every gate reads as a dataset with no job, and
+  (`_source_slot_first`) and is `waiting-slot` from then on, which has no job and is unfinished weight in play
+  at the staged gate (`_outside` in `mia_buffers/workflows.py`), and
   a snippet round submits nothing (`JobRef.waits`). A round looks for room before it asks
   again (`POST /budgets/<root>/room`, after five minutes and then less often, up to every twenty: `slot_wait`
   in `mia_core/temporal.py`, which keeps a wait of weeks within the round's history; a buffer round looks once
