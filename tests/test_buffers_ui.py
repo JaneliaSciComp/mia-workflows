@@ -1182,7 +1182,7 @@ def test_a_judges_findings_show_the_crops_they_name_behind_a_fold() -> None:
 def test_a_github_issue_is_the_mark_with_a_tooltip() -> None:
     """No link to GitHub is spelled out in words ("log on GitHub"): it is the mark, and the tooltip says what it is."""
     assert not has("log on GitHub") and not has("ghIssue")
-    assert has("a read-only copy of the timeline")
+    assert has("a copy of the timeline that is no longer written")
 
 
 def test_the_gist_of_an_entry_is_its_sentence_cut_between_words() -> None:
@@ -1226,7 +1226,6 @@ def timeline_entries(*rows: tuple[str, str, str | None, str | None, str]) -> lis
             "round": round_id,
             "stage": stage,
             "body": body,
-            "mirrored_at": "2026-12-11T17:00:00+00:00",
         }
         for seq, (minute, words, round_id, stage, body) in enumerate(rows, start=1)
     ]
@@ -2302,7 +2301,6 @@ def test_a_buffer_is_one_page_and_the_tabs_name_no_spec_and_no_preparation() -> 
     # an old address of a buffer's page still opens it
     assert not has('"#specs/"') and has('if (name === "specs" && rest.length)')
     assert has('buffer: key => "#buffer/" + encodeURIComponent(key)')
-    assert "/#buffer/" in (UI_DIR.parent / "mirror.py").read_text()
     # the strip, and what is not a step
     assert has("stripOf(subject?.stage, step, shown.far)", flow)
     assert has("stepToShow(subject.stage, asked || (shown.named ? null : stepOf(subject.stage)), shown.far)", flow)

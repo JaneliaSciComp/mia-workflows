@@ -1,4 +1,4 @@
-"""Rendering mia-buffers' issue comments: the plan, a manual-drop request, the staged board, the ready notice."""
+"""Rendering mia-buffers' timeline entries: the plan, a manual-drop request, the staged board, the ready notice."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from mia_buffers.models import StagedSummary
 from mia_buffers.plan import crop_text, human_bytes
 from mia_data.status import render_links, safe_text
 
-COMMENT_LIMIT = 60_000  # GitHub allows 65,536 characters; leave room for the marker and links
+COMMENT_LIMIT = 60_000  # the most characters of an entry: the plan's table and the staged board are cut to fit
 
 
 def counted(n: int, one: str = "dataset") -> str:
@@ -27,7 +27,7 @@ def _voxel(row: dict) -> str:
 
 
 def render_plan_comment(plan: dict, link: str | None, dropped: dict[str, str] | None = None) -> str:
-    """The plan as an issue comment: errors, warnings, the pool as a table (cut at COMMENT_LIMIT), a link to
+    """The plan as a timeline entry: errors, warnings, the pool as a table (cut at COMMENT_LIMIT), a link to
     the browsable copy of plan.md and plan.json. Each row says the dataset's dimensionality, the estimate of
     what its crops stage (`planned_bytes`, uncompressed) and of what staging them reads from the source
     (`source_bytes`), and the lines above the table what a crop of each
@@ -164,7 +164,7 @@ def render_staged(
 def render_ready(
     buffer_id: str, service_url: str, servable: list[str], short: Sequence[str] = (), min_fraction: float = 1.0
 ) -> str:
-    """The ready notice: the buffer id, the service and the dataset cell from docs/development.md; `short` names
+    """The ready notice: the buffer id, the service and the lines that open the buffer in a trainer; `short` names
     the weighting groups (as "group servable/total") the approve accepted below `min_fraction`."""
     datasets = "\n".join(f"- `{safe_text(record)}`" for record in servable)
     accepted = (

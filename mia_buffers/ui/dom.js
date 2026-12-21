@@ -357,7 +357,7 @@ export const folderLink = (root, folder, text, title) =>
         title,
       )
     : "";
-// how every table names a dataset: its id links to its page; its GitHub issue (a read-only log) is a small mark
+// how every table names a dataset: its id links to its page; its GitHub issue (a log that is no longer written) is a small mark
 export const datasetLink = record =>
   record ? el("a", { href: "#datasets/" + encodeURIComponent(record) }, record) : "";
 export function ghIcon(repo, n, numbered) {
@@ -370,7 +370,7 @@ export function ghIcon(repo, n, numbered) {
       href: `https://github.com/${repo}/issues/${n}`,
       target: "_blank",
       rel: "noopener",
-      title: `GitHub issue #${n}: a read-only copy of the timeline`,
+      title: `GitHub issue #${n}: a copy of the timeline that is no longer written`,
       "aria-label": `GitHub issue ${n}`,
     },
     ghMark(),

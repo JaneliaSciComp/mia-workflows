@@ -199,9 +199,6 @@ class SentActions:
     def __init__(self):
         self.sent = []
 
-    def kick_mirror(self, kind, number):
-        pass
-
     def send(self, kind, number, signal, event):
         self.sent.append((kind, number, signal, event))
 

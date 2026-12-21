@@ -1,6 +1,6 @@
 """The `mia-buffers` command line: `plan` (offline planner), `raw` (a record's raw cache under its files' names),
 `serve` (buffer-api), `register` (plan → buffer), the syncs `catalog`, `datasets` and `assets`, `retire`, and the
-deployment's `worker`, `schedule`, `check` and `init-labels` (which read mia_buffers.yaml)."""
+deployment's `worker`, `schedule` and `check` (which read mia_buffers.yaml)."""
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ from mia_core.temporal import job_workers, until_stopped
 from mia_data.cli import _gh, _github_clients
 from mia_data.jobspec import harness_env, harness_pin
 
-from .config import PREP_STAGES, STAGES, load_config
+from .config import load_config
 from .drop import cached_files
 from .jobspec import catalog_snapshot
 from .plan import build_plan, load_records, plan_hash
@@ -136,12 +136,9 @@ def _register(args: argparse.Namespace) -> int:
 
 
 async def cmd_worker(cfg: Config, args: argparse.Namespace | None = None) -> int:
-    """Run the Temporal workers until SIGTERM: one for the workflows and short activities, one for the job waits,
-    one that ends the mirror runs still open (`mirror_off`)."""
+    """Run the Temporal workers until SIGTERM: one for the workflows and short activities, one for the job waits."""
 
     from autodev.jobs import CsubJobs
-    from mia_data.mirror import mirror_off, mirror_worker
-    from mia_data.workflows import MiaMirror
 
     from .activities import Activities
     from .workflows import MiaBuffer, MiaCacheKeeper, MiaPrep, MiaRepair
@@ -161,22 +158,21 @@ async def cmd_worker(cfg: Config, args: argparse.Namespace | None = None) -> int
         cfg.temporal,
         cfg.task_queue,
         cfg.await_queue,
-        workflows=[MiaBuffer, MiaCacheKeeper, MiaRepair, MiaPrep, MiaMirror],
+        workflows=[MiaBuffer, MiaCacheKeeper, MiaRepair, MiaPrep],
         activities=activities.all(),
         watch=activities.await_job,
     )
-    mirror_passes = mirror_worker(client, cfg.mirror_queue, mirror_off)
     task = asyncio.current_task()
     assert task is not None  # we are inside the worker coroutine
     asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, task.cancel)
     print(
-        f"worker up as {bot}: {cfg.temporal.address} ns={cfg.temporal.namespace} queues {cfg.task_queue}, {cfg.await_queue}, {cfg.mirror_queue}"
+        f"worker up as {bot}: {cfg.temporal.address} ns={cfg.temporal.namespace} queues {cfg.task_queue}, {cfg.await_queue}"
     )
     # the code this worker's activities were loaded from: the repair agent says when a restart is owed
     report = asyncio.create_task(report_worker(activities.registry, cfg.task_queue, log, paths=cfg.paths))
     try:
-        async with main_worker, await_worker, mirror_passes:
-            await until_stopped(main_worker, await_worker, mirror_passes)
+        async with main_worker, await_worker:
+            await until_stopped(main_worker, await_worker)
     except asyncio.CancelledError:
         print("worker shutting down")
     finally:
@@ -263,21 +259,6 @@ async def cmd_schedule(cfg: Config, args: argparse.Namespace | None = None) -> i
     return 0
 
 
-async def cmd_init_labels(cfg: Config, args: argparse.Namespace | None = None) -> int:
-    """Create the stage labels of buffers (`buffer:*`) and preparation requests (`prep:*`) on the issue repo."""
-    gh = _gh(cfg, cfg.github.buffers_repo)
-    # stage labels only: they filter issue lists and the mirror sets them; nothing reads a label as a command
-    labels = {cfg.label(kind): value for kind, value in STAGES.items()}
-    labels |= {cfg.prep_label(kind): value for kind, value in PREP_STAGES.items()}
-    try:
-        for name, (color, description) in labels.items():
-            if await gh.ensure_label(name, color, description):
-                print(f"created {name}")
-    finally:
-        await gh.aclose()
-    return 0
-
-
 async def cmd_check(cfg: Config, args: argparse.Namespace | None = None) -> int:
     """Try every external dependency and print one ok/BAD line per check."""
 
@@ -356,10 +337,8 @@ async def cmd_check(cfg: Config, args: argparse.Namespace | None = None) -> int:
             raise RuntimeError(f"{url} answered {status}")
         return cfg.service.url
 
-    repos = [
-        (f"github {kind}", repo_check(getattr(cfg.github, f"{kind}_repo")))
-        for kind in ("buffers", "datasets", "snippets", "catalog")
-    ]
+    # the repositories a round reads; `buffers_repo` and `datasets_repo` only name workflows and budget roots
+    repos = [(f"github {kind}", repo_check(getattr(cfg.github, f"{kind}_repo"))) for kind in ("snippets", "catalog")]
     # ponytail: no csub row; mia-data's check covers the same broker policy. Add one when the deployments get
     # separate policies.
     return await run_checks(
@@ -469,7 +448,6 @@ def _deployment(args: argparse.Namespace) -> int:
     command = {
         "worker": cmd_worker,
         "schedule": cmd_schedule,
-        "init-labels": cmd_init_labels,
         "check": cmd_check,
         "catalog": cmd_catalog_sync,
         "datasets": cmd_datasets_sync,
@@ -514,7 +492,6 @@ def main(argv: list[str] | None = None) -> int:
         ("serve", "run buffer-api, the sampler and ledger for buffers (spec §5)"),
         ("worker", "run the Temporal workers (main and await queues)"),
         ("schedule", "create or update the keeper and repair Schedules (and delete a stray poll or cleaner Schedule)"),
-        ("init-labels", "create the buffer:* labels on the issue repo"),
         (
             "check",
             "verify GitHub repos, Temporal, directories, the local root, the token, the harness (and its stage) and "

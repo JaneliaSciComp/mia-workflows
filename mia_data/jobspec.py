@@ -40,7 +40,7 @@ from mia_core.judge.evidence import command as judge_command
 from mia_core.locks import LockDir
 
 from .binding import hosts, missing_hosts, record_urls
-from .seed import ID_RE
+from .catalog import ID_RE
 
 if TYPE_CHECKING:
     from .config import Config

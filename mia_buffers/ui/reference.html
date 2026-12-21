@@ -110,8 +110,7 @@ person. So it may not lag the round.</p>
 <h3 id="reference-a-round-writes-the-registry-never-its-issue-nothing-reads-an-issue">A round writes the registry, never its issue; nothing reads an issue</h3>
 <p>A round reports to buffer-api's registry, and a person acts through the page. GitHub issues of the data and buffers
 repositories play no part.</p>
-<p>Stages, comments and refusals are timeline entries (<code>Activities._post</code>). Nothing copies them to GitHub
-(The registry: The mirror is off).</p>
+<p>Stages, comments and refusals are timeline entries (<code>Activities._post</code>). Nothing copies them to GitHub.</p>
 <p>No label, comment, body, close or reopen of a data or buffers issue is input. A new feature gets an action route
 and a button, never a label. autodev and the snippets repo stay on GitHub.</p>
 <h3 id="reference-the-page-holds-no-token">The page holds no token</h3>
@@ -721,10 +720,6 @@ was asked is still unanswered.</p>
 <p><code>GET /timeline/&lt;kind&gt;/&lt;number&gt;</code> is a read route and answers
 <code>{subject, entries, actions, cases}</code>. The actions are the subject's. The cases are every repair case
 about the subject, whatever its state, with its job records.</p>
-<h3 id="reference-the-mirror-is-off">The mirror is off</h3>
-<p>The mirror is the code that copies a subject's timeline and stage to a GitHub issue. It is switched off.
-Workers run <code>mirror_off</code> to finish outstanding mirror runs without posting.</p>
-<p>The registry timeline is authoritative. Only the snippets development loop uses GitHub issues for reader work.</p>
 <h3 id="reference-actions">Actions</h3>
 <p>An action asks something of a subject, such as <code>go</code>, <code>cancel</code> or <code>approve</code>.</p>
 <p>A button on the page is a <code>POST</code> to an action route. For a dataset it is
@@ -3468,8 +3463,6 @@ assessments of its gates.</p>
 <tr><td><code>GET /jobs/{address}</code></td><td>read</td><td>-</td><td>gzip JSON</td></tr>
 <tr><td><code>PUT /subjects/{kind}/{number}</code></td><td>worker</td><td>key; stage, data</td><td>subject</td></tr>
 <tr><td><code>POST /timeline/{kind}/{number}</code></td><td>worker</td><td>body, marker, round, stage, data as applicable</td><td>subject and entry</td></tr>
-<tr><td><code>PUT /timeline/{kind}/{number}/{seq}</code></td><td>worker</td><td>comment_url</td><td>ok</td></tr>
-<tr><td><code>PUT /subjects/{kind}/{number}/issue</code></td><td>worker</td><td>issue</td><td>subject</td></tr>
 <tr><td><code>GET /assessments</code></td><td>read</td><td>?subject_kind, subject_ref, gate, by, before, limit</td><td>assessments</td></tr>
 <tr><td><code>GET /assessments/{assessment_id}</code></td><td>read</td><td>-</td><td>assessment</td></tr>
 <tr><td><code>PUT /assessments/{assessment_id}</code></td><td>worker</td><td>AssessmentBody</td><td>assessment</td></tr>

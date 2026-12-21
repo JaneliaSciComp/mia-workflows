@@ -105,8 +105,9 @@ def test_check_reports_every_row_and_fails_on_one(monkeypatch, tmp_path, capsys)
     monkeypatch.setattr(cli, "_setup_logging", lambda *a: None)
     assert main(["check"]) == 1
     out = capsys.readouterr().out.split("\n")
-    assert [line[:3] for line in out[:-1]] == ["ok ", "BAD", "ok ", "ok ", "ok ", "ok ", "ok ", "ok "]
-    assert "github snippets" in out[1] and "RuntimeError" in out[1]
+    assert [line[:3] for line in out[:-1]] == ["BAD", "ok ", "ok ", "ok ", "ok ", "ok ", "ok "]
+    assert "github snippets" in out[0] and "RuntimeError" in out[0]
+    assert "github data" not in "".join(out)  # nothing reads the data repo: it only names workflows and roots
 
 
 def test_check_flags_a_package_host_that_is_not_allowed_and_no_data_host(monkeypatch, tmp_path, capsys):
@@ -189,7 +190,7 @@ def test_help_lists_app_commands(capsys):
     out = capsys.readouterr().out
     for cmd in ("check", "worker", "test-pr", "schedule"):
         assert cmd in out
-    assert "seed" not in out  # an issue appears when its dataset has something to say: the mirror opens it
+    assert "seed" not in out and "init-labels" not in out  # nothing opens or labels a dataset's issue
     assert "restart" not in out and "attach" not in out
 
 
@@ -210,7 +211,7 @@ def test_check_adds_local_root_and_token_rows_when_configured(monkeypatch, tmp_p
     monkeypatch.setattr(cli, "require_local_dir", lambda p: p.mkdir(parents=True, exist_ok=True))
     main(["check"])
     out = capsys.readouterr().out.rstrip("\n").split("\n")
-    assert len(out) == 9 and out[7].startswith("ok   local root") and out[8].startswith("ok   service token")
+    assert len(out) == 8 and out[6].startswith("ok   local root") and out[7].startswith("ok   service token")
 
 
 def test_collect_judge_set(monkeypatch, tmp_path, capsys):

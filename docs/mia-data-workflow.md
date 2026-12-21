@@ -47,7 +47,6 @@ flowchart TD
     dev --> pr
     pr -->|each new head: the round's 16 crops, private cache| tcrop
     merge -->|tree matches the approved head| publish
-    timeline -.->|MiaMirror: a copy| issue["GitHub issue<br/>mia-workflow-data"]
 ```
 
 ## Overview
@@ -70,7 +69,7 @@ The pieces, and where they live:
 | catalog | [mia-agentic-search](https://github.com/AI-HHMI/mia-agentic-search) | dataset records on `main`; read-only here |
 | job submission | [csub](https://github.com/krokicki/csub) | submits each job to LSF through a broker that enforces the service account's policy: allowed hosts, roots, agents |
 | sandboxing | [agentic-sandbox](https://github.com/JaneliaSciComp/agentic-sandbox) | wraps the worker and every job: read-only code, read-write only its own directories, a network allowlist |
-| orchestration | [Temporal](https://temporal.io) | one dev server shared with autodev; namespace `mia-data`, task queues `mia-data`, `mia-data-await` and `mia-data-mirror` |
+| orchestration | [Temporal](https://temporal.io) | one dev server shared with autodev; namespace `mia-data`, task queues `mia-data` and `mia-data-await` |
 | folder links | [Fileglancer](https://github.com/JaneliaSciComp/fileglancer) | timeline entries link the round's workspace and the dataset's crops folder when `paths.*.url` is set |
 
 ## The steps
@@ -374,8 +373,7 @@ the round* ends a round in progress: its jobs are killed and the stage is `cance
 reads the status `shelved`, no plan and no request takes it, and it accepts *Unshelve* alone. Its stage and its
 saved crops stay as they are; a round that waits for a verdict at `review` is cancelled by the shelve.
 
-The `MiaMirror` workflow copies each entry to the dataset's GitHub issue as a comment and sets the stage as the
-issue's `data:<stage>` label. Nothing done to the issue reaches the system.
+Nothing copies an entry to a GitHub issue, and nothing done to an issue reaches the system.
 
 ## The registry hears every stage
 

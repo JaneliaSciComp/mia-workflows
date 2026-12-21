@@ -1999,19 +1999,8 @@ def test_a_quick_request_leaves_no_line(tmp_path, capsys):
 # --- the timeline: what a round writes instead of an issue comment (spec webapp-actions §4.3, §7) ---
 
 
-class Kicks:
-    """Stands in for the Temporal gateway: records which subjects' mirrors were kicked."""
-
-    def __init__(self):
-        self.kicked = []
-
-    def kick_mirror(self, kind, number):
-        self.kicked.append((kind, number))
-
-
-def test_a_stage_and_an_entry_are_written_read_and_mirrored_back(tmp_path):
-    kicks = Kicks()
-    s = BufferService(Ledger(tmp_path / "l.sqlite"), dispatcher=kicks)
+def test_a_stage_and_an_entry_are_written_and_read(tmp_path):
+    s = svc(tmp_path)
     call(s, "PUT", "/subjects/dataset/234", payload={"key": "rec-a"})
     entry = {"body": "testing\n<!-- m -->", "marker": "<!-- m -->", "round": "i234-e5", "stage": "testing"}
     status, out, _ = call(s, "POST", "/timeline/dataset/234", payload=entry)
@@ -2019,12 +2008,8 @@ def test_a_stage_and_an_entry_are_written_read_and_mirrored_back(tmp_path):
     assert call(s, "POST", "/timeline/dataset/234", payload=entry)[1]["entry"]["seq"] == 1  # a retry appends nothing
     status, out, _ = call(s, "POST", "/timeline/dataset/234", payload={"stage": "review"})  # a stage with no text
     assert (out["subject"]["stage"], out["entry"]) == ("review", None)
-    assert kicks.kicked == []  # the mirror is off: a write kicks none
     status, out, _ = call(s, "GET", "/timeline/dataset/234")
     assert status == 200 and out["subject"]["key"] == "rec-a" and [row["seq"] for row in out["entries"]] == [1]
-    assert call(s, "PUT", "/timeline/dataset/234/1", payload={"comment_url": "https://x/c"})[0] == 200
-    assert call(s, "GET", "/timeline/dataset/234")[1]["entries"][0]["comment_url"] == "https://x/c"
-    assert call(s, "PUT", "/timeline/dataset/234/9", payload={"comment_url": None})[0] == 404
 
 
 def test_a_stage_write_can_carry_subject_data_which_a_later_write_without_any_leaves(tmp_path):
@@ -2057,20 +2042,6 @@ def test_timeline_writes_are_checked(tmp_path):
     assert call(s, "GET", "/timeline/dataset/2")[0] == 404
     guarded = BufferService(Ledger(tmp_path / "g.sqlite"), token="t")
     assert call(guarded, "POST", "/timeline/dataset/1", payload={"stage": "testing"})[0] == 401
-    assert call(guarded, "PUT", "/timeline/dataset/1/1", payload={"comment_url": None})[0] == 401
-
-
-def test_a_start_kicks_every_subject_with_something_to_mirror(tmp_path):
-    kicks = Kicks()
-    s = BufferService(Ledger(tmp_path / "l.sqlite"), dispatcher=kicks)
-    call(s, "PUT", "/subjects/dataset/1", payload={"key": "rec-a"})
-    call(s, "PUT", "/subjects/buffer/8", payload={"key": "pool"})
-    call(s, "POST", "/timeline/dataset/1", payload={"body": "a", "marker": "a"})
-    call(s, "PUT", "/timeline/dataset/1/1", payload={"comment_url": None})
-    call(s, "POST", "/timeline/buffer/8", payload={"body": "b", "marker": "b"})
-    kicks.kicked.clear()
-    s.kick_unmirrored()
-    assert kicks.kicked == [("buffer", 8)]
 
 
 # --- actions: what the page's buttons call (spec webapp-actions §4.2, §5, §10) ---
@@ -2083,11 +2054,10 @@ def act(s, path, payload, headers=None):
     return s.handle("POST", path, {}, json.dumps(payload).encode(), {**JSON, **(headers or {})})
 
 
-class Gateway(Kicks):
+class Gateway:
     """Stands in for the Temporal gateway: records what was sent; `fail` makes Temporal unreachable."""
 
     def __init__(self, running=True):
-        super().__init__()
         self.sent, self.fail, self.running, self.terminated = [], None, running, []
         self.woken: list[tuple[list[tuple[str, str]], str]] = []  # each wake: the rounds to try, the signal
 
@@ -2268,7 +2238,6 @@ def test_a_first_go_creates_the_dataset_subject_and_starts_its_workflow(tmp_path
     assert [entry["body"] for entry in timeline["entries"]] == ["**Action:** `go` by `page`"]
     assert timeline["entries"][0]["marker"] == f"<!-- mia: action {action['id']} -->"
     assert [row["id"] for row in timeline["actions"]] == [action["id"]]
-    assert gateway.kicked == []  # the mirror is off: no issue is opened
     # a double click, or a retry after a lost answer: the same key is the same action and starts nothing
     assert act(s, "/datasets/rec-a/actions", {"action": "go", "key": "click-1"})[1]["id"] == action["id"]
     assert len(gateway.sent) == 1
@@ -2823,10 +2792,8 @@ def test_a_sent_action_is_asked_until_its_workflow_answers(tmp_path):
     assert (view["asked"]["id"], view["asked"]["action"]) == (action["id"], "go") and 0 < view["asked"]["wait_s"] <= 60
     assert call(s, "GET", f"/timeline/dataset/{number}")[1]["subject"]["asked"]["id"] == action["id"]
     assert call(s, "GET", "/subjects/dataset", {"limit": "5"})[1]["subjects"][0]["asked"]["id"] == action["id"]
-    # the mirror's writes are not the workflow's answer, nor is data written alone
+    # data written alone is not the workflow's answer
     worker(s, "POST", f"/timeline/dataset/{number}", {"data": {"sets": {"review": None}}})
-    worker(s, "PUT", f"/subjects/dataset/{number}/issue", {"issue": 240})
-    worker(s, "PUT", f"/timeline/dataset/{number}/1", {"comment_url": None})
     assert call(s, "GET", "/subjects/dataset/rec-a")[1]["asked"]["id"] == action["id"]
     # a stage the workflow writes is
     worker(s, "POST", f"/timeline/dataset/{number}", {"stage": "matching"})
@@ -2879,13 +2846,14 @@ def test_a_worker_marks_an_action_refused(tmp_path):
     assert worker(s, "PUT", path, {"state": "sent", "detail": ""})[0] == 422  # only a refusal comes from a worker
 
 
-def test_health_run_status_and_the_issue_write_back(tmp_path):
+def test_health_run_status_and_the_lookup_by_issue(tmp_path):
     s, _ = _acting(tmp_path)
     assert call(s, "GET", "/health")[1] == {"temporal": True, "queues": {"mia-data": True, "mia-buffers": False}}
     number = act(s, "/datasets/rec-a/actions", {"action": "go"})[1]["number"]
     assert call(s, "GET", f"/run/dataset/{number}")[1] == {"status": "RUNNING"}
-    assert call(s, "PUT", f"/subjects/dataset/{number}/issue", payload={"issue": 240})[0] == 401
-    assert worker(s, "PUT", f"/subjects/dataset/{number}/issue", {"issue": 240})[1]["issue"] == 240
+    s.ledger._set_subject(
+        "dataset", number, "issue", 240
+    )  # a subject that was given an issue while issues were written
     assert [row["key"] for row in call(s, "GET", "/lookup", {"q": "#240"})[1]["subjects"]] == ["rec-a"]
     bare = svc(tmp_path / "bare")  # no gateway: a dev service says so instead of pretending
     assert call(bare, "GET", "/health")[1] == {"temporal": False, "queues": {}}
@@ -3851,9 +3819,10 @@ def test_usage_days_paged(tmp_path):
     assert [d["draws"] for d in call(s, "GET", "/usage/b", {"limit": "1", "sort": "draws"})[1]["days"]] == [10]
 
 
-def test_a_dataset_started_from_the_page_names_the_issue_the_mirror_opened(tmp_path):
+def test_a_dataset_started_from_the_page_names_its_subjects_issue_and_never_its_number(tmp_path):
     """The worker writes the workflow's number into the dataset row's `issue`; for a dataset started from the page
-    that number is the subject's, not a GitHub issue's. The GitHub issue is the subject's."""
+    that number is the subject's, not a GitHub issue's. The GitHub issue is the subject's, which has one only if
+    it was given one while issues were written."""
     s = catalog_service(tmp_path)
     number = s.ledger.create_subject("dataset", U937)["number"]
     call(s, "PUT", f"/datasets/{U937}", payload={"state": "in-progress", "issue": number})
@@ -3871,8 +3840,8 @@ def test_a_dataset_started_from_the_page_names_the_issue_the_mirror_opened(tmp_p
             call(s, "POST", "/plan", payload={"spec": text, "page": {"q": U937}})[1]["rows"][0]["issue"],
         )
 
-    assert issues() == (None, None, None, None, None)  # the mirror has opened none yet: no link, never the number
-    s.ledger.set_subject_issue("dataset", number, 301)
+    assert issues() == (None, None, None, None, None)  # it has no issue: no link, never the number
+    s.ledger._set_subject("dataset", number, "issue", 301)
     assert issues() == (301, 301, 301, 301, 301)
     call(
         s, "PUT", f"/datasets/{ONE_CH}", payload={"state": "prepared", "issue": 12}

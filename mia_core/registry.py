@@ -164,13 +164,6 @@ class Registry:
         """{subject, entries, actions} of the subject with this number; None when there is none."""
         return self._lookup(f"/timeline/{quote(kind, safe='')}/{number}")
 
-    def mark_mirrored(self, kind: str, number: int, seq: int, comment_url: str | None) -> None:
-        self.request("PUT", f"/timeline/{quote(kind, safe='')}/{number}/{seq}", json={"comment_url": comment_url})
-
-    def set_subject_issue(self, kind: str, number: int, issue: int) -> dict:
-        """The mirror's write-back: the GitHub issue it opened for the subject."""
-        return self.request("PUT", f"/subjects/{quote(kind, safe='')}/{number}/issue", json={"issue": issue})
-
     # --- actions: what a person, or a worker for a request, asked of a subject (spec webapp-actions §4.2) ---
 
     def action(self, action_id: int | str) -> dict | None:

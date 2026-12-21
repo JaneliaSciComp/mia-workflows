@@ -28,39 +28,26 @@ _ENV_OVERRIDES = {
     "MIA_DATA_TEMPORAL_VIA_PROXY": ("temporal", "via_https_proxy"),
 }
 
-# stage -> (label color, description); labels are `data:<stage>`
-STAGES = {
-    "new": ("ededed", "mia-data: nothing has run yet"),
-    "matching": ("fbca04", "mia-data: matching the dataset to a snippet"),
-    "developing": ("fbca04", "mia-data: agent writing a snippet"),
-    "testing": ("fbca04", "mia-data: making the crops to review"),
-    "review": ("1d76db", "mia-data: waiting for review"),
-    "merging": ("1d76db", "mia-data: crops approved; autodev is merging the snippet PR"),
-    "debugging": (
-        "fbca04",
-        "mia-data: a round stopped and is run again; the new round's debugging agent reads why first",
-    ),
-    "done": ("5319e7", "mia-data: crops saved"),
-    "failed": ("d93f0b", "mia-data: a step failed; running it again may pass"),
-    "blocked": ("b60205", "mia-data: stopped until a person decides or changes something"),
-    "cancelled": ("cccccc", "mia-data: the round was cancelled"),
-}
-HUMAN_LABELS = {  # the actions a person takes
-    "go": ("0e8a16", "Start (or restart) a mia-data round"),
-    "resume": ("0e8a16", "Resume the round: every step that finished is kept, on the same pins"),
-    "approve": (
-        "0e8a16",
-        "Approve the crops under review: they are saved to the dataset's folder (a snippet PR merges first)",
-    ),
-    "reject": (
-        "d93f0b",
-        "Reject the crops under review: your feedback goes to the agent fixing the snippet",
-    ),
-    "revoke": (
-        "b60205",
-        "Revoke this dataset's saved crops: buffers that drew from it are degraded, nothing is deleted",
-    ),
-}
+STAGES = (  # a dataset's stages
+    "new",  # nothing has run yet
+    "matching",  # matching the dataset to a snippet
+    "developing",  # an agent writes a snippet
+    "testing",  # making the crops to review
+    "review",  # waiting for review
+    "merging",  # crops approved; autodev is merging the snippet PR
+    "debugging",  # a round stopped and is run again; the new round's debugging agent reads why first
+    "done",  # crops saved
+    "failed",  # a step failed; running it again may pass
+    "blocked",  # stopped until a person decides or changes something
+    "cancelled",  # the round was cancelled
+)
+HUMAN_LABELS = (  # the actions a person takes
+    "go",  # start (or restart) a round
+    "resume",  # resume the round: every step that finished is kept, on the same pins
+    "approve",  # approve the crops under review: they are saved to the dataset's folder (a snippet PR merges first)
+    "reject",  # reject the crops under review: the feedback goes to the agent fixing the snippet
+    "revoke",  # revoke the dataset's saved crops: buffers that drew from it are degraded, nothing is deleted
+)
 # what a round does at a stage: none has run, one is in progress, one is open and waits for a person's answer,
 # none is open short of the lifecycle's end, the end (spec overview §3.1). A worker decides by it; the status a
 # person reads is buffer-api's, from the phase, the subject's hold and the repair agent's case about it.
@@ -130,11 +117,6 @@ def row_state(state: str, stage: str | None) -> str:
     if state != "needs-human":
         return state
     return "in-progress" if round_open(stage) else "stopped"
-
-
-EXTRA_LABELS = {  # the plain labels `init-labels` creates beside the stage labels
-    "has-labels": ("c5def5", "Dataset ships labels or annotations"),
-}
 
 
 class GitHubCfg(BaseModel):
@@ -305,12 +287,6 @@ class Config(BaseModel):
     def await_queue(self) -> str:
         """The task queue for the long-running job waits, kept apart from the short activities."""
         return self.deployment + "-await"
-
-    @property
-    def mirror_queue(self) -> str:
-        """The task queue of the mirror's passes, kept apart from the rounds' activities: a pass waits on
-        GitHub, and no round waits for a pass."""
-        return self.deployment + "-mirror"
 
     def label(self, stage: str) -> str:
         return f"data:{stage}"

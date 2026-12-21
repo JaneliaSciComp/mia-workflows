@@ -218,8 +218,7 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   dataset (`stage_sighting`): always diagnosed, answered only by a `go` with a note for the cause `data`, and never a
   `needs human` on a dataset at `done`. A new remedy is a rule with a test named after its incident.
 - **A round writes the registry, never its issue.** Stages, comments and refusals are timeline entries
-  (`Activities._post`). The mirror that copied them to GitHub issues is off (`mirror_off` in
-  `mia_data/mirror.py`): nothing opens or writes an issue of a dataset, a buffer or a request.
+  (`Activities._post`): nothing opens or writes an issue of a dataset, a buffer or a request.
 - **Nothing reads a data or buffers issue.** No label, comment, body, close or reopen is input: nothing polls
   those repos, and a new feature gets an action route and a button, never a label. autodev and the snippets repo
   stay on GitHub.

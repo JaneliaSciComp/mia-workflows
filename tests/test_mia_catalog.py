@@ -7,7 +7,6 @@ import yaml
 
 from autodev.github import GitHub
 from mia_data import catalog
-from mia_data.seed import render_issue
 
 API = "https://api.github.com"
 FIX = Path(__file__).parent / "fixtures" / "mia"
@@ -100,11 +99,3 @@ def test_dataset_folder_follows_miao_layout(rid, organism, name):
     for unplaceable in ((), ("no-such-modality",)):
         with pytest.raises(ValueError, match="modality .* unclear"):
             with_modality(*unplaceable)
-
-
-def test_render_issue_with_record_commit_only():
-    rec = yaml.safe_load((FIX / "records" / "bbbc034-hipsc-nuclei-3d.yaml").read_text())
-    title, body, labels = render_issue(rec, {"record_commit": "a" * 40}, "o/catalog", "datasets/x.yaml")
-    assert body.startswith("<!-- mia-data:record=bbbc034-hipsc-nuclei-3d -->")
-    assert "Downloaded by: none" in body and "Dataset dir" not in body and "data:new" in labels
-    assert "- Licence: " in body and "mia-data:root" not in body  # who is charged travels with the action

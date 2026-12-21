@@ -44,7 +44,7 @@ from mia_core.untrusted import loads, neutralize, read_untrusted, text, texts, w
 from mia_data.activities import mia_permanent_errors
 from mia_data.binding import hosts as job_hosts
 from mia_data.binding import missing_hosts
-from mia_data.catalog import dataset_folder
+from mia_data.catalog import ID_RE, dataset_folder
 from mia_data.config import round_open
 from mia_data.jobspec import (
     COPY_DAYS,
@@ -60,7 +60,6 @@ from mia_data.jobspec import (
 )
 from mia_data.models import RERUNNERS, JobDone, LockTaken, Reservation
 from mia_data.publish import prepared_row
-from mia_data.seed import ID_RE
 from mia_data.status import render_jobs, render_links, render_result, stage_entries
 
 from .api import BufferConfig
@@ -454,8 +453,7 @@ class Activities:
     ) -> None:
         """Write what a round has to say about its buffer spec (`buffer`) or preparation request (`prep`): a
         stage, a text (once per marker), or both. It is the subject's stage and a timeline entry in the registry,
-        a required write, and no GitHub call: the mirror copies it to the issue whenever GitHub answers (spec
-        webapp-actions §6, §7)."""
+        a required write, and no GitHub call (spec webapp-actions §6)."""
         write = functools.partial(
             self.registry.append_entry, kind, issue, body=body, marker=marker, round_id=round_id, stage=stage
         )
