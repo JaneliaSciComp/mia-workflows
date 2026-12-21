@@ -22,6 +22,7 @@ from mia_core.judge.evidence import EVIDENCE_DIR, QUESTION_FILE
 from mia_core.judge.evidence import command as judge_command
 
 from . import jobs
+from .config import USER_AGENT_ENV
 from .jobs import read_untrusted
 from .models import JobOutcome, JobRef, Workspace, check_key
 
@@ -328,7 +329,10 @@ class AgentJobs:
                     *(mount.removesuffix(":ro") for mount in agent_cfg.extra_mounts),  # Config guarantees ":ro"
                     *([str(evidence)] if (evidence := evidence_folder(self.cfg, issue)) is not None else []),
                 ],
-                env={"ANTHROPIC_API_KEY": os.environ[agent_cfg.api_key_env]} if agent_cfg.api_key_env else {},
+                env={
+                    USER_AGENT_ENV: self.cfg.network.user_agent,  # for the `harness` commands the agent runs
+                    **({"ANTHROPIC_API_KEY": os.environ[agent_cfg.api_key_env]} if agent_cfg.api_key_env else {}),
+                },
                 prompt_file="prompt.md",
                 transcript_file=TRANSCRIPT_FILE,
             )

@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 import yaml
 
+from autodev.config import USER_AGENT_ENV
 from autodev.gitops import GitError, Mirror, git
 from autodev.jobs import JobSpec
 from mia_core.jobrecord import STREAM_FLAGS, TRANSCRIPT_FILE, keep_result
@@ -56,6 +57,7 @@ HARNESS_ENV = (
     "MIA_HARNESS_ALLOWED_HOSTS",
     "MIA_HARNESS_CACHE_DIR",
     "MIA_HARNESS_CACHE_WRITABLE",
+    USER_AGENT_ENV,
 )  # every job's env; csub's env_allow must cover it
 quote = shlex.quote
 BINDING_FILE = "binding.yaml"  # the round's checked binding, copied into the workspace by prepare_job
@@ -478,6 +480,7 @@ def _spec(
         "MIA_HARNESS_ALLOWED_HOSTS": ",".join(allow_hosts),
         "MIA_HARNESS_CACHE_DIR": "",
         "MIA_HARNESS_CACHE_WRITABLE": "0",
+        USER_AGENT_ENV: cfg.network.user_agent,
     }
     ro_mounts = [str(cfg.harness.dir), str(harness_src), *(str(path) for path in ro_inputs if path)]
     rw_mounts: list[str] = []

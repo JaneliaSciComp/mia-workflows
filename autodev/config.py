@@ -77,6 +77,17 @@ class AgentCfg(BaseModel):
     evidence_dir: Path | None = None  # the older name of `paths.evidence_root`
 
 
+USER_AGENT_ENV = "MIA_HARNESS_USER_AGENT"  # the job variable the harness reads its User-Agent from
+
+
+class NetworkCfg(BaseModel):
+    """What a job's requests say of the installation."""
+
+    # the whole User-Agent of every request a job's harness sends, as hosts are to see it: a name, then in
+    # brackets a page about the requests and an address to write to. Empty: the HTTP library's own
+    user_agent: str = "MIA workflows (+https://github.com/JaneliaSciComp/mia-workflows)"
+
+
 class GitHubAuth(Protocol):
     """The GitHub auth fields both deployments' configs have (see auth.py)."""
 
@@ -125,6 +136,7 @@ class Config(BaseModel):
     temporal: TemporalCfg = TemporalCfg()
     paths: PathsCfg
     agent: AgentCfg = AgentCfg()
+    network: NetworkCfg = NetworkCfg()
     judge: JudgeCfg = JudgeCfg()
     service: ServiceCfg | None = None  # buffer-api, where the judge's assessments go (spec autonomous-gates §5)
 
