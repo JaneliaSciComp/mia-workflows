@@ -2747,6 +2747,9 @@ step;</li>
 Every stage a buffer rests at is Prepare.</p>
 <p>An address may ask for a step already passed, never one ahead. Each step draws a footer with the one way back and
 the one way forward.</p>
+<p>An address that names no step shows the step of the buffer's stage. A button that moves the stage
+(<i>Continue</i>, <i>Run: stage</i>, <i>Approve and serve</i>, <i>Plan a new version</i>) leaves such an address
+(<code>onward</code>), so the page goes on to the next step when the stage does.</p>
 <h3 id="reference-the-version-a-buffers-page-shows">The version a buffer's page shows</h3>
 <p>A buffer has one version per round.</p>
 <p>The page shows one version of the buffer (<code>versionShown</code>), and Plan, Source and Serve are about that
