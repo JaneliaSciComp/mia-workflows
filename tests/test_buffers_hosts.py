@@ -7,8 +7,7 @@ import sys
 import pytest
 import yaml
 
-from autodev.config import RAW_GITHUB
-from mia_buffers.hosts import HostCheck, upgrade_rows
+from mia_buffers.hosts import RAW_GITHUB, HostCheck, upgrade_rows
 from mia_core.hosts import generate_policy
 from mia_data.config import NetworkCfg
 from tests.test_buffers_config import make_cfg
@@ -62,9 +61,9 @@ def test_missing_groups_the_records_by_host(tmp_path):
     assert "h.example.org" not in hosts.missing(hosts.for_records(records), [row("h.example.org")])
 
 
-def test_a_records_github_urls_need_raw_github_alone_and_each_dataset_its_own_approval(tmp_path):
-    """Incident 2026-11-17: records with a file on GitHub failed every round with a ValueError. A job never gets
-    github.com; raw.githubusercontent.com can be approved, for one dataset at a time."""
+def test_a_records_github_urls_need_their_github_hosts_like_any_other_host(tmp_path):
+    """Incident 2026-11-17: records with a file on GitHub failed every round with a ValueError. A GitHub host is
+    needed and approved like any other host a record names."""
     hosts = check(tmp_path)
     records = {
         "rec-a": record("https://github.com/o/r/archive.zip"),
@@ -72,11 +71,10 @@ def test_a_records_github_urls_need_raw_github_alone_and_each_dataset_its_own_ap
         "rec-c": record("https://raw.githubusercontent.com/o/s/main/c.tif"),
     }
     needed = hosts.for_records(records)
-    assert needed["raw.githubusercontent.com"] == ["rec-b", "rec-c"] and "github.com" not in needed
-    hosts.check(["raw.githubusercontent.com"], needed)
-    system = [row(RAW_GITHUB)]  # never approves it
-    assert hosts.missing(needed, [*system, row(RAW_GITHUB, "rec-b")])[RAW_GITHUB] == ["rec-c"]
-    assert RAW_GITHUB not in hosts.missing(needed, [row(RAW_GITHUB, "rec-b"), row(RAW_GITHUB, "rec-c")])
+    assert needed[RAW_GITHUB] == ["rec-b", "rec-c"] and needed["github.com"] == ["rec-a"]
+    hosts.check([RAW_GITHUB, "github.com"], needed)
+    assert hosts.missing(needed, [row(RAW_GITHUB, "rec-b")])[RAW_GITHUB] == ["rec-c"]
+    assert hosts.missing(needed, [row(RAW_GITHUB), row("*.github.com")]) == {}  # rows for all, one a pattern
 
 
 def test_a_bindings_needs_skip_manual_bindings_unreadable_bindings_and_folders_outside_the_root(tmp_path):
@@ -119,14 +117,13 @@ def test_check_refuses_an_ip_literal_and_the_deployments_own_hosts_though_needed
         check(tmp_path).check([host], {host: ["rec-a"]})
 
 
-def test_a_pattern_that_covers_an_own_host_a_github_host_or_an_ip_is_never_approved(tmp_path):
+def test_a_pattern_that_covers_an_own_host_or_an_ip_is_never_approved(tmp_path):
     hosts = check(tmp_path)
-    for pattern in ("*.internal.example", "*.buffer-api.internal.example", "*.github.com", "*.o.github.io.github.com"):
+    for pattern in ("*.internal.example", "*.buffer-api.internal.example"):
         assert hosts.never_approved(pattern), pattern
-    assert hosts.never_approved("*.raw.githubusercontent.com") == "is a GitHub host"
     assert hosts.never_approved("*.10.0.0.1") == "is an IP address"
-    assert hosts.never_approved("*.data.internal.example") is None
-    assert hosts.never_approved("*.dl.example.org") is None
+    for name in ("*.data.internal.example", "*.dl.example.org", "github.com", RAW_GITHUB, "*.githubusercontent.com"):
+        assert hosts.never_approved(name) is None, name
 
 
 def test_a_parent_domain_of_an_own_host_is_never_approved(tmp_path):
@@ -209,11 +206,11 @@ def test_importing_hosts_does_not_import_the_activities():
 
 @pytest.mark.parametrize(
     "host",
-    ["Data.4TU.nl", "data.4tu.nl.", "*.4tu.nl", "data.4tu.nl:443", "github.com", "other.example.org"],
+    ["Data.4TU.nl", "data.4tu.nl.", "*.4tu.nl", "data.4tu.nl:443", "other.example.org"],
 )
-def test_check_refuses_a_host_that_is_not_exact_not_needed_or_github(tmp_path, host):
+def test_check_refuses_a_host_that_is_not_exact_or_not_needed(tmp_path, host):
     with pytest.raises(ValueError, match=host.replace("*", r"\*")):
-        check(tmp_path).check([host], {"data.4tu.nl": ["rec-a"], "github.com": ["rec-a"]})
+        check(tmp_path).check([host], {"data.4tu.nl": ["rec-a"]})
 
 
 def test_check_accepts_a_needed_host(tmp_path):
@@ -247,11 +244,28 @@ def test_a_pattern_asked_about_is_approved_by_its_own_row_or_the_base_alone(tmp_
     assert c.approved_as("*.sys.example", "rec-a", rows, c.base_patterns()) == "system"
 
 
-def test_raw_github_is_approved_by_the_datasets_own_row_alone(tmp_path):
-    c = check(tmp_path, base_hosts=[RAW_GITHUB])
-    rows = [row(RAW_GITHUB), row(RAW_GITHUB, "rec-a")]
-    assert c.approved_as(RAW_GITHUB, "rec-a", rows, c.base_patterns()) == "dataset"
-    assert c.approved_as(RAW_GITHUB, "rec-b", rows, c.base_patterns()) is None
+def test_a_github_host_is_approved_as_any_other_host_is(tmp_path):
+    c = check(tmp_path, base_hosts=["github.com"])
+    rows = [row(RAW_GITHUB), row("objects.githubusercontent.com", "rec-a")]
+    base = c.base_patterns()
+    assert c.approved_as("github.com", "rec-b", rows, base) == "base"
+    assert c.approved_as(RAW_GITHUB, "rec-b", rows, base) == "system"
+    assert c.approved_as("objects.githubusercontent.com", "rec-a", rows, base) == "dataset"
+    assert c.approved_as("objects.githubusercontent.com", "rec-b", rows, base) is None
+
+
+def test_automatic_approval_approves_a_github_host_for_the_dataset_within_its_limits(tmp_path):
+    """2026-12-20: fourteen datasets waited for a person to approve `raw.githubusercontent.com`, and sixteen were
+    refused `github.com`, which nobody could approve."""
+    c = check(tmp_path)
+    base = c.base_patterns()
+    named = [RAW_GITHUB, "github.com"]
+    assert c.auto_hosts("rec-a", named, [], [], base) == ["github.com", RAW_GITHUB]
+    assert c.auto_hosts("rec-a", named, [], [row(RAW_GITHUB, "rec-a", "withdrawn")], base) == ["github.com"]
+    assert c.auto_hosts("rec-a", named, [], [row("github.com", "", "withdrawn")], base) == [RAW_GITHUB]
+    # a redirect led to these: the record names none of them, so five are approved and the sixth waits
+    refused = [f"host-{index}.githubusercontent.com" for index in range(6)]
+    assert c.auto_hosts("rec-a", [], refused, [], base) == refused[:5]
 
 
 def test_a_name_under_an_approved_pattern_is_usable_as_the_pattern(tmp_path):

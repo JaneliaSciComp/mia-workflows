@@ -78,15 +78,15 @@ class PinMoved(RuntimeError):
 class NoReachableFiles(RuntimeError):
     """A new reader is needed, and the job that would write it may reach none of the hosts the record's files are
     on, so it could test nothing. Not retryable: the fix is approving `approvable` (`hosts`) for the dataset on its
-    page, or, with none to approve, file URLs in the catalog record on a host a job may reach."""
+    page, or, with none to approve, file URLs in the catalog record on a host that can be approved."""
 
     def __init__(self, approvable: list[str]):
         self.approvable = self.hosts = approvable
         fix = (
             f"(host not allowed: {', '.join(approvable)}); approve them on the dataset's page, under Hosts"
             if approvable
-            else "(its URLs are on GitHub hosts no job reaches). Its catalog record needs file URLs on "
-            "`raw.githubusercontent.com`, which a person can approve for one dataset, or on another host"
+            else "(none of its URLs is on a host that can be approved). Its catalog record needs file URLs on "
+            "a host a job may reach"
         )
         super().__init__(
             f"a new reader is needed, and the job that writes one could reach none of this record's files {fix}"
@@ -355,7 +355,7 @@ def assert_pin(cfg: Config, pins: HarnessPinned) -> None:
 
 
 def with_hosts(spec: JobSpec, more: list[str]) -> JobSpec:
-    """The job with `more` hosts it may reach (those approved for its dataset, `usable_hosts`);
+    """The job with `more` hosts it may reach (those approved for its dataset);
     a job that reaches no host stays offline."""
     if not (spec.allow_hosts and more):
         return spec

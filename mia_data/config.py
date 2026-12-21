@@ -19,7 +19,7 @@ from typing import ClassVar, Literal
 import yaml
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
-from autodev.config import PROJECT_DIR, AgentCfg, TemporalCfg, is_github_host, load_dotenv
+from autodev.config import PROJECT_DIR, AgentCfg, TemporalCfg, load_dotenv
 from mia_core.config import AutonomyCfg, JudgeCfg, ServiceCfg, load_service_config, manifest_path
 from mia_core.layout import Layout
 
@@ -258,7 +258,6 @@ class Config(BaseModel):
         self._resolve_paths()
         self._check_limits()
         self._check_agent()
-        self._check_network()
         return self
 
     def _check_github(self) -> None:
@@ -297,12 +296,6 @@ class Config(BaseModel):
                     f"agent.{name} is not used by mia-data (job hosts come from the binding and network.*, "
                     "mounts from the job builders); remove it"
                 )
-
-    def _check_network(self) -> None:
-        """No GitHub host may be allowed to a job."""
-        for host in self.network.package_hosts:
-            if is_github_host(host):
-                raise ValueError(f"network: {host!r} is a GitHub host")
 
     @property
     def task_queue(self) -> str:

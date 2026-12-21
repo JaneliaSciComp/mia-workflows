@@ -14,7 +14,6 @@ def test_defaults(tmp_path):
     "override",
     [
         {"paths": {"state_dir": "{tmp}/work/s"}},
-        {"network": {"package_hosts": ["api.github.com"]}},
         {"limits": {"max_pr_revisions": 0}},
     ],
 )

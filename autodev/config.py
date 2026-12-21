@@ -40,16 +40,6 @@ STAGES = {
 }
 
 
-# Public file contents, read only: the one GitHub host a job may get, and only for a dataset a person approved it for.
-RAW_GITHUB = "raw.githubusercontent.com"
-
-
-def is_github_host(host: str) -> bool:
-    """True for github.com, githubusercontent.com and any of their subdomains."""
-    host = host.strip().lower().rstrip(".")
-    return any(host == base or host.endswith("." + base) for base in ("github.com", "githubusercontent.com"))
-
-
 class GitHubCfg(BaseModel):
     repo: str
     base_branch: str = "main"
@@ -194,9 +184,6 @@ class Config(BaseModel):
     def _check_agent(self) -> None:
         if self.agent.max_budget_usd is not None and self.agent.max_budget_usd <= 0:
             raise ValueError("agent.max_budget_usd must be positive")
-        for host in self.agent.allow_hosts:
-            if is_github_host(host):
-                raise ValueError(f"agent.allow_hosts: {host.strip()!r} would let the agent reach GitHub")
 
     def _check_mounts(self) -> None:
         """Extra mounts are read-only, absolute, and must not expose anything that holds credentials or trusted

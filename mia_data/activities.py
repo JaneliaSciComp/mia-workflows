@@ -31,7 +31,6 @@ from temporalio.exceptions import ApplicationError
 
 from autodev.activities import NO_COMMITS, PERMANENT_CSUB, permanent_errors
 from autodev.agent import hosts_marker
-from autodev.config import RAW_GITHUB
 from autodev.github import GitHubError
 from autodev.jobs import JobSpec
 from mia_core import autonomy
@@ -62,7 +61,7 @@ from mia_core.untrusted import write_atomic as write_atomic
 
 from . import catalog, snippets
 from . import publish as crop_publish
-from .binding import check_binding, hosts, network_hosts, record_gaps, record_urls, usable_hosts
+from .binding import check_binding, hosts, record_gaps, record_urls
 from .config import HUMAN_LABELS, STAGE_SENTENCES, STAGES, dataset_state, round_open
 from .fix import BASE_FILE as FIX_BASE
 from .fix import BRANCH as FIX_BRANCH
@@ -1389,17 +1388,16 @@ class Activities:
     async def _given(self, kind: str, args: JobArgs, snapshot_dir: Path | None) -> JobSpec:
         """The job's spec with every host the job is given: its own, each of which must be approved for its
         dataset (`check_usable`, as buffer-api answers; HostsNotAllowed otherwise), and the dataset's other
-        usable hosts (`usable_hosts`). A job that reaches no host (a judge) stays offline. A job whose
+        usable hosts. A job that reaches no host (a judge) stays offline. A job whose
         reservation took slots (`args.slot_hosts`) is given no host it holds no slot on: one approved since
         then is left out, and a host of its own that was not approved then is refused as it was then."""
         spec = self._spec(kind, args, snapshot_dir)
         if spec.allow_hosts:
             package_hosts = self.cfg.network.package_hosts
-            # a job's own hosts hold no GitHub one: raw GitHub is asked about, approved for one dataset alone
-            asked = [*(host for host in spec.allow_hosts if host not in package_hosts), RAW_GITHUB]
+            asked = [host for host in spec.allow_hosts if host not in package_hosts]
             noted = await asyncio.to_thread(self.registry.dataset_hosts, args.pins.record, asked)
             check_usable(spec, noted["usable"], package_hosts)  # before the usable patterns join the spec
-            more = usable_hosts(noted)
+            more = noted["usable"]
             if args.slot_hosts is not None:
                 held = {*args.slot_hosts, *package_hosts}
 
@@ -1429,7 +1427,7 @@ class Activities:
     @heartbeats
     async def submit(self, key: str, kind: str, args: JobArgs) -> str:
         """Build the job (the builders refuse a moved harness pin), refuse it a host that is not approved for its
-        dataset (`check_usable`, as buffer-api answers), let it reach every host that is (`usable_hosts`), refuse
+        dataset (`check_usable`, as buffer-api answers), let it reach every host that is, refuse
         hosts a fresh `csub probe` doesn't allow, and submit at most once per key. A refused host is reported for
         the dataset's page first. Returns the job id."""
         from csub import CsubError  # pixi-only dependency, imported where used (as autodev does)
@@ -1891,22 +1889,18 @@ class Activities:
 
     async def _reach_line(self, round_id: str) -> str:
         """The line of a snippets issue that says what the reader's job may reach: the hosts the dataset's files
-        are on that are approved for the dataset, then every other host approved for it (`usable_hosts`: a host
-        its own jobs were refused, a redirect target mostly, and `raw.githubusercontent.com`). autodev grants its
+        are on that are approved for the dataset, then every other host approved for it (a host
+        its own jobs were refused, a redirect target mostly). autodev grants its
         agent's job these, of what the policy allows, and no other approved host.
 
         NoReachableFiles when none is approved: the developer could read no file of the record, so it is not
         asked; the record's hosts a person could approve are reported for the dataset's page first."""
         urls, package_hosts = record_urls(self._record(round_id)), self.cfg.network.package_hosts
-        # what a person could approve, as buffer-api lists it at a start
-        approvable = [
-            host for host in network_hosts(urls, self.cfg.network, raw_github=True) if host not in package_hosts
-        ]
+        # what can be approved, as buffer-api lists it at a start
+        approvable = [host for host in hosts(urls, self.cfg) if host not in package_hosts]
         noted = await asyncio.to_thread(self.registry.dataset_hosts, self._pins(round_id).record, approvable)
-        usable = usable_hosts(noted)
-        record_hosts = [host for host in hosts(urls, self.cfg) if host not in package_hosts]
-        passing = [host for host in record_hosts if not missing_hosts([host], [*noted["usable"], *package_hosts])]
-        reach = list(dict.fromkeys([*passing, *usable]))
+        passing = [host for host in approvable if not missing_hosts([host], [*noted["usable"], *package_hosts])]
+        reach = list(dict.fromkeys([*passing, *noted["usable"]]))
         if not reach:
             await self._note_refused(round_id, approvable)
             raise NoReachableFiles(approvable)

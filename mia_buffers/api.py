@@ -33,7 +33,6 @@ from urllib.parse import parse_qsl, quote, unquote, urlparse, urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from autodev.config import RAW_GITHUB
 from mia_core.assets import ASSET_STATES
 from mia_core.checkout import code_version
 from mia_core.disk import Room, room
@@ -1677,7 +1676,7 @@ class BufferService:
             view["hosts"] = self._unapproved(row["key"])
             refused = (self.ledger.kv("refused_hosts") or {}).get(row["key"], [])
             # refused once, allowed by now; a name under a pattern that still waits is neither, and a name that is
-            # never approved (a GitHub host, an own host) waits for nobody and is not approved either
+            # never approved (an own host) waits for nobody and is not approved either
             waiting = view["hosts"]
             view["hosts_approved"] = sorted(
                 host
@@ -1985,10 +1984,7 @@ class BufferService:
         auto = {record: self._auto_hosts(record) for record in {record for ids in absent.values() for record in ids}}
         absent = {host: [record for record in ids if host not in auto[record]] for host, ids in absent.items()}
         absent = {host: ids for host, ids in absent.items() if ids}
-        # `per_dataset`: approving it lets these datasets' jobs reach it and no other dataset's, whatever the choice
-        scope = {RAW_GITHUB: {"per_dataset": True}}
-        rows = [{"host": host, "records": ids, **scope.get(host, {})} for host, ids in absent.items()]
-        return 200, {"hosts": rows}, {}
+        return 200, {"hosts": [{"host": host, "records": ids} for host, ids in absent.items()]}, {}
 
     def _hosts_action(self, *, query: dict[str, str], body: bytes, headers: dict[str, str]) -> Response:
         """Approve or withdraw hosts for the named datasets or for all, starting nothing. The page's buttons call
@@ -2018,8 +2014,6 @@ class BufferService:
             for host in parsed.hosts:
                 if reason := check.never_approved(host):
                     raise HttpError(422, f"{host!r} {reason} and is never approved")
-                if records is None and host == RAW_GITHUB:
-                    raise HttpError(422, f"{host!r} is approved for one dataset at a time, never for all")
             waiting: dict[int, list[str]] = {}
             if records is not None:
                 needed = self._needed(records=records)
@@ -2457,15 +2451,13 @@ class BufferService:
         yet, then regenerate the policy once; returns the rows it wrote. The rows are committed before the policy
         is written, so a generation elsewhere (`mia up`) reads them; when the policy cannot be written they are
         put back as they were and the PolicyError is raised. ValueError, with nothing written, for a host that is
-        never approved, or `raw.githubusercontent.com` for all datasets. `numbers` (record -> its dataset subject's
+        never approved. `numbers` (record -> its dataset subject's
         number) gives a record's row its own subject; a row of a record not in it takes `kind` and `number`."""
         check = self.hosts
         assert check is not None
-        for host, record in pairs:
+        for host, _ in pairs:
             if reason := check.never_approved(host):
                 raise ValueError(f"{host!r} {reason} and is never approved")
-            if host == RAW_GITHUB and not record:
-                raise ValueError(f"{host!r} is approved for one dataset at a time, never for all")
         now = datetime.now(UTC).isoformat()
         numbers = numbers or {}
         with self._lock:
@@ -2545,7 +2537,7 @@ class BufferService:
         sent again under its id, whatever the stage is by now. `approve_hosts` (only with `needed`, the hosts this
         run needs) is checked, approved and written to the timeline after every other refusal and before the
         action is recorded: for each dataset of the run that needs the host, or with `approve_for: all` for all
-        datasets, except `raw.githubusercontent.com`, which is only ever approved for its datasets."""
+        datasets."""
         kind, number = subject["kind"], subject["number"]
         self._accepts(subject, parsed)
         if parsed.action in HOLD_ACTIONS:
@@ -2560,10 +2552,10 @@ class BufferService:
                 starting = []
             self._auto_approve(starting)
         if (wanted := self._check_hosts(parsed, needed, kind, number)) is not None:
-            everyone = parsed.approve_for == "all"
-            system = [host for host in parsed.approve_hosts if everyone and host != RAW_GITHUB]
-            pairs = [(host, "") for host in system]
-            pairs += [(host, record) for host in parsed.approve_hosts if host not in system for record in wanted[host]]
+            if parsed.approve_for == "all":
+                pairs = [(host, "") for host in parsed.approve_hosts]
+            else:
+                pairs = [(host, record) for host in parsed.approve_hosts for record in wanted[host]]
             try:
                 written = self._approve_pairs(pairs, by=actor, kind=kind, number=number)
             except PolicyError as error:

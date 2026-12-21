@@ -3400,7 +3400,7 @@ CARD_ENTRIES = [
         },
     },
     {"host": "*.dl.files.example", "why": ["refused"], "state": "waiting", "approval": None},
-    {"host": "raw.githubusercontent.com", "why": ["record"], "state": "waiting", "approval": None},
+    {"host": "github.com", "why": ["record"], "state": "waiting", "approval": None},
     {
         "host": "gone.example.org",
         "why": ["record", "refused"],
@@ -3436,8 +3436,8 @@ CARD_ENTRIES = [
 
 def test_the_hosts_card_says_how_each_host_stands_and_offers_what_fits() -> None:
     """Each host a dataset needs says how it stands, and offers the buttons that change that: a host waiting for
-    approval for this dataset or for all, one approved for this dataset for all or to withdraw; raw GitHub is never
-    offered for all datasets, and a system approval is withdrawn on the Hosts page."""
+    approval for this dataset or for all, one approved for this dataset for all or to withdraw; a system approval
+    is withdrawn on the Hosts page."""
     out = run_js(
         "print(input.map(entry => [standingWords(entry), cardButtons(entry)]));",
         {"hosts.js": "standingWords, cardButtons"},
@@ -3448,9 +3448,9 @@ def test_the_hosts_card_says_how_each_host_stands_and_offers_what_fits() -> None
         ["allowed by the base policy", []],
         ["approved for this dataset 2026-12-11 automatically", ["For all datasets", "Withdraw"]],
         ["not approved", ["For this dataset", "For all datasets"]],
-        ["not approved", ["For this dataset"]],
+        ["not approved", ["For this dataset", "For all datasets"]],
         ["withdrawn 2026-12-10 by page", ["For this dataset", "For all datasets"]],
-        ["approved for this dataset 2026-12-09 by page", ["Withdraw"]],
+        ["approved for this dataset 2026-12-09 by page", ["For all datasets", "Withdraw"]],
     ]
 
 
@@ -3655,8 +3655,8 @@ def hosts_page(arg: str, answer: dict, auto: bool, presses: list[list[str]], typ
 
 def test_the_hosts_pages_buttons_post_what_each_row_is_for() -> None:
     """Each button of the Hosts page posts the host for the datasets that wait for it, for all datasets, takes a
-    system approval back, or approves a withdrawn row again for what it was for; the field approves for all. Raw
-    GitHub is never offered for all datasets, and the base policy's hosts cannot be withdrawn."""
+    system approval back, or approves a withdrawn row again for what it was for; the field approves for all. The
+    base policy's hosts cannot be withdrawn."""
     out = hosts_page(
         "",
         HOSTS_ANSWER,
@@ -3698,7 +3698,7 @@ def test_the_hosts_pages_buttons_post_what_each_row_is_for() -> None:
         [*HOSTS_ANSWER["hosts"][:5], HOSTS_ANSWER["hosts"][-1]],
     )
     assert offered == [[], ["Withdraw"], ["For all datasets"], ["For its datasets", "For all datasets"],
-                       ["For its datasets"], ["For its datasets", "For all datasets"]]  # fmt: skip
+                       ["For its datasets", "For all datasets"], ["For its datasets", "For all datasets"]]  # fmt: skip
 
 
 def test_a_hosts_table_is_sorted_by_a_click_on_a_header_and_hosts_in_domain_order() -> None:
