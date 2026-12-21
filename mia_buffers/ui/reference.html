@@ -1108,7 +1108,8 @@ nothing.</p>
 repositories pin its output.</p>
 <p>Registration writes the cut into the volume as <code>cut</code>: the axis and each split's range.</p>
 <p>buffer-api refuses a candidate that reads, at any level, outside the volume or its split's range
-(<code>sampler.misplaced</code>).</p>
+(<code>sampler.misplaced</code>). A reader takes the edge of a crop from the candidate's own <code>patch</code>,
+so a candidate whose <code>patch</code> is not the buffer's is refused too.</p>
 <p>A row without a <code>split</code> gets the spec's fractions and seed with a logged warning. A non-empty
 <code>splits.stratify_by</code> is a plan error.</p>
 <h3 id="reference-crop-sizes">Crop sizes</h3>

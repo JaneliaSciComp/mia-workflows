@@ -5322,6 +5322,15 @@ def test_a_volume_whose_candidates_are_not_its_rules_size_is_refused(tmp_path):
     assert put(flat, deep_body()) == (422, "size z 32 is not the buffer's (1)")  # a size the buffer does not have
 
 
+def test_a_candidate_of_another_patch_than_the_buffers_is_refused(tmp_path):
+    """A reader takes a crop's edge from the candidate's `patch`: one larger than the buffer's, which the ranges
+    are checked by, would be read into the next split's range."""
+    s = deep_service(tmp_path)
+    wide = {**plane_candidate(4), "patch": 512}
+    assert put(s, plane_body(samples={"val": [wide]})) == (422, "val candidate 0: patch 512 where the buffer's is 256")
+    assert put(s, deep_body(samples={"train": [{**deep_candidate(0), "patch": 128}]}))[0] == 422
+
+
 def test_a_level_outside_the_volume_or_its_splits_range_is_refused(tmp_path):
     s = deep_service(tmp_path)
     assert (
