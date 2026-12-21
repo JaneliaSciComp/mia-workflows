@@ -818,7 +818,7 @@ async def test_partial_approve_sets_the_floor_and_a_rebuild_respects_it(env):
         assert state.accepted == {"TEM": 1.0, "SEM": 0.0}
         assert "below ready.min_fraction 1: SEM 0/1, approved" in m.of("set_stage")[-1][2]
         await h.signal(MiaBuffer.degraded, DegradedSignal(["a"], "pyramid missing", "i7-e11"))
-        await until(lambda: any(c[0] == "rebuilt a" for c in m.of("comment")), m=m)
+        await until(lambda: any(c[0] == "rebuilt 1 dataset" for c in m.of("comment")), m=m)
         state = await h.query(MiaBuffer.status)
     assert state.stage == "serving" and "stopped" not in m.stages and dataset(state, "a").rebuilds == 1
 
@@ -879,7 +879,7 @@ async def test_the_gate_opens_once_the_finished_datasets_carry_enough_of_the_wei
         await idle(h, m, "staged")
         board = m.of("set_stage")[-1][2]
         assert dataset(await h.query(MiaBuffer.status), "b").status == "staging"
-        assert "Still running: `b`." in board
+        assert "Still running: 1 dataset." in board
         assert "Of the weight in play: 95% servable, 0% failed, 5% unfinished (ready.finished_weight 0.9)." in board
         await approve_staged(h, m)
         await idle(h, m, "serving")
@@ -933,7 +933,7 @@ async def test_a_dataset_that_lands_at_an_open_gate_gets_a_fresh_board_while_ano
         m.gates["b"].set()
         await until(lambda: any("`b` | servable" in c[0] for c in staged_comments(m)), m=m)
         (board,) = [c[0] for c in staged_comments(m) if "`b` | servable" in c[0]]
-    assert "Still running: `c`." in board and "95% servable, 0% failed, 5% unfinished" in board
+    assert "Still running: 1 dataset." in board and "95% servable, 0% failed, 5% unfinished" in board
     assert m.stages == ["planning", "sourcing", "staged"]
 
 
@@ -963,7 +963,7 @@ async def test_weight_that_waits_for_space_is_on_neither_side_of_the_share(env):
         board = m.of("set_stage")[-1][2]
         state = await h.query(MiaBuffer.status)
     assert dataset(state, "big").status == "blocked" and dataset(state, "c").status == "staging"
-    assert "Waiting: `big`." in board and "Still running: `c`." in board
+    assert "Waiting: 1 dataset." in board and "Still running: 1 dataset." in board
     assert "95% servable, 0% failed, 5% unfinished" in board
 
 
@@ -1081,7 +1081,7 @@ async def test_gate_waits_while_a_drop_is_pending(env):
     m = Mocks()
     async with started(env, m, signal="go") as h:
         await idle(h, m, "staged")
-        assert "Waiting: `bcss`" in m.of("set_stage")[-1][2]
+        assert "Waiting: 1 dataset." in m.of("set_stage")[-1][2]
         await h.signal(MiaBuffer.dropped, "bcss")
         await until(lambda: len(m.of("register_dataset")) == 2, m=m)
         await until(lambda: staged_comments(m), m=m)
@@ -1776,7 +1776,8 @@ async def test_the_staged_gate_opens_over_a_dataset_that_waits_for_a_host_slot(e
         state = await h.query(MiaBuffer.status)
         assert sorted(d.status for d in state.datasets) == ["servable", "waiting-slot"]
         (waits,) = [d.record for d in state.datasets if d.status == "waiting-slot"]
-        assert f"Waiting: `{waits}`" in m.of("set_stage")[-1][2]
+        board = m.of("set_stage")[-1][2]
+        assert "Waiting: 1 dataset." in board and f"| `{waits}` | waiting-slot |" in board
         await env.sleep(timedelta(minutes=5))
         await until(lambda: len(m.of("register_dataset")) == 2, m=m)
         await settled(h, m)
@@ -2237,7 +2238,7 @@ async def test_degraded_rebuilds_from_the_raw_cache(env):
         await approve(h, m)
         await ready(h, m)
         await h.signal(MiaBuffer.degraded, DegradedSignal(["u937"], "pyramid missing: u937/v0.zarr", "i7-e11"))
-        await until(lambda: any(c[0] == "rebuilt u937" for c in m.of("comment")), m=m)
+        await until(lambda: any(c[0] == "rebuilt 1 dataset" for c in m.of("comment")), m=m)
         await h.signal(MiaBuffer.degraded, DegradedSignal(["u937"], "pyramid missing: u937/v0.zarr", "i7-e11"))
         await until(lambda: len(m.of("missing_records")) == 3, m=m)
         await settled(h, m)
@@ -2263,7 +2264,7 @@ async def test_degraded_manual_dataset_rebuilds_without_a_new_drop(env):
         await h.signal(MiaBuffer.dropped, "bcss")
         await ready(h, m)
         await h.signal(MiaBuffer.degraded, DegradedSignal(["bcss"], "pyramid missing: bcss/v0.zarr"))
-        await until(lambda: any(c[0] == "rebuilt bcss" for c in m.of("comment")), m=m)
+        await until(lambda: any(c[0] == "rebuilt 1 dataset" for c in m.of("comment")), m=m)
         state = await h.query(MiaBuffer.status)
     assert len(m.of("comment_drop")) == 1 and m.of("verify_drop") == [("bcss",)]
     assert dataset(state, "bcss").rebuilds == 1 and m.of("prepare_stage") == [("bcss",), ("bcss", 1)]
@@ -2275,7 +2276,7 @@ async def test_a_rebuild_reads_upstream_and_does_not_ask_for_the_raw_cache(env):
         await approve(h, m)
         await ready(h, m)
         await h.signal(MiaBuffer.degraded, DegradedSignal(["u937"], "pyramid missing: u937/v0.zarr", "i7-e11"))
-        await until(lambda: any(c[0] == "rebuilt u937" for c in m.of("comment")), m=m)
+        await until(lambda: any(c[0] == "rebuilt 1 dataset" for c in m.of("comment")), m=m)
         state = await h.query(MiaBuffer.status)
     assert not m.of("raw_ready") and dataset(state, "u937").status == "servable"
     rebuild = m.of("submit")[1][1]
@@ -2292,7 +2293,7 @@ async def test_a_rebuild_follows_the_binding_not_the_plans_manual_mark(env):
         await approve(h, m)
         await ready(h, m)
         await h.signal(MiaBuffer.degraded, DegradedSignal(["u937"], "pyramid missing: u937/v0.zarr", "i7-e11"))
-        await until(lambda: any(c[0] == "rebuilt u937" for c in m.of("comment")), m=m)
+        await until(lambda: any(c[0] == "rebuilt 1 dataset" for c in m.of("comment")), m=m)
         state = await h.query(MiaBuffer.status)
     assert not m.of("raw_ready") and not m.of("comment_drop") and dataset(state, "u937").status == "servable"
     assert [args[1].hosts for args in m.of("submit")] == [["zenodo.org"]] * 2
@@ -2341,7 +2342,7 @@ async def test_degraded_without_dropped_files_is_stopped_only_below_the_floor(en
         state = await h.query(MiaBuffer.status)
     assert m.of("raw_ready") == [("a",), ("b",)] and dataset(state, "b").status == "failed"
     detail = m.of("set_stage")[-1][1]
-    assert "a, b" in detail and "TEM" in detail
+    assert "): 2 datasets;" in detail and "TEM" in detail
 
 
 async def test_waiters_share_one_ticker(env):
@@ -2490,7 +2491,7 @@ async def test_a_rebuild_another_buffer_finished_while_this_one_waited_is_reused
         await h.signal(MiaBuffer.degraded, DegradedSignal(["u937"], "pyramid missing: u937/v0.zarr", "i7-e11"))
         await waits_on_lock(h, "u937")
         await env.sleep(timedelta(minutes=3))
-        await until(lambda: any(c[0] == "rebuilt u937" for c in m.of("comment")), m=m)
+        await until(lambda: any(c[0] == "rebuilt 1 dataset" for c in m.of("comment")), m=m)
         state = await h.query(MiaBuffer.status)
     assert len(m.of("submit")) == 1 and m.of("prepare_stage") == [("u937",)]
     assert m.of("read_stage") == [("u937",), ("u937", 1)] and len(m.of("register_dataset")) == 2
@@ -2578,7 +2579,7 @@ async def test_replay_buffer_history_d_rebuild(recorder):
             await approve(h, m)
             await ready(h, m)
             await h.signal(MiaBuffer.degraded, DegradedSignal(["u937"], "pyramid missing: u937/v0.zarr", "i7-e11"))
-            await until(lambda: any(c[0] == "rebuilt u937" for c in m.of("comment")), m=m)
+            await until(lambda: any(c[0] == "rebuilt 1 dataset" for c in m.of("comment")), m=m)
             await until(lambda: m.board.count(("u937", "servable")) == 2, m=m)  # the rebuild is on the board
             assert len(m.of("submit")) == 2 and len(m.of("missing_records")) == 2
             REBUILD_HISTORY.write_text(json.dumps(_scrub((await h.fetch_history()).to_json_dict()), indent=1) + "\n")
@@ -2763,7 +2764,7 @@ async def test_prep_round_opens_nudges_and_closes_done(env):
     assert round_id == "p8-e21" and [o.outcome for o in outcomes] == ["opened", "prepared", "in-progress"]
     # b settled at the nudge; every record is looked at once more before the request ends
     assert m.of("prep_status") == [(["a", "c"],), (["a", "c"],), (["a", "b", "c"],)]
-    assert "`a`" in m.of("set_prep_stage")[-1][1] and "`b`" in m.of("set_prep_stage")[-1][1]
+    assert m.of("set_prep_stage")[-1][0] == "done" and "requested datasets are prepared" in m.of("result")[-1][1]
     assert m.of("refuse_label") == [("prep:go", workflows.BUSY, "22")]
     assert state.settled == {"a": "prepared", "b": "prepared", "c": "prepared"} and state.stage == "done"
     # `requested` is the request's one pass: the write that sets `done` carries its result
@@ -2781,8 +2782,8 @@ async def test_prep_stopped_on_timeout(env):
         await prep_settled(h, m, "stopped")
         state = await h.query(workflows.MiaPrep.status)
     detail = m.of("set_prep_stage")[-1][1]
-    assert m.stages == ["requested", "stopped"] and "`b`" in detail and "`c`" in detail and "`a`" not in detail
-    assert "`b` (working)" in detail and state.settled == {"a": "prepared", "c": "needs human"}
+    assert m.stages == ["requested", "stopped"] and "says why: 1 dataset; not prepared after" in detail
+    assert detail.endswith("days: 1 dataset") and state.settled == {"a": "prepared", "c": "needs human"}
     # the write that sets `stopped` carries the pass that ended there, with what it came to
     assert m.of("result") == [("requested", "1 of 3 requested datasets are prepared.", "stopped")]
 
@@ -2794,7 +2795,7 @@ async def test_prep_is_done_when_each_dataset_is_prepared_or_shelved(env):
     async with prep_started(env, m) as h:
         await polled(env, m, 1)
         await prep_settled(h, m, "done")
-    assert m.stages == ["requested", "done"] and m.of("set_prep_stage")[-1][1] == "prepared: `a`; shelved: `b`, `c`"
+    assert m.stages == ["requested", "done"] and m.of("set_prep_stage")[-1][1] == ""
     assert m.of("result") == [("requested", "1 of 3 requested datasets are prepared, 2 shelved.", "done")]
 
 
@@ -2836,16 +2837,16 @@ async def test_prep_follows_a_dataset_that_was_revoked_after_it_settled(env):
     assert state.settled == {"a": "prepared", "b": "prepared", "c": "shelved"}
 
 
-async def test_prep_stops_naming_a_dataset_that_stays_revoked(env):
+async def test_prep_stops_on_a_dataset_that_stays_revoked(env):
     """Every dataset had settled when the request started, and a's saved set was rejected since with no rework
-    that prepares it: the request rests at `stopped` naming a, never at `done`."""
+    that prepares it: the request rests at `stopped` counting a, never at `done`."""
     statuses = {"a": "revoked", "b": "prepared", "c": "shelved"}
     outcomes = {"a": PrepOutcome("a", "prepared"), "b": PrepOutcome("b", "prepared"), "c": PrepOutcome("c", "shelved")}
     m = PrepMocks(outcomes=outcomes, statuses=statuses, days=SHORT_DAYS)
     async with prep_started(env, m) as h:
         await prep_settled(h, m, "stopped")
         state = await h.query(workflows.MiaPrep.status)
-    assert m.stages == ["requested", "stopped"] and "`a` (revoked)" in m.of("set_prep_stage")[-1][1]
+    assert m.stages == ["requested", "stopped"] and m.of("set_prep_stage")[-1][1].endswith("days: 1 dataset")
     assert state.settled == {"b": "prepared", "c": "shelved"}
 
 
@@ -2871,7 +2872,7 @@ async def test_a_stopped_request_moves_to_done_when_told_its_datasets_settled(en
         await h.signal(workflows.MiaPrep.go, ev("go", "21"))  # a redelivery, sent to see the recheck was handled
         await settled(h, m)
     assert m.of("prep_status") == [(["c"],), *[(["a", "b", "c"],)] * 4]
-    detail = "2 of 3 requested datasets are prepared, 1 shelved. prepared: `a`, `b`; shelved: `c`"
+    detail = "2 of 3 requested datasets are prepared, 1 shelved."
     assert m.of("set_prep_stage")[-1] == ("done", detail)
     assert state.stage == "done" and state.settled == {"a": "prepared", "b": "prepared", "c": "shelved"}
 
@@ -2910,7 +2911,9 @@ async def test_prep_a_failed_nudge_settles_that_record_alone(env):
     # the poll, the last look at every record, the look as it rests
     assert m.of("prep_status") == [(["a"],), (["a", "b", "c"],), (["a", "b", "c"],)]
     detail = m.of("set_prep_stage")[-1][1]
-    assert "`b`, `c`" in detail and "unclear modality" not in detail  # the outcomes table has each one's reason
+    assert (
+        "says why: 2 datasets" in detail and "unclear modality" not in detail
+    )  # the outcomes table has each one's reason
     assert "`a`" not in detail and state.settled == {"a": "prepared", "b": "needs human", "c": "needs human"}
 
 
@@ -2932,8 +2935,8 @@ async def test_prep_follows_a_dataset_until_its_status_says_a_human_is_needed(en
     assert m.of("prep_status")[:4] == [(["a", "b", "c"],), (["a", "b"],), (["a"],), (["a"],)]
     assert state.settled == {"a": "needs human", "b": "stopped", "c": "prepared"}
     detail = m.of("set_prep_stage")[-1][1]
-    assert "needs a human, the outcomes table or its dataset's page says why: `a`" in detail
-    assert "its round was ended and it is not prepared: `b`" in detail and "`c`" not in detail
+    assert "needs a human, the outcomes table or its dataset's page says why: 1 dataset" in detail
+    assert "its round was ended and it is not prepared: 1 dataset" in detail and "not prepared after" not in detail
 
 
 async def test_prep_cancel_stops_opening_issues(env):
@@ -3134,7 +3137,7 @@ async def test_a_revoked_signal_unregisters_the_record_and_serves_on_at_the_floo
         state = await h.query(MiaBuffer.status)
     assert m.of("unregister_volumes") == [("i7-e11", "a")]
     assert dataset(state, "a").status == "failed" and dataset(state, "a").reason == "revoked: quarantined: a/v0.zarr"
-    assert state.stage == "serving" and any("serving without `a`" in c[0] for c in m.of("comment"))
+    assert state.stage == "serving" and any("serving without 1 dataset" in c[0] for c in m.of("comment"))
 
 
 async def test_a_revoked_signal_below_the_floor_is_stopped(env):

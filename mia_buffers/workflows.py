@@ -61,7 +61,7 @@ with workflow.unsafe.imports_passed_through():
         job_key,
         round_prefix,
     )
-    from .status import render_ready, render_staged
+    from .status import counted, render_ready, render_staged
 
 GO, APPROVE = "buffer:go", "buffer:approve"
 BUSY = "busy, ignored: a round is already running. Cancel it first, or ask again once it has ended."
@@ -232,14 +232,6 @@ def _prep_count(records: list[str], settled: dict[str, str]) -> str:
     prepared, shelved = (sum(settled.get(record) == state for record in records) for state in PREP_DONE)
     set_aside = f", {shelved} shelved" if shelved else ""
     return f"{prepared} of {len(records)} requested datasets are prepared{set_aside}."
-
-
-def _prep_done(records: list[str], settled: dict[str, str]) -> str:
-    """The detail of a request's `done`: its prepared records, then its shelved ones if any."""
-    named = {
-        state: ", ".join(f"`{record}`" for record in records if settled.get(record) == state) for state in PREP_DONE
-    }
-    return f"prepared: {named['prepared'] or 'none'}" + (f"; shelved: {named['shelved']}" if named["shelved"] else "")
 
 
 def _pass_begun(state: BufferState | PrepState, stage: str, opened: bool, carried: int = 0) -> None:
@@ -1324,7 +1316,7 @@ class MiaBuffer:
         for dataset in hit:
             await self._act("unregister_volumes", state.buffer_id, dataset.record, seconds=300, result_type=list[str])
             await self._fail(dataset, f"revoked: {signal.reason}")
-        records = ", ".join(f"`{dataset.record}`" for dataset in hit)
+        records = counted(len(hit))
         if not self._ready_now():
             below = ", ".join(self._below())
             await self._finish(
@@ -1382,7 +1374,7 @@ class MiaBuffer:
 
     async def _end_rebuild(self) -> bool:
         """Every degraded dataset is servable again or failed: stay while every group is at its floor (say which
-        were rebuilt), else `stopped` naming the records. False: the round is over."""
+        were rebuilt), else `stopped` counting the records. False: the round is over."""
         state = self.state
         assert state.round_id
         await self._close_rebuild()
@@ -1390,7 +1382,7 @@ class MiaBuffer:
         datasets = [dataset for dataset in state.datasets if dataset.record in degraded]
         if not self._ready_now():
             gone = [d for d in state.datasets if d.status != "servable" and (d in datasets or d.reason == RAW_GONE)]
-            records = ", ".join(sorted(d.record for d in gone))
+            records = counted(len(gone))
             await self._finish(
                 "stopped",
                 f"pyramids missing ({self.degraded_reason}): {records}; these weighting groups are now below "
@@ -1399,7 +1391,7 @@ class MiaBuffer:
             return False
         if rebuilt := sorted(d.record for d in datasets if d.status == "servable"):
             await self._comment(
-                f"rebuilt {', '.join(rebuilt)}", f"rebuilt {state.round_id} {' '.join(rebuilt)} {self.progress}"
+                f"rebuilt {counted(len(rebuilt))}", f"rebuilt {state.round_id} {' '.join(rebuilt)} {self.progress}"
             )
         return True
 
@@ -2455,7 +2447,7 @@ class MiaPrep:
             return workflow.logger.warning("issue #%d: recheck failed: %s", state.issue, error_message(error))
         if all(found.get(record) in PREP_DONE for record in records):
             state.settled = {record: found[record] for record in records}
-            await self._stage("done", f"{_prep_count(records, found)} {_prep_done(records, found)}")
+            await self._stage("done", _prep_count(records, found))
 
     async def _prep_status(self, records: list[str]) -> dict[str, str]:
         """Each record's word as the request follows it (`prep_status`), as it is called now."""
@@ -2518,7 +2510,7 @@ class MiaPrep:
                 state.settled[record] = outcome.outcome
             elif outcome.outcome in PREP_HUMAN:  # mia-data will not get to it without a human
                 state.settled[record] = "needs human"
-        try:  # best effort: the outcomes stay in the state, and the final stage names the records that need a human
+        try:  # best effort: the outcomes stay in the state, and the final stage counts the records that need a human
             await self._act("comment_prep", state.issue, state.round_id, state.outcomes)
         except ActivityError as error:
             workflow.logger.error("issue #%d: could not post the outcomes: %s", state.issue, error_message(error))
@@ -2559,15 +2551,15 @@ class MiaPrep:
                 break
         self._found(_prep_count(pins.records, state.settled))
         if not stuck:
-            return await self._stage("done", _prep_done(pins.records, state.settled))
-        humans = [f"`{record}`" for record in stuck if state.settled.get(record) == "needs human"]
-        ended = [f"`{record}`" for record in stuck if state.settled.get(record) == "stopped"]
-        waiting = [f"`{record}` ({last.get(record, 'unprepared')})" for record in stuck if record not in state.settled]
+            return await self._stage("done")  # the pass's result says how many are prepared
+        humans = sum(state.settled.get(record) == "needs human" for record in stuck)
+        ended = sum(state.settled.get(record) == "stopped" for record in stuck)
+        waiting = sum(record not in state.settled for record in stuck)
         why = "the outcomes table or its dataset's page says why"
         detail = "; ".join(
-            ([f"needs a human, {why}: {', '.join(humans)}"] if humans else [])
-            + ([f"its round was ended and it is not prepared: {', '.join(ended)}"] if ended else [])
-            + ([f"not prepared after {pins.timeout_days:g} days: {', '.join(waiting)}"] if waiting else [])
+            ([f"needs a human, {why}: {counted(humans)}"] if humans else [])
+            + ([f"its round was ended and it is not prepared: {counted(ended)}"] if ended else [])
+            + ([f"not prepared after {pins.timeout_days:g} days: {counted(waiting)}"] if waiting else [])
         )
         await self._stage("stopped", detail)
         # buffer-api tells a request at `stopped` of a dataset that settles: one that settled between the look

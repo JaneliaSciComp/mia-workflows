@@ -410,10 +410,10 @@ def test_render_staged_lists_outcomes_groups_and_the_call_to_action():
         "`brightfield` 0/1 **below**" in text and "`confocal` 1/1," in text and "`confocal` 1/1 **below**" not in text
     )
     assert "ready.min_fraction 1" in text and "train 2, val 1, test 0" in text and "2.0 MB" in text
-    assert "Waiting: `bcss`" in text and CALL_TO_ACTION in text and "Still running" not in text
+    assert "Waiting: 1 dataset." in text and CALL_TO_ACTION in text and "Still running" not in text
 
 
-def test_render_staged_at_a_gate_with_jobs_running_names_them_and_the_shares():
+def test_render_staged_at_a_gate_with_jobs_running_counts_them_and_the_shares():
     """Spec finished-weight §5.3: the datasets still running, the weight in play as servable, failed and
     unfinished against the setting, and a call to action that says the rest joins."""
     shares = {"servable": 0.882, "failed": 0.059, "unfinished": 0.059}
@@ -421,7 +421,7 @@ def test_render_staged_at_a_gate_with_jobs_running_names_them_and_the_shares():
     text = render_staged(
         [("a", "servable", ""), ("b", "staging", ""), ("c", "pending", "")], {"TEM": (1, 3)}, 1.0, summary
     )
-    assert "Still running: `b`, `c`." in text
+    assert "Still running: 2 datasets." in text
     assert "Of the weight in play: 88% servable, 6% failed, 6% unfinished (ready.finished_weight 0.9)." in text
     assert "the datasets still running join the buffer as they land" in text and CALL_TO_ACTION not in text
 
@@ -2235,12 +2235,12 @@ async def test_keeper_signals_degraded_revoked_and_retire(acts, keeper_server, m
         (
             acts.cfg.workflow_id(16),
             "revoked",
-            [RevokedSignal(["rec-h"], ["rec-h/v0"], "quarantined: rec-h/v0", "i16-e17")],
+            [RevokedSignal(["rec-h"], ["rec-h/v0"], "quarantined: 1 volume of 1 dataset", "i16-e17")],
         ),
         (
             acts.cfg.workflow_id(2),
             "degraded",
-            [DegradedSignal(["rec-a", "rec-b"], "pyramid missing: rec-a/v0.zarr, rec-b/v0.zarr", "i2-e3")],
+            [DegradedSignal(["rec-a", "rec-b"], "pyramid missing: 2 volumes of 2 datasets", "i2-e3")],
         ),
         (acts.cfg.workflow_id(6), "retire", [None, "i6-e7"]),
     ]

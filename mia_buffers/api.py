@@ -87,6 +87,7 @@ from .repair import CATALOG, WORK_DIR
 from .sampler import Level, Volume, capacity, draw, draw_frozen, fits, misplaced, of_dims, servable
 from .spec import DIMS, SpecError, load_prep_text, load_spec_text, shape_errors, spec_text_hash
 from .specmap import facts
+from .status import counted
 from .stream import Changes
 from .sync import scan_assets, scan_storage
 from .throughput import by_level, by_minute, summary
@@ -334,7 +335,7 @@ def _action_entry(action: dict) -> tuple[str, str]:
     if payload.get("plan_first"):
         text += " (plan first)"
     if payload.get("records"):
-        text += ": " + ", ".join(f"`{neutralize(record)}`" for record in payload["records"])
+        text += f": {counted(len(payload['records']))}"
     if payload.get("record"):
         text += f": `{neutralize(payload['record'])}`"
     if note := payload.get("note"):
