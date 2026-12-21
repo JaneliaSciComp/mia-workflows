@@ -667,7 +667,8 @@ export function showDesigner() {
   planTable = pagedTable("plan", {
     source: planPage,
     cols: PLAN_COLS,
-    sort: "decision",
+    sort: "share",
+    dir: "desc",
     search: "search id, title, modality, licence",
     empty: "No dataset fits this definition.",
   });
