@@ -404,7 +404,12 @@ async function viewBuffer(root, id, refresh) {
                 (status.quarantined || []).length
                   ? [
                       "quarantined",
-                      el("span", { class: "pills" }, assetPill("quarantined"), " " + status.quarantined.join(", ")),
+                      el(
+                        "span",
+                        { class: "pills" },
+                        assetPill("quarantined"),
+                        " " + plural(status.quarantined.length, "volume"),
+                      ),
                     ]
                   : null,
               ])

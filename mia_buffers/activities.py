@@ -139,7 +139,7 @@ from .repair import standing
 from .select import decide_all
 from .spec import SpecError, load_prep_text, load_spec
 from .specmap import facts
-from .status import render_drop_comment, render_plan_comment
+from .status import counted, render_drop_comment, render_plan_comment
 
 if TYPE_CHECKING:
     from temporalio.client import Client
@@ -1832,12 +1832,12 @@ class Activities:
         missing, quarantined = status.get("missing") or [], status.get("quarantined") or []
         if quarantined:  # a revocation (spec autonomous-gates §6): the buffer unregisters these volumes
             records = sorted({str(volume).split("/", 1)[0] for volume in quarantined})
-            reason = "quarantined: " + ", ".join(quarantined)
+            reason = f"quarantined: {counted(len(quarantined), 'volume')} of {counted(len(records))}"
             signal = RevokedSignal(records, [str(volume) for volume in quarantined], text(reason, 500), buffer_id)
             signals.append(("revoked", [signal], ",".join(records)))
         if missing:
             records = sorted({volume.split("/", 1)[0] for volume in missing})
-            reason = "pyramid missing: " + ", ".join(missing)
+            reason = f"pyramid missing: {counted(len(missing), 'volume')} of {counted(len(records))}"
             signals.append(("degraded", [DegradedSignal(records, text(reason, 500), buffer_id)], ",".join(records)))
         # unused since the later of its newest event and the last consumer seen: nothing is training on it
         used = max(float(latest["at"]), float(buffer.get("consumers_seen") or 0))

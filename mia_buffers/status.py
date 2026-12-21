@@ -11,6 +11,11 @@ from mia_data.status import render_links, safe_text
 COMMENT_LIMIT = 60_000  # GitHub allows 65,536 characters; leave room for the marker and links
 
 
+def counted(n: int, one: str = "dataset") -> str:
+    """`1 dataset`, `3 datasets`: a sentence counts the datasets, and a table names them."""
+    return f"{n} {one}{'' if n == 1 else 's'}"
+
+
 def _in_pool(row: dict) -> bool:
     return bool(row.get("admitted")) and bool((row.get("fit") or {}).get("ok"))
 
@@ -115,8 +120,9 @@ def render_staged(
 ) -> str:
     """The staged gate's comment (spec §15): every dataset's outcome (`(record, status, reason)`, a failure with its
     error), each weighting group's servable/total against `min_fraction` with the short ones marked, volumes per
-    split, bytes on disk, the datasets still waiting, at a gate that opened while jobs run the datasets still
-    running and the shares of the weight in play, and what to do next."""
+    split, bytes on disk, how many datasets still wait, at a gate that opened while jobs run how many still
+    run and the shares of the weight in play, and what to do next. The table names the datasets, the sentences
+    count them."""
     served = sum(1 for _, status, _ in datasets if status == "servable")
     lines: list[str] = []
     budget = COMMENT_LIMIT - 2_000  # room for the head, the groups, the summary and the call to action
@@ -136,11 +142,11 @@ def render_staged(
         for group, (servable, total) in sorted(groups.items())
     )
     splits = ", ".join(f"{safe_text(split)} {count}" for split, count in summary.servable.items())
-    waiting = f"\nWaiting: {', '.join(f'`{safe_text(r)}`' for r in summary.waiting)}." if summary.waiting else ""
+    waiting = f"\nWaiting: {counted(len(summary.waiting))}." if summary.waiting else ""
     if summary.running:
         shares = ", ".join(f"{summary.shares.get(name, 0):.0%} {name}" for name in ("servable", "failed", "unfinished"))
         waiting += (
-            f"\nStill running: {', '.join(f'`{safe_text(r)}`' for r in summary.running)}."
+            f"\nStill running: {counted(len(summary.running))}."
             f"\nOf the weight in play: {shares} (ready.finished_weight {summary.finished_weight:g})."
         )
     return (
