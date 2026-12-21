@@ -672,7 +672,7 @@ reported in <code>act</code> mode and that report is not overdue by three of its
 subject's record (the case's <code>awaits</code>). The person who has to act is outside this system.</li>
 <li>A case the agent gave up on makes the status <code>needs human</code> until the subject's revision moves.</li>
 <li>A phase of <code>waiting</code> or <code>stopped</code> with neither of these cases is
-<code>needs human</code>.</li>
+<code>needs human</code>. The two sections below name the subjects that wait and are <code>working</code>.</li>
 </ul>
 <h3 id="reference-a-set-the-crop-judge-is-looking-at">A set the crop judge is looking at</h3>
 <p>A dataset at <code>review</code> waits for a verdict on a set of crops. An active crop judge gives its verdict
@@ -683,6 +683,14 @@ dataset at <code>review</code>, the dataset reads <code>working</code> (<code>ju
 write that puts the set under review. The round writes the sets again, alone, before it waits for a person.</p>
 <p>A verdict of the judge that takes the round on is an approval or a set sent back. The stage write that follows
 says it.</p>
+<h3 id="reference-a-buffer-with-datasets-still-to-be-staged">A buffer with datasets still to be staged</h3>
+<p>A buffer round is offered at <code>staged</code> once enough of its sampling weight has finished, and its other
+datasets go on being staged. Approve is offered from then on, and nothing waits for a person yet.</p>
+<p>A buffer at <code>staged</code> reads <code>working</code> while its round still has datasets to stage
+(<code>Ledger.still_staging</code>). That is read from the status board of the version whose state is
+<code>staged</code>: a row that is <code>pending</code>, <code>staging</code> or <code>waiting-slot</code>.
+The buffer reads <code>needs human</code> once the board holds no such row.</p>
+<p>The board write that changes the answer is announced on <code>GET /stream</code> for the buffer.</p>
 <h3 id="reference-why-a-person-is-needed">Why a person is needed</h3>
 <p>The page says why a subject has the status <i>needs human</i>.</p>
 <p>A view whose status is <code>needs human</code> carries <code>stage_entry</code>. It is the body of the newest

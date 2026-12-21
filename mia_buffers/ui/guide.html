@@ -548,7 +548,8 @@ and record the shortfall. Meeting a percentage alone does not establish scientif
 </p>
 <p>
   <code>ready.finished_weight</code> (default 0.9) controls <b>when</b> you can decide.
-  At least one dataset must be servable.
+  At least one dataset must be servable. You can approve from then on. The buffer reads <b>working</b> while
+  any of its datasets is still being staged or waits for a job slot, and <b>needs human</b> once none is.
 </p>
 <p>
   Finished work includes successes, failures and dropped records, weighted by their planned shares. Records

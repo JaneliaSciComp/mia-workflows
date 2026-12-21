@@ -44,6 +44,9 @@ BOARD_STATUSES = (
     "failed",
     "dropped",
 )
+# a board row of a dataset its round still has to stage: it has a job, or waits for one of the round's stage slots
+# or for a slot on a host
+UNFINISHED = ("pending", "staging", "waiting-slot")
 EVENT_KINDS = VERSION_STATES  # a version's events: the newest one's kind is the version's state
 
 HEAD_RE = re.compile(r"[0-9a-f]{12}")
@@ -357,6 +360,21 @@ class Ledger:
                 f"SELECT {', '.join(BOARD_COLUMNS)} FROM buffer_datasets WHERE buffer = ? ORDER BY record", (buffer,)
             ).fetchall()
         return [dict(zip(BOARD_COLUMNS, row, strict=True)) for row in rows]
+
+    def still_staging(self, number: int) -> bool:
+        """Whether a round of the buffer spec `number` that is offered at `staged` still has datasets to stage:
+        a version of the spec whose newest event is `staged` holds a board row that is one of `UNFINISHED`."""
+        marks = ", ".join("?" * len(UNFINISHED))
+        # ponytail: scans the spec's board rows on each read of a buffer at `staged`; an index on
+        # buffer_datasets (status) once boards hold millions of rows
+        with self._lock:
+            found = self._db.execute(
+                f"SELECT 1 FROM buffer_datasets AS row WHERE row.buffer LIKE ? AND row.status IN ({marks}) AND "
+                "(SELECT kind FROM buffer_events AS event WHERE event.buffer = row.buffer "
+                "ORDER BY seq DESC LIMIT 1) = 'staged' LIMIT 1",
+                (f"i{number}-e%", *UNFINISHED),
+            ).fetchone()
+        return found is not None
 
     def boards_of(self, record: str) -> list[dict]:
         """The record's row on every buffer's board, newest first: the board's columns plus `buffer`."""

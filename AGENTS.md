@@ -113,7 +113,9 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   outside this system. A dataset at
   `review` reads `working` while an active crop judge owes its verdict on the set under review: the round says
   so in the subject's `sets.judging`, with the stage write that puts the set there, and unsays it before it
-  waits for a person (`_judge_owes`, `_tell_look` in `mia_data/workflows.py`). A worker decides
+  waits for a person (`_judge_owes`, `_tell_look` in `mia_data/workflows.py`). A buffer at `staged` reads
+  `working` while its round still has datasets to stage, which buffer-api reads from the board of the version
+  at `staged` (`Ledger.still_staging`: a row that is `pending`, `staging` or `waiting-slot`). A worker decides
   by the phase and the hold (`mia_buffers.repair.standing`), never by the status, with one exception: a request
   stops following a dataset whose status is `needs human` (`_followed_state`). A dataset's registry row says what
   holds of the data (`in-progress`, `stopped`, `prepared`, `revoked`), never who has to act; buffer-api gives the
