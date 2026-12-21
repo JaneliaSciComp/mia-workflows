@@ -492,6 +492,12 @@ plan: {auto_approve: false}</pre>
   definition can request automatic approval as described below.
 </p>
 <p>
+  To try the datasets that failed again, choose <b>Stage again</b> under <b>Actions…</b>. It plans the buffer over
+  the datasets that are prepared now and starts the stage jobs at once. What is already staged is reused, so only
+  a dataset that failed, is new or was prepared again gets a job. The version waiting for approval is ended, and
+  the new one stops at <code>staged</code> for your approval.
+</p>
+<p>
   Some sources require files to be placed by hand. When the page asks for them, follow the timeline's instructions.
   Select <b>Files are in place</b> after copying finishes.
 </p>

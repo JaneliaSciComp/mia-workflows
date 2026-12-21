@@ -1,6 +1,6 @@
 // A buffer's page: its name and state, the version shown, the strip of its five steps, the step being shown, and
 // its timeline.
-import { editable, STEP_TITLES, STEPS, stepOf, stepToShow, stripOf, versionReach } from "./steps.js";
+import { editable, ownButtons, STEP_TITLES, STEPS, stepOf, stepToShow, stripOf, versionReach } from "./steps.js";
 import {
   $,
   card,
@@ -1041,7 +1041,7 @@ export const bufferTimeline = (entries, actions, cases) =>
   timelineCard(shownEntries(entries), entry => DATASET_ROWS[entryKind(entry)], actions, cases);
 
 function draw(subject, step, entries, run, actions, redraw, versions = [], cases = []) {
-  head(subject, versions, redraw, ["go", "revoke", "approve"]); // each has its own button on a step
+  head(subject, versions, redraw, ownButtons(subject?.stage)); // each has its own button on a step
   strip(subject, step);
   if (subject) notes(subject, entries, run, actions, redraw);
   else $("bufferNotes").replaceChildren();

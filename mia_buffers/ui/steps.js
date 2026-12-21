@@ -35,6 +35,9 @@ export const stripOf = (stage, shown, far = reach(stage)) =>
     step,
     state: step === shown ? "here" : index <= STEPS.indexOf(far) ? "done" : "ahead",
   }));
+// The actions with a button of their own on a step, which the Actions menu leaves out. A go has none while a round
+// waits at `staged`, so there the menu offers it.
+export const ownButtons = stage => (stage === "staged" ? ["revoke", "approve"] : ["go", "revoke", "approve"]);
 // Whether the definition can change: an unsaved buffer (no subject), or a stage that takes `edit`.
 export const editable = subject => !subject || subject.actions.includes("edit");
 // What the Buffers list says a buffer is doing.

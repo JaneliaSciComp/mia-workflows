@@ -1011,6 +1011,30 @@ def test_needs_you_is_narrowed_by_toggle_buttons_not_a_drop_down() -> None:
     assert has('.toggles .btn[aria-pressed="true"]')
 
 
+def test_a_staged_buffer_offers_stage_again_in_its_actions_menu() -> None:
+    """A round at `staged` takes a go, and no step has a button for it there: the Actions menu offers it as
+    Stage again, a go that does not stop at the plan. At every other stage the go keeps its button on a step."""
+    from mia_buffers.config import STAGE_ACTIONS
+
+    assert "go" in STAGE_ACTIONS["staged"][1]
+    buttons, elsewhere = run_js(
+        """
+        const subject = { kind: "buffer", key: "b", number: 7, stage: "staged", revision: 9, asked: null,
+                          actions: ["approve", "go", "cancel"] };
+        const bar = actionBar(subject, () => {}, ownButtons(subject.stage));
+        const buttons = walk(bar).filter(node => node.tag === "button").map(node => [textOf(node), node.attrs.title]);
+        print([buttons, input.map(stage => ownButtons(stage).includes("go"))]);
+        """,
+        {"actions.js": "actionBar", "steps.js": "ownButtons"},
+        [stage for stage in STAGE_ACTIONS if stage != "staged"],
+    )
+    assert [word for word, _ in buttons] == ["Stage again", "Cancel the round"]
+    assert "reused" in buttons[0][1] and "without stopping at the plan" in buttons[0][1]
+    assert all(elsewhere)
+    assert has("head(subject, versions, redraw, ownButtons(subject?.stage))")
+    assert count("plan_first: true") == 1  # the menu's go carries none
+
+
 def test_a_dataset_at_review_offers_a_restart_beside_its_verdicts() -> None:
     from mia_data.config import STAGE_ACTIONS
 
