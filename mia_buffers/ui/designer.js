@@ -182,8 +182,10 @@ function showText() {
   const box = $("specText");
   if (document.activeElement !== box) box.value = definition();
 }
-// the frames of a crop are asked only of a definition that selects a time series
+// the planes of a crop are asked only of a definition that selects volumes, its frames only of one that selects
+// a time series
 function showSeries() {
+  $("patchZField").hidden = !(C.dims.has("3D") || C.dims.has("3D+t"));
   $("patchTField").hidden = !(C.dims.has("2D+t") || C.dims.has("3D+t"));
 }
 function showLock() {

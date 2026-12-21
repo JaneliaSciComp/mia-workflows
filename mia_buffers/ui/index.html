@@ -60,7 +60,7 @@
       <input type="range" id="temp" min="0" max="1" step="0.05" aria-label="temperature"><div class="small">0 = uniform over modalities, then over datasets · 1 = proportional to capacity</div></fieldset>
     <fieldset><legend>Crop geometry</legend>
       <label class="inline">xy patch <select id="patch"><option>64</option><option>128</option><option>256</option><option>512</option></select></label>
-      <label class="inline">z patch <select id="patchZ"><option>1</option><option>8</option><option>16</option><option>32</option><option>64</option><option>128</option><option>256</option></select></label>
+      <label class="inline" id="patchZField">z patch <select id="patchZ"><option>1</option><option>8</option><option>16</option><option>32</option><option>64</option><option>128</option><option>256</option></select></label>
       <label class="inline" id="patchTField">t patch <select id="patchT"><option>1</option><option>2</option><option>4</option><option>8</option><option>16</option><option>32</option></select></label>
       <label class="inline">coarsest level <select id="level"><option>1</option><option>2</option><option>4</option><option>8</option><option>16</option><option>32</option></select></label>
       <div class="footprint" id="footprint"></div>

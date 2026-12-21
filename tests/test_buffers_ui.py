@@ -2604,6 +2604,21 @@ def test_the_crop_geometry_says_its_footprint_on_one_line_and_what_a_deep_crop_a
     assert deep == [plane[0], "3D crops 32 planes deep, 128 at the coarsest level"]
 
 
+def test_the_z_patch_is_asked_only_of_a_definition_that_selects_volumes() -> None:
+    """The z patch is written only into the 3D and 3D+t blocks, so the control shows only while one of them is
+    selected, as the t patch does for a time series."""
+    hidden = designer(
+        "const field = document.getElementById('patchZField');\n"
+        "const chip = index => document.getElementById('dims').children[index].children[0];\n"
+        "const pick = (index, on) => { chip(index).checked = on; chip(index).fire('change'); return field.hidden; };\n"
+        "await ensureDefinition(null);\n"
+        "print([field.hidden, pick(2, true), pick(2, false), pick(3, true), pick(1, true)]);",
+        _definitions(),
+    )
+    assert hidden == [True, False, True, False, False]  # 2D alone, then 3D, none, 3D+t, 3D+t with 2D+t
+    assert 'id="patchZField">z patch <select id="patchZ">' in FILES["index.html"]
+
+
 def test_the_plan_of_a_definition_is_a_summary_or_its_datasets() -> None:
     """Under the definition its plan has two tabs: Summary (the numbers and charts) and Datasets (the list, where
     a dataset is taken out). One shows at a time. The summary says the size upstream of every dataset that fits,
