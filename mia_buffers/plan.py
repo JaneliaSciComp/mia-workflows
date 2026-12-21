@@ -644,6 +644,29 @@ def _policy_errors(pool: list[Row], spec: Spec, expected: dict[str, float]) -> l
     return errors
 
 
+def _short_splits(pool: list[Row], spec: Spec, expected: dict[str, float]) -> list[str]:
+    """A warning for each split the pool is planned to supply fewer crops for than the definition asks, with how
+    many datasets the cap holds under their share; `expected` is the pool's summed expected crops per split. A
+    split nothing supplies is an error (`_policy_errors`), not one of these. The count is the most a round
+    stages: filters and the job's byte cap can only lower it."""
+    cap = spec.sampling.max_crops_per_dataset
+    warnings: list[str] = []
+    for name, asked in spec.sampling.crops.items():
+        planned = round(expected.get(name, 0.0))
+        if planned >= asked or expected.get(name, 0.0) < 1 - 1e-9:
+            continue
+        capped = sum(1 for row in pool if row.weight * asked > cap)
+        warning = (
+            f"split {name!r}: the pool is planned to supply {_up_to(pool[0].plan_rule)}{planned} of the {asked} "
+            "crops asked for"
+        )
+        if capped:
+            limit = f"sampling.max_crops_per_dataset ({cap})"
+            warning += f"; {capped} of its {len(pool)} datasets have a larger share than {limit} allows"
+        warnings.append(warning)
+    return warnings
+
+
 def _unreadable_row(path: str, record: dict, error: str) -> Row:
     raw_id = record.get("id")
     record_id = raw_id if isinstance(raw_id, str) else path.rsplit("/", 1)[-1].removesuffix(".yaml")
@@ -782,7 +805,7 @@ def build_plan(
     errors = [*shape_errors(spec), *_policy_errors(pool, spec, pool_expected)]
     if spec.splits.stratify_by:
         errors.append("splits.stratify_by is not implemented; remove it")
-    warnings = list(spec.warnings)
+    warnings = [*spec.warnings, *_short_splits(pool, spec, pool_expected)]
     if "content_hash" in spec.select.dedup.by:
         warnings.append(CONTENT_HASH_WARNING)
     crops = dict(spec.sampling.crops)

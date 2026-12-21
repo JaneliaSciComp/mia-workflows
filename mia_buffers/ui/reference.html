@@ -1767,6 +1767,11 @@ estimate then counts the up to 2 × 2 chunks a crop lies in per plane.</p>
 its weight's share of that. The count is at least 1, rounded up to a power of two, and at most
 <code>sampling.max_crops_per_dataset</code>. The function is <code>plan.crops_for</code>, and the count is the plan
 rule's <code>samples</code>.</p>
+<p>The cap's remainder goes to no other dataset. A split for which the pool's expected crops sum to fewer than
+<code>sampling.crops</code> asks is a warning of the plan (<code>plan._short_splits</code>), which also counts the
+datasets whose share is over the cap. The sum follows the weights, the cap, the rounding, held-out datasets and
+volumes that go whole to one split. It is the most a round stages: filters and the job's byte cap can only lower
+it.</p>
 <p>The stage job shares the record's count among its volumes in proportion to the room each holds in the split. The
 room is the footprints of the split's range times those across the other axes.</p>
 <p>The stage job places every crop at random. A position is one whose coarsest footprint lies inside the volume and,

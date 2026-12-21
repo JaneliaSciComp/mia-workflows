@@ -398,6 +398,17 @@ plan: {auto_approve: false}</pre>
   The planner rounds that to 128 before applying the per-dataset cap.
 </p>
 <p>
+  <b>A low cap can leave a buffer short.</b> A dataset whose share is over
+  <code>max_crops_per_dataset</code> stages the cap and no more, and no other dataset makes up the difference. The
+  most a pool can supply for a split is its datasets times the cap. A lower temperature spreads the shares more
+  evenly, so fewer datasets meet the cap.
+</p>
+<p>
+  The designer and the round's plan warn when the pool is planned to supply fewer crops than a split asks for. A
+  short <code>train</code> split repeats its crops more often, and a short <code>val</code> or <code>test</code>
+  list ends early.
+</p>
+<p>
   Rounding lets small changes in a pool reuse the same staged data. The Source table reports what was actually
   staged.
 </p>
