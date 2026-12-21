@@ -87,7 +87,7 @@ over with the commands the code issues now, and every test still passes.
 ## Before committing
 
 **No real paths or hostnames in tracked files.** Configs use placeholders; the real `mia.yaml` is git-ignored.
-Before committing, `git diff | grep -n 'rokickik\|/nrs/'` should find nothing.
+Before committing, `git diff | grep -n 'rokickik\|/nrs/\|/groups/'` should find nothing.
 
 ## Style
 

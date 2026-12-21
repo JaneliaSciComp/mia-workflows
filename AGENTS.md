@@ -64,7 +64,7 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   once per key and finds what it waits for by id. One that a workflow gives a heartbeat timeout (`beats=True`
   in `_act`) carries `@heartbeats`, never one without the other. buffer-api stops last and starts first, and
   `mia restart` leaves Temporal alone unless it is named.
-- **No real paths or hostnames in tracked files.** `git diff | grep -n 'rokickik\|/nrs/'` must be empty.
+- **No real paths or hostnames in tracked files.** `git diff | grep -n 'rokickik\|/nrs/\|/groups/'` must be empty.
 - **One config file.** Deployments read their block of `mia.yaml` (`MIA_SERVICE`, `MIA_CONFIG`); the per-app YAML
   files are deprecated. `paths.local_root` and a managed `temporal.state_dir` must be host-local disk.
 - **Worker routes of buffer-api take the bearer token.** Every PUT/POST/DELETE other than the consumer and action
