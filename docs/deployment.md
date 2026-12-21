@@ -36,15 +36,20 @@ disk): what only this host's processes read, and what must not be on NFS.
 | path | where | who reads it |
 |---|---|---|
 | the checkout (`releases/`, `current`) | shared | the worker's sandbox on this host; with the relay, the submit host runs its `csub-broker` |
-| `sandbox_dir` | local or shared | `mia up`, wrapping the worker on this host. The compute-side sandbox is the one the csub base policy names (`sandbox_scripts_dir`), which must be shared; one shared checkout serves both |
+| `sandbox_dir` | local or shared | `mia up`, wrapping the worker on this host. The compute-side sandbox is the one the csub base policy names (`sandbox_scripts_dir`), which must be shared; one shared checkout serves both. csub refuses a `sandbox_scripts_dir` a job could write: it is under home, or outside every root of the policy's `allowed_roots` |
 | `harness.dir` | shared | harness jobs on compute nodes |
 | `paths.work_root`, `storage_root`, `raw_root`, `staged_root` | shared | jobs mount them; buffer-api and `BufferDataset` clients read them |
 | `paths.state_root` | local or shared | the worker and buffer-api on this host; never mounted into a job. Backed-up storage is the better place |
 | `csub.policy_dir`, `csub.base_policy` | under home (shared) | the broker, on the submit host with the relay; `policy_dir` must be under home in any case, so when `state_root` is local it is set explicitly |
 | `paths.local_root` | local, required | locks and the ledger, which holds the host approvals; refused on NFS, and its `service/` directory refused inside any directory a worker sandbox binds read-write |
 | `temporal.state_dir` (managed) | local, required | the Temporal dev server's SQLite; refused on NFS |
-| `csub.run_dir` | local | the broker or relay socket (default `/scratch/<user>`) |
+| `csub.run_dir` | local | the broker or relay socket (default `/scratch/<user>`); the worker's sandbox binds it |
 | `github.token_file`, `service.token_file`, the ssh key | local or home | this host's worker, buffer-api and relay |
+
+**A host-local path is named by its real path.** The worker's sandbox binds a directory where its links lead, so
+a `csub.run_dir` or `paths.local_root` written through a symlink (`/opt` on a host whose `/opt` links to
+`var/opt`) is not there inside the sandbox: the worker finds no broker socket, or keeps its locks where no other
+worker sees them.
 
 **Who may write it.** The operator's account alone writes what an installation runs or trusts: the checkout,
 `mia.yaml`, `sandbox_dir`, `harness.dir`, the state and host-local directories, and any script a timer runs for it
@@ -120,6 +125,11 @@ Backup, recovery and releases.
 4. flips `current` (a new symlink beside it, renamed over the old: atomic);
 5. runs the new checkout's `mia restart`: `down` drains every worker and stops buffer-api last, `up` starts buffer-api
    first, then the workers on the new code with their broker or relay; Temporal is left running.
+
+A release does not update the agentic-sandbox checkout. It is updated by hand (`git pull --ff-only`) once the
+version has run a worker and a job on dev: jobs take the new scripts with their next submit, a worker at its next
+restart. Before that restart, run each service's `check` inside the new `sandbox-run.sh` with the mounts of the
+running worker.
 
 Rolling back is `mia release <earlier tag>`: the clone exists, so only the flip and the restart happen. Released
 checkouts are kept; removing one is a hand `rm` of a directory that is not `current`.
