@@ -12,7 +12,6 @@ from urllib.parse import urlsplit
 
 import yaml
 
-from autodev.config import RAW_GITHUB, is_github_host
 from mia_core.hosts import (
     base_hosts,
     covered,
@@ -29,6 +28,7 @@ from .config import Config
 from .status import _in_pool
 
 BINDING_LIMIT = 1_000_000  # a binding is a few KB
+RAW_GITHUB = "raw.githubusercontent.com"  # the one host the approvals file held for single datasets (`upgrade_rows`)
 PLAN_LIMIT = 100_000_000  # a plan for a large catalog is several MB
 AUTO_LIMIT = 5  # per dataset: the refused hosts its record does not name that are approved automatically
 Needed = dict[str, list[str]]  # host -> the sorted ids of the records that need it
@@ -69,14 +69,10 @@ class HostCheck:
         )
 
     def never_approved(self, host: str) -> str | None:
-        """Why a host is never approved (a GitHub host other than `raw.githubusercontent.com`, an IP address, this
-        deployment's own host or a domain it is under), or None. A pattern `*.<domain>` is judged by its domain,
-        which is what its jobs name to csub: never a GitHub one, an IP address, an own host or a domain an own host
-        is under."""
-        domain = pattern_domain(host)
-        name = domain or host
-        if is_github_host(name) and (domain is not None or host != RAW_GITHUB):
-            return "is a GitHub host"
+        """Why a host is never approved (an IP address, this deployment's own host or a domain it is under), or
+        None. A pattern `*.<domain>` is judged by its domain, which is what its jobs name to csub: never an IP
+        address, an own host or a domain an own host is under."""
+        name = pattern_domain(host) or host
         if is_ip_literal(name):
             return "is an IP address"
         bare = name.lower().rstrip(".")
@@ -110,7 +106,7 @@ class HostCheck:
         hosts_by_record = {}
         for record_id, record in records.items():
             try:
-                named = network_hosts(record_urls(record), self.network, raw_github=True)
+                named = network_hosts(record_urls(record), self.network)
                 hosts_by_record[record_id] = [*named, *(refused or {}).get(record_id, [])]
             except (ValueError, AttributeError, TypeError):
                 continue
@@ -133,7 +129,7 @@ class HostCheck:
                     for url in (array.get("urls") or [])
                 ]
                 if not any(url.startswith("manual://") for url in urls):
-                    hosts_by_record[record_id] = network_hosts(urls, self.network, raw_github=True)
+                    hosts_by_record[record_id] = network_hosts(urls, self.network)
             except (ValueError, yaml.YAMLError, AttributeError, TypeError):
                 continue
         return self.group(hosts_by_record)
@@ -171,13 +167,10 @@ class HostCheck:
     @classmethod
     def approved_as(cls, host: str, record: str, rows: list[dict], base: list[str]) -> str | None:
         """How the host is approved for the dataset: `base`, `system` (a row for all datasets), `dataset` (a row of
-        its own), or None. A row approves the host it names, and for a pattern every name under it and its domain.
-        `raw.githubusercontent.com` is approved by a dataset's own row alone."""
-        if host != RAW_GITHUB and not missing_hosts([host], base):
+        its own), or None. A row approves the host it names, and for a pattern every name under it and its domain."""
+        if not missing_hosts([host], base):
             return "base"
         for scope, owner in (("system", ""), ("dataset", record)):
-            if scope == "system" and host == RAW_GITHUB:
-                continue
             if any(cls._row_approves(row, host, owner) for row in rows):
                 return scope
         return None
@@ -245,8 +238,8 @@ class HostCheck:
     def auto_hosts(
         self, record: str, record_hosts: list[str], refused: list[str], rows: list[dict], base: list[str]
     ) -> list[str]:
-        """Of the hosts the dataset waits for (`needs`), those automatic approval approves for it: exact names, never
-        `raw.githubusercontent.com`, none a person withdrew for the dataset or for all (`withdrawn_over`), and of the
+        """Of the hosts the dataset waits for (`needs`), those automatic approval approves for it: exact names,
+        none a person withdrew for the dataset or for all (`withdrawn_over`), and of the
         hosts its record does not name only as many as keep within AUTO_LIMIT the dataset's rows for such hosts that
         are approved by `auto` or withdrawn (a withdrawn row keeps its place, whoever approved it). `needs` holds no
         host that is never approved, and no name under a pattern the dataset needs: the pattern stands for it and
@@ -265,7 +258,7 @@ class HostCheck:
         chosen = []
         for entry in waiting:
             host = entry["host"]
-            if pattern_domain(host) is not None or host == RAW_GITHUB or self.withdrawn_over(host, record, rows):
+            if pattern_domain(host) is not None or self.withdrawn_over(host, record, rows):
                 continue
             if entry["why"] == ["refused"]:
                 if room <= 0:

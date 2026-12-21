@@ -43,7 +43,7 @@ from mia_core.temporal import heartbeats, this_round
 from mia_core.untrusted import loads, neutralize, read_untrusted, text, texts, write_atomic
 from mia_data.activities import mia_permanent_errors
 from mia_data.binding import hosts as job_hosts
-from mia_data.binding import missing_hosts, usable_hosts
+from mia_data.binding import missing_hosts
 from mia_data.catalog import dataset_folder
 from mia_data.config import round_open
 from mia_data.jobspec import (
@@ -1174,9 +1174,9 @@ class Activities:
         digest = hashlib.sha256(dest.read_bytes()).hexdigest()
         url_hosts = sorted({host for url in urls if (host := (urlsplit(url).hostname or "").lower())})
         # what is approved for this dataset, of its URLs' hosts and the hosts its rounds were refused (redirect
-        # targets, raw GitHub); buffer-api not asked or not able to say: the read fails and is run again
+        # targets); buffer-api not asked or not able to say: the read fails and is run again
         noted = await asyncio.to_thread(self.registry.dataset_hosts, record, url_hosts)
-        usable, package_hosts = usable_hosts(noted), self.cfg.network.package_hosts
+        usable, package_hosts = noted["usable"], self.cfg.network.package_hosts
         not_usable = missing_hosts(url_hosts, [*noted["usable"], *package_hosts])
         manual = any(url.startswith("manual://") for url in urls) or bool(not_usable)
         staged, artifact, refused = await self._staged_before(round_id, record)

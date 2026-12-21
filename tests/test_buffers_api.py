@@ -16,12 +16,11 @@ import pytest
 import yaml
 from layout_helpers import layout_of
 
-from autodev.config import RAW_GITHUB
 from mia_buffers import api as api_module
 from mia_buffers.api import BufferService, ledger_path, make_server, open_ledger, prune_backups
 from mia_buffers.config import RepairCfg
 from mia_buffers.dispatch import DispatchError
-from mia_buffers.hosts import HostCheck
+from mia_buffers.hosts import RAW_GITHUB, HostCheck
 from mia_buffers.ledger import Ledger
 from mia_buffers.plan import NO_LABELS, load_records
 from mia_buffers.repair import APPROVED_SINCE, sighting
@@ -4102,10 +4101,10 @@ def test_a_pattern_is_kept_only_beside_a_name_the_dataset_was_refused_under_it(t
     assert _note(s, [PATTERN], record="rec-c") == []  # another dataset's refusal is not this one's
 
 
-def test_a_pattern_over_one_label_a_github_host_or_an_own_host_is_dropped(tmp_path, _home):
+def test_a_pattern_over_one_label_or_an_own_host_is_dropped(tmp_path, _home):
     s, _ = _starting(tmp_path)
-    asked = ["a.com", "*.com", "x.github.com", "*.github.com", "x.internal.example", "*.internal.example", "*a.com"]
-    assert _note(s, asked) == ["a.com", "x.github.com", "x.internal.example"]
+    asked = ["a.com", "*.com", "x.internal.example", "*.internal.example", "*a.com"]
+    assert _note(s, asked) == ["a.com", "x.internal.example"]
 
 
 def test_a_host_family_is_asked_for_and_approved_once(tmp_path, _home):
@@ -4129,37 +4128,6 @@ def test_a_host_family_is_asked_for_and_approved_once(tmp_path, _home):
     assert _missing(s, {"records": ["rec-b"]})[1] == {"hosts": []} and len(gateway.sent) == 2
     view = call(s, "GET", "/subjects/dataset/rec-b")[1]
     assert (view["hosts"], view["hosts_approved"]) == ([], [PATTERN, UC1, UC2])
-
-
-def test_raw_github_is_approved_for_one_dataset_at_a_time(tmp_path, _home):
-    """Incident 2026-11-17: records with files on GitHub. A person may let one dataset's jobs read
-    raw.githubusercontent.com; that says nothing about the next dataset, though the policy then allows the host."""
-    s, gateway = _starting(tmp_path)
-    raw = "raw.githubusercontent.com"
-    urls = {"rec-g": f"https://{raw}/o/r/main/g.tif", "rec-h": f"https://{raw}/o/s/main/h.tif"}
-    records = [
-        {"path": f"{n}.yaml", "record": {"id": n, "data": {"download_url": u}, **SHAPE}} for n, u in urls.items()
-    ]
-    assert worker(s, "PUT", f"/records/{REF_A}", {"records": records})[0] == 200
-    row = {"host": raw, "records": ["rec-g", "rec-h"], "per_dataset": True}
-    assert _missing(s, {"records": ["rec-g", "rec-h"]})[1] == {"hosts": [row]}
-    assert act(s, "/datasets/rec-h/actions", {"action": "go", "approve_hosts": ["github.com"]})[0] == 422
-    status, action, _ = act(s, "/datasets/rec-g/actions", {"action": "go", "approve_hosts": [raw]})
-    assert (
-        status == 202
-        and _bodies(s, "dataset", action["number"])[0]
-        == f"**Hosts approved:** `{raw}` for the datasets that need them by `page`"
-    )
-    assert _missing(s, {"records": ["rec-g", "rec-h"]})[1] == {"hosts": [{**row, "records": ["rec-h"]}]}
-    assert call(s, "GET", "/datasets/rec-g/hosts")[1]["approved"] == [raw]
-    assert call(s, "GET", "/datasets/rec-h/hosts")[1]["approved"] == []
-    status, action, _ = act(s, "/datasets/rec-h/actions", {"action": "go", "approve_hosts": [raw]})
-    assert (
-        status == 202
-        and _bodies(s, "dataset", action["number"])[0]
-        == f"**Hosts approved:** `{raw}` for the datasets that need them by `page`"
-    )
-    assert _missing(s, {"records": ["rec-g", "rec-h"]})[1] == {"hosts": []}
 
 
 @pytest.mark.parametrize(
@@ -4474,22 +4442,11 @@ def test_a_start_can_approve_for_all_datasets(tmp_path, _home):
     go = {"action": "go", "approve_hosts": [RAW_GITHUB, "g.example.org"], "approve_for": "all"}
     status, action, _ = act(s, "/datasets/rec-g/actions", go)
     assert status == 202
-    assert _pairs(s) == [("data.example.org", ""), ("g.example.org", ""), (RAW_GITHUB, "rec-g")]
+    assert _pairs(s) == [("data.example.org", ""), ("g.example.org", ""), (RAW_GITHUB, "")]
     assert _bodies(s, "dataset", action["number"])[0] == (
-        f"**Hosts approved:** `g.example.org` for all datasets, and `{RAW_GITHUB}` for the datasets that need them,"
-        " by `page`"
+        f"**Hosts approved:** `{RAW_GITHUB}`, `g.example.org` for all datasets by `page`"
     )
     assert act(s, "/datasets/rec-a/actions", {**go, "approve_for": "some"})[0] == 422
-
-
-def test_raw_github_alone_for_all_datasets_is_approved_and_told_for_its_datasets(tmp_path, _home):
-    s, _ = _sharing(tmp_path)
-    go = {"action": "go", "approve_hosts": [RAW_GITHUB], "approve_for": "all"}
-    status, action, _ = act(s, "/datasets/rec-g/actions", go)
-    assert status == 202 and _pairs(s) == [(RAW_GITHUB, "rec-g")]
-    assert _bodies(s, "dataset", action["number"])[0] == (
-        f"**Hosts approved:** `{RAW_GITHUB}` for the datasets that need them by `page`"
-    )
 
 
 def test_a_start_that_approves_two_hosts_while_generation_fails_leaves_no_row(tmp_path, _home, monkeypatch):
@@ -4552,10 +4509,13 @@ def test_a_datasets_host_under_an_approved_pattern_says_the_patterns_slots(tmp_p
     assert entry["slots"] == {"held": 3, "limit": 3, "waiting": True}
 
 
-@pytest.mark.parametrize("hosts, records", [([RAW_GITHUB], None), (["github.com"], ["rec-a"]), (["10.1.2.3"], None)])
+@pytest.mark.parametrize(
+    "hosts, records",
+    [(["buffer-api.internal.example"], None), (["*.internal.example"], ["rec-a"]), (["10.1.2.3"], None)],
+)
 def test_approve_refuses_what_is_never_approved_and_writes_nothing(tmp_path, _home, hosts, records):
     s, _ = _sharing(tmp_path)
-    with pytest.raises(ValueError, match="never|one dataset at a time"):
+    with pytest.raises(ValueError, match="never"):
         s._approve(["ok.example.org", *hosts], records, by="page", kind="dataset", number=None)
     assert _approvals(s) == []
 
@@ -4854,12 +4814,9 @@ def test_a_datasets_approval_is_widened_and_survives_the_system_withdrawal(tmp_p
 @pytest.mark.parametrize(
     ("hosts", "scope"),
     [
-        (["github.com"], {"all": True}),
         (["10.0.0.1"], {"all": True}),
         (["buffer-api.internal.example"], {"all": True}),
         (["internal.example"], {"all": True}),  # a parent of the own host: a job given it reaches buffer-api
-        ([RAW_GITHUB], {"all": True}),
-        (["github.com"], {"records": ["rec-a"]}),
         (["other.example.org"], {"records": ["rec-a"]}),
     ],
 )
@@ -4962,11 +4919,11 @@ def test_a_redirect_target_is_approved_for_its_dataset_at_the_refusal(tmp_path, 
 
 
 def test_a_stop_on_a_host_that_is_never_approved_is_not_read_as_approved(tmp_path, _home):
-    """A refusal report keeps a GitHub name; it waits for nobody, since nobody may approve it, and it is not
-    approved either: the repair agent must not resume the stop as if it were."""
+    """A refusal report keeps a parent of the deployment's own host; it waits for nobody, since nobody may approve
+    it, and it is not approved either: the repair agent must not resume the stop as if it were."""
     s, _ = _starting(tmp_path)
     number = s.ledger.create_subject("dataset", "rec-b")["number"]
-    host = "objects.githubusercontent.com"
+    host = "internal.example"
     _refuse(s, "rec-b", [host])
     stop = {"stage": "blocked", "body": "blocked on a host", "marker": "<!-- m -->", "round": "i1-e1"}
     assert worker(s, "POST", f"/timeline/dataset/{number}", {**stop, "data": {"host_stop": [host]}})[0] == 200
@@ -4993,9 +4950,6 @@ def _left_to_a_person(s, case):
     if case == "pattern":
         _refuse(s, "rec-b", [UC1, PATTERN])  # a name and the pattern over it, in one report
         return PATTERN
-    if case == "raw-github":
-        _refuse(s, "rec-b", [RAW_GITHUB])
-        return RAW_GITHUB
     if case in ("withdrawn-here", "withdrawn-for-all"):
         record = "rec-b" if case == "withdrawn-here" else ""
         row = {"host": "w.example.net", "record": record, "state": "withdrawn", "at": "t", "by": "page"}
@@ -5008,7 +4962,18 @@ def _left_to_a_person(s, case):
     return "h6.example.net"
 
 
-@pytest.mark.parametrize("case", ["pattern", "raw-github", "withdrawn-here", "withdrawn-for-all", "sixth"])
+def test_a_refused_github_host_is_approved_automatically_as_any_other_host_is(tmp_path, _home):
+    """2026-12-20: fourteen stopped datasets waited for a person to approve `raw.githubusercontent.com`, and
+    sixteen were refused `github.com`, which nobody could approve."""
+    s, _ = _starting(tmp_path, auto=True)
+    s.ledger.create_subject("dataset", "rec-b")
+    assert _refuse(s, "rec-b", [RAW_GITHUB, "github.com"])[1]["usable"] == ["github.com", RAW_GITHUB]
+    assert {RAW_GITHUB, "github.com"} <= set(_auto_rows(s, "rec-b"))
+    assert call(s, "GET", "/subjects/dataset/rec-b")[1]["hosts"] == []
+    assert call(s, "GET", "/datasets/rec-a/hosts", {"ask": f"github.com,{RAW_GITHUB}"})[1]["usable"] == []
+
+
+@pytest.mark.parametrize("case", ["pattern", "withdrawn-here", "withdrawn-for-all", "sixth"])
 def test_what_is_left_to_a_person_waits(tmp_path, _home, case):
     s, _ = _starting(tmp_path, auto=True)
     s.ledger.create_subject("dataset", "rec-b")

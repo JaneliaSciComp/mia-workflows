@@ -376,11 +376,10 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   ask buffer-api fails and is retried, never falling back on the policy file. csub lets a job that is given a name reach
   every name under it. A person approves a host on a dataset's Hosts card, on the Hosts page or in the dialog of a
   start, for the dataset or for all, and may approve any host or pattern for all datasets, needed or not; nobody
-  approves a GitHub host other than `raw.githubusercontent.com`, an IP, or the deployment's own host or a domain above
-  it (`HostCheck.never_approved`). With `network.auto_approve`, buffer-api approves for one dataset the exact names it
+  approves an IP, or the deployment's own host or a domain above it (`HostCheck.never_approved`). With `network.auto_approve`, buffer-api approves for one dataset the exact names it
   needs, when a run of it starts and when one of its jobs is refused a host. Of the refused hosts that the dataset's
   record does not name it approves at most five, counting such hosts approved by `auto` or withdrawn (the record's own
-  hosts do not count, and a withdrawal frees no place), and it never approves a pattern, `raw.githubusercontent.com`, a
+  hosts do not count, and a withdrawal frees no place), and it never approves a pattern, a
   host a person withdrew for the dataset or for all, or a domain above one. A host that names a server per
   download is approved as a pattern `*.<domain>`: the agent that is refused (the match agent, else the next round's
   debugger) asks for it, buffer-api keeps it only for a dataset whose jobs were refused a name directly under that
@@ -388,9 +387,8 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   domain for csub (`csub_hosts`). A job that is refused a host notes it for its dataset, and a round that stops over
   hosts writes them as `host_stop` in the dataset's data. The repair agent resumes the dataset once each of those hosts
   is approved for the dataset, never merely because none waits; until then a request sends that dataset no `go` once it
-  has stopped. No job reaches a GitHub host, except `raw.githubusercontent.com`, which only a row of the dataset itself
-  approves; autodev grants it only to the reader's job of an issue that names it, and a round names on its snippets
-  issue only hosts that are `usable` for its dataset. A round asks for no reader whose job could reach none of its
+  has stopped. A GitHub host is a host like any other. autodev grants a host only to the reader's job of an issue
+  that names it, and a round names on its snippets issue only hosts that are `usable` for its dataset. A round asks for no reader whose job could reach none of its
   record's files: it ends `blocked` naming the host to approve (`NoReachableFiles`, raised where the issue's host line
   is written). `policy_dir` is under home, apart from every directory a worker sandbox binds read-write, and its
   `broker.toml` is not the base policy file; `mia up` also refuses a ledger directory that a worker sandbox binds

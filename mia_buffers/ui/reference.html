@@ -1225,12 +1225,10 @@ domain the host is.</li>
 </ul>
 <p>The policy holds an approved pattern's domain beside the pattern. A job that gets the pattern names the domain to
 csub. A pattern's row therefore approves its domain for the same datasets.</p>
-<p>Only a row of the dataset itself approves <code>raw.githubusercontent.com</code>.</p>
 <h3 id="reference-hosts-that-are-never-approved">Hosts that are never approved</h3>
-<p>Three kinds of host stay closed to every job. Neither a person, an agent nor automatic approval opens such a host.
+<p>Two kinds of host stay closed to every job. Neither a person, an agent nor automatic approval opens such a host.
 Nothing approves any of these hosts (<code>HostCheck.never_approved</code>):</p>
 <ul>
-<li>a GitHub host other than <code>raw.githubusercontent.com</code>;</li>
 <li>an IP address;</li>
 <li>the deployment's own host, a domain above it or a pattern over it.</li>
 </ul>
@@ -1310,11 +1308,11 @@ approved.</li>
 </ul>
 <h3 id="reference-which-hosts-a-job-gets">Which hosts a job gets</h3>
 <p>A job reaches only the hosts that its worker names when it submits the job.</p>
-<p>Before it submits a dataset's job, the worker asks buffer-api which of the job's hosts, and
-<code>raw.githubusercontent.com</code>, are usable for the job's dataset. The call is
+<p>Before it submits a dataset's job, the worker asks buffer-api which of the job's hosts are usable for the job's
+dataset. The call is
 <code>Registry.dataset_hosts</code>. It asks about the hosts of the record or binding the job uses, not about
 buffer-api's copy of the catalog.</p>
-<p>Every usable host joins the job (<code>with_hosts</code>, <code>usable_hosts</code>). If one of the job's own hosts
+<p>Every usable host joins the job (<code>with_hosts</code>). If one of the job's own hosts
 is not usable, the round stops with <code>HostsNotAllowed</code> (<code>check_usable</code>). The worker notes that
 host as refused before the round stops, so the dataset's page lists it.</p>
 <p>A buffer round asks the same when it reads the dataset's binding (<code>read_binding</code>). If the binding has a
@@ -1339,7 +1337,6 @@ policy. buffer-api refuses an approve with 422 for:</p>
 <ul>
 <li>a name that is neither an exact host nor a pattern;</li>
 <li>a host that is never approved;</li>
-<li><code>raw.githubusercontent.com</code> for all datasets;</li>
 <li>with <code>records</code>, a host that one of them does not need.</li>
 </ul>
 <p>With <code>all</code>, buffer-api accepts any other host or pattern, whether or not a dataset needs it. The
@@ -1374,11 +1371,9 @@ page lists the hosts that meet three conditions:</p>
 <li>for a buffer at <code>plan-review</code>, the hosts its saved bindings name that its catalog records also name,
 over its round's <code>plan.json</code> pool.</li>
 </ul>
-<p><code>raw.githubusercontent.com</code> comes marked <code>per_dataset</code>.</p>
 <p>Checked hosts travel as <code>approve_hosts</code> on the actions that start jobs. The field
 <code>approve_for</code> travels with them and has two values. The default, <code>datasets</code>, approves a host for
 each dataset of the run that needs it. The value <code>all</code> approves the host for all datasets.</p>
-<p><code>raw.githubusercontent.com</code> is approved for its datasets whatever the choice.</p>
 <p>The actions that start jobs are:</p>
 <ul>
 <li>a dataset's <code>go</code>, <code>resume</code> and the <code>reject</code> of its saved crops;</li>
@@ -1401,7 +1396,6 @@ answer's <code>usable</code> already holds the host.</li>
 <p>It approves the exact names the dataset waits for (<code>HostCheck.auto_hosts</code>). It leaves to a person:</p>
 <ul>
 <li>a pattern and the names under a pattern the dataset needs;</li>
-<li><code>raw.githubusercontent.com</code>;</li>
 <li>a host that a withdrawn row of the dataset or of all datasets names;</li>
 <li>a domain above a withdrawn host, which would open it again.</li>
 </ul>
@@ -1463,17 +1457,12 @@ pattern, and the harness matches it by suffix.</p>
 (<code>csub_hosts</code> in <code>CsubJobs.submit</code>). <code>missing_hosts</code> counts a pattern as allowed only
 when its domain is allowed too.</p>
 <h3 id="reference-github-hosts">GitHub hosts</h3>
-<p>No job reaches GitHub. <code>network_hosts</code> leaves a GitHub host among a record's or a binding's URLs out of
-the job's hosts.</p>
-<p>The one exception is <code>raw.githubusercontent.com</code> (file contents, read only):</p>
-<ul>
-<li>A row of a dataset approves it for that dataset, one dataset at a time.</li>
-<li>The start dialog and the Hosts card offer it for the dataset alone.</li>
-<li>The worker gives it to the jobs of a dataset it is approved for.</li>
-<li>The worker also names it in that dataset's snippets issue. So the job that writes the dataset's reader gets it
-too, and no other issue's job does.</li>
-</ul>
-<p>No job gets another GitHub host.</p>
+<p>A record's files are often on GitHub: in a repository (<code>raw.githubusercontent.com</code>), a release or an
+archive (<code>github.com</code>, which sends the job on to a name under <code>githubusercontent.com</code>). A
+GitHub host is approved like any other host.</p>
+<p>csub lets a job that is given a name reach every name under it. A job given <code>github.com</code> therefore
+also reaches <code>api.github.com</code> and <code>gist.github.com</code>. No job holds a GitHub credential, so it
+reads there what anyone can read and writes nothing.</p>
 <h3 id="reference-the-hosts-of-an-autodev-job">The hosts of an autodev job</h3>
 <p>autodev's agent jobs write a dataset's reader from an issue in the snippets repository.</p>
 <p>An autodev agent job names its <code>agent.allow_hosts</code> plus the hosts its issue names, where the policy
@@ -1487,8 +1476,6 @@ dataset alone.</p>
 <p>When a round comes back to an open issue of an earlier round, it writes that line again. The functions are
 <code>open_snippet_issue</code>, and <code>ask_autodev</code> on a resume. A host approved after the issue was opened
 therefore reaches the issue's next agent job.</p>
-<p>autodev grants no GitHub host but <code>raw.githubusercontent.com</code>, and that one only to an issue that names
-it.</p>
 <p>When no host is usable for the dataset, the reader's job could read no file of the record. The worker then notes
 the record's hosts as refused, so the dataset's Hosts card lists them. The round does not ask autodev. It ends
 <code>blocked</code>, naming the hosts to approve (<code>NoReachableFiles</code>).</p>

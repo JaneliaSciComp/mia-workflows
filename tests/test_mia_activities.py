@@ -925,18 +925,22 @@ def approval(host: str, record: str, state: str = "approved") -> dict:
             "number": 1, "round": ""}  # fmt: skip
 
 
-async def test_a_job_reaches_raw_github_only_once_a_person_approved_it_for_its_dataset(tmp_path):
+async def test_a_job_reaches_a_github_host_only_once_it_is_approved_for_its_dataset(tmp_path):
     raw = "raw.githubusercontent.com"
     t = _setup(
         tmp_path, probe=lambda: ["*.example.org", raw, "pypi.org", "*.pythonhosted.org", "*.anaconda.org", "*.dev"]
     )
+    record = {**RECORD, "technical": {"sample": {"urls": [f"https://{raw}/o/r/main/a.tif"]}}}
+    t.cat.files[("datasets/rec-1.yaml", REC_SHA)] = yaml.safe_dump(record).encode()
     pins, ws = await _match_ws(t, None)
     t.ledger.put_host_approvals([approval(raw, "rec-other")])  # the policy allows it: another dataset was approved
-    await t.a.submit(job_key(1, ROUND, "match", 1), "match", JobArgs(str(ws), ROUND, pins))
+    with pytest.raises(ApplicationError) as refused:
+        await t.a.submit(job_key(1, ROUND, "match", 1), "match", JobArgs(str(ws), ROUND, pins))
+    assert refused.value.type == "HostsNotAllowed" and t.csub.submitted == []
+    assert t.a.registry.dataset_hosts("rec-1")["hosts"] == [raw]  # on the dataset's page
     t.ledger.put_host_approvals([approval(raw, "rec-1")])
     await t.a.submit(job_key(1, ROUND, "match", 2), "match", JobArgs(str(ws), ROUND, pins))
-    first, second = t.csub.submitted
-    assert raw not in first["allow_hosts"] and raw in second["allow_hosts"]
+    assert raw in t.csub.submitted[0]["allow_hosts"]
 
 
 async def test_submit_match_once(tmp_path):
@@ -1277,10 +1281,11 @@ async def test_no_reader_is_asked_for_while_its_job_could_reach_none_of_the_reco
     with pytest.raises(ApplicationError) as refused:
         await t.a.open_snippet_issue(1, ROUND, draft)
     assert refused.value.type == "NoReachableFiles" and refused.value.non_retryable and not t.snip.created
-    assert f"(host not allowed: {raw})" in str(refused.value)  # what the repair agent's "host not approved" reads
+    # what the repair agent's "host not approved" reads
+    assert f"(host not allowed: github.com, {raw})" in str(refused.value)
     t.ledger.put_host_approvals([approval(raw, "rec-1")])
     number = await t.a.open_snippet_issue(1, ROUND, draft)
-    assert issue_hosts(t.snip.issues[number]["body"]) == [raw]  # never github.com
+    assert issue_hosts(t.snip.issues[number]["body"]) == [raw]  # github.com is not approved for the dataset
     assert f"The reader's job may reach `{raw}`." in t.snip.issues[number]["body"]
 
     # an issue written before the approval names the host when a resumed round asks autodev again
@@ -1294,11 +1299,11 @@ async def test_no_reader_is_asked_for_while_its_job_could_reach_none_of_the_reco
         await t.a.ask_autodev(number, "resume i1-e99 13", ROUND)
     assert len(t.snip.comments[number]) == 1
 
-    # a record on github.com alone has no host a person could approve
+    # a record on github.com alone waits for that host
     record["technical"] = {}
     t.cat.files[("datasets/rec-1.yaml", REC_SHA)] = yaml.safe_dump(record).encode()
     await t.a.admit(1, "98")  # a round pins its record
-    with pytest.raises(ApplicationError, match="GitHub hosts no job reaches"):
+    with pytest.raises(ApplicationError, match=r"\(host not allowed: github.com\)"):
         await t.a.open_snippet_issue(1, "i1-e98", draft)
 
 

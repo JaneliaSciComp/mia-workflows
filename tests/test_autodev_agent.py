@@ -225,8 +225,8 @@ async def test_an_agent_job_names_its_configured_hosts_then_those_its_issue_name
     """The broker's policy is the ceiling, never the list: a job gets the configured hosts and, of the hosts its
     issue names, those the policy allows."""
     too_long = "a" * 64 + ".example.org"  # csub refuses a job host with a label over 63 characters
-    policy = ["pypi.org", "zenodo.org", "*.huggingface.co", "github.com", too_long, "data.4tu.nl"]
-    named = ["zenodo.org", "cdn.huggingface.co", "github.com", too_long, "evil.example.org", "pypi.org", "10.0.0.1"]
+    policy = ["pypi.org", "zenodo.org", "*.huggingface.co", too_long, "data.4tu.nl"]
+    named = ["zenodo.org", "cdn.huggingface.co", too_long, "evil.example.org", "pypi.org", "10.0.0.1"]
     fake = FakeCsub(policy_hosts=policy)
     j = _jobs(tmp_path, fake, allow_hosts=["pypi.org"])
     await j.submit(7, K, 1, Workspace(str(tmp_path / "work" / "r1"), "abc123", "autodev/issue-7"), named)
@@ -237,9 +237,9 @@ async def test_an_agent_job_names_its_configured_hosts_then_those_its_issue_name
 
 async def test_an_issue_named_pattern_the_policy_allows_reaches_the_reader_job_as_its_domain(tmp_path):
     """Incident 2026-12-08: a dataset on a host that names a server per download. Its reader's job gets the
-    family a person approved for the dataset, and no pattern the policy lacks or GitHub's."""
-    policy = ["pypi.org", "*.dl.example.org", "dl.example.org", "*.github.com", "github.com"]
-    named = ["*.dl.example.org", "*.github.com", "*.other.org", "*.com"]
+    family a person approved for the dataset, and no pattern the policy lacks."""
+    policy = ["pypi.org", "*.dl.example.org", "dl.example.org"]
+    named = ["*.dl.example.org", "*.other.org", "*.com"]
     assert agent_hosts(["pypi.org"], named, policy) == ["pypi.org", "*.dl.example.org"]
     fake = FakeCsub(policy_hosts=policy)
     j = _jobs(tmp_path, fake, allow_hosts=["pypi.org"])
@@ -247,15 +247,17 @@ async def test_an_issue_named_pattern_the_policy_allows_reaches_the_reader_job_a
     assert fake.submitted[0]["allow_hosts"] == ["pypi.org", "dl.example.org"]
 
 
-async def test_an_agent_job_gets_raw_github_when_its_issue_names_it_and_no_other_github_host(tmp_path):
+async def test_an_agent_job_gets_the_github_hosts_its_issue_names_and_the_policy_allows(tmp_path):
     """2026-11-19, RV-PBS: a dataset whose files are on raw.githubusercontent.com alone. The reader's job was
-    granted no GitHub host whatever its issue named, so the agent could read nothing and made no commits."""
+    granted no GitHub host whatever its issue named, so the agent could read nothing and made no commits. A
+    GitHub host is granted like any other its issue names, a pattern as its domain."""
     raw = "raw.githubusercontent.com"
-    named = [raw, "github.com", "gist.githubusercontent.com", "api.github.com"]
-    fake = FakeCsub(policy_hosts=[*named, "pypi.org"])
+    named = [raw, "github.com", "*.githubusercontent.com"]
+    fake = FakeCsub(policy_hosts=[*named, "githubusercontent.com", "pypi.org"])
     j = _jobs(tmp_path, fake, allow_hosts=["pypi.org"])
-    await j.submit(7, K, 1, Workspace(str(tmp_path / "work" / "r1"), "abc123", "autodev/issue-7"), named)
-    assert fake.submitted[0]["allow_hosts"] == ["pypi.org", raw]
+    workspace = Workspace(str(tmp_path / "work" / "r1"), "abc123", "autodev/issue-7")
+    await j.submit(7, K, 1, workspace, named)
+    assert fake.submitted[0]["allow_hosts"] == ["pypi.org", raw, "github.com", "githubusercontent.com"]
     await j.submit(8, K, 1, Workspace(str(tmp_path / "work" / "r2"), "abc123", "autodev/issue-8"))
     assert fake.submitted[1]["allow_hosts"] == ["pypi.org"]  # the policy allowing it grants it to no other issue
     unapproved = FakeCsub(policy_hosts=["pypi.org"])

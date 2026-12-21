@@ -164,7 +164,7 @@ Agents are untrusted code driven by text from issues, so they never run on the h
   directories, and a network allowlist (GitHub and Temporal only).
 - Each agent round is submitted to LSF as a job through [csub](https://github.com/krokicki/csub) (`csub submit --claude`).
   The job runs Claude Code in its own sandbox, bound read-write to just its round directory, with a network allowlist
-  limited to Anthropic and package hosts. It never gets GitHub access or the worker's token.
+  limited to Anthropic and package hosts. It never gets a GitHub credential or the worker's token.
 - A **csub broker** on the host, running with the user's policy (`broker.toml`: allowed hosts, allowed roots,
   `allow_claude`), is what actually submits the jobs. The sandboxed worker can only ask it. `mia up` starts each
   broker on a policy it generates (`csub.policy_dir/broker.toml`): the operator's file plus every host approved in

@@ -110,7 +110,7 @@ network:
   package_hosts: [pypi.org, files.pythonhosted.org, conda.anaconda.org, repo.prefix.dev]
   # With `auto_approve: true`, buffer-api approves the hosts a dataset needs by itself, for that dataset alone, when
   # the dataset starts and when one of its jobs is refused a host, so the run goes on without waiting for a person.
-  # It approves only exact host names, never a pattern, a GitHub host or a host a person withdrew, and at most five
+  # It approves only exact host names, never a pattern or a host a person withdrew, and at most five
   # hosts per dataset that its catalog record does not name (a withdrawn one keeps its place); a person decides the
   # rest. An agent job that writes a reader also reads every directory listed in `agent.extra_mounts`: before you turn
   # this on, make sure those directories hold nothing that should not leave the installation.

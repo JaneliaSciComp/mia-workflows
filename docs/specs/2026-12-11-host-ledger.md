@@ -1,6 +1,11 @@
 # MIA: the host ledger — Spec
 
-**Status:** v0.6 · 2026-12-11 · draft, awaiting approval. Written from the code on `dev` (457c6b7). Builds on
+**Status:** v0.7 · 2026-12-20 · built. v0.7: a GitHub host is a host like any other (the user's, 2026-12-20: on
+one installation fourteen stopped datasets waited for a person to approve `raw.githubusercontent.com` and sixteen
+were refused `github.com`, which nobody could approve). Every rule below that is about a GitHub host or about
+`raw.githubusercontent.com` alone is gone: such a host is approved by the base policy, for all datasets, for one
+dataset, as a pattern and automatically, as any host is. Only the upgrade (§6.3) still reads the datasets the old
+`dataset_hosts` entry lists. v0.6 · 2026-12-11: written from the code on `dev` (457c6b7). Builds on
 the [host approval](2026-11-12-host-approval.md), [host throughput](2026-11-21-host-throughput.md) and
 [wildcard hosts](2026-12-08-wildcard-hosts.md) specs.
 

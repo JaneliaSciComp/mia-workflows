@@ -317,7 +317,7 @@ export async function askHosts(run, send) {
   }
   const ticks = missing.map(() => el("input", { type: "checkbox" }));
   const all = el("input", { type: "checkbox", "aria-label": "select all hosts" });
-  // whom the checked hosts are approved for; raw GitHub is approved for the datasets whatever is chosen
+  // whom the checked hosts are approved for
   const forDatasets = el("input", { type: "radio", name: "approveFor", value: "datasets", checked: true });
   const forAll = el("input", { type: "radio", name: "approveFor", value: "all" });
   const approveButton = el(
@@ -345,10 +345,6 @@ export async function askHosts(run, send) {
       el("span", { class: "mono" }, m.host),
       " ",
       el("span", { class: "small" }, `${m.records.length} ${m.records.length === 1 ? "dataset" : "datasets"}`),
-      // a host approved for one dataset at a time (raw GitHub): no other dataset's jobs get it
-      m.per_dataset
-        ? el("span", { class: "small" }, m.records.length === 1 ? " · this dataset only" : " · these datasets only")
-        : null,
     ),
   );
   const box = el(

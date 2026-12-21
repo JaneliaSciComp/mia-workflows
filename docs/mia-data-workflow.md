@@ -390,9 +390,8 @@ the prepared rows from `storage_root`.
 
 ## Trust boundaries in one paragraph
 
-Agents never hold GitHub credentials, and the worker does every GitHub write. No job reaches a GitHub host, with one
-exception a person makes for one dataset at a time: `raw.githubusercontent.com` (file contents, read only), approved on
-the page for a record that names it. A host is approved for one dataset or for all datasets, by a person on the page or,
+Agents never hold GitHub credentials, and the worker does every GitHub write. A host, a GitHub host like any other,
+is approved for one dataset or for all datasets, by a person on the page or,
 where the installation turns it on, by buffer-api for one dataset. A job asks csub only for the hosts that buffer-api
 says are approved for its dataset: those of its binding, and the others approved for it (mostly a redirect target its
 earlier jobs were refused). A host of its own that is not approved fails the round before submission, with an entry

@@ -186,7 +186,7 @@ read-write. A backup of the ledger is a backup of the approvals.
 
 **Automatic approval is a choice for the installation.** With `network.auto_approve: true` in `mia.yaml`, buffer-api
 approves for a dataset, without a person, the exact host names the dataset needs, when a run of it starts and when
-one of its jobs is refused a host; it approves no pattern and no GitHub host, nothing a person withdrew nor a domain
+one of its jobs is refused a host; it approves no pattern, nothing a person withdrew nor a domain
 above it, and at most five refused hosts per dataset that its catalog record does not name (a withdrawn one keeps its
 place among the five). A job can write only to its workspace and its
 own dataset's directories, so a host approved this way can be sent that dataset's files and the API key of an agent

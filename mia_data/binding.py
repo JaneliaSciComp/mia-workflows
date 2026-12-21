@@ -11,9 +11,7 @@ import re
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
-from autodev.config import RAW_GITHUB, is_github_host
 from mia_core.hosts import missing_hosts as missing_hosts  # re-exported: importers use it from here
-from mia_core.hosts import pattern_domain
 
 if TYPE_CHECKING:
     from .config import Config, NetworkCfg
@@ -102,24 +100,11 @@ def check_binding(binding: dict, record: dict, catalog_names: set[str], *, pins:
 
 
 def hosts(urls: list[str], cfg: Config) -> list[str]:
-    """Exact hosts a job may reach: the URLs' hosts (never a GitHub one) and the package hosts."""
+    """Exact hosts a job may reach: the URLs' hosts and the package hosts."""
     return network_hosts(urls, cfg.network)
 
 
-def usable_hosts(noted: dict) -> list[str]:
-    """What a dataset's jobs may reach of what buffer-api holds for it (`noted`, its answer about the dataset's
-    hosts): the hosts approved for this dataset (`usable`, a pattern `*.<domain>` as it is), and no GitHub host
-    but `raw.githubusercontent.com`, which buffer-api approves for one dataset alone."""
-    return [host for host in noted["usable"] if host == RAW_GITHUB or not is_github_host(pattern_domain(host) or host)]
-
-
-def network_hosts(urls: list[str], network: NetworkCfg, raw_github: bool = False) -> list[str]:
-    """`hosts` over a network block alone. A URL's GitHub host is left out: no job reaches GitHub. The one
-    exception is `raw.githubusercontent.com` (file contents, read only), kept with `raw_github`: buffer-api asks
-    that way which hosts a person could approve, and a job gets it through `usable_hosts` alone."""
+def network_hosts(urls: list[str], network: NetworkCfg) -> list[str]:
+    """`hosts` over a network block alone."""
     url_hosts = {host for url in urls if (host := _host(url))}
-    url_hosts = {host for host in url_hosts if not is_github_host(host) or (raw_github and host == RAW_GITHUB)}
-    packages = {host.lower() for host in network.package_hosts}
-    if bad := sorted(host for host in packages if is_github_host(host)):
-        raise ValueError(f"GitHub hosts {bad} must never be granted to a job")
-    return sorted(url_hosts | packages)
+    return sorted(url_hosts | {host.lower() for host in network.package_hosts})
