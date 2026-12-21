@@ -19,6 +19,12 @@ export const pageOf = (path, rowsKey, extra, quiet404) => async state => {
   return out && { rows: out[rowsKey] || [], total: out.total ?? (out[rowsKey] || []).length, out };
 };
 export const reloadTables = root => root.querySelectorAll(".paged").forEach(box => box.reload()); // a refresh that rebuilds nothing
+// True while the cursor is in a table's search box of `root`. A redraw nobody clicked for then reloads the tables in
+// place and rebuilds nothing, so the box keeps its cursor; the view is drawn anew by the first redraw after that.
+export function searching(root) {
+  const at = document.activeElement;
+  return !!at && root.contains(at) && at.matches("input[type=search]");
+}
 // What a column holds, said on its header's hover, for the names that mean the same in every table. A column whose
 // meaning is its table's own says it in its `title`.
 export const COLUMN_HELP = {

@@ -5,7 +5,7 @@ import { pagedTable, pageOf, TABLE_STATE } from "./table.js";
 import { mdInline } from "./markdown.js";
 import { actionBar, BUTTON_HELP, onScreen, sendAction, undelivered } from "./actions.js";
 import { caseDetail, caseList, caseRows } from "./operations.js";
-import { keepTyping, whyOf } from "./subjects.js";
+import { whyOf } from "./subjects.js";
 
 export const SECTIONS = ["system", "needs", "catalog", "repair", "working", "repairs", "shelved"];
 const TITLES = {
@@ -469,15 +469,13 @@ export async function viewOverview(arg, refresh) {
   // `arg`: the kind Needs human is narrowed to (`#overview/dataset`). A refresh keeps the sections and what is
   // open in them: a table loads its page again unless a fold in it is open (a case under "why", a menu of
   // actions), and the rest is filled anew. `refresh` "stream" is a background refresh, which nobody asked for
-  // (the stream, the minute): it starts no load while one is under way, and holds back for text being typed.
+  // (the stream, the minute): it starts no load while one is under way.
   const root = $("overviewBody"),
     background = refresh === "stream";
   if (background && loads) {
     owed = true; // what it tells of may be missing from the answers under way
     return;
   }
-  if (background && keepTyping(root, again)) return;
-  delete root.dataset.dirty;
   const built = !refresh || !parts;
   if (built) {
     needsKind = NEEDS_KINDS.some(([kind]) => kind === arg) ? arg : "";

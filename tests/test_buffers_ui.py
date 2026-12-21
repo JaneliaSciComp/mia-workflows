@@ -1585,34 +1585,38 @@ def test_an_asked_action_holds_the_buttons_until_its_workflow_answers() -> None:
     assert has("turn !== subjectTurn")
 
 
-def test_what_is_typed_while_a_subjects_page_loads_is_kept() -> None:
-    """A redraw the stream asked for leaves a view someone is typing into alone. So does a load that ends after
-    someone typed into the view: it is not painted over them, one notice offers the change, and taking the offer
-    draws the page."""
-    kept, shown = run_js(
+def test_a_subjects_page_reloads_its_tables_while_someone_searches_in_one() -> None:
+    """A redraw nobody clicked for rebuilds nothing while the cursor is in a table's search box of the page: the
+    tables load their rows again where they stand, also when the search began while the redraw loaded. The first
+    redraw after the cursor left draws the page, so the page goes on following its subject."""
+    searched, shown = run_js(
         """
-        const root = document.getElementById("subjectBody"), was = el("p", {}, "what was there");
-        root.append(was);
-        let answer;  // the service answers when the test says so: no request named k
+        const root = document.getElementById("subjectBody"), table = el("div", { class: "paged" }), was = el("p", {}, "what was there");
+        let reloads = 0, answer;  // the service answers when the test says so: no request named k
+        table.reload = () => reloads++;
+        root.append(was, table);
+        root.contains = () => true;
         globalThis.fetch = () => new Promise(settle => { answer = () => settle({ ok: false, status: 404, statusText: "Not Found", text: async () => "" }); });
         globalThis.location = { hash: "#requests/k" };
-        const typing = [];
-        for (let turn = 0; turn < 2; turn++) {  // typed during the load, then before a later stream redraw
-            const drawn = viewSubject("prep", "k", "stream");
-            root.dataset.dirty = "1";
-            if (answer) answer();
-            answer = null;
-            await drawn;
-            typing.push(root.kids.map(kid => kid.attrs.class || textOf(kid)));
-        }
-        const offered = viewSubject("prep", "k", true);  // Show the change
+        const box = { matches: selector => selector === "input[type=search]" }, searched = [];
+        document.activeElement = box;  // the cursor is in the search box when the stream asks
+        await viewSubject("prep", "k", "stream");
+        searched.push([reloads, root.kids.length, !!answer]);
+        document.activeElement = null;  // the search begins while the redraw loads
+        const drawn = viewSubject("prep", "k", "stream");
+        document.activeElement = box;
         answer();
-        await offered;
-        print([typing, root.kids.map(textOf)]);
+        await drawn;
+        searched.push([reloads, root.kids.length]);
+        document.activeElement = null;  // the cursor left: the next redraw draws the page
+        const later = viewSubject("prep", "k", "stream");
+        answer();
+        await later;
+        print([searched, root.kids.map(textOf)]);
         """,
         {"dom.js": "el", "subjects.js": "viewSubject"},
     )
-    assert kept == [["notice stale", "what was there"], ["notice stale", "what was there"]]
+    assert searched == [[1, 2, False], [2, 2]]
     assert shown == ["k", "No such request."]
 
 
