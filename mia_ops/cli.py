@@ -17,7 +17,7 @@ from mia_core.config import JudgeCfg, manifest_path, read_manifest
 from mia_core.judge import eval as judge_eval
 
 from . import release, services
-from .manifest import load_manifest
+from .manifest import load_manifest, manifest_for_host
 from .services import Service, Stack, Temporal, attach, dead_windows, is_running, kill, service_up, windows
 
 
@@ -186,7 +186,7 @@ COMMANDS = {
     "exec": cmd_exec,
     "init-token": cmd_init_token,
 }
-# these read mia.yaml themselves and no service block of it, so they work while one is invalid
+# these read no service block of mia.yaml, so they work while one is invalid (`main` checks the file and its host)
 MANIFEST_COMMANDS = {"pause": cmd_pause, "resume": cmd_resume, "judge": cmd_judge}
 
 
@@ -229,6 +229,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "release":  # no manifest: it runs from any checkout with an origin
         return cmd_release(args)
     if args.cmd in MANIFEST_COMMANDS:
+        manifest_for_host(args.manifest)  # exits unless the file is a YAML mapping for this host
         return MANIFEST_COMMANDS[args.cmd](args)
     stack = Stack(load_manifest(args.manifest))
     return COMMANDS[args.cmd](stack, args)

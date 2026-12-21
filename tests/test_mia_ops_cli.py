@@ -243,3 +243,30 @@ def test_pause_works_while_a_service_block_is_invalid(tmp_path, monkeypatch):
     manifest.write_text("services: {broken: {app: no-such-app}}\n")
     monkeypatch.setenv("MIA_CONFIG", str(manifest))
     assert cli.main(["pause"]) == 0 and "pause: true" in manifest.read_text()
+
+
+def test_pause_and_resume_refuse_a_manifest_of_another_host(tmp_path, monkeypatch):
+    """A shared home holds the manifests of two installations: neither is paused or resumed from the other's host."""
+    manifest = tmp_path / "mia.yaml"
+    text = "host: prod1.example.org\nservices: {}\nautonomy:\n  pause: true\n"
+    manifest.write_text(text)
+    monkeypatch.setenv("MIA_CONFIG", str(manifest))
+    monkeypatch.setattr("mia_ops.manifest.socket.gethostname", lambda: "dev1.example.org")
+    for command in ("pause", "resume"):
+        with pytest.raises(SystemExit, match="is for host prod1.example.org"):
+            cli.main([command])
+    assert manifest.read_text() == text
+    monkeypatch.setattr("mia_ops.manifest.socket.gethostname", lambda: "prod1.example.org")
+    assert cli.main(["resume"]) == 0 and "pause: false" in manifest.read_text()
+
+
+def test_resume_refuses_a_manifest_that_is_not_yaml(tmp_path, monkeypatch, capsys):
+    """An unreadable manifest reads as not paused, so a resume that edited one would report a success it cannot see."""
+    manifest = tmp_path / "mia.yaml"
+    for text in ("services: {a: [\nautonomy:\n  pause: true\n", "- a list\n"):
+        manifest.write_text(text)
+        monkeypatch.setenv("MIA_CONFIG", str(manifest))
+        for command in ("pause", "resume"):
+            with pytest.raises(SystemExit, match="invalid config"):
+                cli.main([command])
+        assert manifest.read_text() == text and "resumed" not in capsys.readouterr().out
