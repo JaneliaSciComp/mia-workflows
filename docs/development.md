@@ -52,7 +52,7 @@ suppressing: a `type: ignore` or `noqa` comment needs a reason next to it, and s
 | `mia_data/` | the dataset → crops loop (`MiaDataDataset`) and the poll of snippet PRs. Imports from `autodev`, never the other way round |
 | `mia_buffers/` | training buffers: the `MiaBuffer` workflow (a spec → plan → sourcing → staged → serving), `MiaPrep` (a preparation request), `MiaCacheKeeper` and `MiaRepair` (the repair agent: `sweep.py`, `repair.py`, `diagnose.py`); the planner (`mia-buffers plan`); buffer-api (`mia-buffers serve`: the sampler, the SQLite ledger, the registry, the action routes and the page under `ui/`); `mia-buffers register` (plan + staged volumes → a buffer); and `mia_buffers.client.BufferDataset` (a MuViT dataset over a buffer). Imports from `mia_data` and `autodev`, never the other way round |
 | `mia_ops/` | `pixi run mia`: the services manifest (`mia.yaml`), the Temporal and app-service recipes under tmux and agentic-sandbox, and `mia exec` for app commands |
-| `tests/` | `test_<package>_<module>.py` for a module, and a file of its own for a rule that spans modules (`test_layout.py`, `test_activity_arguments.py`, `test_buffers_ui.py`); `autodev_helpers.py` and `mia_helpers.py` build configs and fake repos, `temporal_helpers.py` waits for a workflow, `layout_helpers.py` builds a layout, `conftest.py` keeps every test off the live `mia.yaml`; `fixtures/` holds recorded workflow histories and sample catalog data |
+| `tests/` | `test_<package>_<module>.py` for a module, and a file of its own for a rule that spans modules (`test_layout.py`, `test_activity_arguments.py`, `test_buffers_ui.py`, `test_properties.py`); `autodev_helpers.py` and `mia_helpers.py` build configs and fake repos, `temporal_helpers.py` waits for a workflow, `layout_helpers.py` builds a layout, `conftest.py` keeps every test off the live `mia.yaml`; `fixtures/` holds recorded workflow histories and sample catalog data |
 | `docs/` | setup guides, [the mia-data workflow overview](mia-data-workflow.md), this page, `autodev-runbook.md` (operations and known gaps), `agentic-dev-infrastructure.md` (why); `specs/` and `plans/` are dated records of design decisions and describe the code as it was planned when they were written |
 
 Within each package the split is the same: `workflows.py` (deterministic Temporal code, no I/O), `activities.py`
@@ -83,6 +83,20 @@ AUTODEV_RECORD_HISTORY=1 pixi run pytest tests/test_autodev_workflows.py::test_r
 A fixture already there is the history of a run that started before the change, and it is what shows that such a
 run still replays: never record it again. `-k replay` with a record variable set records every fixture of the file
 over with the commands the code issues now, and every test still passes.
+
+## Property tests
+
+`tests/test_properties.py` checks what must hold of a pure decision function for every input, where the other
+tests check chosen examples: a cut gives every voxel of a volume to one split, a candidate a cut accepts stays
+inside its split, a status follows from the phase, the hold and the case, a person's verdict outranks a judge's
+whatever the order, a plan kept of an agent's answer holds only steps of the menu, and a host a dataset's job is
+given is one the generated policy allows. A small domain is gone through whole (`itertools.product`); a large one
+is drawn `CASES` times, each case from `random.Random(seed)`, so a failed case is named by its seed
+(`test_...[461]`) and runs again alone under that id. Nothing here needs a package beyond pytest.
+
+A function that decides something from plain values gets its property here when it is written: say what holds of
+every input, draw small inputs (small numbers reach the edges often), and break the function once by hand to see
+the property fail.
 
 ## Before committing
 
