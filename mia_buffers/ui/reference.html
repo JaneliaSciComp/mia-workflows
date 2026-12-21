@@ -1785,7 +1785,11 @@ holds side by side. Above 1× the crops overlap.</p>
 <h3 id="reference-filters">Filters</h3>
 <p>A definition's <code>sampling.filters</code> names what a crop must hold. There are two filters:</p>
 <ul>
-<li><code>{name: content}</code>: the crop is not blank and not one value. This is the crop job's test.</li>
+<li><code>{name: content}</code>: the raw's full-resolution box holds an image (<code>content_ok</code> in the
+harness's <code>png.py</code>, which is also the crop job's test). Every channel, plane and frame of the box is
+counted together. A draw fails when more than 5% of its values are not finite, when the standard deviation of the
+finite values is at most 10<sup>-6</sup> of their range, or when one value holds more than 95% of them. Values are
+compared exactly, so a box of noise passes.</li>
 <li><code>{name: labelled}</code>: a label paired with its raw holds a nonzero pixel, and a single point is enough. A
 raw without labels fails every draw. So the plan leaves out a dataset whose binding pairs no label with an array that
 holds the footprint.</li>
