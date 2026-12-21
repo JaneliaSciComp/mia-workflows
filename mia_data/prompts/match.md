@@ -92,7 +92,7 @@ All in the current directory:
 
    - The binding passes smoke:
 
-         {"outcome": "matched", "binding": <binding.yaml as JSON>}
+         {"outcome": "matched"}
 
    - No available snippet can read some array:
 
