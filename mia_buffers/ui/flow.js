@@ -467,10 +467,16 @@ async function defineStep(_pane, subject, _redraw, wanted) {
   showDesigner();
   defineFoot(subject);
 }
+// What follows the action of a step's own button, which moves the buffer's stage: the address names the buffer
+// alone from then on, so the page shows the step of the stage and goes on to the next one when the stage does.
+export const onward = subject => () => {
+  history.replaceState(null, "", SUBJECT_HASH.buffer(subject.key));
+  viewFlow(subject.key, [], true);
+};
 // The go that plans a buffer. It always stops at its plan: the Run there starts the jobs.
-function planRound(subject, redraw) {
+function planRound(subject) {
   const go = { action: "go", plan_first: true, revision: subject.revision, key: newKey() };
-  sendAction(subject, go, redraw);
+  sendAction(subject, go, onward(subject));
 }
 // On a step the buffer has passed: the way on is the furthest step of the version shown, which is the step of
 // the buffer's stage when the stage is about that version.
@@ -518,7 +524,7 @@ function planRefusal(plan) {
   return errors.length ? "the plan has errors: " + errors.join("; ") : emptyPool(plan);
 }
 // `plan`: the plan of the definition as the step last read it; null while it is being read.
-function prepareFoot(subject, plan, redraw) {
+function prepareFoot(subject, plan) {
   const prepared = plan?.summary?.prepared || 0,
     resting = stepOf(subject.stage) === "prepare";
   const blocker = !plan
@@ -543,7 +549,7 @@ function prepareFoot(subject, plan, redraw) {
             disabled: !!blocker || !!subject.asked,
             onclick: e => {
               e.target.disabled = true;
-              planRound(subject, redraw);
+              planRound(subject);
             },
           },
           subject.asked?.action === "go"
@@ -657,7 +663,7 @@ function prepareStep(pane, subject, redraw, wanted) {
       checkAll.disabled = !m.unprepared;
     }
     show();
-    if (wanted() && page.out) prepareFoot(subject, page.out, redraw);
+    if (wanted() && page.out) prepareFoot(subject, page.out);
   };
   const toggles = el(
     "div",
@@ -729,7 +735,7 @@ function prepareStep(pane, subject, redraw, wanted) {
     ),
   );
   show();
-  prepareFoot(subject, null, redraw);
+  prepareFoot(subject, null);
 }
 // An entry's kind is the first word of its marker.
 const entryKind = entry => /^<!-- \S+ (\S+)/.exec(entry.marker || "")?.[1];
@@ -780,7 +786,7 @@ function planStep(pane, subject, redraw, _wanted, entries) {
                   ...approval(subject),
                   ...(hosts.length ? { approve_hosts: hosts, approve_for: approveFor } : {}),
                 };
-                sendAction(subject, run, redraw);
+                sendAction(subject, run, onward(subject));
               }).finally(() => {
                 checking = false;
               });
@@ -925,7 +931,7 @@ async function sourceStep(pane, subject, redraw, wanted) {
             disabled: subject.stage !== "staged" || !!subject.asked,
             onclick: e => {
               e.target.disabled = true;
-              sendAction(subject, approval(subject), redraw);
+              sendAction(subject, approval(subject), onward(subject));
             },
           },
           subject.asked?.action === "approve" ? "Approving…" : "Approve and serve",
@@ -1019,7 +1025,7 @@ function serveStep(pane, subject, redraw, wanted) {
               if (!confirm("Plan a new version of this buffer over the datasets that are prepared now?")) return;
               e.target.disabled = true;
               e.target.textContent = "Planning…";
-              planRound(subject, redraw);
+              planRound(subject);
             },
           },
           subject.asked?.action === "go" ? "Planning…" : "Plan a new version",

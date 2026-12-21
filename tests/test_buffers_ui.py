@@ -2361,6 +2361,31 @@ def test_the_prepare_step_prepares_for_the_buffer_and_goes_on_with_what_is_prepa
     assert has("disabled: !!blocker || !!subject.asked", flow)
 
 
+def test_a_steps_own_button_takes_the_step_out_of_the_address() -> None:
+    """A step's own button (Continue, Run: stage, Approve and serve, Plan a new version) moves the buffer's stage,
+    and the page goes on with it: once the action is sent the address names the buffer alone, which shows the step
+    of the stage, whatever step and version it named before, and the page is read again."""
+    body = (
+        "const asked = [], addresses = [];\n"
+        "globalThis.location = { hash: '#buffer/b%201/i7-e2/prepare' };\n"
+        "globalThis.history = { replaceState: (state, title, address) => {\n"
+        "  addresses.push(address); location.hash = address; } };\n"
+        "globalThis.fetch = async path => {\n"
+        "  asked.push(path);\n"
+        "  return { ok: false, status: 404, statusText: 'none', text: async () => '' };\n"
+        "};\n"
+        "onward({ key: 'b 1' })();\n"
+        "await new Promise(done => setTimeout(done));\n"
+        "print([addresses, asked]);"
+    )
+    addresses, asked = run_js(body, {"flow.js": "onward"})
+    assert addresses == ["#buffer/b%201"] and asked == ["/subjects/buffer/b%201"]
+    flow = squeezed(FILES["flow.js"])
+    assert has("sendAction(subject, go, onward(subject))", flow)  # Continue and Plan a new version
+    assert has("sendAction(subject, run, onward(subject))", flow)  # Run: stage
+    assert has("sendAction(subject, approval(subject), onward(subject))", flow)  # Approve and serve
+
+
 def test_steps_four_to_six_are_the_rounds_own_buttons_and_back_is_a_cancel() -> None:
     """Plan, Source and Serve are the round's stages. Forward is the approve of that stage (the first after the
     host check); back from Plan and Source asks, then cancels the round; Serve names the version by its id."""
