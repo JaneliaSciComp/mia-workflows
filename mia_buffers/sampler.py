@@ -175,7 +175,7 @@ def draw_frozen(
     choices = [volume for volume in served if not volume.samples or taken[volume.id] < lengths[volume.id]]
     if not choices:
         return None
-    volume = rng.choices(choices, weights=[max(v.weight, 0.0) for v in choices])[0]
+    volume = rng.choices(choices, weights=[v.weight for v in choices])[0]
     index = None
     if volume.samples:
         index = rng.choice([i for i in range(lengths[volume.id]) if (volume.id, i) not in used])

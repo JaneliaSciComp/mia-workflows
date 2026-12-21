@@ -69,10 +69,11 @@ when worker and workflow are deployed together.</p>
 <h3 id="reference-workflow-code-must-stay-deterministic-and-the-replay-tests-enforce-it">Workflow code must stay deterministic, and the replay tests enforce it</h3>
 <p>Temporal replays a workflow from its recorded history. The workflow's code must issue the same commands in the same
 order each time.</p>
-<p>The files <code>tests/fixtures/*history.json</code> are recorded histories of the workflows. If a change alters the
-sequence of commands a workflow issues, <code>test_replay_*</code> fails.</p>
+<p>The <code>*history*.json</code> files under <code>tests/fixtures/</code> are recorded histories of the workflows.
+If a change alters the sequence of commands a workflow issues, <code>test_replay_*</code> fails.</p>
 <p>When the change is intentional, guard the new behaviour with <code>workflow.patched()</code>, so that a running
-workflow keeps the path it started on. Then re-record the fixture. The commands are in the repository's <a
+workflow keeps the path it started on. Then add a replay test with a fixture of its own for the new path. A fixture
+already there is never recorded again. The commands are in the repository's <a
 href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/docs/development.md"
 ><code>docs/development.md</code></a>.</p>
 <h3 id="reference-keep-the-workflows-thin">Keep the workflows thin</h3>

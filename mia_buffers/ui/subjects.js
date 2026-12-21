@@ -384,7 +384,7 @@ export function needsLine(subject, entries, show) {
 // ---- a timeline as rows: a stage pass is one row, and a round is one fold
 // What an entry is, by the words of its marker (`<!-- mia-data: result <round> <stage> <n> -->`), its kind first.
 // A request's stage entries say `prep` before theirs.
-export const wordsOf = entry => {
+const wordsOf = entry => {
   const words = (/^<!-- \S+ (.*) -->$/.exec(entry.marker || "")?.[1] || "").split(" ");
   return words[0] === "prep" ? words.slice(1) : words;
 };
@@ -453,7 +453,7 @@ const entriesOf = row => row.entries || [...row.before, row.start, ...(row.resul
 // The rounds of a timeline, oldest first: its rows in runs, a new run where a row names another round than the
 // run it follows. A row that names none (an action, the repair agent's word) belongs to the round before it;
 // `round` is null for what stands before the first.
-export function roundsOf(rows) {
+function roundsOf(rows) {
   const rounds = [];
   for (const row of rows) {
     const round = row.round || row.entries?.[0].round || null;

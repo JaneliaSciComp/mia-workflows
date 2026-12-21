@@ -102,7 +102,8 @@ export const ACTION_HELP = {
         : "Serve the buffer as the board shows it. Each group's floor is the lower of its current coverage and the required fraction.",
     retire:
       "Retire the buffer from wherever it is: a round in progress is cancelled, every version still registered is released and training jobs are refused from then on. The space can be reclaimed.",
-    cancel: "Stop the round in progress: its cluster jobs are killed and its buffer is retired.",
+    cancel:
+      "Stop the round in progress: its cluster jobs are killed and the round's version is retired. The buffer can then be changed.",
     stop: "For a run that does not answer Cancel: the workflow is terminated and the buffer's versions are retired. A cluster job already running is not killed.",
   },
   prep: {
@@ -136,7 +137,6 @@ const ACTION_WORDS = {
   approve: "Approve",
   reject: "Reject…",
   resume: "Resume",
-  go: "Run again",
   recheck: "Check again",
   revoke: "Revoke",
   retire: "Retire",
@@ -145,27 +145,25 @@ const ACTION_WORDS = {
   cancel: "Cancel the round",
   stop: "Force stop",
 };
-// the word on an action's button; the Buffers list names what a spec waits for by the same words
+// the word on an action's button
 export const actionWord = (subject, action) =>
   action === "approve" && subject.kind === "buffer" && subject.stage === "plan-review"
     ? "Run" // the plan's gate: this starts the jobs
     : action === "go" && subject.kind === "buffer"
       ? "Plan"
-      : action === "dropped"
-        ? "Files are in place" // a spec's own controls
-        : action === "go" && subject.kind === "dataset" && subject.stage === "debugging"
-          ? "Restart now" // or wait: the round is run again by itself
-          : action === "go" && subject.stage === "new"
-            ? subject.kind === "dataset"
-              ? subject.again
-                ? "Start again"
-                : "Start"
-              : "Run"
-            : action === "go" && (subject.kind === "dataset" || subject.kind === "prep")
-              ? "Restart" // from scratch; Resume, where it is offered, goes on with what stopped
-              : ACTION_WORDS[action] || action;
+      : action === "go" && subject.kind === "dataset" && subject.stage === "debugging"
+        ? "Restart now" // or wait: the round is run again by itself
+        : action === "go" && subject.stage === "new"
+          ? subject.kind === "dataset"
+            ? subject.again
+              ? "Start again"
+              : "Start"
+            : "Run"
+          : action === "go" && (subject.kind === "dataset" || subject.kind === "prep")
+            ? "Restart" // from scratch; Resume, where it is offered, goes on with what stopped
+            : ACTION_WORDS[action] || action;
 // What a retire does to this buffer, for its confirmation: what happens where the buffer is now, then what
-// every retire does. Built from what the subject view carries; `serving` is there only in a list.
+// every retire does. Built from what the subject view carries.
 const RETIRE_NOW = {
   planning: "Its round in progress is cancelled first: its cluster jobs are killed and the work so far is not kept.",
   sourcing: "Its round in progress is cancelled first: its cluster jobs are killed and the work so far is not kept.",
@@ -535,23 +533,15 @@ const PREP_MAX = 200; // the most datasets one preparation request takes (mia_bu
 // runs what is left, a prepared one is left alone); with `restart` it says so, and every one starts over from
 // scratch, also one that is prepared or at review.
 // `owner` (a buffer's Prepare step): the number of the buffer the request is filed for; the person stays on that step.
-export function prepareButton(container, all, blocker, done, text, owner, restart) {
+export function prepareButton(container, all, done, text, owner, restart) {
   // `text`: the button's word, where the count stands beside it
   // a request takes at most PREP_MAX datasets: a longer list is prepared in parts, the first PREP_MAX now
-  const todo = all.slice(0, PREP_MAX),
-    why = blocker;
+  const todo = all.slice(0, PREP_MAX);
   let checking = false; // a click while the host check or its dialog is open starts nothing
   const label =
     all.length > PREP_MAX
       ? `${text || "Prepare"} the first ${PREP_MAX} of ${num(all.length)} datasets`
       : text || (todo.length === 1 ? "Prepare this dataset" : `Prepare these ${num(todo.length)} datasets`);
-  if (why) {
-    container.replaceChildren(
-      el("button", { type: "button", class: "btn", disabled: true, title: why }, label),
-      el("span", { class: "small" }, why),
-    );
-    return;
-  }
   container.replaceChildren(
     el(
       "button",

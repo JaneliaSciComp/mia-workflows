@@ -285,8 +285,7 @@ def bound_access(rows: list[dict]) -> dict[str, list[str]]:
 def gathered(shapes: list[dict[str, int]] | None, access: list[str] | None) -> list[int]:
     """The arrays of a binding whose crops a stage gathers on planes chosen at random, by their place in the
     binding: those a read of costs the plane it lies in (`plane`) and that hold more than one plane, of one frame
-    or of several. None for a dataset whose row says no access, which was prepared before a crop job reported one:
-    its crops are placed each by itself."""
+    or of several. Empty for a dataset whose row says no access: its crops are placed each by itself."""
     if not shapes or not access or len(shapes) != len(access):
         return []
     held = zip(shapes, access, strict=True)
@@ -767,22 +766,21 @@ def build_plan(
             organism=organism_of(f.organisms),
             channels=largest.channels if largest else None,
             n_items=f.n_items,
-            admitted=decision.admitted,
+            admitted=True,
             rule=decision.rule,
             bytes=f.size_bytes,
         )
-        if decision.admitted:
-            # what frames a dataset serves is its binding's to say: one that is not prepared is not asked
-            known = prepared is None or f.id in prepared
-            row.fit = fit(f, spec, (bound or {}).get(f.id), (labels or {}).get(f.id), planes, time, known)
-            row.voxel_size_nm, row.assumed = voxel_size(f)
-            if largest is not None and spec.sampling.patch.c in (1, 3):
-                recipes = channel_recipes(largest.channels, f.family, f.modality_group)
-                row.channel_recipe = recipes["gray" if spec.sampling.patch.c == 1 else "rgb"]
-            if row.fit.ok:
-                row.positions = positions(f, spec, (bound or {}).get(f.id) if time else None)
-                if prepared is not None and row.id not in prepared:
-                    row.admitted, row.rule = False, NOT_PREPARED
+        # what frames a dataset serves is its binding's to say: one that is not prepared is not asked
+        known = prepared is None or f.id in prepared
+        row.fit = fit(f, spec, (bound or {}).get(f.id), (labels or {}).get(f.id), planes, time, known)
+        row.voxel_size_nm, row.assumed = voxel_size(f)
+        if largest is not None and spec.sampling.patch.c in (1, 3):
+            recipes = channel_recipes(largest.channels, f.family, f.modality_group)
+            row.channel_recipe = recipes["gray" if spec.sampling.patch.c == 1 else "rgb"]
+        if row.fit.ok:
+            row.positions = positions(f, spec, (bound or {}).get(f.id) if time else None)
+            if prepared is not None and row.id not in prepared:
+                row.admitted, row.rule = False, NOT_PREPARED
         rows.append(row)
     rows.sort(key=lambda row: row.path)
     pool = [row for row in rows if row.in_pool]

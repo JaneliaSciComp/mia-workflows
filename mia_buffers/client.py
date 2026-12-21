@@ -1,6 +1,6 @@
 """The consumer side: `BufferClient` speaks to buffer-api, `BufferDataset` is a MuViT dataset over a buffer.
 
-Local mode (spec v0.5 §5): the dataset pulls crop descriptors from the service and tensorises them itself with the
+Local mode (spec training-buffers §5): the dataset pulls crop descriptors from the service and tensorises them itself with the
 mia-snippets harness (`mia_harness.tensorize`), so no pixel crosses the service. torch and muvit are optional: with
 them the dataset subclasses `muvit.data.MuViTDataset` and returns tensors, without them it returns numpy arrays.
 
@@ -30,7 +30,7 @@ try:
     from mia_harness.tensorize import tensorize
 
     _harness_import_error: ImportError | None = None
-except ImportError as error:  # the harness is in the mia-snippets checkout's environment; local mode needs it
+except ImportError as error:  # `mia-harness` is not installed; local mode needs it
     tensorize = None
     _harness_import_error = error
 
@@ -49,7 +49,7 @@ class BufferEmpty(RuntimeError):
 
 
 class BufferClient:
-    """The §5 calls a consumer may make."""
+    """The calls a consumer may make of buffer-api."""
 
     def __init__(self, url: str, buffer: str, *, timeout: float = 30.0):
         self.url, self.buffer, self.timeout = url.rstrip("/"), buffer, timeout
@@ -276,7 +276,7 @@ class BufferDataset(Base):
         if self._size is None:
             raise ValueError("n_samples is required for the train split (a virtual epoch)")
         super().__init__()
-        if not hasattr(Base, "_sanity_check") or Base is _Base:
+        if Base is _Base:
             self._sanity_check()  # muvit's metaclass runs it on construction; mirror that without muvit
 
     @property

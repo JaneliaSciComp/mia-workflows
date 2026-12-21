@@ -62,10 +62,14 @@ def _said(error: Exception) -> str:
     return str(error)
 
 
-def release(tag: str, checkout: Path = PROJECT_DIR, run: Runner = subprocess.run) -> int:
-    """Put `tag` live in the installation `checkout` belongs to; 1 when a step failed before the flip."""
+def _check_tag(tag: str) -> None:
     if not TAG_RE.fullmatch(tag):
         raise LayoutError(f"tag {tag!r}: a release tag is letters, digits, '.', '_' and '-', not starting with '-'")
+
+
+def release(tag: str, checkout: Path = PROJECT_DIR, run: Runner = subprocess.run) -> int:
+    """Put `tag` live in the installation `checkout` belongs to; 1 when a step failed before the flip."""
+    _check_tag(tag)
     root = installation_root(checkout)
     target = root / "releases" / tag
     try:
@@ -88,5 +92,6 @@ def release_to(tag: str, target: str, checkout: Path = PROJECT_DIR, run: Runner 
     host, _, root = target.partition(":")
     if not host or not root:
         raise LayoutError("--to takes HOST:ROOT, the installation's host and its root directory")
+    _check_tag(tag)  # before it is pushed, and so that it is one plain word of the ssh command
     run(["git", "-C", str(checkout), "push", "origin", tag], check=True)
     return run(["ssh", host, f"{root}/current/{MIA_BIN} release {tag}"], check=False).returncode

@@ -1,4 +1,4 @@
-"""mia-buffers: a buffer spec → a data pool over the catalog → staged pyramids → crops served on demand.
+"""mia-buffers: a buffer definition → a data pool over the catalog → staged pyramids → crops served on demand.
 
-Milestone 0 is the offline planner: `mia-buffers plan`. See docs/specs/2026-10-21-training-buffers.md.
+On PyPI the package is this module and `client` (`BufferClient`, `BufferDataset`).
 """

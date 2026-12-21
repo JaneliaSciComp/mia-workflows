@@ -1,6 +1,6 @@
 # Developing in this repository
 
-How to set up a checkout, run the checks, re-record a replay fixture, open a pull request and build the packages.
+How to set up a checkout, run the checks, record a replay fixture, open a pull request and build the packages.
 Agents start from [`AGENTS.md`](../AGENTS.md), which is the short version of the rules.
 
 ## Where the documentation is
@@ -36,7 +36,7 @@ Run all of these before pushing. CI runs the last three in this order on every p
 |---|---|
 | `pixi run fmt` | formats with ruff and applies its safe autofixes; Biome does the same for the page's modules |
 | `pixi run lint` | `ruff check` plus a formatting check, and Biome's lint and formatting check of the page's modules; fails on drift |
-| `pixi run typecheck` | mypy over `autodev/`, `mia_core/`, `mia_data/`, `mia_ops/` and `mia_buffers/` with `check_untyped_defs` |
+| `pixi run typecheck` | mypy over `autodev/`, `mia_core/`, `mia_data/`, `mia_ops/` and `mia_buffers/` with `check_untyped_defs`; `tests/` and `scripts/` are not checked |
 | `pixi run test` | pytest over `tests/`, including the Temporal replay tests |
 
 Configuration for all four is in `pyproject.toml`, and Biome's in `biome.jsonc`. Keep them clean rather than
@@ -52,7 +52,7 @@ suppressing: a `type: ignore` or `noqa` comment needs a reason next to it, and s
 | `mia_data/` | the dataset → crops loop (`MiaDataDataset`), the poll of snippet PRs, and the mirror that copied timelines to GitHub issues (`mirror.py`, switched off). Imports from `autodev`, never the other way round |
 | `mia_buffers/` | training buffers: the `MiaBuffer` workflow (a spec → plan → sourcing → staged → serving), `MiaPrep` (a preparation request), `MiaCacheKeeper` and `MiaRepair` (the repair agent: `sweep.py`, `repair.py`, `diagnose.py`); the planner (`mia-buffers plan`); buffer-api (`mia-buffers serve`: the sampler, the SQLite ledger, the registry, the action routes and the page under `ui/`); `mia-buffers register` (plan + staged volumes → a buffer); and `mia_buffers.client.BufferDataset` (a MuViT dataset over a buffer). Imports from `mia_data` and `autodev`, never the other way round |
 | `mia_ops/` | `pixi run mia`: the services manifest (`mia.yaml`), the Temporal and app-service recipes under tmux and agentic-sandbox, and `mia exec` for app commands |
-| `tests/` | one `test_<package>_<module>.py` per module; `autodev_helpers.py` and `mia_helpers.py` build configs and fake repos; `fixtures/` holds recorded workflow histories and sample catalog data |
+| `tests/` | `test_<package>_<module>.py` for a module, and a file of its own for a rule that spans modules (`test_layout.py`, `test_activity_arguments.py`, `test_buffers_ui.py`); `autodev_helpers.py` and `mia_helpers.py` build configs and fake repos, `temporal_helpers.py` waits for a workflow, `layout_helpers.py` builds a layout, `conftest.py` keeps every test off the live `mia.yaml`; `fixtures/` holds recorded workflow histories and sample catalog data |
 | `docs/` | setup guides, [the mia-data workflow overview](mia-data-workflow.md), this page, `autodev-runbook.md` (operations and known gaps), `agentic-dev-infrastructure.md` (why); `specs/` and `plans/` are dated records of design decisions and describe the code as it was planned when they were written |
 
 Within each package the split is the same: `workflows.py` (deterministic Temporal code, no I/O), `activities.py`
@@ -67,16 +67,22 @@ breaks replay of every in-flight workflow and fails the replay tests. Add fields
 Activity *inputs* (`JobArgs`, `StageInput`, ...) are not replayed, so they can change when worker and workflow are
 deployed together. `VerifyResult.n` is the standing example of a name kept for this reason.
 
-**Workflow code must stay deterministic, and the replay tests enforce it.** `tests/fixtures/*history.json` are
-recorded histories of the workflows. If a change alters the sequence of commands a workflow issues,
-`test_replay_*` fails. When the change is intentional, guard the new behaviour with `workflow.patched()` so a
-running workflow keeps the path it started on, then re-record:
+**Workflow code must stay deterministic, and the replay tests enforce it.** `tests/fixtures/` holds recorded
+histories of the workflows (`*history*.json`: one for autodev, the others under `mia/` and `buffers/`), each
+replayed by one `test_replay_*`. If a change alters the sequence of commands a workflow issues, such a test fails.
+When the change is intentional, guard the new behaviour with `workflow.patched()` so a running workflow keeps the
+path it started on, and add a replay test with a fixture of its own for the new path (`<name>` below), recorded
+by the new test's node id:
 
 ```
-AUTODEV_RECORD_HISTORY=1 pixi run pytest tests/test_autodev_workflows.py -k recorded_history
-MIA_DATA_RECORD_HISTORY=1 pixi run pytest tests/test_mia_workflows.py -k replay
-MIA_BUFFERS_RECORD_HISTORY=1 pixi run pytest tests/test_buffers_workflows.py -k replay
+MIA_DATA_RECORD_HISTORY=1 pixi run pytest tests/test_mia_workflows.py::test_replay_dataset_history_<name>
+MIA_BUFFERS_RECORD_HISTORY=1 pixi run pytest tests/test_buffers_workflows.py::test_replay_buffer_history_<name>
+AUTODEV_RECORD_HISTORY=1 pixi run pytest tests/test_autodev_workflows.py::test_replay_recorded_history_<name>
 ```
+
+A fixture already there is the history of a run that started before the change, and it is what shows that such a
+run still replays: never record it again. `-k replay` with a record variable set records every fixture of the file
+over with the commands the code issues now, and every test still passes.
 
 ## Before committing
 

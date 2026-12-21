@@ -102,9 +102,9 @@ STAGE_SENTENCES = {
 
 
 def stage_word(stage: str) -> str:
-    """`stage` as it is called now. A dataset once had a stage `needs-human`, a stop that did not say whether the
-    round failed or was blocked: a run that carries it, or still writes it, means `failed` (spec overview §3.3).
-    It goes once no such run can be open."""
+    """`stage` as it is called now. An open run may carry, or still write, the stage `needs-human`, a stop that
+    does not say whether the round failed or was blocked: it means `failed` (spec overview §3.3). It goes once no
+    such run can be open."""
     return "failed" if stage == "needs-human" else stage
 
 
@@ -124,8 +124,8 @@ def dataset_state(stage: str, saved: bool) -> str:
 
 
 def row_state(state: str, stage: str | None) -> str:
-    """A dataset row's `state` as it is called now, `stage` being the row's stage: a worker that runs the code
-    of before the rename still writes `needs-human` for a round that waits at `review` or has ended. It goes
+    """A dataset row's `state` as it is called now, `stage` being the row's stage: a worker that runs older code
+    writes `needs-human` for a round that waits at `review` or has ended. It goes
     with `stage_word`."""
     if state != "needs-human":
         return state

@@ -263,8 +263,8 @@ class Sweep:
             evidence.append(await self._evidence(timeline, skipped))
 
     async def _evidence(self, timeline: dict, skipped: set[str]) -> dict:
-        """The subject's evidence: its timeline and actions, and for a working one its run, the jobs of its
-        round and the party it waits for."""
+        """The subject's evidence: its timeline and actions, for a working one its run and the jobs of its
+        round, and for a working one, a dataset or a request the party it waits for."""
         view = timeline["subject"]
         kind, number = view["kind"], view["number"]
         item = {"subject": timeline["subject"], "entries": timeline["entries"], "actions": timeline["actions"]}
@@ -385,8 +385,8 @@ class Sweep:
         return jobs
 
     async def _party(self, item: dict, skipped: set[str]) -> dict | None:
-        """Who the working subject waits for, and whether they are at work: autodev for a dataset whose round
-        waits on a snippet, its datasets for a request. None when it waits for nobody."""
+        """Who the subject waits for, and whether they are at work: autodev for a dataset whose round waits on
+        a snippet or stopped, its datasets for a request. None when it waits for nobody."""
         subject = item["subject"]
         if subject["kind"] == "dataset" and (subject["stage"] in DEVELOP_STAGES or standing(subject) == "stopped"):
             issue = await self._snippet_issue(item)
@@ -819,6 +819,10 @@ class Sweep:
                 elif self.now - waiting["since"] > STEP_WAIT_S and (failure or not _patient(case, step)):
                     hours = STEP_WAIT_S // 3600
                     why = f"kept failing for {hours} h: {failure}" if failure else f"was not possible for {hours} h"
+                    if failure:
+                        log.warning(
+                            "repair: case %s gives up, %s %s", case["id"], plan_words([step]), why, exc_info=failure
+                        )
                     if stage_case:
                         state, note = "dropped", f"{plan_words([step])} {why}"
                         await self._say(case, f"Nothing was run: {note}.", "nothing run")

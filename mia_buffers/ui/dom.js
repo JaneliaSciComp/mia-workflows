@@ -143,7 +143,6 @@ export const PILL_HELP = {
   "sourcing": "Staging the pool's datasets, several at a time.",
   "serving": "Consumers can draw crops from it. It serves until it is retired, also while nobody draws.",
   "retired": "Its references are released; consumers get 410, and the keeper may reclaim the space.",
-  "superseded": "A newer version of the same buffer replaced this one.",
   // a dataset of a buffer's pool during sourcing (the board)
   "pending": "Not started yet; waits for a sourcing slot.",
   "waiting-dataset": "No approved binding yet; the preparation pipeline is working on the dataset.",

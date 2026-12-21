@@ -1336,3 +1336,13 @@ def test_a_ledger_whose_wait_notes_name_no_round_gets_the_columns_and_keeps_its_
     assert [wait["reservation"] for wait in ledger.host_waits("files.example.org")] == ["old-wait", "job-b"]
     ledger.settle("o/buffers#7", "job-1")
     assert ledger.next_waiters("files.example.org", 1) == [("data-ns", "data/1")]
+
+
+def test_the_commit_of_a_crop_set_is_read_from_a_later_attempts_id_too():
+    from mia_buffers.ledger import head_of
+
+    sha = "0123456789ab"
+    assert head_of({"kind": "crop_set", "ref": f"i7-e11:i7-e11-{sha}"}) == sha
+    assert head_of({"kind": "crop_set", "ref": f"i7-e11:i7-e11-{sha}-a2"}) == sha  # a resumed round's set
+    assert head_of({"kind": "pr_head", "ref": sha + "c" * 28}) == sha
+    assert head_of({"kind": "crop_set", "ref": "i7-e11:revoked"}) is None

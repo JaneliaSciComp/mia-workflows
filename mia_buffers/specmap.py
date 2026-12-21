@@ -57,7 +57,7 @@ class Facts:
     voxel_size_nm: dict[str, float | None]
     n_items: int
     size_bytes: int | None
-    download_host: str | None
+    download_host: str | None  # read by nothing; building it refuses a record whose `download_url` is no string
     doi: str | None
     folder: str | None = None  # mia-data's dataset folder; None where mia-data could not place the dataset
     label_dtypes: tuple[str | None, ...] = ()  # of each label array the record lists, with or without a shape

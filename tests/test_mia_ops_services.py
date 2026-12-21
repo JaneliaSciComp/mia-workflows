@@ -33,7 +33,7 @@ def write_configs(tmp_path, address="localhost:7233"):
 
 
 def write_mia_yaml(tmp_path, address="localhost:7233", token_mode=0o600, local_root=None, csub=None):
-    """mia.yaml in the new shape; `local_root=""` leaves the key out; `csub` is the text of a csub block."""
+    """A mia.yaml; `local_root=""` leaves the key out; `csub` is the text of a csub block."""
     (tmp_path / "token").write_text("t" * 64)
     (tmp_path / "token").chmod(token_mode)
     (tmp_path / "harness").mkdir(exist_ok=True)
@@ -213,7 +213,7 @@ def test_managed_up_starts_dev_server_and_waits(tmp_path, fake):
 def test_managed_down_and_external_status(tmp_path, fake):
     t = Temporal(make_stack(tmp_path))
     assert t.status() == "stopped"
-    fake.healthy = True  # started by hand or by the old scripts
+    fake.healthy = True  # started by hand
     assert t.status() == "external"
     t.up()
     assert not tmux_calls(fake, "new-session")

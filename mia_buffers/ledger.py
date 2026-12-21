@@ -26,6 +26,8 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 
+from mia_core.judge.policy import set_commit
+
 from .config import OLD_WORDS, VERSION_STATES
 from .sampler import Level, Volume, servable
 
@@ -52,7 +54,9 @@ def head_of(subject: dict) -> str | None:
     PR head's ref begins with it. A person's verdict on the crops of a PR head is recorded on the head, the crop
     judge's on the crop set, and this joins the two."""
     kind, ref = subject.get("kind"), str(subject.get("ref") or "")
-    head = ref.rsplit("-", 1)[-1] if kind == "crop_set" else ref[:12] if kind == "pr_head" else ""
+    if kind == "crop_set":
+        return found[0] if (found := set_commit(ref)) else None
+    head = ref[:12] if kind == "pr_head" else ""
     return head if HEAD_RE.fullmatch(head) else None
 
 
@@ -1325,7 +1329,7 @@ class Ledger:
             elif not reason:
                 full, reason = self._full_host(db, root, named, limits or {}, now)
                 wait = bool(full)
-            waiting = row.setdefault("waiting", {})  # a row written before the note has none
+            waiting = row.setdefault("waiting", {})  # a row may hold none
             waiting.pop(reservation_id, None)
             db.execute("DELETE FROM host_waits WHERE root = ? AND reservation = ?", (root, reservation_id))
             if wait:
@@ -1681,7 +1685,7 @@ class Ledger:
                     continue
                 new += known is None
                 if "scanned_at" in fields and (known is None or not known[0].get("last_used")):
-                    # a new row (or one from before last_used) was last used when first seen, never later
+                    # a new row, or one with no `last_used`, was last used when first seen, never later
                     fields = {"last_used": fields["scanned_at"], **fields}
                 at_rest = (None, "missing", "evicted") + (("partial", "fetching") if kind == "raw" else ())
                 becomes_ready = known is None or known[0].get("state") in at_rest  # no job holds a raw row
@@ -1746,21 +1750,13 @@ class Ledger:
     def record_draws(self, buffer: str, consumer_id: str, descriptors: list[dict]) -> list[dict]:
         """Assign the next sequence numbers and store the draws, atomically; returns the descriptors with seq."""
         now = time.time()
-        with self._lock:
-            self._db.execute("BEGIN IMMEDIATE")
-            try:
-                (last,) = self._db.execute(
-                    "SELECT COALESCE(MAX(seq), 0) FROM draws WHERE buffer = ?", (buffer,)
-                ).fetchone()
-                out = [{**descriptor, "seq": last + i + 1} for i, descriptor in enumerate(descriptors)]
-                self._db.executemany(
-                    "INSERT INTO draws VALUES (?, ?, ?, ?, ?)",
-                    [(buffer, d["seq"], consumer_id, json.dumps(d), now) for d in out],
-                )
-                self._db.execute("COMMIT")
-            except Exception:
-                self._db.execute("ROLLBACK")
-                raise
+        with self._transaction() as db:
+            (last,) = db.execute("SELECT COALESCE(MAX(seq), 0) FROM draws WHERE buffer = ?", (buffer,)).fetchone()
+            out = [{**descriptor, "seq": last + i + 1} for i, descriptor in enumerate(descriptors)]
+            db.executemany(
+                "INSERT INTO draws VALUES (?, ?, ?, ?, ?)",
+                [(buffer, d["seq"], consumer_id, json.dumps(d), now) for d in out],
+            )
         return out
 
     def frozen(self, buffer: str, split: str) -> list[dict]:
@@ -1771,11 +1767,11 @@ class Ledger:
         return [json.loads(row[0]) for row in rows]
 
     def extend_frozen(self, buffer: str, split: str, descriptors: list[dict]) -> None:
-        with self._lock:
-            (start,) = self._db.execute(
+        with self._transaction() as db:
+            (start,) = db.execute(
                 "SELECT COUNT(*) FROM frozen WHERE buffer = ? AND split = ?", (buffer, split)
             ).fetchone()
-            self._db.executemany(
+            db.executemany(
                 "INSERT INTO frozen VALUES (?, ?, ?, ?)",
                 [(buffer, split, start + i, json.dumps(d)) for i, d in enumerate(descriptors)],
             )

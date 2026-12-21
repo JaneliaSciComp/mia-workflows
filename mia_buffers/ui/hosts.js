@@ -19,8 +19,7 @@ const HOST_HELP = {
     "Take back this dataset's approval of the host. A job that is running keeps it; the dataset's later jobs do not get it.",
 };
 
-// Who approved a row and when, as the card and the tables say it; a row the upgrade took from a line with no date
-// has an empty one.
+// Who approved a row and when, as the card and the tables say it; a row may hold no date.
 const approvedWords = row =>
   [String(row.at || "").slice(0, 10), row.by === "auto" ? "automatically" : `by ${row.by}`].filter(Boolean).join(" ");
 
@@ -44,7 +43,7 @@ export function cardButtons(entry) {
 }
 
 // Approve or withdraw hosts (`POST /hosts/actions`); true when done, false after the banner said why not.
-export async function sendHosts(body) {
+async function sendHosts(body) {
   try {
     await api("/hosts/actions", { method: "POST", headers: JSON_HEADERS, body: JSON.stringify(body) });
     return true;
@@ -308,8 +307,8 @@ const DATASETS_HEAD = [
   true,
   by(entry => entry.datasets),
 ];
-// how each table of the Hosts page is sorted, by its name, for the session: {column, dir}; none: as the server gave it
 const JOBS_HEAD = ["jobs", JOBS_HELP, true, by(entry => entry.slots?.held)];
+// how each table of the Hosts page is sorted, by its name, for the session: {column, dir}; none: as the server gave it
 const HOSTS_SORT = new Map();
 const ACT_HEAD = ["", "What can be done about it here."];
 

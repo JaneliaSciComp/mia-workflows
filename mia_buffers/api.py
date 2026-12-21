@@ -1,8 +1,11 @@
-"""buffer-api: the one sampler and ledger for a buffer, as a small HTTP service (spec v0.5 §5).
+"""buffer-api: the installation's registry as one small HTTP service. It holds the subjects (datasets, buffers,
+requests) with their timelines and actions, the prepared datasets, the buffers with their volumes, the sampler
+that serves their crops, the host approvals, the budgets and host slots, the repair agent's cases and the job
+records, and it serves the page.
 
 `BufferService.handle` does all routing and validation without sockets; `make_server` wraps it in the standard
-library's threading HTTP server. Consumers are untrusted (§7): bodies are validated strictly and a consumer can
-only name its split.
+library's threading HTTP server. Consumers are untrusted (spec training-buffers §7): bodies are validated
+strictly and a consumer can only name its split.
 """
 
 from __future__ import annotations
@@ -914,6 +917,7 @@ class BufferService:
         except HttpError as error:
             return error.status, {"error": str(error)}, {}
         except Exception as error:  # a bug answers 500 instead of dropping the connection
+            log.exception("%s %s failed", method, path)
             return 500, {"error": f"{type(error).__name__}: {error}"}, {}
 
     def _config(self, buffer: str) -> BufferConfig:
@@ -2749,10 +2753,7 @@ class BufferService:
         states = tuple(part for part in query.get("state", ",".join(CASES_OPEN)).split(",") if part)
         if unknown := [state for state in states if state not in CASE_STATES]:
             raise HttpError(422, f"state must be among {list(CASE_STATES)}, got {unknown}")
-        try:
-            since = time.time() - float(query["days"]) * 86400 if "days" in query else None
-        except ValueError:
-            raise HttpError(422, "days must be a number") from None
+        since = time.time() - self._number(query, "days", 0) * 86400 if "days" in query else None
         return 200, {"cases": self.ledger.cases(states, since)}, {}
 
     def _case(self, case_id: str, *, query: dict[str, str], body: bytes) -> Response:
@@ -3053,7 +3054,7 @@ class BufferService:
                 if rounds := self.ledger.next_waiters(host, self._slot_limit(host)):
                     self.dispatcher.wake(rounds, SLOT_FREED)
         except Exception as error:  # the request is an accounting write: it never fails for a wake
-            log.warning("no wake on %s: %s", ", ".join(hosts), error)
+            log.warning("no wake on %s: %s", ", ".join(hosts), error, exc_info=True)
 
     def _get_budget(self, root: str, *, query: dict[str, str], body: bytes) -> Response:
         row = self.ledger.budget(root)
@@ -3210,7 +3211,7 @@ class BufferService:
         if root is None:
             raise HttpError(503, "the service has no storage_root")
         if not self._sync_lock.acquire(blocking=False):
-            raise HttpError(409, "a datasets sync is running")
+            raise HttpError(409, "a sync is running")
         try:
             # an unmounted or empty storage_root would demote every prepared row
             if not (root.is_dir() and any(root.iterdir())):

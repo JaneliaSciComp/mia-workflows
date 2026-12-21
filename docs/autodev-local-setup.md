@@ -119,7 +119,8 @@ Logs: worker logs are in `<state_dir>/logs`, the broker log in `<state_dir>-host
 
 - **Workflow code is replay-sensitive.** Changing `autodev/workflows.py` or `autodev/decide.py` can break in-flight
   workflows. `test_replay_recorded_history` catches it. If the change is intentional, guard it with
-  `workflow.patched()` and re-record the history (see the runbook's known gaps).
+  `workflow.patched()` and add a replay test with its own fixture for the new path (`docs/development.md`, Replay
+  fixtures).
 - **Agent tests need tools in the job.** For example pixi needs `path_prepend` and `extra_mounts`, and package
   hosts need to be in `agent.allow_hosts`. Nothing installs them for you.
 - **The Temporal dev server is unauthenticated.** Anyone with a login on the host can signal or terminate

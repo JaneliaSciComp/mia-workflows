@@ -473,6 +473,7 @@ async def cmd_collect_judge_set(cfg: Config, args: argparse.Namespace) -> int:
     become `<dir>/<item>/evidence/` through the worker's own builder, and expected.json carries the human verdict and
     the category `<modality family>/<label kind>`. Rounds whose workspaces are gone are listed as skipped."""
     from mia_core.judge.evidence import build as build_evidence
+    from mia_core.judge.policy import set_commit
     from mia_core.judge.schema import prompt_text
     from mia_core.registry import Registry
     from mia_core.untrusted import read_untrusted
@@ -492,13 +493,14 @@ async def cmd_collect_judge_set(cfg: Config, args: argparse.Namespace) -> int:
     made = 0
     for ref, row in list(newest.items())[: args.limit]:
         round_id, _, test_id = ref.partition(":")
-        issue_match, sha12 = re.match(r"i(\d+)-", round_id), test_id.rsplit("-", 1)[-1]
-        if not issue_match or len(sha12) != 12:
+        issue_match, commit = re.match(r"i(\d+)-", round_id), set_commit(test_id)
+        if not issue_match or not commit:
             print(f"skipped {ref}: not a round's crop set")
             continue
+        sha12, attempt = commit  # a job's workspace is <kind>-<attempt>, and the kind ends with the whole commit
         round_ws = cfg.paths.round(int(issue_match.group(1)), round_id)
-        crop_ws = next(iter(sorted(round_ws.glob(f"crop-{sha12}*-1"))), None)
-        verify_ws = next(iter(sorted(round_ws.glob(f"verify-{sha12}*-1"))), None)
+        crop_ws = next(iter(sorted(round_ws.glob(f"crop-{sha12}*-{attempt}"))), None)
+        verify_ws = next(iter(sorted(round_ws.glob(f"verify-{sha12}*-{attempt}"))), None)
         record_file = cfg.paths.state("rounds") / round_id / "record.yaml"
         if not (crop_ws and verify_ws and record_file.is_file()):
             print(f"skipped {ref}: workspaces or record not on disk under {round_ws}")

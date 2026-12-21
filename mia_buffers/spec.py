@@ -1,8 +1,10 @@
-"""The buffer spec: the YAML a buffer issue carries, validated strictly (unknown keys refused).
+"""The buffer spec: a buffer's definition as YAML, validated strictly (unknown keys refused).
 
-The grammar is the catalog's examples/spec-microscopy-pretrain.yaml plus `sampling.levels`, `ready` and `sourcing`. Decisions the
-architecture spec leaves open are fixed in docs/plans/2026-10-23-mia-buffers-milestone-0.md. The spec is untrusted
-text: safe-loaded, every field typed, and refused with the validator's own message.
+The grammar is the catalog's examples/spec-microscopy-pretrain.yaml plus what this system adds: under `sampling`
+the `levels`, `crops`, `filters` and `use_source_multiscales`, and `ready`, `sourcing`, `plan`, `idle`, `health` and
+`retire_after_days`. Decisions the architecture spec leaves open are fixed in
+docs/plans/2026-10-23-mia-buffers-milestone-0.md. The spec is untrusted text: safe-loaded, every field typed, and
+refused with the validator's own message.
 """
 
 from __future__ import annotations
@@ -271,7 +273,7 @@ class Ready(_Strict):
 
 
 class Sourcing(_Strict):
-    """How long a weighting group may stay without a servable dataset before the issue needs a human (spec §1)."""
+    """How long a dataset of the pool may wait before the round drops it (spec §1)."""
 
     dataset_timeout_days: float = Field(default=14, gt=0)
     unprepared: Literal["skip"] = "skip"  # what to do with a record nobody prepared; only skipping exists

@@ -218,7 +218,7 @@ def test_every_buffer_and_prep_stage_has_a_rule():
     # the definition changes exactly where the buffer rests: no round open, not serving (spec buffer-flow §3.2)
     resting = {"new", "retired", "stopped", "cancelled"}
     assert {stage for stage, (_, actions) in STAGE_ACTIONS.items() if "edit" in actions} == resting
-    # stop is offered exactly where closing the issue retired a buffer when a poller watched for that
+    # stop is offered exactly where a round is in progress or the buffer serves
     live = {"planning", "plan-review", "sourcing", "staged", "serving"}
     assert {stage for stage, (_, actions) in STAGE_ACTIONS.items() if "stop" in actions} == live
     # a round in progress takes cancel and nothing that starts or ends something else; a serving buffer no cancel

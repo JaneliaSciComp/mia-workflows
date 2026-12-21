@@ -245,7 +245,7 @@ def test_datasets_sync_reports_counts_and_409(tmp_path, monkeypatch, capsys):
     assert "2" in out and "prepared" in out and "demoted" in out
 
     def busy(self):
-        raise RegistryError(409, "a datasets sync is running")
+        raise RegistryError(409, "a sync is running")
 
     monkeypatch.setattr(registry, "sync_datasets", busy)
     assert cli.main(["datasets", "sync"]) == 1

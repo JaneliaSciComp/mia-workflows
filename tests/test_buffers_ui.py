@@ -623,7 +623,7 @@ def test_the_banner_says_the_sweeps_findings_and_a_case_is_a_short_row() -> None
             "evidence": "line 3",
         },
     ]
-    assert (stuck["next"], stuck["needs"]) == (["run it again"], "look")
+    assert (stuck["next"], stuck["needs"]) == (["run it again from the beginning"], "look")
     assert stuck["diagnosis"] == {"cause": "defect", "text": "the worker dropped it"}
     assert (job["did"], job["next"], job["needs"], job["diagnosis"]) == ([], ["kill the job"], None, None)
     # each job record a case is about is linked, under the job's name
@@ -1418,7 +1418,7 @@ def test_a_repair_case_is_one_row_of_the_timeline() -> None:
     assert same and " ".join(head.split()).endswith("· Repair agent · Catalog record is incomplete · gave up")
     assert said == [
         "Cause: the catalog record. the link is dead",
-        "Did: run it again.",
+        "Did: run it again from the beginning.",
         "What it takes: correct the record",
     ]
     assert [kind, label, opened, repeated] == ["whole", "the whole case", False, False]
@@ -1683,26 +1683,6 @@ def test_the_page_asks_which_hosts_a_run_lacks_before_it_starts() -> None:
 def test_an_approval_travels_with_the_start_action() -> None:
     """The approved hosts ride on the start action itself; the page has no route of its own to approve them."""
     assert has("approve_hosts") and not has('"/hosts/approve"')
-
-
-HOSTS_DOM = """
-class FakeNode {
-  constructor(tag) { this.tag = tag; this.attrs = {}; this.kids = []; this.listeners = {}; this.checked = false; this.disabled = false; }
-  setAttribute(name, value) { this.attrs[name] = value; }
-  set className(value) { this.attrs.class = value; }
-  addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
-  fire(type) { (this.listeners[type] || []).forEach(fn => fn({})); }
-  append(...kids) { this.kids.push(...kids); }
-  remove() { body.kids = body.kids.filter(kid => kid !== this); }
-  showModal() {}
-  close(value) { this.returnValue = value; this.fire("close"); }
-}
-const body = new FakeNode("body");
-const document = { createElement: tag => new FakeNode(tag), body };
-const walk = (node, found = []) => { if (typeof node === "string") return found; found.push(node); node.kids.forEach(kid => walk(kid, found)); return found; };
-const textOf = node => typeof node === "string" ? node : node.kids.map(textOf).join("");
-const byText = (root, text) => walk(root).find(node => node.tag === "button" && textOf(node) === text);
-"""
 
 
 def hosts_dialog(scenarios: list[dict]) -> list[dict]:
@@ -2044,7 +2024,7 @@ def test_a_request_filed_from_either_list_resumes_its_datasets_or_says_restart()
         "const titles = [];\n"
         "for (const owner of [undefined, 7]) for (const restart of [false, true]) {\n"
         "  const box = document.createElement('span');\n"
-        "  prepareButton(box, ['u937', 'bcss'], null, null, restart ? 'Restart' : 'Resume', owner, restart);\n"
+        "  prepareButton(box, ['u937', 'bcss'], null, restart ? 'Restart' : 'Resume', owner, restart);\n"
         "  const button = walk(box).find(node => node.tag === 'button');\n"
         "  titles.push(button.attrs.title);\n"
         "  button.fire('click');\n"
@@ -3884,3 +3864,10 @@ def test_a_jobs_subject_is_read_from_its_address_by_the_served_pattern() -> None
         "snippets #49 round-1",
         "match-1",
     ]
+
+
+def test_the_page_says_a_repair_step_in_the_servers_words() -> None:
+    """A case's plan is shown in the words of the repair agent's own entries: the two tables hold the same steps."""
+    from mia_buffers.repair import STEP_WORDS
+
+    assert run_js("print(STEP_WORDS);", {"operations.js": "STEP_WORDS"}) == STEP_WORDS

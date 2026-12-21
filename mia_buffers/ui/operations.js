@@ -232,11 +232,11 @@ export async function viewCache() {
 // ---- the repair agent's cases (spec cleaner §4.8), as Overview lists them
 const CASE_HREF = c => (SUBJECT_HASH[c.kind] ? SUBJECT_HASH[c.kind](c.key) : c.kind === "job" ? "#job/" + c.key : null);
 // a step in words, as the repair agent's timeline entries say it (mia_buffers.repair.STEP_WORDS)
-const STEP_WORDS = {
+export const STEP_WORDS = {
   cancel: "cancel the round",
   stop: "force-stop the run",
   kill_jobs: "end the round's cluster jobs",
-  go: "run it again",
+  go: "run it again from the beginning",
   resume: "resume it",
   leave: "leave the dataset as it is",
   recheck: "tell the request to look at its datasets again",
@@ -245,6 +245,8 @@ const STEP_WORDS = {
   snippets_go: "ask autodev to try again",
   revise: "ask autodev to merge main into the pull request",
   await_autodev: "wait until autodev has taken it",
+  await_fix: "wait until the catalog has merged the fix",
+  await_download: "wait until the dataset's download holds the fix",
   close: "close the snippet pull request and issue",
   wait: "wait",
   diagnose: "diagnose it",
