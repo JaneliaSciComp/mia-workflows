@@ -72,7 +72,7 @@ function hbars(container, items, opts) {
 // controls write (typed or pasted there, or a saved buffer's own text), that text is the definition (`TEXT`);
 // once a control is changed, the definition is what the controls write.
 const defaults = () => ({
-  name: "microscopy-2d-gray",
+  name: "", // a person names the buffer: the way forward is closed until they do
   paths: "datasets/**", // no control: written on the YAML tab, and carried by the controls
   dims: new Set(["2D"]),
   lic: new Set(["CC0-1.0", "CC-BY-3.0", "CC-BY-4.0", "MIT", "BSD-3-Clause"]),
@@ -115,9 +115,11 @@ export const problem = () =>
     ? "no catalog synced"
     : INVALID
       ? `the YAML is not a definition: ${INVALID}`
-      : S.planError?.status === 422
-        ? `the service refused this definition: ${S.planError.message.split("\n")[0]}`
-        : null;
+      : !C.name.trim()
+        ? "the buffer needs a name"
+        : S.planError?.status === 422
+          ? `the service refused this definition: ${S.planError.message.split("\n")[0]}`
+          : null;
 // Why the pool of a plan (what POST /plan answered) holds no dataset, or null when it holds one. An empty pool
 // is a result the numbers show, so the page says it in their words and never as an error.
 export function emptyPool(plan) {

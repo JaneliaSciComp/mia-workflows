@@ -2493,7 +2493,7 @@ def designer(body: str, texts: dict[str, str], more: dict | None = None) -> Any:
 
     return run_js(
         DESIGNER_STUB + "bindControls();\n" + body,
-        {"designer.js": "bindControls, ensureDefinition, definition, changed, baseRevision, showDesigner"},
+        {"designer.js": "bindControls, ensureDefinition, definition, changed, baseRevision, showDesigner, problem"},
         {
             "api": (UI_DIR / "api.js").as_uri(),
             "texts": texts,
@@ -2567,6 +2567,25 @@ def test_a_redraw_leaves_a_number_being_typed_alone() -> None:
         _definitions(),
     )
     assert typed == "25000"
+
+
+def test_a_new_buffer_has_no_name_and_is_not_saved_without_one() -> None:
+    """A new buffer's name is empty, and the YAML says so. The way forward is closed until a name is typed; a name
+    of blanks is none."""
+    empty, blank, named = designer(
+        "await ensureDefinition(null);\n"
+        "const name = document.getElementById('specName');\n"
+        "const now = () => [name.value, problem(), definition().split('\\n')[1]];\n"
+        "const empty = now();\n"
+        "name.value = '  '; name.fire('change');\n"
+        "const blank = now()[1];\n"
+        "name.value = 'em pool'; name.fire('change');\n"
+        "print([empty, blank, now()]);",
+        _definitions(),
+    )
+    assert empty == ["", "the buffer needs a name", 'name: ""'] and blank == "the buffer needs a name"
+    assert named == ["em pool", None, "name: em pool"]
+    assert 'id="specName" size="26" required' in FILES["index.html"]
 
 
 def test_the_plan_of_a_definition_is_a_summary_or_its_datasets() -> None:
