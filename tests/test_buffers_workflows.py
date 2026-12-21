@@ -162,7 +162,8 @@ class Mocks(Held):
         self.quota_after = quota_after or {}  # record -> the record whose stage must be submitted before its quota
         self.lock_first = lock_first or {}  # record -> the record whose lock must be tried before its quota
         self.missing = missing  # missing_records' answers in turn (the last repeats); default: every pool record
-        self.paused, self.reservations = paused, reservations or {}  # job kind -> Reservation (default ok)
+        # job kind, or a job's workspace name (`stage-<record>`) -> Reservation (default ok)
+        self.paused, self.reservations = paused, reservations or {}
         self.assess_refused = assess_refused or {}  # record -> the policy's reason at the gate approve
         self.revoke_targets_answer = revoke_targets_answer or []  # the records a buffer:revoke names
         self.submit_error = submit_error  # a message: every stage submit raises it, non-retryable
@@ -394,7 +395,8 @@ class Mocks(Held):
         ) -> Reservation:
             rec("reserve", root, reservation_id, kind, usd)
             self.asked.append((reservation_id, hosts, workspace))
-            return turn(self.reservations, kind, Reservation(True))
+            named = turn(self.reservations, Path(workspace).name, None)  # a job's own answers, before its kind's
+            return named or turn(self.reservations, kind, Reservation(True))
 
         @activity.defn(name="slot_room")
         async def slot_room(
@@ -1229,6 +1231,8 @@ SERVING_HISTORY = HISTORY.with_name("buffer_history_serving.json")
 SOURCES_HISTORY = HISTORY.with_name("buffer_history_m.json")
 SLOT_FIRST_HISTORY = HISTORY.with_name("buffer_history_s.json")
 REUSE_HISTORY = HISTORY.with_name("buffer_history_reuse.json")
+SLOT_GATE_HISTORY = HISTORY.with_name("buffer_history_slot_gate.json")
+SLOTS_IN_PLAY_HISTORY = HISTORY.with_name("buffer_history_slots_in_play.json")
 PREP_RESULTS_HISTORY = HISTORY.with_name("prep_history_r.json")
 
 
@@ -1767,25 +1771,77 @@ async def test_a_dataset_refused_a_host_its_first_binding_did_not_name_waits_for
     assert list(m.looked[0].values()) == [["cdn.example.net"]]
 
 
-async def test_the_staged_gate_opens_over_a_dataset_that_waits_for_a_host_slot(env):
-    """A dataset that waits for a slot has no job and holds nothing, as one that waits for a lock: other rounds'
-    jobs fill the host. The gate opens over it, it is named as waiting, and it joins once a look finds room."""
-    two = [DatasetPlan("first", "TEM", 0.6, False), DatasetPlan("second", "TEM", 0.4, False)]
-    m = Mocks(
-        plan=PlanResult(True, [], two, 1, levels=[1], patch=64),
-        reservations={"stage": [Reservation(True), ZENODO_FULL, Reservation(True)]},
-    )
+def one_waits_for_a_slot(heavy=0.6, **plan) -> Mocks:
+    """Two datasets, `first` with the share `heavy` of the weight: `second` is refused a host slot once and
+    waits, and gets one at the round's next look."""
+    two = [DatasetPlan("first", "TEM", heavy, False), DatasetPlan("second", "TEM", 1 - heavy, False)]
+    plan = PlanResult(True, [], two, 1, levels=[1], patch=64, **plan)
+    return Mocks(plan=plan, reservations={"stage-second": [ZENODO_FULL, Reservation(True)]})
+
+
+async def test_a_dataset_that_waits_for_a_slot_keeps_the_gate_shut(env):
+    """A dataset that waits for a slot is work the round still has to do: it is in play and unfinished, so the
+    round stays at `sourcing` over it and is offered at `staged` once a look found room and it landed."""
+    m = one_waits_for_a_slot()
+    async with started(env, m, signal="go") as h:
+        await until(lambda: len(m.of("register_dataset")) == 1, m=m)
+        await settled(h, m)
+        state = await h.query(MiaBuffer.status)
+        assert sorted(d.status for d in state.datasets) == ["servable", "waiting-slot"]
+        assert m.stages == ["planning", "sourcing"]
+        await env.sleep(timedelta(minutes=5))
+        await idle(h, m, "staged")
+        assert {d.status for d in (await h.query(MiaBuffer.status)).datasets} == {"servable"}
+    assert "Waiting" not in m.of("set_stage")[-1][2] and "Still running" not in m.of("set_stage")[-1][2]
+
+
+async def test_a_slot_wait_is_unfinished_weight_at_an_open_gate(env):
+    """`second` holds 5% of the weight and waits for a slot: under `ready.finished_weight` 0.9 the gate opens,
+    and the board counts it with the datasets that still run, not with those that wait for something outside
+    the round."""
+    m = one_waits_for_a_slot(heavy=0.95, finished_weight=0.9)
     async with started(env, m, signal="go") as h:
         await idle(h, m, "staged")
         state = await h.query(MiaBuffer.status)
-        assert sorted(d.status for d in state.datasets) == ["servable", "waiting-slot"]
-        (waits,) = [d.record for d in state.datasets if d.status == "waiting-slot"]
         board = m.of("set_stage")[-1][2]
-        assert "Waiting: 1 dataset." in board and f"| `{waits}` | waiting-slot |" in board
-        await env.sleep(timedelta(minutes=5))
-        await until(lambda: len(m.of("register_dataset")) == 2, m=m)
-        await settled(h, m)
-        assert {d.status for d in (await h.query(MiaBuffer.status)).datasets} == {"servable"}
+    assert sorted(d.status for d in state.datasets) == ["servable", "waiting-slot"]
+    assert "Still running: 1 dataset." in board and "Waiting:" not in board
+    assert "Of the weight in play: 95% servable, 0% failed, 5% unfinished (ready.finished_weight 0.9)." in board
+
+
+async def test_replay_buffer_history_slot_gate(recorder):
+    """A run from before `slots-in-play`: its gate opened over a dataset that waited for a host slot, which
+    joined at the round's next look. It replays as it ran.
+    Its fixture was recorded with the command below and is never recorded again (docs/development.md):
+    MIA_BUFFERS_RECORD_HISTORY=1 pixi run pytest tests/test_buffers_workflows.py::test_replay_buffer_history_slot_gate"""
+    if os.environ.get("MIA_BUFFERS_RECORD_HISTORY"):
+        m = one_waits_for_a_slot()
+        async with started(recorder, m, signal="go") as h:
+            await idle(h, m, "staged")
+            await recorder.sleep(timedelta(minutes=5))
+            await until(lambda: len(m.of("register_dataset")) == 2, m=m)
+            await settled(h, m)
+            SLOT_GATE_HISTORY.write_text(json.dumps(_scrub((await h.fetch_history()).to_json_dict()), indent=1) + "\n")
+    history = WorkflowHistory.from_json("buffers-slot-gate", SLOT_GATE_HISTORY.read_text())
+    await Replayer(workflows=[MiaBuffer]).replay_workflow(history)
+
+
+async def test_replay_buffer_history_slots_in_play(recorder):
+    """A run under `slots-in-play`: the round stays at `sourcing` while a dataset waits for a host slot and is
+    offered at `staged` once it landed.
+    Its fixture was recorded with the command below and is never recorded again (docs/development.md):
+    MIA_BUFFERS_RECORD_HISTORY=1 pixi run pytest tests/test_buffers_workflows.py::test_replay_buffer_history_slots_in_play"""
+    if os.environ.get("MIA_BUFFERS_RECORD_HISTORY"):
+        m = one_waits_for_a_slot()
+        async with started(recorder, m, signal="go") as h:
+            await until(lambda: len(m.of("register_dataset")) == 1, m=m)
+            await settled(h, m)
+            await recorder.sleep(timedelta(minutes=5))
+            await idle(h, m, "staged")
+            text = json.dumps(_scrub((await h.fetch_history()).to_json_dict()), indent=1)
+            SLOTS_IN_PLAY_HISTORY.write_text(text + "\n")
+    history = WorkflowHistory.from_json("buffers-slots-in-play", SLOTS_IN_PLAY_HISTORY.read_text())
+    await Replayer(workflows=[MiaBuffer]).replay_workflow(history)
 
 
 async def test_a_dataset_that_would_start_to_wait_for_a_slot_after_the_timeout_is_dropped(env):

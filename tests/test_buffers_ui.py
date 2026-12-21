@@ -2375,9 +2375,9 @@ def test_steps_four_to_six_are_the_rounds_own_buttons_and_back_is_a_cancel() -> 
         flow,
     )
     assert has("nextLink(subject), buttons, );", flow)
-    # while sourcing, the step says what it waits for: the datasets still staging or pending
+    # while sourcing, the step says what it waits for: the datasets still to be staged
     assert has("restLine(board, S.meta.sourcing)", flow)
-    assert has("`Sourcing: ${num(staging + queued)} datasets to go.`", flow)
+    assert has("`Sourcing: ${num(stillRunning(board).length)} datasets to go.`", flow)
     # the plan is shown as the round wrote it, as text
     assert has("planning ? null : roundPlan(entries, shown.version?.id)", flow) and has("markdown(plan.body", flow)
     # the round's buttons are on the version the buffer's stage is about, never on another one
@@ -2407,28 +2407,35 @@ def test_the_source_step_counts_every_dataset_that_is_not_on_disk() -> None:
 
 
 def test_the_source_step_says_what_an_approve_at_a_gate_with_jobs_running_serves() -> None:
-    """Spec finished-weight §5.5: at `staged` with stage jobs still running the step gives the weight in play that
-    is on disk and that failed, and how many datasets with how much of it still run. Weight that waits for room,
-    a lock or files is on neither side; with nothing running the step says so as before."""
+    """At `staged` with datasets still to be staged the step says how the version's sampling weight is split,
+    each share with what it is a share of: on disk, failed, still to be staged (a dataset with a job, or waiting
+    for a stage slot or a slot on its host) and waiting for something outside the round. The shares are of the
+    whole version and add up; a few datasets may hold most of the weight, so the sentence never puts a count
+    beside a share. With nothing left to stage the step says so."""
     board = [
         {"status": "servable", "weight": 0.44},
         {"status": "failed", "weight": 0.03},
         {"status": "staging", "weight": 0.02},
-        {"status": "pending", "weight": 0.01},
+        {"status": "pending", "weight": 0.005},
+        {"status": "waiting-slot", "weight": 0.005},
         {"status": "blocked", "weight": 0.5},
     ]
     body = "print([gateLine(input), joinLater(input), gateLine(input.slice(0, 2)), joinLater(input.slice(0, 2)),"
-    body += " gateLine(input.map(d => ({ status: d.status })))]);"
-    line, later, quiet, none, bare = run_js(body, {"flow.js": "gateLine, joinLater"}, board)
+    body += " gateLine(input.map(d => ({ status: d.status }))), gateLine(input.slice(0, 3))]);"
+    line, later, quiet, none, bare, single = run_js(body, {"flow.js": "gateLine, joinLater"}, board)
     assert line == (
-        " Enough has finished to approve: 88% of the sampling weight in play is on disk and 6% failed."
-        " 2 datasets with 6% are still being staged and join the buffer as they land."
+        " By sampling weight: 44% is on disk, 3% failed, 3% is still to be staged,"
+        " 50% waits for files, a lock or room in the raw cache."
+        " The 3 datasets still to be staged join the buffer as they land."
     )
-    assert later == " 2 datasets join later." and quiet == " All staging jobs done." and none == ""
-    assert bare == " 2 datasets are still being staged and join the buffer as they land."  # a plan with no weights
+    assert later == " 3 datasets join later." and none == ""
+    assert quiet == " By sampling weight: 94% is on disk, 6% failed. All staging jobs done."
+    assert bare == " The 3 datasets still to be staged join the buffer as they land."  # a plan with no weights
+    assert single.endswith(" The 1 dataset still to be staged joins the buffer as it lands.")
     flow = squeezed(FILES["flow.js"])
     assert has('here && subject.stage === "staged" ? gateLine(board) : ""', flow)
     assert has('"Approval serves what is on disk now." + joinLater(board)', flow)
+    assert has("`Sourcing: ${num(stillRunning(board).length)} datasets to go.`", flow)
 
 
 def test_the_serve_step_counts_the_datasets_still_to_land_and_names_none() -> None:

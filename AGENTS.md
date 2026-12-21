@@ -113,7 +113,9 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   outside this system. A dataset at
   `review` reads `working` while an active crop judge owes its verdict on the set under review: the round says
   so in the subject's `sets.judging`, with the stage write that puts the set there, and unsays it before it
-  waits for a person (`_judge_owes`, `_tell_look` in `mia_data/workflows.py`). A worker decides
+  waits for a person (`_judge_owes`, `_tell_look` in `mia_data/workflows.py`). A buffer at `staged` reads
+  `working` while its round still has datasets to stage, which buffer-api reads from the board of the version
+  at `staged` (`Ledger.still_staging`: a row that is `pending`, `staging` or `waiting-slot`). A worker decides
   by the phase and the hold (`mia_buffers.repair.standing`), never by the status, with one exception: a request
   stops following a dataset whose status is `needs human` (`_followed_state`). A dataset's registry row says what
   holds of the data (`in-progress`, `stopped`, `prepared`, `revoked`), never who has to act; buffer-api gives the
@@ -237,7 +239,8 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   reservation id answers `ok` and takes nothing, so the reservation is the last thing a job takes and is only
   settled after that. A job that is told to wait holds no lock and no stage slot: a dataset round gives the record's
   lock back (`_crop` in `mia_data/workflows.py`), a buffer round's dataset its lock and its stage slot
-  (`_source_slot_first`) and is `waiting-slot` from then on, which every gate reads as a dataset with no job, and
+  (`_source_slot_first`) and is `waiting-slot` from then on, which has no job and is unfinished weight in play
+  at the staged gate (`_outside` in `mia_buffers/workflows.py`), and
   a snippet round submits nothing (`JobRef.waits`). A round looks for room before it asks
   again (`POST /budgets/<root>/room`, after five minutes and then less often, up to every twenty: `slot_wait`
   in `mia_core/temporal.py`, which keeps a wait of weeks within the round's history; a buffer round looks once
