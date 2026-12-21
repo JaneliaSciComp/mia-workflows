@@ -747,6 +747,25 @@ def test_a_heavy_dataset_stops_at_the_cap(spec_2d, plan_2d):
     assert {row.id: row.weight for row in pool} == {row.id: row.weight for row in plan_2d.rows if row.in_pool}
 
 
+def test_a_pool_the_cap_keeps_short_of_the_crops_asked_for_is_a_warning(spec_2d, plan_2d):
+    def short(plan: Plan) -> list[str]:
+        return [warning for warning in plan.warnings if "crops asked for" in warning]
+
+    assert short(plan_2d) == []  # uncapped, the rounding up plans at least what was asked
+    crops = {"train": 1000000, "val": 2000, "test": 2000}
+    capped = build_plan(
+        spec_with(spec_2d, **{"sampling.max_crops_per_dataset": 1, "sampling.crops": crops}), "h", None, records()
+    )
+    pool = [row for row in capped.rows if row.in_pool]
+    planned = sum(row.planned["train"] for row in pool)
+    assert planned <= len(pool)
+    assert short(capped)[0] == (
+        f"split 'train': the pool is planned to supply {planned} of the 1000000 crops asked for; "
+        f"{len(pool)} of its {len(pool)} datasets have a larger share than sampling.max_crops_per_dataset (1) allows"
+    )
+    assert [warning.split(":")[0] for warning in short(capped)] == ["split 'train'", "split 'val'", "split 'test'"]
+
+
 def test_the_plan_table_shows_each_datasets_crops_and_coverage(plan_2d, spec_2d):
     row = plan_2d.rows_by_id[U937]
     md = plan_2d.render_markdown()
