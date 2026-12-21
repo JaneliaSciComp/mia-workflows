@@ -517,13 +517,11 @@ def test_plan_comment_says_dims_weight_and_bytes():
     ]
     rows = [{**row, "admitted": True, "fit": {"ok": True}} for row in rows]
     body = render_plan_comment({"spec_name": "s", "spec_hash": "h", "catalog_ref": REF, "rows": rows}, None)
-    assert (
-        "| weight | splits: train / val / test | est. bytes | est. read |" in body
-    )  # the names once, a row its counts
-    assert "|---|---|---|---|---|---|---:|---:|---|" in body  # the bytes are right-aligned
-    assert "| `deep` | 3D |  |  | 0.00002 | 8 / 1 / 0 | 6.6 GB |  |  |" in body  # a plan from before `source_bytes`
-    assert "| `flat` | 2D |  |  | 0.50000 |  | 80.2 MB |  |  |" in body
-    assert "| `old` |  |  |  | 0.50000 |  |  |  |  |" in body
+    assert "| weight | splits: train / val / test | est. bytes | notes |" in body  # the names once, a row its counts
+    assert "|---|---|---|---|---|---|---:|---|" in body  # the bytes are right-aligned
+    assert "| `deep` | 3D |  |  | 0.00002 | 8 / 1 / 0 | 6.6 GB |  |" in body
+    assert "| `flat` | 2D |  |  | 0.50000 |  | 80.2 MB |  |" in body
+    assert "| `old` |  |  |  | 0.50000 |  |  |  |" in body
     assert "Crops 2D: 256 × 256 · 3D: 32 × 256 × 256. An estimated 6.7 GB to stage in all, uncompressed." in body
     assert "Crops" not in render_plan_comment({"spec_name": "s", "spec_hash": "h", "rows": rows[2:]}, None)
 
@@ -877,10 +875,9 @@ async def test_a_harness_commit_that_keeps_the_staging_version_keeps_the_volume(
     assert pinned(stage_version="", harness_commit="i" * 40) != pinned(stage_version="")  # as it was: by the commit
 
 
-async def test_a_round_estimates_its_reads_by_the_scales_its_pinned_harness_reads(acts, tmp_path):
+async def test_a_round_asks_for_scales_only_of_a_pinned_harness_that_reads_them(acts, tmp_path):
     """A round's harness is pinned at admission and a dataset may be bound to a reader of scales after it: under a
-    definition that asks for the source's levels, the estimate counts a row's scales only under a pin that reads
-    them."""
+    definition that asks for the source's levels, a rule names a row's scales only under a pin that reads them."""
     acts.registry.put_dataset(BCSS, raw_scales=[[{"y": 2, "x": 2}, {"y": 4, "x": 4}]])
     set_spec(acts, spec_text().replace("use_source_multiscales: false", "use_source_multiscales: true"))
     pins = await admitted(acts)
@@ -895,8 +892,6 @@ async def test_a_round_estimates_its_reads_by_the_scales_its_pinned_harness_read
     finest = planned()
     assert "use_source_multiscales" not in finest["plan_rule"]  # a harness that reads no scales is not asked for them
     await acts.plan(7, ROUND, dataclasses.replace(pins, reads_scales=True))
-    # levels 2 and 4 from the source's scales: what each reads is in test_buffers_plan
-    assert planned()["source_bytes"] < finest["source_bytes"]
     assert planned()["plan_rule"]["use_source_multiscales"] is True
     module = tmp_path / "hsnap" / "src" / "mia_harness" / "scales.py"  # the snapshot of the pinned commit
     module.parent.mkdir(parents=True, exist_ok=True)

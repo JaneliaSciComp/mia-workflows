@@ -984,8 +984,8 @@ such a format asks for every chunk under a box in one call (<code>io.read_many</
 <li>Reads in one block are one request.</li>
 <li>A block the job holds costs nothing.</li>
 </ul></li>
-<li><b>The plan says what a stage will read</b> (<code>est. read</code> per dataset). It warns of an estimate over
-<code>limits.job_bytes</code> before a job runs. A job that meets the cap all the same writes the crops it kept.</li>
+<li><b>A job that meets the cap writes the crops it kept.</b> <code>limits.job_bytes</code> ends its draws, and
+<code>stage.json</code> says so.</li>
 </ul>
 <h3 id="architecture-writes">Writing the pyramid</h3>
 <ul>

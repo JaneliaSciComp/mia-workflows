@@ -29,8 +29,7 @@ def _voxel(row: dict) -> str:
 def render_plan_comment(plan: dict, link: str | None, dropped: dict[str, str] | None = None) -> str:
     """The plan as a timeline entry: errors, warnings, the pool as a table (cut at COMMENT_LIMIT), a link to
     the browsable copy of plan.md and plan.json. Each row says the dataset's dimensionality, the estimate of
-    what its crops stage (`planned_bytes`, uncompressed) and of what staging them reads from the source
-    (`source_bytes`), and the lines above the table what a crop of each
+    what its crops stage (`planned_bytes`, uncompressed), and the lines above the table what a crop of each
     dimensionality is and the estimate for the whole pool. The splits' names stand once, in the table's head:
     every row of a plan has the same ones in the same order, and a row gives its counts alone. `dropped` (record id -> reason) lists datasets that
     left the pool during sourcing; they are kept out of the table and the count."""
@@ -47,11 +46,9 @@ def render_plan_comment(plan: dict, link: str | None, dropped: dict[str, str] | 
     crops = sorted({(row.get("dims") or "", crop_text(row["plan_rule"])) for row in pool if row.get("plan_rule")})
     if crops:
         staged = human_bytes(sum(int(row.get("planned_bytes") or 0) for row in pool))
-        read = sum(int(row.get("source_bytes") or 0) for row in pool)  # 0 in a plan written before it was estimated
         head += [
             f"Crops {' · '.join(f'{dims}: {crop}' for dims, crop in crops)}. "
-            f"An estimated {staged} to stage in all, uncompressed"
-            + (f", reading at most {human_bytes(read)} from the sources." if read else "."),
+            f"An estimated {staged} to stage in all, uncompressed.",
             "",
         ]
     if plan.get("errors"):
@@ -63,9 +60,8 @@ def render_plan_comment(plan: dict, link: str | None, dropped: dict[str, str] | 
     tail = render_links({"Full plan": link}) if link else ""
     names = " / ".join((pool[0].get("splits") or {}) if pool else {})
     table = [
-        f"| id | dims | modality | voxel nm | weight | splits{f': {names}' if names else ''} | est. bytes "
-        "| est. read | notes |",
-        "|---|---|---|---|---|---|---:|---:|---|",  # the bytes are right-aligned
+        f"| id | dims | modality | voxel nm | weight | splits{f': {names}' if names else ''} | est. bytes | notes |",
+        "|---|---|---|---|---|---|---:|---|",  # the bytes are right-aligned
     ]
     budget = COMMENT_LIMIT - len("\n".join(head)) - len(tail) - 200
     truncated = False
@@ -75,7 +71,6 @@ def render_plan_comment(plan: dict, link: str | None, dropped: dict[str, str] | 
             f"| `{safe_text(row.get('id'))}` | {safe_text(row.get('dims') or '')} | "
             f"{safe_text(row.get('modality_group') or '')} | {_voxel(row)} | {float(row.get('weight') or 0):.5f} | "
             f"{splits} | {human_bytes(int(row['planned_bytes'])) if row.get('planned_bytes') else ''} | "
-            f"{human_bytes(int(row['source_bytes'])) if row.get('source_bytes') else ''} | "
             f"{safe_text('; '.join(row.get('notes') or []))} |"
         )
         if budget - len(line) - 1 < 0:

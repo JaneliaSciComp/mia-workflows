@@ -659,7 +659,6 @@ class Activities:
             bound,
             labels,
             planes,
-            self.cfg.limits.job_bytes,
             bound_access(rows),
             parts_round(pins.stage_version),
             time_round(pins.axes),

@@ -1743,14 +1743,15 @@ level, the harness reduces that level from the array, as above. It reduces no sc
 where it says. It also drops a scale that a crop holds fewer than 16 voxels of along y or x.</p>
 <p><code>stage.json</code> says per level which scale it is, in <code>read_from</code>. The line that says a record is
 servable repeats it (<code>register.scales_read</code>).</p>
-<h3 id="reference-the-plans-estimates-of-a-stage">The plan's estimates of a stage</h3>
-<p>The plan of a round shows two estimates of bytes for each dataset: what its stage job reads from the source, and
-what it writes.</p>
-<p>The round's plan estimates the boxes that a stage reads, per dataset, as <code>est. read</code>, uncompressed. That
-estimate stands beside <code>est. bytes</code>, which is for what the stage writes: a crop's own voxels at each
-level. The plan warns of a dataset estimated over <code>limits.job_bytes</code>.</p>
-<p>A round may be pinned to a harness that reads and writes whole chunks (<code>jobspec.parts_round</code>). Both
-estimates then count the up to 2 × 2 chunks a crop lies in per plane.</p>
+<h3 id="reference-the-plans-estimate-of-a-stage">The plan's estimate of a stage</h3>
+<p>The plan of a round shows one estimate of bytes for each dataset: what its stage job writes.</p>
+<p>The estimate is <code>est. bytes</code>: a crop's own voxels at each level, uncompressed.</p>
+<p>The plan does not estimate what a stage job transfers. That follows the dataset's reader, which may take a whole
+file, plane or chunk for a small box, and the source's compression. A stage that met
+<code>limits.job_bytes</code> says so in the <code>selection</code> of <code>stage.json</code>
+(<code>ended: byte_cap</code>), and the line that says a record is servable names the shortfall.</p>
+<p>A round may be pinned to a harness that reads and writes whole chunks (<code>jobspec.parts_round</code>). The
+estimate then counts the up to 2 × 2 chunks a crop lies in per plane.</p>
 <p>A rule says <code>use_source_multiscales</code> when three things hold:</p>
 <ul>
 <li>the definition asks for the source's levels;</li>
@@ -1758,9 +1759,7 @@ estimates then count the up to 2 × 2 chunks a crop lies in per plane.</p>
 <li>the dataset's prepared row holds scales.</li>
 </ul>
 <p>Whether the harness reads scales is <code>jobspec.reads_scales</code>, which the pins keep.</p>
-<p>Under such a rule, a level's box counts as the voxels of the scale it is taken from, by the harness's own choice
-(<code>plan.read_share</code>). Every other rule has no such key and keeps its digest. Its levels count as the
-array's.</p>
+<p>Every other rule has no such key and keeps its digest.</p>
 <h3 id="reference-how-many-crops-and-where">How many crops, and where</h3>
 <p>A buffer's definition says how many crops it wants. The stage job decides where each of them falls.</p>
 <p>The spec's <code>sampling.crops</code> is the buffer's distinct crops per split. A dataset's count in a split is
