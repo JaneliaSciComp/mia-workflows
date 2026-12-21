@@ -398,7 +398,9 @@ def _scrub(obj):
 async def test_replay_recorded_history(env):
     """A run recorded with an earlier IssueWorkflow (round 1, a revision round, merge) must replay on today's.
     This fails when a change to workflow code alters the commands it issues, which breaks in-flight runs. If the
-    change is intentional, guard it with workflow.patched() (or Worker Versioning) and re-record the fixture:
+    change is intentional, guard it with workflow.patched() (or Worker Versioning) and give the new path a replay
+    test and a fixture of its own. Its fixture was recorded with the command below and is never recorded again
+    (docs/development.md):
     AUTODEV_RECORD_HISTORY=1 pixi run pytest tests/test_autodev_workflows.py::test_replay_recorded_history"""
     if os.environ.get("AUTODEV_RECORD_HISTORY"):
         fb = Feedback("review-1", "rename foo")

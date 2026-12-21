@@ -2470,7 +2470,9 @@ def _scrub(obj):
 async def test_replay_dataset_history(recorder):
     """A recorded match/test/review/approve/crop run must replay on today's MiaDataDataset. This fails when a change
     to workflow code alters the commands it issues, which breaks in-flight runs; guard an intended change with
-    workflow.patched() and re-record: MIA_DATA_RECORD_HISTORY=1 pixi run pytest tests/test_mia_workflows.py::test_replay_dataset_history"""
+    workflow.patched() and give the new path a replay test and a fixture of its own.
+    Its fixture was recorded with the command below and is never recorded again (docs/development.md):
+    MIA_DATA_RECORD_HISTORY=1 pixi run pytest tests/test_mia_workflows.py::test_replay_dataset_history"""
     if os.environ.get("MIA_DATA_RECORD_HISTORY"):
         m = Mocks()
         async with started(recorder, m) as h:
@@ -2495,7 +2497,8 @@ async def test_replay_develop_history(recorder):
 
 async def test_replay_dataset_history_c(recorder):
     """The match → done run under the `c-raw-lock` patch (smoke waits once for the raw lock), as
-    test_replay_dataset_history. Re-record this one alone, so the older fixtures keep the unpatched path:
+    test_replay_dataset_history.
+    Its fixture was recorded with the command below and is never recorded again (docs/development.md):
     MIA_DATA_RECORD_HISTORY=1 pixi run pytest tests/test_mia_workflows.py::test_replay_dataset_history_c"""
     if os.environ.get("MIA_DATA_RECORD_HISTORY"):
         m = Mocks(lock_busy=1)
@@ -2512,7 +2515,7 @@ async def test_replay_dataset_history_c(recorder):
 async def test_replay_dataset_history_j(recorder):
     """A run under the `judge-decides` patch: the crop judge sends a matched set back, the developer answers that
     nothing needs changing, and the set is saved; then a person rejects the saved set, which is revoked and reworked.
-    Re-record this one alone, so the older fixtures keep their paths:
+    Its fixture was recorded with the command below and is never recorded again (docs/development.md):
     MIA_DATA_RECORD_HISTORY=1 pixi run pytest tests/test_mia_workflows.py::test_replay_dataset_history_j"""
     if os.environ.get("MIA_DATA_RECORD_HISTORY"):
         m = Mocks(crop_judge="active", judge_result=DOUBTED, look=AutodevLook(None, False, False, ""))
@@ -2548,7 +2551,8 @@ async def test_replay_dataset_history_w():
 
 async def test_replay_dataset_history_t(recorder):
     """A run under the `resume-retests` patch: resumed on a pull request whose head had failed its crops, it
-    tests that head again. Re-record this one alone:
+    tests that head again.
+    Its fixture was recorded with the command below and is never recorded again (docs/development.md):
     MIA_DATA_RECORD_HISTORY=1 pixi run pytest tests/test_mia_workflows.py::test_replay_dataset_history_t"""
     if os.environ.get("MIA_DATA_RECORD_HISTORY"):
         m = Mocks(outcome="needs_snippet", test_ok_by={H1: 0})
@@ -2561,7 +2565,8 @@ async def test_replay_dataset_history_t(recorder):
 
 async def test_replay_dataset_history_a(recorder):
     """Two runs under the `advise-before-match` patch: a round fails and is run again with no agent where it
-    stopped, and the new round's debugger reads the dataset's history before its match. Re-record these alone:
+    stopped, and the new round's debugger reads the dataset's history before its match.
+    Its fixture was recorded with the command below and is never recorded again (docs/development.md):
     MIA_DATA_RECORD_HISTORY=1 pixi run pytest tests/test_mia_workflows.py::test_replay_dataset_history_a"""
     if os.environ.get("MIA_DATA_RECORD_HISTORY"):
         m = Mocks(debug_cycles=1, states={f"crop-{SHA}": [("EXIT", 1), ("DONE", 0)]})
@@ -2578,7 +2583,8 @@ async def test_replay_dataset_history_a(recorder):
 
 async def test_replay_dataset_history_f(recorder):
     """A run under the `propose-fix` patch: the round's debugger leaves a fix for the dataset's catalog record,
-    the round has it filed and stops waiting for the record. Re-record this one alone:
+    the round has it filed and stops waiting for the record.
+    Its fixture was recorded with the command below and is never recorded again (docs/development.md):
     MIA_DATA_RECORD_HISTORY=1 pixi run pytest tests/test_mia_workflows.py::test_replay_dataset_history_f"""
     if os.environ.get("MIA_DATA_RECORD_HISTORY"):
         m = Mocks(debug_cycles=1, states=CROP_FAILS, debug_result=RECORD_STOP, fix_result=FILED)
@@ -2594,7 +2600,7 @@ async def test_replay_dataset_history_f(recorder):
 async def test_replay_dataset_history_l(recorder):
     """A run under the `judge-look` patch: the write of `review` says that the active crop judge owes its verdict,
     the judge leaves the set to a person, the subject is told so with no stage, and a person approves.
-    Re-record this one alone, so the older fixtures keep their paths:
+    Its fixture was recorded with the command below and is never recorded again (docs/development.md):
     MIA_DATA_RECORD_HISTORY=1 pixi run pytest tests/test_mia_workflows.py::test_replay_dataset_history_l"""
     if os.environ.get("MIA_DATA_RECORD_HISTORY"):
         m = Mocks(crop_judge="active", judge_result=ESCALATED)
@@ -2610,7 +2616,8 @@ async def test_replay_dataset_history_l(recorder):
 
 async def test_replay_dataset_history_b(recorder):
     """The match → done run under the `stage-write-awaited` patch (every stage write is awaited), as
-    test_replay_dataset_history. Re-record this one alone, so the older fixtures keep their paths:
+    test_replay_dataset_history.
+    Its fixture was recorded with the command below and is never recorded again (docs/development.md):
     MIA_DATA_RECORD_HISTORY=1 pixi run pytest tests/test_mia_workflows.py::test_replay_dataset_history_b"""
     if os.environ.get("MIA_DATA_RECORD_HISTORY"):
         m = Mocks()
@@ -2624,7 +2631,8 @@ async def test_replay_dataset_history_b(recorder):
 
 async def test_replay_dataset_history_r(recorder):
     """The match → done run under the `stage-results` patch (each stage pass writes a start and a result), as
-    test_replay_dataset_history. Re-record this one alone, so the older fixtures keep their paths:
+    test_replay_dataset_history.
+    Its fixture was recorded with the command below and is never recorded again (docs/development.md):
     MIA_DATA_RECORD_HISTORY=1 pixi run pytest tests/test_mia_workflows.py::test_replay_dataset_history_r"""
     if os.environ.get("MIA_DATA_RECORD_HISTORY"):
         m = Mocks()
@@ -2638,7 +2646,8 @@ async def test_replay_dataset_history_r(recorder):
 
 async def test_replay_dataset_history_v(recorder):
     """The match → done run under the `verdict-first` patch (an approve that comes while the shadow judge looks is
-    acted on, and the judge ends beside the round), as test_replay_dataset_history. Re-record this one alone:
+    acted on, and the judge ends beside the round), as test_replay_dataset_history.
+    Its fixture was recorded with the command below and is never recorded again (docs/development.md):
     MIA_DATA_RECORD_HISTORY=1 pixi run pytest tests/test_mia_workflows.py::test_replay_dataset_history_v"""
     if os.environ.get("MIA_DATA_RECORD_HISTORY"):
         m = Mocks(crop_judge="shadow", gate=asyncio.Event(), gate_on="judge")
@@ -2811,7 +2820,8 @@ async def test_run_again_after_its_snippet_pr_was_closed_asks_for_a_new_snippet(
 
 
 async def test_replay_dataset_history_cancel(recorder):
-    """A round cancelled while its match job ran, as test_replay_dataset_history. Re-record this one alone:
+    """A round cancelled while its match job ran, as test_replay_dataset_history.
+    Its fixture was recorded with the command below and is never recorded again (docs/development.md):
     MIA_DATA_RECORD_HISTORY=1 pixi run pytest tests/test_mia_workflows.py::test_replay_dataset_history_cancel"""
     if os.environ.get("MIA_DATA_RECORD_HISTORY"):
         m = Mocks(gate=asyncio.Event(), gate_on="match")

@@ -56,7 +56,8 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
 - **Activity result dataclasses in `models.py` are wire format.** They live in recorded Temporal histories. Add
   fields with defaults; never rename or remove one. (`VerifyResult.n` keeps its name for this reason.)
 - **Workflow code is deterministic.** If `test_replay_*` fails, your change alters the commands a workflow issues
-  and will break in-flight runs. Guard with `workflow.patched()` and re-record the fixture (`docs/development.md`, Replay fixtures).
+  and will break in-flight runs. Guard with `workflow.patched()` and add a replay test with a fixture of its own
+  for the new path; a fixture already there is never recorded again (`docs/development.md`, Replay fixtures).
 - **A worker is stopped, never killed, and every activity can run again.** `mia down` sends the worker SIGTERM
   and waits; the worker hands its running activities back to Temporal (`mia_core.temporal`: `DRAIN`,
   `until_stopped`), which gives them to the next worker at once. So an activity starts what it starts at most

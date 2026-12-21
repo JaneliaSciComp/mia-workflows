@@ -1,6 +1,6 @@
 # Developing in this repository
 
-How to set up a checkout, run the checks, re-record a replay fixture, open a pull request and build the packages.
+How to set up a checkout, run the checks, record a replay fixture, open a pull request and build the packages.
 Agents start from [`AGENTS.md`](../AGENTS.md), which is the short version of the rules.
 
 ## Where the documentation is
@@ -71,13 +71,13 @@ deployed together. `VerifyResult.n` is the standing example of a name kept for t
 histories of the workflows (`*history*.json`: one for autodev, the others under `mia/` and `buffers/`), each
 replayed by one `test_replay_*`. If a change alters the sequence of commands a workflow issues, such a test fails.
 When the change is intentional, guard the new behaviour with `workflow.patched()` so a running workflow keeps the
-path it started on, and add a replay test with a fixture of its own for the new path, recorded by the test's
-node id:
+path it started on, and add a replay test with a fixture of its own for the new path (`<name>` below), recorded
+by the new test's node id:
 
 ```
 MIA_DATA_RECORD_HISTORY=1 pixi run pytest tests/test_mia_workflows.py::test_replay_dataset_history_<name>
 MIA_BUFFERS_RECORD_HISTORY=1 pixi run pytest tests/test_buffers_workflows.py::test_replay_buffer_history_<name>
-AUTODEV_RECORD_HISTORY=1 pixi run pytest tests/test_autodev_workflows.py::test_replay_recorded_history
+AUTODEV_RECORD_HISTORY=1 pixi run pytest tests/test_autodev_workflows.py::test_replay_recorded_history_<name>
 ```
 
 A fixture already there is the history of a run that started before the change, and it is what shows that such a
