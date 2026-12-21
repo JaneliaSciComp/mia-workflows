@@ -45,7 +45,7 @@ export function toSpecYaml(c, ref, repo) {
     filters = [...(c.filterContent ? ["{name: content}"] : []), ...(c.filterLabelled ? ["{name: labelled}"] : [])];
   return [
     "schema_version: 1",
-    `name: ${yq(c.name.trim() || "buffer")}`,
+    `name: ${yq(c.name.trim())}`,
     "",
     "catalog:",
     `  repo: ${yq(repo || "")}`,
