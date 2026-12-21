@@ -836,7 +836,6 @@ class BufferService:
         dispatcher: Any = None,
         hosts: HostCheck | None = None,
         peeker: Any = None,
-        job_bytes: float | None = None,
         headroom_bytes: float = 0.0,
         disk_usage: Callable[[Path], Any] = shutil.disk_usage,
     ):
@@ -866,7 +865,6 @@ class BufferService:
         self.locks = locks  # the workers' lock files, shown read-only; None shows none
         self.archive_dir = archive_dir  # a retire writes the buffer's draws here; None keeps them (a dev service)
         self.meta = meta  # what the page needs from mia.yaml (page_meta); None answers nulls
-        self.job_bytes = job_bytes  # limits.job_bytes: the designer's plan warns of a dataset estimated to read more
         self.ui_dir = ui_dir  # the page's files; None serves no page
         self.changes = Changes()  # every write to a subject is announced here; `GET /stream` follows it
         # (kind, number) -> (the action sent to its workflow, when): there until the workflow writes anything.
@@ -3156,7 +3154,6 @@ class BufferService:
                 prepared=prepared,
                 bound=bound,
                 labels=labels,
-                job_bytes=self.job_bytes,
                 access=access,
                 scales=scales,
             ).to_dict(states)
@@ -3805,7 +3802,6 @@ def serve(cfg: Config) -> None:
         locks=LockDir(locks),
         archive_dir=cfg.paths.state("archive"),
         meta=page_meta(cfg),
-        job_bytes=cfg.limits.job_bytes,
         headroom_bytes=cfg.quota.headroom_bytes,
         ui_dir=Path(__file__).parent / "ui",
         dispatcher=dispatcher_for(cfg),
