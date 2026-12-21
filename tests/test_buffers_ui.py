@@ -2588,6 +2588,22 @@ def test_a_new_buffer_has_no_name_and_is_not_saved_without_one() -> None:
     assert 'id="specName" size="26" required' in FILES["index.html"]
 
 
+def test_the_crop_geometry_says_its_footprint_on_one_line_and_what_a_deep_crop_adds_on_the_next() -> None:
+    """Under the crop geometry the first line says the footprint and the levels. A definition that selects volumes
+    with a z patch above 1 gets a second line for the planes a crop covers."""
+    plane, deep = designer(
+        "const lines = () => document.getElementById('footprint').children.map(textOf);\n"
+        "showDesigner(); await later(50);\n"
+        "const plane = lines();\n"
+        "const volumes = document.getElementById('dims').children[2].children[0];\n"  # the 3D chip
+        "volumes.checked = true; volumes.fire('change'); await later(400);\n"
+        "print([plane, lines()]);",
+        _definitions(),
+    )
+    assert plane == ["footprint 1,024 px = 256 × 4 · levels 1, 2, 4"]
+    assert deep == [plane[0], "3D crops 32 planes deep, 128 at the coarsest level"]
+
+
 def test_the_plan_of_a_definition_is_a_summary_or_its_datasets() -> None:
     """Under the definition its plan has two tabs: Summary (the numbers and charts) and Datasets (the list, where
     a dataset is taken out). One shows at a time. The summary says the size upstream of every dataset that fits,
