@@ -562,8 +562,10 @@ forwards at once; the answer it gives at the cap; where csub keeps the count.
    gateway service of our own (C).
 2. **Where prod's key files are.** **A directory of mode 700 beside the installation's other secrets** / a
    directory of their own in the project's group folder. Either is outside every root a job mounts.
-3. **Dev.** **Keys of its own, from a second workspace and project**, so that this can be built and checked on
-   dev / dev stays on the login, and the gateway is first tried on prod.
+3. **Dev.** Keys of its own, from a second workspace and project, so that this can be built and checked on
+   dev / **dev stays on the login** (the user, 2026-12-22, for now). There is one key, prod's, for every
+   model the installation uses. §4.3 and the check of §8 are run on dev with that key, lent for the trial,
+   so that nothing is first tried on prod; dev then runs on the login again.
 4. **Who judges live rounds meanwhile.** **Today's judge, until a report says otherwise** / a named judge
    from the start.
 5. **What a judge's request holds.** **The evidence as it is today** (record, binding, crops, and the paths a
@@ -578,7 +580,8 @@ forwards at once; the answer it gives at the cap; where csub keeps the count.
 
 ## 11. Rollout
 
-- Dev first, on its own keys, through §9's steps 1 to 4.
+- Dev first, with prod's key lent for the trials, through §9's steps 0 to 4. Dev's own `mia.yaml` keeps no
+  `providers` block afterwards and runs on the login.
 - Prod: the key files are written; the sandbox and csub are at the versions dev ran; the release with the
   `providers` block is installed; `mia up` passes its checks; one restart. From then on no job has the login.
 - The Anthropic hosts are taken out of the operator's base policy in the same step, never earlier: while
