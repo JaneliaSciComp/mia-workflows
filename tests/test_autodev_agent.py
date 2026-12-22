@@ -174,8 +174,10 @@ async def test_submit_is_idempotent_and_scoped(tmp_path):
     assert (
         spec["allow_hosts"] == ["pypi.org"]
         and spec["name"] == "autodev-7-r1"
-        and set(spec["env"]) == {"MIA_HARNESS_TRANSFERS_DIR"}
+        and set(spec["env"]) == {"MIA_HARNESS_TRANSFERS_DIR", "MIA_HARNESS_USER_AGENT"}
     )
+    # the agent's `harness` commands send the installation's User-Agent, as every dataset job does
+    assert spec["env"]["MIA_HARNESS_USER_AGENT"] == "MIA workflows (+https://github.com/JaneliaSciComp/mia-workflows)"
 
 
 async def test_an_agent_job_reads_the_evidence_folder_of_its_own_issue_and_no_other(tmp_path):

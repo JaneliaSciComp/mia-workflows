@@ -338,8 +338,11 @@ def _builders(cfg, ws, pins, tmp_path):
 def test_every_builder_sets_harness_env(tmp_path):
     cfg, ws = _cfg(tmp_path), _ws(tmp_path)
     pins = _pins(cfg)
+    assert cfg.network.user_agent == "MIA workflows (+https://github.com/JaneliaSciComp/mia-workflows)"
+    cfg.network.user_agent = "Example pipeline/1.0 (+https://example.org/us; data@example.org)"
     for s in (b() for b in _builders(cfg, ws, pins, tmp_path)):
         assert s.env["MIA_HARNESS_JOB_BYTES"] == "1000000" and sorted(s.env) == sorted(jobspec.HARNESS_ENV)
+        assert s.env["MIA_HARNESS_USER_AGENT"] == "Example pipeline/1.0 (+https://example.org/us; data@example.org)"
         assert s.env["MIA_HARNESS_ALLOWED_HOSTS"] == ",".join(s.allow_hosts)
         assert (s.env["MIA_HARNESS_COMMIT"], s.env["MIA_HARNESS_ENV_DIGEST"]) == (pins.harness_commit, pins.env_digest)
         assert str(cfg.harness.dir) in s.ro_mounts and s.workspace == str(ws)

@@ -19,6 +19,7 @@ from typing import ClassVar, Literal
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from autodev.config import AgentCfg, TemporalCfg, load_dotenv
+from autodev.config import NetworkCfg as JobNetworkCfg
 from mia_core.config import AutonomyCfg, JudgeCfg, ServiceCfg, load_service_config, manifest_path
 from mia_core.layout import Layout
 
@@ -200,7 +201,7 @@ class HostSlotsCfg(BaseModel):
         return self
 
 
-class NetworkCfg(BaseModel):
+class NetworkCfg(JobNetworkCfg):
     package_hosts: list[str] = ["pypi.org", "files.pythonhosted.org", "conda.anaconda.org", "repo.prefix.dev"]
     # buffer-api approves the exact host names a dataset needs, for that dataset, without waiting for a person
     auto_approve: bool = False
