@@ -1,11 +1,14 @@
 # MIA: API keys that no job can read, and judges on other models — Spec
 
-**Status:** v0.1 · 2026-12-21 · draft, not approved. The request is the user's (2026-12-21): agent jobs use an
+**Status:** v0.2 · 2026-12-22 · draft, not approved. The request is the user's (2026-12-21): agent jobs use an
 Anthropic and an OpenAI API key kept in a secure place, in place of the operator's Claude Code login; a crop
 judge can be set to another vendor's model and compared with the judge of today. Calls marked *my call* are
 the author's and the user's to change. §10 lists what only the user can decide. What it says of the vendors'
 APIs and of Claude Code was read from their documentation on 2026-12-21 and is tried by the build (§7). An
 independent read of the draft as a hostile job would read it is folded in; what it found sound is in §5.9.
+v0.2 adds two ways the user asked about (2026-12-22): the key given to the job (§4.1 A, said in full) and
+the institution's LiteLLM (§4.1 D), which is tried before anything of §5.2 is built (§4.3). Which way is
+taken is not decided. §5.2 to §5.4 describe way B; what holds for every way is in §4.4.
 
 ## 1. Intent
 
@@ -85,13 +88,14 @@ An agent job talks to a model without holding the credential that pays for it.
 
 | | Approach | Verdict |
 | --- | --- | --- |
-| A | The key in the job's environment (`api_key_env` as it is) | Almost nothing to build. The job holds the key, and so does csub's job script on disk. A job that runs code can take it, and it stays usable until someone revokes it. |
-| B | A gateway per job, on the job's node, outside the sandbox, beside the allowlist proxy | **Chosen.** The key is a file the sandbox never binds. Nothing new listens on the network and nothing is shared between jobs: the gateway is one job's and ends with it. It repeats a pattern the installation already trusts. Its ceiling: the key file is on the shared filesystem, readable by the installation's account from any node. |
-| C | One gateway service on the service host; jobs reach it over the network with a token per job | The key stays on one host's local disk and usage is counted in one place. It costs a service that every agent request passes through, so a restart cuts every running agent. Jobs would have to reach the service host, where the proxy allows every port, buffer-api's among them. And a job would hold a token again, if a short-lived one. |
+| A | The vendor's key given to the job, from a key file the worker reads when it submits | The least to build, in this repository alone but for the login (§4.4). The person's login is out of every job. The job holds the key: a job that runs code can copy it, and it works from anywhere until someone revokes it. No limit per job outside the job, the vendor's host stays a place a job can send data, and a job's cost stays the job's own number. What bounds a copied key is set at the vendor (§5.7): a workspace of the installation's own, a monthly limit that stops requests, an address list where the vendor has one. |
+| B | A gateway per job, on the job's node, outside the sandbox, beside the allowlist proxy (§5.2) | The key is a file the sandbox never binds. Nothing new listens on the network and nothing is shared between jobs. It checks what a request asks for, which no other way does. It is a program of our own in the path of every request, in a repository that is not ours, with lists to keep up with the harness. Its ceiling: the key file is on the shared filesystem, readable by the installation's account from any node. |
+| C | A gateway service of our own on the service host; jobs reach it with a token per job | The key stays on one host's local disk. It costs a service to run that every agent request passes through, and jobs would have to reach the service host, where the proxy allows every port, buffer-api's among them. |
+| D | The institution's LiteLLM; a job holds a LiteLLM key of its own, made for it with a budget and an end | Nothing of ours to run, and no vendor key on our filesystem or in a job. A copied job key is worth what is left of one job's budget, inside the institution's network, until it ends. Spend is counted there, per key. It reaches every vendor it is set up for, and models the institution hosts. It does not check what a request asks for; its budget is not a hard ceiling; every agent job depends on a service another group runs; and its record this year (§4.3) makes its patch level a condition. **Tried first (§4.3).** |
 
-B's ceiling is where the installation's other secrets are today (the GitHub App's key, the worker token). C is
-the upgrade when the installation runs under an account of its own and the key should leave the shared
-filesystem; a gateway per job can then pass requests on to it without a change to any job.
+A fixes what the user named, the person's login in jobs, and nothing more. D gives most of what B gives with
+nothing to build but the making of keys, if it passes §4.3. B is built only if D fails and A is not enough.
+The `providers` block, the named judges and the comparison (§5.5, §5.6) are the same on every way.
 
 ### 4.2 How another vendor's model judges crops
 
@@ -99,6 +103,78 @@ filesystem; a gateway per job can then pass requests on to it without a change t
 | --- | --- | --- |
 | A | The vendor's agent harness with read-only tools, as Claude Code judges today | A harness per vendor to sandbox, pin and read results from. Two judges would differ by harness, tools and model at once. |
 | B | One small program that sends the question and the whole evidence in one request and writes the answer down | **Chosen.** The same program for every vendor, standard library only. No tools, so text in the evidence has nothing to call. A set's evidence fits one request many times over. It differs from today's judge in how the evidence is shown, so the comparison includes today's model through this program (§5.6). |
+
+### 4.3 The institution's LiteLLM, tried first
+
+A gateway made for developers is not thereby one for clients that work against it. So it is tried on dev, as
+a job that means harm would try it, before anything is built around it or instead of it. The five things to
+judge are those of an outside review (2026-12-22): what a request may ask for, the limit on spending, the
+choice of model, where credentials are, and what is logged.
+
+**What the deployment says of itself** (its own description of its routes, read without a credential):
+
+- It serves messages in Anthropic's form and their token count, which is what Claude Code speaks, and
+  responses and chat in OpenAI's form.
+- A key can be made with a budget, a budget per model, an end, a list of models, a list of routes, and
+  limits on requests at once and per minute. A key can be deleted and blocked. Spend is kept per key.
+
+**What its documentation says** (read 2026-12-22):
+
+- Claude Code through it is documented by both sides, for Claude models. Anthropic supports no other model
+  behind Claude Code, through any gateway.
+- A budget is checked before a request is passed on, with an estimate held for requests in flight, and is
+  "not a hard ceiling": spend is written in batches seconds later. A model with no price is not limited.
+- A key made by anyone but its administrator takes its routes from a preset that includes files, batches
+  and the pass-through to each vendor. A list of exact routes is the administrator's to set.
+- Nothing documented refuses a tool the vendor runs or content the vendor fetches by URL.
+- Requests' bodies are not kept unless that is switched on. A row per request is kept until a retention
+  period is set.
+- A deleted key may be accepted for up to a minute more.
+- Its record in 2026: two releases that carried malware, one of them also in the official container images
+  under the tags `latest` and `main-stable`, and in December advisories by which any valid key could read
+  the vendor keys and the administrator's key. Fixed versions exist for all of these.
+
+**Asked of its operators:**
+
+1. Its version against the December advisories, and how it is upgraded: by a pinned version, never a tag
+   that moves.
+2. A team for the installation with a monthly budget that stops requests, and the right for the
+   installation's worker to make and delete keys of that team, or keys made for us with a list of exact
+   routes.
+3. Whether model names are pinned to versions.
+4. Whether requests' bodies are kept, who can read the rows, and for how long.
+5. Whose account at the vendor pays, and whether the installation's own two keys are registered there.
+6. Whether a rule can be set for the team that refuses vendor-run tools.
+
+**Tried on dev, each with its result written into §12:**
+
+1. A job of each agent run through it and on the login, with the same inputs. Passes when the result is the
+   same in kind and the tokens read from and written to the cache differ by less than a tenth: cache writes
+   are half of what the agents cost.
+2. A key with a small budget, and a job that sends requests side by side and closes them early. The
+   overshoot is measured. Passes when it is no more than the requests in flight cost.
+3. A job's key tries what it may not: make or list keys, read another key's spend or the logs, any
+   management route, files, batches, a pass-through, a model off its list. Each is refused. A deleted key
+   is refused within a minute.
+4. What passes and should not: web search, an image by URL. Recorded, and decided with the operators'
+   answer to question 6: a rule there, or a road left open and named in §5.9.
+5. The crop judge's request to Astra and to a vision model the institution hosts.
+
+**If it passes**, a job gets the gateway's host in place of the vendors', and a key of its own in its
+environment: made by the worker when it submits, with the job's cap as its budget, the job's walltime as
+its end, the job's models and the model routes only, and deleted when the job ends. The worker reads the
+key's spend as the job's cost. The credential that makes keys is a file as §5.1 describes a key file,
+except that the worker reads it and no compute node needs it. The gateway's host is never approved for a
+dataset and a job reaches it only by this road. §5.2 is not built.
+
+### 4.4 What every way needs
+
+- **The login is not bound, and csub decides it.** Giving a job a key does not take the login away: the
+  sandbox still binds it into an agent job, and any job can submit an agent job of its own (§2). So on
+  every way csub's policy, not a request, says that an agent job gets Claude Code's program and no login
+  (§5.3), and the Anthropic hosts leave the policy only then.
+- **Full model ids** (§5.1), the vendors' hosts never approved for a dataset (§5.1), what is set at the
+  vendor or the gateway (§5.7), the named judges and the comparison (§5.5, §5.6).
 
 ## 5. Design
 
@@ -464,6 +540,8 @@ written into this spec:
 
 ## 9. Build order
 
+0. §4.3, on dev. Its result decides whether steps 1 and 2 are built as written, or step 2 only as far as
+   §4.4 needs.
 1. The gateway and the wrapper flag, with their tests. Lines 1, 2, 6 and 7 of the check, by hand-submitted
    jobs.
 2. csub: policy, request, the login decided by the policy, answer. Lines 3 and 4.
@@ -479,9 +557,9 @@ forwards at once; the answer it gives at the cap; where csub keeps the count.
 
 ## 10. Decisions for the user (defaults in bold)
 
-1. **Where the key is added.** **A gateway per job on its node (§4.1 B)**, with the key file on the shared
-   filesystem / a gateway service on the service host (C), with the key on its local disk, a service to keep
-   up, and the service host opened to jobs.
+1. **Which way (§4.1).** **The institution's LiteLLM (D), if it passes §4.3** / the key given to the job
+   (A), now or until D is tried / a gateway of our own per job (B), if D fails and A is not enough / a
+   gateway service of our own (C).
 2. **Where prod's key files are.** **A directory of mode 700 beside the installation's other secrets** / a
    directory of their own in the project's group folder. Either is outside every root a job mounts.
 3. **Dev.** **Keys of its own, from a second workspace and project**, so that this can be built and checked on
@@ -495,6 +573,8 @@ forwards at once; the answer it gives at the cap; where csub keeps the count.
    organisation, if nobody else uses it from elsewhere / none.
 8. **What the keys pay.** A fact only the user has: what each key is billed for a list dollar. Budgets book
    `autonomy.price_factor` of list today; §5.1 lets a provider set its own.
+9. **A key for dev at the institution's LiteLLM**, with the right to make keys, and the operators' answers
+   (§4.3). Nothing of §4.3 can be tried without it.
 
 ## 11. Rollout
 
