@@ -16,8 +16,8 @@ author's and the user's to change; §10 lists what only the user can decide.
 
 - Agent jobs and judges reach their models through the institution's gateway, with a key of the
   installation. No job holds the operator's Claude Code login, the account's configuration or a vendor's key.
-- The key is the installation's own and as narrow as the gateway allows (§5.7): the installation's models,
-  a monthly budget that stops requests. It works only inside the institution's network.
+- The key is as narrow as the gateway allows (§5.7): the installation's models. It works only inside the
+  institution's network. What can be spent is bounded at the vendors, by the limit each account has.
 - A judge can be named in `mia.yaml` with a model, any the gateway lists that reads images. One command runs
   several judges over the same crop sets and says where they differ from each other and from a person.
 
@@ -53,8 +53,8 @@ author's and the user's to change; §10 lists what only the user can decide.
 - The installation's key is in one file. It is in no tracked file, command line, job script, job record,
   log, Temporal history or ledger row.
 - No job reaches a vendor's host. Agent jobs reach the gateway; other jobs reach neither.
-- The gateway refuses the installation's requests once its month's spend passes a budget, whatever its
-  jobs do (§5.4: a threshold with an overshoot, not a ceiling).
+- What the installation can spend is bounded whatever its jobs do: by the spend limit of each vendor's
+  account, which the user has set (§5.4).
 - A crop judge on any listed model, and a comparison of judges on the same evidence.
 - The Claude Code a job runs is a version the operator installed, the same for every job until the next one.
 - A key is replaced without a restart.
@@ -107,7 +107,7 @@ gives only its administrator. B is what is built if D's limits (§5.8) prove too
 | The review's point | Here |
 | --- | --- |
 | The gateway's cap of 150% and the ledger's reservation disagree | The cap is gone with our gateway. A job's budget is one number: its reservation is the budget its harness is given, and settlement and the repair agent's closing of a slot book the same cost by the same function (§5.4). |
-| A count that is readable and not final | No count of ours exists. A job with no readable cost is booked at its reservation, as today. What the gateway counts is the gateway's, and the key's budget bounds it. |
+| A count that is readable and not final | No count of ours exists. A job with no readable cost is booked at its reservation, as today. What the gateway counts is the gateway's, and the vendors' limits bound it. |
 | The network promise must cover every kind of csub job | Taken (§5.3): `mia up` and buffer-api refuse a policy with a queue for multi-node jobs, which run on the node's own network, and check the policy they generate, not only its parts. |
 | Prices are more than the table held | No table (§3). |
 | Evidence left out must escalate by rule; every crop must be covered; no installation paths; a stronger line for a new judge | Taken (§5.5, §5.6). |
@@ -122,7 +122,7 @@ left out by the user: the installation runs on the key it has.
 | --- | --- |
 | csub mounts directories, never a file | The key and Claude Code's program are each alone in a directory, and the directory is mounted (§5.1, §5.2). A worker that binds the key's directory reads a replaced key. |
 | A host of the base policy is approved for every dataset | The gateway's host is not in the base policy. The `gateway` block names it, the generated policy holds it, and the worker adds it to an agent job after the dataset's hosts are settled (§5.3). |
-| The month's budget is not a ceiling | Said so (§5.4, §5.8): a threshold, a limit on requests at once, and the overshoot measured or accepted. |
+| The month's budget is not a ceiling | No budget is set at the gateway. The bound is each vendor account's own spend limit, which the user has set (2026-12-23, §5.4). |
 | The cost rules do not fit every agent job | Narrowed to what is there (§5.4): reservations stay where they are, autodev reserves no dollars, one price factor, and the judge's program writes its cost where Claude Code's is read. |
 | The scrub misses ways out of a job | Three places named (§5.2): what a worker reads from a job, a record's keys, a commit before it is published. |
 | A refused model list is not every refusal | Said (§5.4): what the finding sees and what it does not. autodev's one rerun stays as it is. |
@@ -244,19 +244,21 @@ passes all three (§5.8).
   with the judge program's answer, which is not streamed.
 - **`autonomy.price_factor`** is one number: what the installation pays for a counted dollar (§10). There
   is no factor per model.
-- **The key's monthly budget is a threshold, not a ceiling.** The gateway starts to refuse once the spend
-  it has written passes the budget, and LiteLLM writes spend seconds after a request. What can be spent is
-  the budget and what the requests then under way cost, so the key also has a limit on requests at once
-  (§5.7). Before prod the overshoot is measured (§8, line 7), or the user accepts that it was not (§10).
+- **What can be spent in all is bounded at the vendors.** Each of the two vendor accounts the gateway
+  routes to has a spend limit, set by the user (2026-12-23). The vendor enforces it, for every request
+  whatever road it took, so no budget and no limit on requests is set at the gateway: LiteLLM's budget is
+  checked against spend it writes seconds late and would bound nothing the vendors' limits do not. The two
+  accounts are spent from by everything that uses them, so an installation that reaches a limit also stops
+  the operator's other use of that vendor until the limit is raised or renewed.
 - **A key the gateway does not know is the installation's matter.** Before it looks at a subject, the
   repair agent asks the gateway for its model list with the key. The gateway answers that request for a
   good key and refuses it for a wrong one (§12); it refuses a key's question about itself, so nothing reads
   the key's budget or spend. A refusal, or no answer, is a finding about the installation, and every
   subject behind it is left alone. The finding ends when the gateway answers. A job's own word that its key
   was refused is never the finding: a job's output is untrusted.
-- **What that finding does not see.** The model list is answered while a vendor is down and after a model
-  was taken off the key, and it was not tried whether it is refused for a key over its budget (asked of the
-  administrator, §5.7). In each of these the jobs fail one by one, as they do today when the login lapses:
+- **What that finding does not see.** The model list is answered while a vendor is down, after a model
+  was taken off the key and when a vendor's spend limit is reached. In each of these the jobs fail one by
+  one, as they do today when the login lapses:
   Claude Code tries a request eleven times, the job ends as cut off, autodev runs its round once more and
   then stops, and a dataset round ends as it does today. The finding is not passed to autodev, whose one
   rerun is today's.
@@ -388,13 +390,10 @@ for 300 days and in its database's backups.
 - **On that key:**
   - an exact list of models: the agents' and judges' Claude models and each model a judge is to be compared
     on. Claude Code called no other model in the trial;
-  - a monthly budget that stops requests, and a limit on requests at once;
   - if a key that is not an administrator's can have it, an exact list of routes: messages in Anthropic's
     form and their token count, chat in OpenAI's form, the model list. The preset the key has today also
     holds files, batches, the vendor's web search through another route and the pass-through to a vendor.
 - **Requests' bodies not kept for that key**, or the user's word that 300 days is accepted (§10).
-- **What the gateway answers for a key over its budget**, on a request for a model and on the model list
-  (§5.4).
 - **A version upgraded by a pinned version**, never by a tag that moves, and a word before an upgrade.
 - **If it can be set:** a rule that refuses, for this key, tools the vendor runs and content given by an
   address.
@@ -406,12 +405,11 @@ prices. The models the institution hosts read no images, so none of them is a ju
 ### 5.8 What it cannot do
 
 - **A job holds the key.** A job that runs code can copy it. The copy works inside the institution's
-  network, for the key's models and routes, within its budget, until the administrator deletes it. An
+  network, for the key's models and routes, within the vendors' limits, until the administrator deletes it. An
   encoded copy in a job's output is not found by the scrub.
 - **One job can spend the month.** No limit outside the job is per job. Claude Code keeps its own budget; a
-  job that means harm does not. The key's budget is the loss, and until it is raised or renewed no agent
-  runs. So the budget is set near what a month is expected to cost. The key of today has no budget that
-  anything of ours can read.
+  job that means harm does not. The vendors' limits are the loss, and until one is raised or renewed no
+  agent of that vendor's models runs.
 - **A job's cost is the job's own figure**, as now. A job that reports less than it spent defeats its
   root's budget, not the key's.
 - **The gateway does not look into a request.** Tried (§12): with the key, a request can ask either vendor
@@ -509,8 +507,8 @@ The trial on dev, with prod's key, before prod. Each line's result is written in
 5. What passes and should not: web search, an image by an address. Recorded in §5.8, and brought to the
    administrator.
 6. A vendor's host is refused by the proxy from an agent job, and the gateway's from a crop job.
-7. The gateway's budget: with a second key of a small budget, if the administrator makes one, a loop of
-   requests side by side; the overshoot is measured. Without one, not tried.
+7. A vendor's spend limit reached: not tried, it would stop the operator's other use. What a job then sees
+   is written into §12 the first time it happens.
 8. The judge's request to each model of the first comparison, and to a vision model the institution hosts.
    The gateway states a cost with its answer, or it does not.
 9. A full round of a dataset and of a snippet issue on dev, through the gateway.
@@ -550,14 +548,11 @@ installation uses, made by the administrator; dev is set up with it first and ru
    vendor other than Anthropic / no.
 5. **Every crop covered, for today's judge too** (§5.5). **Yes** / for named judges only.
 6. **The line for a new crop judge** (§5.6). **As proposed** / another.
-7. **The monthly budget** of the key (§5.7): the user's number.
-8. **The gateway keeps requests and answers for 300 days** (§5.7). **Accepted: the log is the
+7. **The gateway keeps requests and answers for 300 days** (§5.7). **Accepted: the log is the
    institution's own** / ask that this key's bodies are not kept.
-9. **A vendor's web search and images by address pass the gateway** (§5.8). **Accepted, with the question
+8. **A vendor's web search and images by address pass the gateway** (§5.8). **Accepted, with the question
    put to the administrator** / not accepted, which is approach B (§4.1).
-10. **How far the month's spend can pass the budget** (§5.4). **Accepted unmeasured, with the limit on
-    requests at once** / measured with a second key of a small budget before prod.
-11. **The most rejected sets a new judge may approve** (§5.6). **A tenth** / another share.
+9. **The most rejected sets a new judge may approve** (§5.6). **A tenth** / another share.
 
 ## 11. Rollout
 
@@ -592,7 +587,7 @@ The lines are §8's.
 | 4 | Other routes with the key | Files, batches and stored vectors answer with empty lists. Every model's description is readable. The pass-through reads a vendor's model list and refuses a message. A model named without the prefix is refused. Making a key: not tried, it would have changed the gateway. |
 | 5 | A vendor's web search; an image given by an address | Both pass, for both vendors. |
 | 6 | The vendors' hosts from the sandbox | Refused by the proxy. The gateway's host from a job that is not given it: by the same rule, not tried apart. |
-| 7 | The gateway's budget | Not tried: the key has none that can be read, and there is no second key. |
+| 7 | A spend limit reached | Not tried. No budget is set at the gateway; each vendor's account has its own limit. |
 | 8 | The judge's one request: a crop set's whole evidence (16 crops, 32 images, 2.6 MB as sent), the verdict's form required | Both vendors' models answer in about a quarter of a minute with exactly the verdict object and one finding per crop, and the gateway states the cost: about a third to a half of what the live judge's job cost on that set. No model the institution hosts reads images. |
 | 8 | The crops' raw images, grey PNGs of 16 bits | One vendor's model reads them as white and held the set back for it; an 8-bit copy of the same pixels it reads right. The other vendor's model reads both right. |
 | 9 | A full round on dev | Not tried: it is the build. |
