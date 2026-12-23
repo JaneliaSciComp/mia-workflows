@@ -20,7 +20,6 @@ from .config import Config
 from .models import BufferState, PrepState
 
 log = logging.getLogger(__name__)
-MIRROR_WORKFLOW = "MiaMirror"  # mia_data.workflows.MiaMirror, by name: the service imports no workflow code
 SEND_LIMIT_S = 10.0  # how long a click waits for Temporal before its action is marked failed
 
 
@@ -37,10 +36,6 @@ class Target:
     workflow: str  # the workflow type, by name
     workflow_id: Callable[[int], str]
     make_state: Callable[[int], Any]  # the workflow's first argument for a subject number
-
-
-def mirror_id(kind: str, number: int) -> str:
-    return f"mirror/{kind}/{number}"
 
 
 class Dispatcher:
@@ -78,27 +73,6 @@ class Dispatcher:
             raise DispatchError(f"Temporal did not answer within {SEND_LIMIT_S:g} seconds") from None
         except Exception as error:
             raise DispatchError(f"{type(error).__name__}: {error}") from error
-
-    # --- the mirror -----------------------------------------------------------------------------
-
-    def kick_mirror(self, kind: str, number: int) -> Future[None]:
-        """Ask the subject's mirror to copy what is new to its issue, starting it if it is not running. Returns
-        at once; a kick that fails is logged, and the service kicks again when it next starts."""
-        return self._submit(self._kick(kind, number))
-
-    async def _kick(self, kind: str, number: int) -> None:
-        target = self.targets[kind]
-        try:
-            client = await self._client(target.namespace)
-            await client.start_workflow(
-                MIRROR_WORKFLOW,
-                args=[kind, number],
-                id=mirror_id(kind, number),
-                task_queue=target.task_queue,
-                start_signal="kick",
-            )
-        except Exception as error:  # never the caller's problem: the entry is written, the issue catches up later
-            log.warning("mirror of %s #%d not kicked: %s", kind, number, error)
 
     # --- actions --------------------------------------------------------------------------------
 
@@ -228,11 +202,11 @@ class Dispatcher:
             if error.status == RPCStatusCode.NOT_FOUND:
                 return None
             raise
-        raw = getattr(description, "raw_description", None)
-        attempt = raw.pending_workflow_task.attempt if raw is not None and raw.HasField("pending_workflow_task") else 0
+        raw = description.raw_description
+        attempt = raw.pending_workflow_task.attempt if raw.HasField("pending_workflow_task") else 0
         return {
             "status": description.status.name if description.status else None,
-            "run_id": getattr(description, "run_id", None),
+            "run_id": description.run_id,
             "task": attempt if attempt > 1 else None,
             "activities": [
                 {
@@ -240,7 +214,7 @@ class Dispatcher:
                     "attempt": pending.attempt,
                     "failure": pending.last_failure.message,
                 }
-                for pending in (raw.pending_activities if raw is not None else ())
+                for pending in raw.pending_activities
             ],
         }
 

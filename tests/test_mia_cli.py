@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from mia_helpers import make_cfg
 
 from mia_data import cli
-from mia_data.cli import DATA_HOSTS, main
+from mia_data.cli import main
 
 
 def _run(monkeypatch, tmp_path, argv, **cfg_over):
@@ -105,16 +105,14 @@ def test_check_reports_every_row_and_fails_on_one(monkeypatch, tmp_path, capsys)
     monkeypatch.setattr(cli, "_setup_logging", lambda *a: None)
     assert main(["check"]) == 1
     out = capsys.readouterr().out.split("\n")
-    assert [line[:3] for line in out[:-1]] == ["ok ", "BAD", "ok ", "ok ", "ok ", "ok ", "ok ", "ok "]
-    assert "github snippets" in out[1] and "RuntimeError" in out[1]
+    assert [line[:3] for line in out[:-1]] == ["BAD", "ok ", "ok ", "ok ", "ok ", "ok ", "ok "]
+    assert "github snippets" in out[0] and "RuntimeError" in out[0]
+    assert "github data" not in "".join(out)  # nothing reads the data repo: it only names workflows and roots
 
 
-def test_check_flags_unallowed_data_host(monkeypatch, tmp_path, capsys):
-    _fake_env(
-        monkeypatch,
-        [h for h in DATA_HOSTS if h != "zenodo.org"]
-        + ["pypi.org", "files.pythonhosted.org", "conda.anaconda.org", "repo.prefix.dev"],
-    )
+def test_check_flags_a_package_host_that_is_not_allowed_and_no_data_host(monkeypatch, tmp_path, capsys):
+    """A dataset's hosts are approved in the ledger: the check asks the policy for the package hosts alone."""
+    _fake_env(monkeypatch, ["files.pythonhosted.org", "conda.anaconda.org", "repo.prefix.dev"])
     monkeypatch.setattr(_GH, "request", lambda self, m, p: _ok(self))
     for d in ("state", "work", "storage"):
         (tmp_path / d).mkdir()
@@ -122,7 +120,8 @@ def test_check_flags_unallowed_data_host(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(cli, "load_config", lambda _: cfg)
     monkeypatch.setattr(cli, "_setup_logging", lambda *a: None)
     assert main(["check"]) == 1
-    assert "host not allowed: zenodo.org" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "package host not allowed: pypi.org" in out and "zenodo" not in out
 
 
 async def _ok(gh):
@@ -191,7 +190,7 @@ def test_help_lists_app_commands(capsys):
     out = capsys.readouterr().out
     for cmd in ("check", "worker", "test-pr", "schedule"):
         assert cmd in out
-    assert "seed" not in out  # an issue appears when its dataset has something to say: the mirror opens it
+    assert "seed" not in out and "init-labels" not in out  # nothing opens or labels a dataset's issue
     assert "restart" not in out and "attach" not in out
 
 
@@ -212,7 +211,7 @@ def test_check_adds_local_root_and_token_rows_when_configured(monkeypatch, tmp_p
     monkeypatch.setattr(cli, "require_local_dir", lambda p: p.mkdir(parents=True, exist_ok=True))
     main(["check"])
     out = capsys.readouterr().out.rstrip("\n").split("\n")
-    assert len(out) == 9 and out[7].startswith("ok   local root") and out[8].startswith("ok   service token")
+    assert len(out) == 8 and out[6].startswith("ok   local root") and out[7].startswith("ok   service token")
 
 
 def test_collect_judge_set(monkeypatch, tmp_path, capsys):
@@ -294,6 +293,18 @@ def test_collect_judge_set(monkeypatch, tmp_path, capsys):
     ).exists()
     assert "reasons" not in yaml.safe_load((item / "evidence" / "binding.yaml").read_text())
     assert "skipped i8-e12:i8-e12-bbbbbbbbbbbb" in out and "1 items in" in out
+
+    # the set a resumed round made at the same commit: its id ends -a<attempt>, its workspaces with the attempt
+    crop_ws.rename(round_ws / f"crop-{sha}-2")
+    verify_ws.rename(round_ws / f"verify-{sha}-2")
+    again = f"i7-e11:i7-e11-{sha[:12]}-a2"
+    rows.append(
+        policy.new_assessment(
+            gate="crops", subject_kind="crop_set", subject_ref=again, verdict="reject", by="human:a", at=40.0
+        )
+    )
+    assert main(["collect-judge-set", str(tmp_path / "again")]) == 0
+    assert json.loads((tmp_path / "again" / again.replace(":", "_") / "expected.json").read_text())["by"] == "human:a"
 
 
 def test_only_the_catalogs_writer_gets_tokens_of_the_catalogs_installation(tmp_path, monkeypatch):

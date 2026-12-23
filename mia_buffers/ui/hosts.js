@@ -5,7 +5,6 @@ import { $, card, datasetLink, el, fmtBytes, helpLink, KIND_WORDS, num, pct, plu
 import { api, banner, JSON_HEADERS, load, S } from "./api.js";
 import { failedAnswer } from "./job.js";
 
-const RAW_GITHUB = "raw.githubusercontent.com"; // approved for one dataset at a time, never for all
 // why a dataset needs a host, by the words of `needs`
 const WHY_WORDS = { record: "record URL", refused: "refused by job" };
 const whyWords = why => (why || []).map(word => WHY_WORDS[word] || word).join(", ");
@@ -19,8 +18,7 @@ const HOST_HELP = {
     "Take back this dataset's approval of the host. A job that is running keeps it; the dataset's later jobs do not get it.",
 };
 
-// Who approved a row and when, as the card and the tables say it; a row the upgrade took from a line with no date
-// has an empty one.
+// Who approved a row and when, as the card and the tables say it; a row may hold no date.
 const approvedWords = row =>
   [String(row.at || "").slice(0, 10), row.by === "auto" ? "automatically" : `by ${row.by}`].filter(Boolean).join(" ");
 
@@ -37,14 +35,13 @@ export function standingWords(entry) {
 
 // The buttons an entry offers, in order; a system approval is withdrawn on the Hosts page, never here.
 export function cardButtons(entry) {
-  const raw = entry.host === RAW_GITHUB;
-  if (entry.state === "waiting") return raw ? ["For this dataset"] : ["For this dataset", "For all datasets"];
-  if (entry.state === "dataset") return raw ? ["Withdraw"] : ["For all datasets", "Withdraw"];
+  if (entry.state === "waiting") return ["For this dataset", "For all datasets"];
+  if (entry.state === "dataset") return ["For all datasets", "Withdraw"];
   return [];
 }
 
 // Approve or withdraw hosts (`POST /hosts/actions`); true when done, false after the banner said why not.
-export async function sendHosts(body) {
+async function sendHosts(body) {
   try {
     await api("/hosts/actions", { method: "POST", headers: JSON_HEADERS, body: JSON.stringify(body) });
     return true;
@@ -265,20 +262,19 @@ const CARRIED_HEADS = [
   ["last used", "The last minute in which a job downloaded from it.", false, by(entry => entry.summary?.last_minute)],
 ];
 
-// The buttons of a host that datasets wait for: raw GitHub is never offered for all datasets.
-const waitingButtons = entry =>
-  entry.host === RAW_GITHUB ? ["For its datasets"] : ["For its datasets", "For all datasets"];
+// The buttons of a host that datasets wait for.
+const WAITING_BUTTONS = ["For its datasets", "For all datasets"];
 // The buttons of a host by how it is approved for all datasets: only a system approval of the host itself is
 // withdrawn here (the base policy's hosts are not), and one approved for single datasets can be widened.
 function scopeButtons(entry) {
   if (entry.scope === "system") return entry.approval?.host === entry.host ? ["Withdraw"] : [];
-  if (entry.scope === "datasets") return entry.host === RAW_GITHUB ? [] : ["For all datasets"];
+  if (entry.scope === "datasets") return ["For all datasets"];
   return [];
 }
 // The buttons an entry of `GET /hosts` offers on the host's own page, in order: those for the datasets that wait for
 // it, then those of how it is approved, each once.
 export function hostButtons(entry) {
-  return [...new Set([...(entry.waiting?.length ? waitingButtons(entry) : []), ...scopeButtons(entry)])];
+  return [...new Set([...(entry.waiting?.length ? WAITING_BUTTONS : []), ...scopeButtons(entry)])];
 }
 const entryBody = {
   "For its datasets": entry => ({ action: "approve", hosts: [entry.host], records: entry.waiting }),
@@ -308,8 +304,8 @@ const DATASETS_HEAD = [
   true,
   by(entry => entry.datasets),
 ];
-// how each table of the Hosts page is sorted, by its name, for the session: {column, dir}; none: as the server gave it
 const JOBS_HEAD = ["jobs", JOBS_HELP, true, by(entry => entry.slots?.held)];
+// how each table of the Hosts page is sorted, by its name, for the session: {column, dir}; none: as the server gave it
 const HOSTS_SORT = new Map();
 const ACT_HEAD = ["", "What can be done about it here."];
 
@@ -401,7 +397,7 @@ function hostsTable(name, items, reload) {
   const [heads, cells] = shapes[name];
   const buttons =
     {
-      waiting: entry => entryButtons(entry, reload, waitingButtons(entry)),
+      waiting: entry => entryButtons(entry, reload, WAITING_BUTTONS),
       withdrawn: row => [againButton(row, reload)],
     }[name] || (entry => entryButtons(entry, reload, scopeButtons(entry)));
   const sort = HOSTS_SORT.get(name) || {};

@@ -26,7 +26,6 @@ from mia_buffers.plan import (
     gathered_frames,
     plan_digest,
     positions,
-    read_share,
     split_counts,
     weights,
 )
@@ -313,7 +312,7 @@ def test_the_estimates_multiply_by_the_frames(spec):
     eight = build_plan(spec_with(spec, **MIXED, **EIGHT, **CAPPED), "h", None, series(), bound=bound)
     frame, frames = one.rows_by_id[U937], eight.rows_by_id[U937]
     assert frames.planned == frame.planned and sum(frame.planned.values())
-    assert frames.planned_bytes == 8 * frame.planned_bytes and frames.source_bytes == 8 * frame.source_bytes
+    assert frames.planned_bytes == 8 * frame.planned_bytes
 
 
 def test_the_arrays_gathered_by_frame_are_those_a_read_of_costs_a_frame(spec):
@@ -373,80 +372,37 @@ def test_the_bytes_estimate_counts_the_planes_of_a_crop(spec):
     assert whole.planned_bytes == 4 * deep.planned_bytes
 
 
-def test_the_source_estimate_counts_the_chunks_a_crops_write_reads(spec):
-    """The stage job of a 3D dataset on 2026-12-14 met the job's 50 GB byte cap with nothing written: its plan had
-    estimated 32 GB to stage, and nothing had estimated what staging reads, whole chunks of the 8 nm source around
-    every crop at every level. A round pinned to a harness that reads whole chunks is estimated so."""
-    whole = {"parts": False}
-    deep = build_plan(spec_with(spec, **MIXED), "h", None, records(), **whole).rows_by_id[HEMIBRAIN]
-    flat = build_plan(spec_with(spec, **MIXED), "h", None, records(), planes=True, **whole).rows_by_id[HEMIBRAIN]
-    voxel = 1 + 8 + 8
-    chunk = 4 * 256**2 * voxel
-    assert deep.source_bytes == sum(deep.planned.values()) * chunk * 32 * (1 + 2**3 + 4**3)  # levels scale z too
-    assert flat.source_bytes == sum(flat.planned.values()) * chunk * (1 + 2**2 + 4**2)
-    assert 3 * deep.source_bytes == 73 * deep.planned_bytes and flat.source_bytes == 7 * flat.planned_bytes
-
-
-def test_the_source_estimate_counts_a_crops_own_voxels(spec):
-    """A stage reads the box of each crop at each level and stages it: a quarter of the four chunks around it."""
+def test_a_stage_of_parts_is_estimated_to_write_a_crops_own_voxels(spec):
+    """A stage writes the box of each crop at each level: a quarter of the four chunks around it."""
     for planes in (False, True):  # a deep rule and a plane one
         row = build_plan(spec_with(spec, **MIXED), "h", None, records(), planes=planes).rows_by_id[HEMIBRAIN]
         old = build_plan(spec_with(spec, **MIXED), "h", None, records(), planes=planes, parts=False)
-        assert 4 * row.source_bytes == old.rows_by_id[HEMIBRAIN].source_bytes
         assert 4 * row.planned_bytes == old.rows_by_id[HEMIBRAIN].planned_bytes
-    box = 256**2 * (1 + 8 + 8)
-    assert row.source_bytes == sum(row.planned.values()) * box * (1 + 2**2 + 4**2)
     assert parts_round("4") and not any(parts_round(version) for version in ("", "1", "2", "3"))
 
 
-def test_a_level_is_estimated_to_read_the_scale_it_is_taken_from(spec):
-    """One 256³ crop of a dataset whose source stores a pyramid read 727 MB at levels 1, 2 and 4 from the finest
-    scale and 148 MB from the source's own scales. Under a definition that asks for the source's levels the
-    estimate follows what the prepared row says the crop job checked, and the harness's choice of a scale per
-    level: the scale of exactly the level's factors, never a finer one reduced further."""
-    halved, quartered, sixteenth = ({"z": n, "y": n, "x": n} for n in (2, 4, 16))
+def test_a_rule_says_use_source_multiscales_only_where_it_is_asked_and_the_row_holds_scales(spec):
+    """Under a definition that asks for the source's levels, the rule of a dataset whose prepared row holds scales
+    says so, and its artifact is apart from the others'."""
+    halved, quartered = ({"z": n, "y": n, "x": n} for n in (2, 4))
     assert bound_scales([{"id": "a", "raw_scales": [[halved]]}, {"id": "b", "raw_scales": None}, {"id": "c"}]) == {
         "a": [[halved]]
     }
-    deep = [read_share(factor, True, 256, [[halved, quartered]]) for factor in (1, 2, 4, 8)]
-    assert deep == [1, 8, 64, 1]  # a level is the scale of its factors; with none, the array reduced
-    assert read_share(4, False, 256, [[halved, quartered]]) == 1  # a plane crop keeps z: no scale along z serves it
-    assert read_share(4, False, 256, [[{"y": 2, "x": 2}, {"z": 1, "y": 4, "x": 4}]]) == 16
-    assert read_share(4, True, 256, [[halved, quartered], [halved]]) == 1  # the array that saves least
-    assert read_share(2, True, 256, [[{"y": 2, "x": 2}]]) == 1  # a scale that keeps z is no level of a deep crop
-    assert read_share(4, True, 256, [[halved, quartered], []]) == 1 == read_share(4, True, 256, None)
-    assert read_share(4, True, 256, [[{"z": 4, "y": 4, "x": 2}]]) == 1  # y and x scaled unequally: unused
-    # the harness checks a scale on a crop's box and needs 16 of its voxels along y and x, wherever the box starts
-    assert read_share(16, True, 256, [[sixteenth]]) == 1 and read_share(16, True, 271, [[sixteenth]]) == 16**3
-    assert read_share(4, True, 64, [[halved, quartered]]) == 1 and read_share(4, True, 67, [[quartered]]) == 64
-
     scales = {HEMIBRAIN: [[halved, quartered]]}
     finest = build_plan(spec_with(spec, **MIXED), "h", None, records()).rows_by_id[HEMIBRAIN]
-    # a definition that does not ask: the row's scales change neither the rule nor the estimate
+    # a definition that does not ask: the row's scales do not change the rule
     unasked = build_plan(spec_with(spec, **MIXED), "h", None, records(), scales=scales).rows_by_id[HEMIBRAIN]
     assert "use_source_multiscales" not in unasked.plan_rule and unasked.plan_digest == finest.plan_digest
-    assert unasked.source_bytes == finest.source_bytes
     asking = spec_with(spec, **MIXED, **{"sampling.use_source_multiscales": True})
     asked = build_plan(asking, "h", None, records(), scales=scales)
     scaled = asked.rows_by_id[HEMIBRAIN]
     assert scaled.plan_rule["use_source_multiscales"] is True and scaled.plan_digest != finest.plan_digest
     assert scaled.planned_bytes == finest.planned_bytes
-    assert 73 * scaled.source_bytes == 3 * finest.source_bytes  # 1 + 1 + 1 against 1 + 8 + 64
     # a dataset whose row holds no scales keeps its rule, and so its artifact, under a definition that asks; so
     # does every dataset of a round whose harness reads no scales (`scales` None)
     others = [row for row in asked.rows if row.plan_rule and row.id != HEMIBRAIN]
     assert others and not any("use_source_multiscales" in row.plan_rule for row in others)
     assert build_plan(asking, "h", None, records()).rows_by_id[HEMIBRAIN].plan_digest == finest.plan_digest
-
-
-def test_a_dataset_estimated_to_read_over_the_job_cap_is_a_plan_warning(spec_2d, plan_2d):
-    assert not any("limits.job_bytes" in warning for warning in plan_2d.warnings)  # no cap given: nothing to say
-    tight = build_plan(spec_2d, "h", None, records(), job_bytes=1)
-    over = [warning for warning in tight.warnings if "limits.job_bytes" in warning]
-    assert len(over) == 1 and over[0].startswith("2 datasets are estimated to read more than limits.job_bytes (1 B)")
-    assert BCSS in over[0] and U937 in over[0] and "may stage fewer crops than planned" in over[0]
-    assert tight.valid  # a warning: the stage job writes the crops it kept within the cap
-    assert not any("limits.job_bytes" in w for w in build_plan(spec_2d, "h", None, records(), job_bytes=1e18).warnings)
 
 
 def test_the_bytes_estimate_counts_the_label_arrays(spec):
@@ -791,14 +747,33 @@ def test_a_heavy_dataset_stops_at_the_cap(spec_2d, plan_2d):
     assert {row.id: row.weight for row in pool} == {row.id: row.weight for row in plan_2d.rows if row.in_pool}
 
 
+def test_a_pool_the_cap_keeps_short_of_the_crops_asked_for_is_a_warning(spec_2d, plan_2d):
+    def short(plan: Plan) -> list[str]:
+        return [warning for warning in plan.warnings if "crops asked for" in warning]
+
+    assert short(plan_2d) == []  # uncapped, the rounding up plans at least what was asked
+    crops = {"train": 1000000, "val": 2000, "test": 2000}
+    capped = build_plan(
+        spec_with(spec_2d, **{"sampling.max_crops_per_dataset": 1, "sampling.crops": crops}), "h", None, records()
+    )
+    pool = [row for row in capped.rows if row.in_pool]
+    planned = sum(row.planned["train"] for row in pool)
+    assert planned <= len(pool)
+    assert short(capped)[0] == (
+        f"split 'train': the pool is planned to supply {planned} of the 1000000 crops asked for; "
+        f"{len(pool)} of its {len(pool)} datasets have a larger share than sampling.max_crops_per_dataset (1) allows"
+    )
+    assert [warning.split(":")[0] for warning in short(capped)] == ["split 'train'", "split 'val'", "split 'test'"]
+
+
 def test_the_plan_table_shows_each_datasets_crops_and_coverage(plan_2d, spec_2d):
     row = plan_2d.rows_by_id[U937]
     md = plan_2d.render_markdown()
     cell = " · ".join(f"{name} {row.planned[name]}" for name in spec_2d.sampling.crops)
     coverage = sum(row.planned.values()) / row.positions
     assert f"| {cell} | {coverage:.2g}× |" in md
-    assert "| split preview | crops | coverage | est. bytes | est. read |" in md
-    assert "uncompressed, at most ~" in md and "read from the sources" in md
+    assert "| split preview | crops | coverage | est. bytes |" in md and "est. read" not in md
+    assert " uncompressed (planned is an expectation" in md and "read from the sources" not in md
     planned = sum(sum(r.planned.values()) for r in plan_2d.rows if r.in_pool)
     assert f"planned {planned} of requested {sum(spec_2d.sampling.crops.values())} crops; ~" in md
     assert "expectation over each record's items" in md

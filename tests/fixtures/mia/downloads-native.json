@@ -4,9 +4,9 @@
    "at": "2026-10-08T04:53:20Z",
    "record_commit": "061ca28620c4c1cff05493e8251cc119440428ab",
    "scope": "sample-unit",
-   "dataset_dir": "/groups/troidl/home/troidlj/mia-agentic-search/demo-native/data/lm-human-bbbc034-hipsc-nuclei-3d",
+   "dataset_dir": "/data/example/mia-agentic-search/demo-native/data/lm-human-bbbc034-hipsc-nuclei-3d",
    "runner": {
-    "dataset_dir": "/groups/troidl/home/troidlj/mia-agentic-search/demo-native/data/lm-human-bbbc034-hipsc-nuclei-3d",
+    "dataset_dir": "/data/example/mia-agentic-search/demo-native/data/lm-human-bbbc034-hipsc-nuclei-3d",
     "crops": 1,
     "done": [
      "crop-001.zarr"
@@ -25,9 +25,9 @@
    "at": "2026-10-12T00:23:16Z",
    "record_commit": "ab388c74e882acd369a158b94e2beae96ea56b0d",
    "scope": "sample-unit",
-   "dataset_dir": "/groups/troidl/home/troidlj/mia-agentic-search/demo-native/data/em-taeniopygia-guttata-hf-pytc-zebrafinch-j0126-ffn",
+   "dataset_dir": "/data/example/mia-agentic-search/demo-native/data/em-taeniopygia-guttata-hf-pytc-zebrafinch-j0126-ffn",
    "runner": {
-    "dataset_dir": "/groups/troidl/home/troidlj/mia-agentic-search/demo-native/data/em-taeniopygia-guttata-hf-pytc-zebrafinch-j0126-ffn",
+    "dataset_dir": "/data/example/mia-agentic-search/demo-native/data/em-taeniopygia-guttata-hf-pytc-zebrafinch-j0126-ffn",
     "crops": 1,
     "done": [
      "crop-001.zarr"

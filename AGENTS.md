@@ -56,16 +56,17 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
 - **Activity result dataclasses in `models.py` are wire format.** They live in recorded Temporal histories. Add
   fields with defaults; never rename or remove one. (`VerifyResult.n` keeps its name for this reason.)
 - **Workflow code is deterministic.** If `test_replay_*` fails, your change alters the commands a workflow issues
-  and will break in-flight runs. Guard with `workflow.patched()` and re-record the fixture (`docs/development.md`, Replay fixtures).
+  and will break in-flight runs. Guard with `workflow.patched()` and add a replay test with a fixture of its own
+  for the new path; a fixture already there is never recorded again (`docs/development.md`, Replay fixtures).
 - **A worker is stopped, never killed, and every activity can run again.** `mia down` sends the worker SIGTERM
   and waits; the worker hands its running activities back to Temporal (`mia_core.temporal`: `DRAIN`,
   `until_stopped`), which gives them to the next worker at once. So an activity starts what it starts at most
   once per key and finds what it waits for by id. One that a workflow gives a heartbeat timeout (`beats=True`
   in `_act`) carries `@heartbeats`, never one without the other. buffer-api stops last and starts first, and
   `mia restart` leaves Temporal alone unless it is named.
-- **No real paths or hostnames in tracked files.** `git diff | grep -n 'rokickik\|/nrs/'` must be empty.
-- **One config file.** Deployments read their block of `mia.yaml` (`MIA_SERVICE`, `MIA_CONFIG`); the per-app YAML
-  files are deprecated. `paths.local_root` and a managed `temporal.state_dir` must be host-local disk.
+- **No real paths or hostnames in tracked files.** `git diff | grep -n 'rokickik\|/nrs/\|/groups/'` must be empty.
+- **One config file.** Deployments read their block of `mia.yaml` (`MIA_SERVICE`, `MIA_CONFIG`) and no other
+  file. `paths.local_root` and a managed `temporal.state_dir` must be host-local disk.
 - **Worker routes of buffer-api take the bearer token.** Every PUT/POST/DELETE other than the consumer and action
   routes needs `Authorization: Bearer <service.token_file>`; use `mia_core.registry.Registry`, never a bare httpx
   call.
@@ -112,7 +113,9 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   outside this system. A dataset at
   `review` reads `working` while an active crop judge owes its verdict on the set under review: the round says
   so in the subject's `sets.judging`, with the stage write that puts the set there, and unsays it before it
-  waits for a person (`_judge_owes`, `_tell_look` in `mia_data/workflows.py`). A worker decides
+  waits for a person (`_judge_owes`, `_tell_look` in `mia_data/workflows.py`). A buffer at `staged` reads
+  `working` while its round still has datasets to stage, which buffer-api reads from the board of the version
+  at `staged` (`Ledger.still_staging`: a row that is `pending`, `staging` or `waiting-slot`). A worker decides
   by the phase and the hold (`mia_buffers.repair.standing`), never by the status, with one exception: a request
   stops following a dataset whose status is `needs human` (`_followed_state`). A dataset's registry row says what
   holds of the data (`in-progress`, `stopped`, `prepared`, `revoked`), never who has to act; buffer-api gives the
@@ -217,8 +220,7 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   dataset (`stage_sighting`): always diagnosed, answered only by a `go` with a note for the cause `data`, and never a
   `needs human` on a dataset at `done`. A new remedy is a rule with a test named after its incident.
 - **A round writes the registry, never its issue.** Stages, comments and refusals are timeline entries
-  (`Activities._post`). The mirror that copied them to GitHub issues is off (`mirror_off` in
-  `mia_data/mirror.py`): nothing opens or writes an issue of a dataset, a buffer or a request.
+  (`Activities._post`): nothing opens or writes an issue of a dataset, a buffer or a request.
 - **Nothing reads a data or buffers issue.** No label, comment, body, close or reopen is input: nothing polls
   those repos, and a new feature gets an action route and a button, never a label. autodev and the snippets repo
   stay on GitHub.
@@ -236,7 +238,8 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   reservation id answers `ok` and takes nothing, so the reservation is the last thing a job takes and is only
   settled after that. A job that is told to wait holds no lock and no stage slot: a dataset round gives the record's
   lock back (`_crop` in `mia_data/workflows.py`), a buffer round's dataset its lock and its stage slot
-  (`_source_slot_first`) and is `waiting-slot` from then on, which every gate reads as a dataset with no job, and
+  (`_source_slot_first`) and is `waiting-slot` from then on, which has no job and is unfinished weight in play
+  at the staged gate (`_outside` in `mia_buffers/workflows.py`), and
   a snippet round submits nothing (`JobRef.waits`). A round looks for room before it asks
   again (`POST /budgets/<root>/room`, after five minutes and then less often, up to every twenty: `slot_wait`
   in `mia_core/temporal.py`, which keeps a wait of weeks within the round's history; a buffer round looks once
@@ -260,13 +263,13 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
 - **A buffer reads what its crops touch.** No job of a buffer round downloads a record or a file ahead of its reads: the
   stage job is online and its readers decide (`io.open` by range, `io.fetch` whole), within `limits.job_bytes`: what
   writing a kept crop reads is read when the crop is kept, so a stage that reaches the cap writes the crops it kept and
-  never fails for it. The plan estimates what a dataset's crops read (`est. read`, each crop's own voxels at every
-  level, uncompressed) and warns of one over the cap. Every coarse level is reduced by the harness from the array the
+  never fails for it. The plan estimates what a stage writes and never what it transfers, which follows the
+  dataset's reader and its source's compression: anything new that predicts a transfer measures it from the
+  dataset's job records. Every coarse level is reduced by the harness from the array the
   binding names, the same way for every dataset, unless the definition asks for the source's levels
   (`sampling.use_source_multiscales`): the rule of a dataset whose prepared row holds scales (`raw_scales`) then says
   `use_source_multiscales`, the harness takes a level from the scale the source stores at exactly the level's factors,
-  as stored, and never reduces a scale further, and the plan estimates that level by `plan.read_share`, which follows
-  the harness's choice and its minimum for checking a scale: change one and the other. Anything new that takes voxels
+  as stored, and never reduces a scale further. Anything new that takes voxels
   the source made in place of the harness's is asked for by the definition and is in the rule, so its artifacts are
   apart from the others'. `check_quota` looks at what the raw cache holds, never at a record's size upstream, and the
   raw quota is where staging waits and the keeper evicts, not a ceiling (one record's path and the caps:
@@ -375,11 +378,10 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   ask buffer-api fails and is retried, never falling back on the policy file. csub lets a job that is given a name reach
   every name under it. A person approves a host on a dataset's Hosts card, on the Hosts page or in the dialog of a
   start, for the dataset or for all, and may approve any host or pattern for all datasets, needed or not; nobody
-  approves a GitHub host other than `raw.githubusercontent.com`, an IP, or the deployment's own host or a domain above
-  it (`HostCheck.never_approved`). With `network.auto_approve`, buffer-api approves for one dataset the exact names it
+  approves an IP, or the deployment's own host or a domain above it (`HostCheck.never_approved`). With `network.auto_approve`, buffer-api approves for one dataset the exact names it
   needs, when a run of it starts and when one of its jobs is refused a host. Of the refused hosts that the dataset's
   record does not name it approves at most five, counting such hosts approved by `auto` or withdrawn (the record's own
-  hosts do not count, and a withdrawal frees no place), and it never approves a pattern, `raw.githubusercontent.com`, a
+  hosts do not count, and a withdrawal frees no place), and it never approves a pattern, a
   host a person withdrew for the dataset or for all, or a domain above one. A host that names a server per
   download is approved as a pattern `*.<domain>`: the agent that is refused (the match agent, else the next round's
   debugger) asks for it, buffer-api keeps it only for a dataset whose jobs were refused a name directly under that
@@ -387,9 +389,8 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   domain for csub (`csub_hosts`). A job that is refused a host notes it for its dataset, and a round that stops over
   hosts writes them as `host_stop` in the dataset's data. The repair agent resumes the dataset once each of those hosts
   is approved for the dataset, never merely because none waits; until then a request sends that dataset no `go` once it
-  has stopped. No job reaches a GitHub host, except `raw.githubusercontent.com`, which only a row of the dataset itself
-  approves; autodev grants it only to the reader's job of an issue that names it, and a round names on its snippets
-  issue only hosts that are `usable` for its dataset. A round asks for no reader whose job could reach none of its
+  has stopped. A GitHub host is a host like any other. autodev grants a host only to the reader's job of an issue
+  that names it, and a round names on its snippets issue only hosts that are `usable` for its dataset. A round asks for no reader whose job could reach none of its
   record's files: it ends `blocked` naming the host to approve (`NoReachableFiles`, raised where the issue's host line
   is written). `policy_dir` is under home, apart from every directory a worker sandbox binds read-write, and its
   `broker.toml` is not the base policy file; `mia up` also refuses a ledger directory that a worker sandbox binds

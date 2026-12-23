@@ -16,12 +16,11 @@ import pytest
 import yaml
 from layout_helpers import layout_of
 
-from autodev.config import RAW_GITHUB
 from mia_buffers import api as api_module
 from mia_buffers.api import BufferService, ledger_path, make_server, open_ledger, prune_backups
 from mia_buffers.config import RepairCfg
 from mia_buffers.dispatch import DispatchError
-from mia_buffers.hosts import HostCheck
+from mia_buffers.hosts import RAW_GITHUB, HostCheck
 from mia_buffers.ledger import Ledger
 from mia_buffers.plan import NO_LABELS, load_records
 from mia_buffers.repair import APPROVED_SINCE, sighting
@@ -337,7 +336,7 @@ def test_volume_levels_are_validated_and_errors_never_drop_the_connection(tmp_pa
     short["levels"] = short["levels"][:2]
     status, out, _ = call(s, "PUT", "/buffers/b/volumes/a", payload=short)
     assert status == 422 and "levels" in out["error"] and "4" in out["error"]
-    s.ledger.put_volume = lambda *a, **k: 1 / 0  # type: ignore[method-assign]
+    s.ledger.put_volume = lambda *a, **k: 1 / 0
     status, out, _ = call(s, "PUT", "/buffers/b/volumes/a", payload=body())
     assert status == 500 and out["error"].startswith("ZeroDivisionError")
 
@@ -629,7 +628,7 @@ def test_sync_409_while_running(tmp_path):
     s = BufferService(Ledger(tmp_path / "l.sqlite"), storage_root=root)
     with s._sync_lock:
         status, out, _ = call(s, "POST", "/sync/datasets")
-    assert status == 409 and out == {"error": "a datasets sync is running"}
+    assert status == 409 and out == {"error": "a sync is running"}
     assert s.ledger.datasets() == []
 
 
@@ -789,6 +788,34 @@ def test_status_board_routes(tmp_path):
     # a round's `planning` and `plan-review` come before its buffer config: the events routes need none
     assert worker(s, "POST", "/buffers/early/events", {"kind": "planning"})[0] == 200
     assert [event["kind"] for event in call(s, "GET", "/buffers/early/events")[1]["events"]] == ["planning"]
+
+
+def test_a_buffer_at_the_staged_gate_reads_working_while_datasets_are_still_to_be_staged(tmp_path):
+    """A round is offered at `staged` once enough of its weight has finished, and its other datasets go on being
+    staged: nothing waits for a person until the last of them landed. The buffer reads `working` while the board
+    of its version at `staged` holds a dataset with a job or waiting for a slot, and `needs human` once it holds
+    none; Approve is offered throughout. The page hears of the board row that changes the status."""
+    s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t")
+    worker(s, "PUT", "/subjects/buffer/9", {"key": "pool", "stage": "staged"})
+    worker(s, "PUT", "/buffers/i9-e4", CFG)
+    worker(s, "POST", "/buffers/i9-e4/events", {"kind": "staged", "issue": 9})
+    worker(s, "PUT", "/buffers/i9-e4/datasets/a", {"status": "servable"})
+    worker(s, "PUT", "/buffers/i9-e4/datasets/locked", {"status": "waiting-lock"})  # waits outside the round
+    worker(s, "PUT", "/buffers/i9-e2", CFG)  # an earlier round's version, ended with a job on its board
+    worker(s, "POST", "/buffers/i9-e2/events", {"kind": "retired", "issue": 9})
+    worker(s, "PUT", "/buffers/i9-e2/datasets/a", {"status": "staging"})
+    assert call(s, "GET", "/subjects/buffer/pool")[1]["status"] == "needs human"
+    for unfinished in ("pending", "staging", "waiting-slot"):
+        worker(s, "PUT", "/buffers/i9-e4/datasets/b", {"status": unfinished})
+        view = call(s, "GET", "/subjects/buffer/pool")[1]
+        assert (view["status"], view["phase"]) == ("working", "waiting") and "approve" in view["actions"]
+    assert call(s, "GET", "/subjects", {"status": "working"})[1]["counts"]["buffer"] == {"working": 1}
+    told = len(s.changes._recent)
+    worker(s, "PUT", "/buffers/i9-e4/datasets/b", {"status": "servable"})
+    assert call(s, "GET", "/subjects/buffer/pool")[1]["status"] == "needs human"
+    assert [change[1:] for change in list(s.changes._recent)[told:]] == [("buffer", 9)]
+    worker(s, "PUT", "/buffers/i9-e4/datasets/a", {"status": "failed"})  # a row that changes no status: no word
+    assert len(s.changes._recent) == told + 1
 
 
 def test_retire_route_archives_and_frees_refs(tmp_path):
@@ -2000,19 +2027,8 @@ def test_a_quick_request_leaves_no_line(tmp_path, capsys):
 # --- the timeline: what a round writes instead of an issue comment (spec webapp-actions §4.3, §7) ---
 
 
-class Kicks:
-    """Stands in for the Temporal gateway: records which subjects' mirrors were kicked."""
-
-    def __init__(self):
-        self.kicked = []
-
-    def kick_mirror(self, kind, number):
-        self.kicked.append((kind, number))
-
-
-def test_a_stage_and_an_entry_are_written_read_and_mirrored_back(tmp_path):
-    kicks = Kicks()
-    s = BufferService(Ledger(tmp_path / "l.sqlite"), dispatcher=kicks)
+def test_a_stage_and_an_entry_are_written_and_read(tmp_path):
+    s = svc(tmp_path)
     call(s, "PUT", "/subjects/dataset/234", payload={"key": "rec-a"})
     entry = {"body": "testing\n<!-- m -->", "marker": "<!-- m -->", "round": "i234-e5", "stage": "testing"}
     status, out, _ = call(s, "POST", "/timeline/dataset/234", payload=entry)
@@ -2020,12 +2036,8 @@ def test_a_stage_and_an_entry_are_written_read_and_mirrored_back(tmp_path):
     assert call(s, "POST", "/timeline/dataset/234", payload=entry)[1]["entry"]["seq"] == 1  # a retry appends nothing
     status, out, _ = call(s, "POST", "/timeline/dataset/234", payload={"stage": "review"})  # a stage with no text
     assert (out["subject"]["stage"], out["entry"]) == ("review", None)
-    assert kicks.kicked == []  # the mirror is off: a write kicks none
     status, out, _ = call(s, "GET", "/timeline/dataset/234")
     assert status == 200 and out["subject"]["key"] == "rec-a" and [row["seq"] for row in out["entries"]] == [1]
-    assert call(s, "PUT", "/timeline/dataset/234/1", payload={"comment_url": "https://x/c"})[0] == 200
-    assert call(s, "GET", "/timeline/dataset/234")[1]["entries"][0]["comment_url"] == "https://x/c"
-    assert call(s, "PUT", "/timeline/dataset/234/9", payload={"comment_url": None})[0] == 404
 
 
 def test_a_stage_write_can_carry_subject_data_which_a_later_write_without_any_leaves(tmp_path):
@@ -2058,20 +2070,6 @@ def test_timeline_writes_are_checked(tmp_path):
     assert call(s, "GET", "/timeline/dataset/2")[0] == 404
     guarded = BufferService(Ledger(tmp_path / "g.sqlite"), token="t")
     assert call(guarded, "POST", "/timeline/dataset/1", payload={"stage": "testing"})[0] == 401
-    assert call(guarded, "PUT", "/timeline/dataset/1/1", payload={"comment_url": None})[0] == 401
-
-
-def test_a_start_kicks_every_subject_with_something_to_mirror(tmp_path):
-    kicks = Kicks()
-    s = BufferService(Ledger(tmp_path / "l.sqlite"), dispatcher=kicks)
-    call(s, "PUT", "/subjects/dataset/1", payload={"key": "rec-a"})
-    call(s, "PUT", "/subjects/buffer/8", payload={"key": "pool"})
-    call(s, "POST", "/timeline/dataset/1", payload={"body": "a", "marker": "a"})
-    call(s, "PUT", "/timeline/dataset/1/1", payload={"comment_url": None})
-    call(s, "POST", "/timeline/buffer/8", payload={"body": "b", "marker": "b"})
-    kicks.kicked.clear()
-    s.kick_unmirrored()
-    assert kicks.kicked == [("buffer", 8)]
 
 
 # --- actions: what the page's buttons call (spec webapp-actions §4.2, §5, §10) ---
@@ -2084,11 +2082,10 @@ def act(s, path, payload, headers=None):
     return s.handle("POST", path, {}, json.dumps(payload).encode(), {**JSON, **(headers or {})})
 
 
-class Gateway(Kicks):
+class Gateway:
     """Stands in for the Temporal gateway: records what was sent; `fail` makes Temporal unreachable."""
 
     def __init__(self, running=True):
-        super().__init__()
         self.sent, self.fail, self.running, self.terminated = [], None, running, []
         self.woken: list[tuple[list[tuple[str, str]], str]] = []  # each wake: the rounds to try, the signal
 
@@ -2269,7 +2266,6 @@ def test_a_first_go_creates_the_dataset_subject_and_starts_its_workflow(tmp_path
     assert [entry["body"] for entry in timeline["entries"]] == ["**Action:** `go` by `page`"]
     assert timeline["entries"][0]["marker"] == f"<!-- mia: action {action['id']} -->"
     assert [row["id"] for row in timeline["actions"]] == [action["id"]]
-    assert gateway.kicked == []  # the mirror is off: no issue is opened
     # a double click, or a retry after a lost answer: the same key is the same action and starts nothing
     assert act(s, "/datasets/rec-a/actions", {"action": "go", "key": "click-1"})[1]["id"] == action["id"]
     assert len(gateway.sent) == 1
@@ -2341,9 +2337,10 @@ def test_who_moves_a_subject_next(phase, shelved, state, acting, status):
 
     repair = {"id": 1, "rule": "diagnosis", "state": state, "needs": None} if state else None
     assert status_of(phase, shelved, repair, acting) == status
-    # a set the crop judge still looks at makes a subject that would need a human `working`, and nothing else
+    # automation that has the next move (a crop judge's look, a buffer's datasets still to be staged) makes a
+    # subject that would need a human `working`, and nothing else
     judged = "working" if status == "needs human" and state != "gave-up" else status
-    assert status_of(phase, shelved, repair, acting, judging=True) == judged
+    assert status_of(phase, shelved, repair, acting, busy=True) == judged
 
 
 @pytest.mark.parametrize(
@@ -2824,10 +2821,8 @@ def test_a_sent_action_is_asked_until_its_workflow_answers(tmp_path):
     assert (view["asked"]["id"], view["asked"]["action"]) == (action["id"], "go") and 0 < view["asked"]["wait_s"] <= 60
     assert call(s, "GET", f"/timeline/dataset/{number}")[1]["subject"]["asked"]["id"] == action["id"]
     assert call(s, "GET", "/subjects/dataset", {"limit": "5"})[1]["subjects"][0]["asked"]["id"] == action["id"]
-    # the mirror's writes are not the workflow's answer, nor is data written alone
+    # data written alone is not the workflow's answer
     worker(s, "POST", f"/timeline/dataset/{number}", {"data": {"sets": {"review": None}}})
-    worker(s, "PUT", f"/subjects/dataset/{number}/issue", {"issue": 240})
-    worker(s, "PUT", f"/timeline/dataset/{number}/1", {"comment_url": None})
     assert call(s, "GET", "/subjects/dataset/rec-a")[1]["asked"]["id"] == action["id"]
     # a stage the workflow writes is
     worker(s, "POST", f"/timeline/dataset/{number}", {"stage": "matching"})
@@ -2880,13 +2875,14 @@ def test_a_worker_marks_an_action_refused(tmp_path):
     assert worker(s, "PUT", path, {"state": "sent", "detail": ""})[0] == 422  # only a refusal comes from a worker
 
 
-def test_health_run_status_and_the_issue_write_back(tmp_path):
+def test_health_run_status_and_the_lookup_by_issue(tmp_path):
     s, _ = _acting(tmp_path)
     assert call(s, "GET", "/health")[1] == {"temporal": True, "queues": {"mia-data": True, "mia-buffers": False}}
     number = act(s, "/datasets/rec-a/actions", {"action": "go"})[1]["number"]
     assert call(s, "GET", f"/run/dataset/{number}")[1] == {"status": "RUNNING"}
-    assert call(s, "PUT", f"/subjects/dataset/{number}/issue", payload={"issue": 240})[0] == 401
-    assert worker(s, "PUT", f"/subjects/dataset/{number}/issue", {"issue": 240})[1]["issue"] == 240
+    s.ledger._set_subject(
+        "dataset", number, "issue", 240
+    )  # a subject that was given an issue while issues were written
     assert [row["key"] for row in call(s, "GET", "/lookup", {"q": "#240"})[1]["subjects"]] == ["rec-a"]
     bare = svc(tmp_path / "bare")  # no gateway: a dev service says so instead of pretending
     assert call(bare, "GET", "/health")[1] == {"temporal": False, "queues": {}}
@@ -3852,9 +3848,10 @@ def test_usage_days_paged(tmp_path):
     assert [d["draws"] for d in call(s, "GET", "/usage/b", {"limit": "1", "sort": "draws"})[1]["days"]] == [10]
 
 
-def test_a_dataset_started_from_the_page_names_the_issue_the_mirror_opened(tmp_path):
+def test_a_dataset_started_from_the_page_names_its_subjects_issue_and_never_its_number(tmp_path):
     """The worker writes the workflow's number into the dataset row's `issue`; for a dataset started from the page
-    that number is the subject's, not a GitHub issue's. The GitHub issue is the subject's."""
+    that number is the subject's, not a GitHub issue's. The GitHub issue is the subject's, which has one only if
+    it was given one while issues were written."""
     s = catalog_service(tmp_path)
     number = s.ledger.create_subject("dataset", U937)["number"]
     call(s, "PUT", f"/datasets/{U937}", payload={"state": "in-progress", "issue": number})
@@ -3872,8 +3869,8 @@ def test_a_dataset_started_from_the_page_names_the_issue_the_mirror_opened(tmp_p
             call(s, "POST", "/plan", payload={"spec": text, "page": {"q": U937}})[1]["rows"][0]["issue"],
         )
 
-    assert issues() == (None, None, None, None, None)  # the mirror has opened none yet: no link, never the number
-    s.ledger.set_subject_issue("dataset", number, 301)
+    assert issues() == (None, None, None, None, None)  # it has no issue: no link, never the number
+    s.ledger._set_subject("dataset", number, "issue", 301)
     assert issues() == (301, 301, 301, 301, 301)
     call(
         s, "PUT", f"/datasets/{ONE_CH}", payload={"state": "prepared", "issue": 12}
@@ -4102,10 +4099,10 @@ def test_a_pattern_is_kept_only_beside_a_name_the_dataset_was_refused_under_it(t
     assert _note(s, [PATTERN], record="rec-c") == []  # another dataset's refusal is not this one's
 
 
-def test_a_pattern_over_one_label_a_github_host_or_an_own_host_is_dropped(tmp_path, _home):
+def test_a_pattern_over_one_label_or_an_own_host_is_dropped(tmp_path, _home):
     s, _ = _starting(tmp_path)
-    asked = ["a.com", "*.com", "x.github.com", "*.github.com", "x.internal.example", "*.internal.example", "*a.com"]
-    assert _note(s, asked) == ["a.com", "x.github.com", "x.internal.example"]
+    asked = ["a.com", "*.com", "x.internal.example", "*.internal.example", "*a.com"]
+    assert _note(s, asked) == ["a.com", "x.internal.example"]
 
 
 def test_a_host_family_is_asked_for_and_approved_once(tmp_path, _home):
@@ -4129,37 +4126,6 @@ def test_a_host_family_is_asked_for_and_approved_once(tmp_path, _home):
     assert _missing(s, {"records": ["rec-b"]})[1] == {"hosts": []} and len(gateway.sent) == 2
     view = call(s, "GET", "/subjects/dataset/rec-b")[1]
     assert (view["hosts"], view["hosts_approved"]) == ([], [PATTERN, UC1, UC2])
-
-
-def test_raw_github_is_approved_for_one_dataset_at_a_time(tmp_path, _home):
-    """Incident 2026-11-17: records with files on GitHub. A person may let one dataset's jobs read
-    raw.githubusercontent.com; that says nothing about the next dataset, though the policy then allows the host."""
-    s, gateway = _starting(tmp_path)
-    raw = "raw.githubusercontent.com"
-    urls = {"rec-g": f"https://{raw}/o/r/main/g.tif", "rec-h": f"https://{raw}/o/s/main/h.tif"}
-    records = [
-        {"path": f"{n}.yaml", "record": {"id": n, "data": {"download_url": u}, **SHAPE}} for n, u in urls.items()
-    ]
-    assert worker(s, "PUT", f"/records/{REF_A}", {"records": records})[0] == 200
-    row = {"host": raw, "records": ["rec-g", "rec-h"], "per_dataset": True}
-    assert _missing(s, {"records": ["rec-g", "rec-h"]})[1] == {"hosts": [row]}
-    assert act(s, "/datasets/rec-h/actions", {"action": "go", "approve_hosts": ["github.com"]})[0] == 422
-    status, action, _ = act(s, "/datasets/rec-g/actions", {"action": "go", "approve_hosts": [raw]})
-    assert (
-        status == 202
-        and _bodies(s, "dataset", action["number"])[0]
-        == f"**Hosts approved:** `{raw}` for the datasets that need them by `page`"
-    )
-    assert _missing(s, {"records": ["rec-g", "rec-h"]})[1] == {"hosts": [{**row, "records": ["rec-h"]}]}
-    assert call(s, "GET", "/datasets/rec-g/hosts")[1]["approved"] == [raw]
-    assert call(s, "GET", "/datasets/rec-h/hosts")[1]["approved"] == []
-    status, action, _ = act(s, "/datasets/rec-h/actions", {"action": "go", "approve_hosts": [raw]})
-    assert (
-        status == 202
-        and _bodies(s, "dataset", action["number"])[0]
-        == f"**Hosts approved:** `{raw}` for the datasets that need them by `page`"
-    )
-    assert _missing(s, {"records": ["rec-g", "rec-h"]})[1] == {"hosts": []}
 
 
 @pytest.mark.parametrize(
@@ -4474,22 +4440,11 @@ def test_a_start_can_approve_for_all_datasets(tmp_path, _home):
     go = {"action": "go", "approve_hosts": [RAW_GITHUB, "g.example.org"], "approve_for": "all"}
     status, action, _ = act(s, "/datasets/rec-g/actions", go)
     assert status == 202
-    assert _pairs(s) == [("data.example.org", ""), ("g.example.org", ""), (RAW_GITHUB, "rec-g")]
+    assert _pairs(s) == [("data.example.org", ""), ("g.example.org", ""), (RAW_GITHUB, "")]
     assert _bodies(s, "dataset", action["number"])[0] == (
-        f"**Hosts approved:** `g.example.org` for all datasets, and `{RAW_GITHUB}` for the datasets that need them,"
-        " by `page`"
+        f"**Hosts approved:** `{RAW_GITHUB}`, `g.example.org` for all datasets by `page`"
     )
     assert act(s, "/datasets/rec-a/actions", {**go, "approve_for": "some"})[0] == 422
-
-
-def test_raw_github_alone_for_all_datasets_is_approved_and_told_for_its_datasets(tmp_path, _home):
-    s, _ = _sharing(tmp_path)
-    go = {"action": "go", "approve_hosts": [RAW_GITHUB], "approve_for": "all"}
-    status, action, _ = act(s, "/datasets/rec-g/actions", go)
-    assert status == 202 and _pairs(s) == [(RAW_GITHUB, "rec-g")]
-    assert _bodies(s, "dataset", action["number"])[0] == (
-        f"**Hosts approved:** `{RAW_GITHUB}` for the datasets that need them by `page`"
-    )
 
 
 def test_a_start_that_approves_two_hosts_while_generation_fails_leaves_no_row(tmp_path, _home, monkeypatch):
@@ -4552,10 +4507,13 @@ def test_a_datasets_host_under_an_approved_pattern_says_the_patterns_slots(tmp_p
     assert entry["slots"] == {"held": 3, "limit": 3, "waiting": True}
 
 
-@pytest.mark.parametrize("hosts, records", [([RAW_GITHUB], None), (["github.com"], ["rec-a"]), (["10.1.2.3"], None)])
+@pytest.mark.parametrize(
+    "hosts, records",
+    [(["buffer-api.internal.example"], None), (["*.internal.example"], ["rec-a"]), (["10.1.2.3"], None)],
+)
 def test_approve_refuses_what_is_never_approved_and_writes_nothing(tmp_path, _home, hosts, records):
     s, _ = _sharing(tmp_path)
-    with pytest.raises(ValueError, match="never|one dataset at a time"):
+    with pytest.raises(ValueError, match="never"):
         s._approve(["ok.example.org", *hosts], records, by="page", kind="dataset", number=None)
     assert _approvals(s) == []
 
@@ -4854,12 +4812,9 @@ def test_a_datasets_approval_is_widened_and_survives_the_system_withdrawal(tmp_p
 @pytest.mark.parametrize(
     ("hosts", "scope"),
     [
-        (["github.com"], {"all": True}),
         (["10.0.0.1"], {"all": True}),
         (["buffer-api.internal.example"], {"all": True}),
         (["internal.example"], {"all": True}),  # a parent of the own host: a job given it reaches buffer-api
-        ([RAW_GITHUB], {"all": True}),
-        (["github.com"], {"records": ["rec-a"]}),
         (["other.example.org"], {"records": ["rec-a"]}),
     ],
 )
@@ -4962,11 +4917,11 @@ def test_a_redirect_target_is_approved_for_its_dataset_at_the_refusal(tmp_path, 
 
 
 def test_a_stop_on_a_host_that_is_never_approved_is_not_read_as_approved(tmp_path, _home):
-    """A refusal report keeps a GitHub name; it waits for nobody, since nobody may approve it, and it is not
-    approved either: the repair agent must not resume the stop as if it were."""
+    """A refusal report keeps a parent of the deployment's own host; it waits for nobody, since nobody may approve
+    it, and it is not approved either: the repair agent must not resume the stop as if it were."""
     s, _ = _starting(tmp_path)
     number = s.ledger.create_subject("dataset", "rec-b")["number"]
-    host = "objects.githubusercontent.com"
+    host = "internal.example"
     _refuse(s, "rec-b", [host])
     stop = {"stage": "blocked", "body": "blocked on a host", "marker": "<!-- m -->", "round": "i1-e1"}
     assert worker(s, "POST", f"/timeline/dataset/{number}", {**stop, "data": {"host_stop": [host]}})[0] == 200
@@ -4993,9 +4948,6 @@ def _left_to_a_person(s, case):
     if case == "pattern":
         _refuse(s, "rec-b", [UC1, PATTERN])  # a name and the pattern over it, in one report
         return PATTERN
-    if case == "raw-github":
-        _refuse(s, "rec-b", [RAW_GITHUB])
-        return RAW_GITHUB
     if case in ("withdrawn-here", "withdrawn-for-all"):
         record = "rec-b" if case == "withdrawn-here" else ""
         row = {"host": "w.example.net", "record": record, "state": "withdrawn", "at": "t", "by": "page"}
@@ -5008,7 +4960,18 @@ def _left_to_a_person(s, case):
     return "h6.example.net"
 
 
-@pytest.mark.parametrize("case", ["pattern", "raw-github", "withdrawn-here", "withdrawn-for-all", "sixth"])
+def test_a_refused_github_host_is_approved_automatically_as_any_other_host_is(tmp_path, _home):
+    """2026-12-20: fourteen stopped datasets waited for a person to approve `raw.githubusercontent.com`, and
+    sixteen were refused `github.com`, which nobody could approve."""
+    s, _ = _starting(tmp_path, auto=True)
+    s.ledger.create_subject("dataset", "rec-b")
+    assert _refuse(s, "rec-b", [RAW_GITHUB, "github.com"])[1]["usable"] == ["github.com", RAW_GITHUB]
+    assert {RAW_GITHUB, "github.com"} <= set(_auto_rows(s, "rec-b"))
+    assert call(s, "GET", "/subjects/dataset/rec-b")[1]["hosts"] == []
+    assert call(s, "GET", "/datasets/rec-a/hosts", {"ask": f"github.com,{RAW_GITHUB}"})[1]["usable"] == []
+
+
+@pytest.mark.parametrize("case", ["pattern", "withdrawn-here", "withdrawn-for-all", "sixth"])
 def test_what_is_left_to_a_person_waits(tmp_path, _home, case):
     s, _ = _starting(tmp_path, auto=True)
     s.ledger.create_subject("dataset", "rec-b")
@@ -5357,6 +5320,15 @@ def test_a_volume_whose_candidates_are_not_its_rules_size_is_refused(tmp_path):
     flat = svc(tmp_path / "flat")
     call(flat, "PUT", "/buffers/b", payload=CFG)
     assert put(flat, deep_body()) == (422, "size z 32 is not the buffer's (1)")  # a size the buffer does not have
+
+
+def test_a_candidate_of_another_patch_than_the_buffers_is_refused(tmp_path):
+    """A reader takes a crop's edge from the candidate's `patch`: one larger than the buffer's, which the ranges
+    are checked by, would be read into the next split's range."""
+    s = deep_service(tmp_path)
+    wide = {**plane_candidate(4), "patch": 512}
+    assert put(s, plane_body(samples={"val": [wide]})) == (422, "val candidate 0: patch 512 where the buffer's is 256")
+    assert put(s, deep_body(samples={"train": [{**deep_candidate(0), "patch": 128}]}))[0] == 422
 
 
 def test_a_level_outside_the_volume_or_its_splits_range_is_refused(tmp_path):

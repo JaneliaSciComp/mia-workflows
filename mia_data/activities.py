@@ -31,7 +31,6 @@ from temporalio.exceptions import ApplicationError
 
 from autodev.activities import NO_COMMITS, PERMANENT_CSUB, permanent_errors
 from autodev.agent import hosts_marker
-from autodev.config import RAW_GITHUB
 from autodev.github import GitHubError
 from autodev.jobs import JobSpec
 from mia_core import autonomy
@@ -62,7 +61,7 @@ from mia_core.untrusted import write_atomic as write_atomic
 
 from . import catalog, snippets
 from . import publish as crop_publish
-from .binding import check_binding, hosts, network_hosts, record_gaps, record_urls, usable_hosts
+from .binding import check_binding, hosts, record_gaps, record_urls
 from .config import HUMAN_LABELS, STAGE_SENTENCES, STAGES, dataset_state, round_open
 from .fix import BASE_FILE as FIX_BASE
 from .fix import BRANCH as FIX_BRANCH
@@ -120,7 +119,6 @@ from .models import (
 )
 from .poll import run_poll
 from .publish import CROP_ID_RE, REVOKED_FILE, Conflict
-from .seed import ID_RE
 from .status import (
     PLACED,
     render_binding,
@@ -296,7 +294,7 @@ def withdrawn_snippets(checkout: Path) -> dict[str, str]:
 
 
 class Activities:
-    """The activity implementations, bound to the three GitHub clients (data, snippets and catalog repos),
+    """The activity implementations, bound to the GitHub clients (the data, snippets and catalog repos, and the catalog's writer),
     the csub job runner and the Temporal client.
 
     `bot` is the GitHub login mia-data posts as. `probe` returns the csub policy's allowed_hosts patterns;
@@ -415,9 +413,8 @@ class Activities:
         data: dict | None = None,
     ) -> None:
         """Write what a round has to say about its dataset: a stage, a text (once per marker), or both. It is the
-        subject's stage and a timeline entry in the registry, a required write, and no GitHub call: the mirror
-        copies it to the issue whenever GitHub answers (spec webapp-actions §6, §7). `data` rides with a stage:
-        the keys of the subject's data it replaces."""
+        subject's stage and a timeline entry in the registry, a required write, and no GitHub call (spec
+        webapp-actions §6). `data` rides with a stage: the keys of the subject's data it replaces."""
         write = functools.partial(
             self.registry.append_entry,
             "dataset",
@@ -544,7 +541,7 @@ class Activities:
             except RegistryError:
                 found = None
             record = str(((found or {}).get("subject") or {}).get("key") or "")
-            if not ID_RE.fullmatch(record):
+            if not catalog.ID_RE.fullmatch(record):
                 log.warning("round %s: registry write skipped: %s", round_id, err)
                 return
         try:
@@ -579,7 +576,7 @@ class Activities:
         if action is None:
             raise ValueError(f"event {event_id} is not an action: a round is started by one")
         record_id = action["subject"]["key"]
-        if not ID_RE.fullmatch(record_id):
+        if not catalog.ID_RE.fullmatch(record_id):
             raise ValueError(f"dataset #{issue} has no valid record id: {record_id!r}")
         root = action["payload"].get("root") or self.cfg.root_of(issue)
         entry = (await catalog.downloaded(self.gh_catalog)).get(record_id)
@@ -1389,17 +1386,16 @@ class Activities:
     async def _given(self, kind: str, args: JobArgs, snapshot_dir: Path | None) -> JobSpec:
         """The job's spec with every host the job is given: its own, each of which must be approved for its
         dataset (`check_usable`, as buffer-api answers; HostsNotAllowed otherwise), and the dataset's other
-        usable hosts (`usable_hosts`). A job that reaches no host (a judge) stays offline. A job whose
+        usable hosts. A job that reaches no host (a judge) stays offline. A job whose
         reservation took slots (`args.slot_hosts`) is given no host it holds no slot on: one approved since
         then is left out, and a host of its own that was not approved then is refused as it was then."""
         spec = self._spec(kind, args, snapshot_dir)
         if spec.allow_hosts:
             package_hosts = self.cfg.network.package_hosts
-            # a job's own hosts hold no GitHub one: raw GitHub is asked about, approved for one dataset alone
-            asked = [*(host for host in spec.allow_hosts if host not in package_hosts), RAW_GITHUB]
+            asked = [host for host in spec.allow_hosts if host not in package_hosts]
             noted = await asyncio.to_thread(self.registry.dataset_hosts, args.pins.record, asked)
             check_usable(spec, noted["usable"], package_hosts)  # before the usable patterns join the spec
-            more = usable_hosts(noted)
+            more = noted["usable"]
             if args.slot_hosts is not None:
                 held = {*args.slot_hosts, *package_hosts}
 
@@ -1429,7 +1425,7 @@ class Activities:
     @heartbeats
     async def submit(self, key: str, kind: str, args: JobArgs) -> str:
         """Build the job (the builders refuse a moved harness pin), refuse it a host that is not approved for its
-        dataset (`check_usable`, as buffer-api answers), let it reach every host that is (`usable_hosts`), refuse
+        dataset (`check_usable`, as buffer-api answers), let it reach every host that is, refuse
         hosts a fresh `csub probe` doesn't allow, and submit at most once per key. A refused host is reported for
         the dataset's page first. Returns the job id."""
         from csub import CsubError  # pixi-only dependency, imported where used (as autodev does)
@@ -1587,7 +1583,7 @@ class Activities:
 
     def _put_raw_asset(self, record: str) -> None:
         """Report the record's raw cache (what `_spec` mounts) to the registry as it is on disk, best effort."""
-        if not ID_RE.fullmatch(record):
+        if not catalog.ID_RE.fullmatch(record):
             raise ValueError(f"bad record id {record!r}")
         registry = self.registry
         row = {**raw_asset(self.cfg.paths.raw(record)), "last_used": time.time()}
@@ -1626,7 +1622,7 @@ class Activities:
         Top-level errors or n == 0 mean nothing was verified. With `crop_workspace`, n_effective, crop_errors and
         host_not_allowed come from the crop job's report.json, and bytes_fetched from it or, for a crop job that
         left none, from its record's transfers (`_bytes_fetched`). With `record` (a trusted crop job that held the raw-cache
-        lock), the record's raw asset row is put to the registry first, with the urls of the crop job's binding."""
+        lock), the record's raw asset row is put to the registry first, as the cache is on disk."""
         if record is not None:
             await asyncio.to_thread(self._put_raw_asset, record)
         report = _job_json(workspace, "verify.json")
@@ -1891,22 +1887,18 @@ class Activities:
 
     async def _reach_line(self, round_id: str) -> str:
         """The line of a snippets issue that says what the reader's job may reach: the hosts the dataset's files
-        are on that are approved for the dataset, then every other host approved for it (`usable_hosts`: a host
-        its own jobs were refused, a redirect target mostly, and `raw.githubusercontent.com`). autodev grants its
+        are on that are approved for the dataset, then every other host approved for it (a host
+        its own jobs were refused, a redirect target mostly). autodev grants its
         agent's job these, of what the policy allows, and no other approved host.
 
         NoReachableFiles when none is approved: the developer could read no file of the record, so it is not
         asked; the record's hosts a person could approve are reported for the dataset's page first."""
         urls, package_hosts = record_urls(self._record(round_id)), self.cfg.network.package_hosts
-        # what a person could approve, as buffer-api lists it at a start
-        approvable = [
-            host for host in network_hosts(urls, self.cfg.network, raw_github=True) if host not in package_hosts
-        ]
+        # what can be approved, as buffer-api lists it at a start
+        approvable = [host for host in hosts(urls, self.cfg) if host not in package_hosts]
         noted = await asyncio.to_thread(self.registry.dataset_hosts, self._pins(round_id).record, approvable)
-        usable = usable_hosts(noted)
-        record_hosts = [host for host in hosts(urls, self.cfg) if host not in package_hosts]
-        passing = [host for host in record_hosts if not missing_hosts([host], [*noted["usable"], *package_hosts])]
-        reach = list(dict.fromkeys([*passing, *usable]))
+        passing = [host for host in approvable if not missing_hosts([host], [*noted["usable"], *package_hosts])]
+        reach = list(dict.fromkeys([*passing, *noted["usable"]]))
         if not reach:
             await self._note_refused(round_id, approvable)
             raise NoReachableFiles(approvable)
@@ -1959,9 +1951,10 @@ class Activities:
             any_round = self.cfg.marker(f"issue={int(issue)} round=").removesuffix(" -->")
             if remembered.get("state") != "closed" and ours(remembered, any_round):
                 return await found(remembered)
-        # ponytail: lists every issue; one call per round.
-        for existing in await gh.list_issues(state="all"):
-            # a closed one is done with (merged, or answered "nothing needs changing"): what is asked now is new
+        # a closed one is done with (merged, or answered "nothing needs changing"): what is asked now is new
+        # ponytail: lists every open issue of the snippets repo, once per round; search by the marker when
+        # that list takes more than a few pages
+        for existing in await gh.list_issues(state="open"):
             if existing.get("state") != "closed" and ours(existing, marker):
                 return await found(existing)
         data_format = _text(((record.get("data") or {}).get("formats") or ["unknown"])[0], 40)

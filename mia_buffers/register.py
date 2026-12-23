@@ -92,7 +92,7 @@ def _split_planes(volume_id: str, planes: int, split: dict) -> dict[str, list[in
     rng.shuffle(order)
     out: dict[str, list[int]] = {name: [] for name in fractions}
     if planes < len(fractions):  # too few planes to apportion: each plane picks its split by fraction, so a dataset
-        for plane in order:  # of single-image volumes still splits by fraction overall (review C1)
+        for plane in order:  # of single-image volumes still splits by fraction overall
             out[rng.choices(list(fractions), weights=list(fractions.values()))[0]].append(plane)
         return {name: sorted(chosen) for name, chosen in out.items()}
     for name, count in split_counts(planes, fractions).items():
@@ -288,7 +288,7 @@ def check_volume(volume: object) -> str | None:
     if not isinstance(volume, dict):
         return "volume entry is not an object"
     path = volume.get("path")
-    if not (isinstance(path, str) and VOLUME_PATH_RE.fullmatch(path) and path != ".."):
+    if not (isinstance(path, str) and VOLUME_PATH_RE.fullmatch(path)):
         return f"path {path!r} is not a plain directory name"
     try:
         axes, shape = volume["axes"], volume["shape"]
@@ -414,7 +414,7 @@ def volume_bodies(
         if scope == "volume":
             bounds = normalize_bounds(volume["intensity_sample"], spec.sampling.normalize.range)
         rule = row.get("plan_rule")
-        if planes or not rule:  # a row without a rule was planned before rules: its volumes hold the whole pyramid
+        if planes or not rule:  # a row without a rule: its volumes hold the whole pyramid
             placed: dict = {"split_planes": _split_planes(volume_id, depth, split)}
         else:
             placed = {

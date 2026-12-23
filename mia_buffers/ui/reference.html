@@ -69,10 +69,11 @@ when worker and workflow are deployed together.</p>
 <h3 id="reference-workflow-code-must-stay-deterministic-and-the-replay-tests-enforce-it">Workflow code must stay deterministic, and the replay tests enforce it</h3>
 <p>Temporal replays a workflow from its recorded history. The workflow's code must issue the same commands in the same
 order each time.</p>
-<p>The files <code>tests/fixtures/*history.json</code> are recorded histories of the workflows. If a change alters the
-sequence of commands a workflow issues, <code>test_replay_*</code> fails.</p>
+<p>The <code>*history*.json</code> files under <code>tests/fixtures/</code> are recorded histories of the workflows.
+If a change alters the sequence of commands a workflow issues, <code>test_replay_*</code> fails.</p>
 <p>When the change is intentional, guard the new behaviour with <code>workflow.patched()</code>, so that a running
-workflow keeps the path it started on. Then re-record the fixture. The commands are in the repository's <a
+workflow keeps the path it started on. Then add a replay test with a fixture of its own for the new path. A fixture
+already there is never recorded again. The commands are in the repository's <a
 href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/docs/development.md"
 ><code>docs/development.md</code></a>.</p>
 <h3 id="reference-keep-the-workflows-thin">Keep the workflows thin</h3>
@@ -109,8 +110,7 @@ person. So it may not lag the round.</p>
 <h3 id="reference-a-round-writes-the-registry-never-its-issue-nothing-reads-an-issue">A round writes the registry, never its issue; nothing reads an issue</h3>
 <p>A round reports to buffer-api's registry, and a person acts through the page. GitHub issues of the data and buffers
 repositories play no part.</p>
-<p>Stages, comments and refusals are timeline entries (<code>Activities._post</code>). Nothing copies them to GitHub
-(The registry: The mirror is off).</p>
+<p>Stages, comments and refusals are timeline entries (<code>Activities._post</code>). Nothing copies them to GitHub.</p>
 <p>No label, comment, body, close or reopen of a data or buffers issue is input. A new feature gets an action route
 and a button, never a label. autodev and the snippets repo stay on GitHub.</p>
 <h3 id="reference-the-page-holds-no-token">The page holds no token</h3>
@@ -671,7 +671,7 @@ reported in <code>act</code> mode and that report is not overdue by three of its
 subject's record (the case's <code>awaits</code>). The person who has to act is outside this system.</li>
 <li>A case the agent gave up on makes the status <code>needs human</code> until the subject's revision moves.</li>
 <li>A phase of <code>waiting</code> or <code>stopped</code> with neither of these cases is
-<code>needs human</code>.</li>
+<code>needs human</code>. The two sections below name the subjects that wait and are <code>working</code>.</li>
 </ul>
 <h3 id="reference-a-set-the-crop-judge-is-looking-at">A set the crop judge is looking at</h3>
 <p>A dataset at <code>review</code> waits for a verdict on a set of crops. An active crop judge gives its verdict
@@ -682,6 +682,14 @@ dataset at <code>review</code>, the dataset reads <code>working</code> (<code>ju
 write that puts the set under review. The round writes the sets again, alone, before it waits for a person.</p>
 <p>A verdict of the judge that takes the round on is an approval or a set sent back. The stage write that follows
 says it.</p>
+<h3 id="reference-a-buffer-with-datasets-still-to-be-staged">A buffer with datasets still to be staged</h3>
+<p>A buffer round is offered at <code>staged</code> once enough of its sampling weight has finished, and its other
+datasets go on being staged. Approve is offered from then on, and nothing waits for a person yet.</p>
+<p>A buffer at <code>staged</code> reads <code>working</code> while its round still has datasets to stage
+(<code>Ledger.still_staging</code>). That is read from the status board of the version whose state is
+<code>staged</code>: a row that is <code>pending</code>, <code>staging</code> or <code>waiting-slot</code>.
+The buffer reads <code>needs human</code> once the board holds no such row.</p>
+<p>The board write that changes the answer is announced on <code>GET /stream</code> for the buffer.</p>
 <h3 id="reference-why-a-person-is-needed">Why a person is needed</h3>
 <p>The page says why a subject has the status <i>needs human</i>.</p>
 <p>A view whose status is <code>needs human</code> carries <code>stage_entry</code>. It is the body of the newest
@@ -720,10 +728,6 @@ was asked is still unanswered.</p>
 <p><code>GET /timeline/&lt;kind&gt;/&lt;number&gt;</code> is a read route and answers
 <code>{subject, entries, actions, cases}</code>. The actions are the subject's. The cases are every repair case
 about the subject, whatever its state, with its job records.</p>
-<h3 id="reference-the-mirror-is-off">The mirror is off</h3>
-<p>The mirror is the code that copies a subject's timeline and stage to a GitHub issue. It is switched off.
-Workers run <code>mirror_off</code> to finish outstanding mirror runs without posting.</p>
-<p>The registry timeline is authoritative. Only the snippets development loop uses GitHub issues for reader work.</p>
 <h3 id="reference-actions">Actions</h3>
 <p>An action asks something of a subject, such as <code>go</code>, <code>cancel</code> or <code>approve</code>.</p>
 <p>A button on the page is a <code>POST</code> to an action route. For a dataset it is
@@ -890,6 +894,9 @@ jobs may reach are in <a href="#docs/reference/4">Hosts</a>.</p>
 <p>A round starts with a <code>go</code>, an action the page sends.</p>
 <p><b>Continue</b> on Prepare and <b>Plan a new version</b> send <code>go</code> with
 <code>plan_first: true</code>. Without that flag the workflow can start staging without plan review.
+<b>Stage again</b>, under <b>Actions…</b> of a buffer at <code>staged</code>, sends <code>go</code> without it: the
+round plans, stages and stops at <code>staged</code> again, and a dataset whose pyramid is on disk under the same
+artifact id gets no job.
 Approval to serve is a <a href="#docs/reference/the-approve">separate decision</a>.</p>
 <h3 id="reference-step-2-planning">Step 2: planning</h3>
 <p>Planning is the first stage a round works at. It ends with a plan: the pool of datasets the definition selects, and
@@ -1009,10 +1016,12 @@ its status is one of these:</p>
 <li><code>waiting-drop</code>;</li>
 <li><code>blocked</code> (quota);</li>
 <li><code>waiting-lock</code>;</li>
-<li><code>waiting-slot</code>;</li>
 <li><code>waiting-dataset</code>.</li>
 </ul>
-<p>So a plan larger than the disk opens on what can run now. At 1 the gate opens when no dataset has a job left.</p>
+<p>A dataset that is <code>pending</code>, <code>staging</code> or <code>waiting-slot</code> is in play and
+unfinished: the round still has to stage it.</p>
+<p>So a plan larger than the disk opens on what can run now. At 1 the gate opens when no dataset in play is
+unfinished.</p>
 <p>With something servable the stage is <code>staged</code>, and the round posts the board. The board holds:</p>
 <ul>
 <li>each dataset's outcome, a failure with its <code>stage.json</code> error;</li>
@@ -1099,7 +1108,8 @@ nothing.</p>
 repositories pin its output.</p>
 <p>Registration writes the cut into the volume as <code>cut</code>: the axis and each split's range.</p>
 <p>buffer-api refuses a candidate that reads, at any level, outside the volume or its split's range
-(<code>sampler.misplaced</code>).</p>
+(<code>sampler.misplaced</code>). A reader takes the edge of a crop from the candidate's own <code>patch</code>,
+so a candidate whose <code>patch</code> is not the buffer's is refused too.</p>
 <p>A row without a <code>split</code> gets the spec's fractions and seed with a logged warning. A non-empty
 <code>splits.stratify_by</code> is a plan error.</p>
 <h3 id="reference-crop-sizes">Crop sizes</h3>
@@ -1221,12 +1231,10 @@ domain the host is.</li>
 </ul>
 <p>The policy holds an approved pattern's domain beside the pattern. A job that gets the pattern names the domain to
 csub. A pattern's row therefore approves its domain for the same datasets.</p>
-<p>Only a row of the dataset itself approves <code>raw.githubusercontent.com</code>.</p>
 <h3 id="reference-hosts-that-are-never-approved">Hosts that are never approved</h3>
-<p>Three kinds of host stay closed to every job. Neither a person, an agent nor automatic approval opens such a host.
+<p>Two kinds of host stay closed to every job. Neither a person, an agent nor automatic approval opens such a host.
 Nothing approves any of these hosts (<code>HostCheck.never_approved</code>):</p>
 <ul>
-<li>a GitHub host other than <code>raw.githubusercontent.com</code>;</li>
 <li>an IP address;</li>
 <li>the deployment's own host, a domain above it or a pattern over it.</li>
 </ul>
@@ -1306,11 +1314,11 @@ approved.</li>
 </ul>
 <h3 id="reference-which-hosts-a-job-gets">Which hosts a job gets</h3>
 <p>A job reaches only the hosts that its worker names when it submits the job.</p>
-<p>Before it submits a dataset's job, the worker asks buffer-api which of the job's hosts, and
-<code>raw.githubusercontent.com</code>, are usable for the job's dataset. The call is
+<p>Before it submits a dataset's job, the worker asks buffer-api which of the job's hosts are usable for the job's
+dataset. The call is
 <code>Registry.dataset_hosts</code>. It asks about the hosts of the record or binding the job uses, not about
 buffer-api's copy of the catalog.</p>
-<p>Every usable host joins the job (<code>with_hosts</code>, <code>usable_hosts</code>). If one of the job's own hosts
+<p>Every usable host joins the job (<code>with_hosts</code>). If one of the job's own hosts
 is not usable, the round stops with <code>HostsNotAllowed</code> (<code>check_usable</code>). The worker notes that
 host as refused before the round stops, so the dataset's page lists it.</p>
 <p>A buffer round asks the same when it reads the dataset's binding (<code>read_binding</code>). If the binding has a
@@ -1335,7 +1343,6 @@ policy. buffer-api refuses an approve with 422 for:</p>
 <ul>
 <li>a name that is neither an exact host nor a pattern;</li>
 <li>a host that is never approved;</li>
-<li><code>raw.githubusercontent.com</code> for all datasets;</li>
 <li>with <code>records</code>, a host that one of them does not need.</li>
 </ul>
 <p>With <code>all</code>, buffer-api accepts any other host or pattern, whether or not a dataset needs it. The
@@ -1370,11 +1377,9 @@ page lists the hosts that meet three conditions:</p>
 <li>for a buffer at <code>plan-review</code>, the hosts its saved bindings name that its catalog records also name,
 over its round's <code>plan.json</code> pool.</li>
 </ul>
-<p><code>raw.githubusercontent.com</code> comes marked <code>per_dataset</code>.</p>
 <p>Checked hosts travel as <code>approve_hosts</code> on the actions that start jobs. The field
 <code>approve_for</code> travels with them and has two values. The default, <code>datasets</code>, approves a host for
 each dataset of the run that needs it. The value <code>all</code> approves the host for all datasets.</p>
-<p><code>raw.githubusercontent.com</code> is approved for its datasets whatever the choice.</p>
 <p>The actions that start jobs are:</p>
 <ul>
 <li>a dataset's <code>go</code>, <code>resume</code> and the <code>reject</code> of its saved crops;</li>
@@ -1397,7 +1402,6 @@ answer's <code>usable</code> already holds the host.</li>
 <p>It approves the exact names the dataset waits for (<code>HostCheck.auto_hosts</code>). It leaves to a person:</p>
 <ul>
 <li>a pattern and the names under a pattern the dataset needs;</li>
-<li><code>raw.githubusercontent.com</code>;</li>
 <li>a host that a withdrawn row of the dataset or of all datasets names;</li>
 <li>a domain above a withdrawn host, which would open it again.</li>
 </ul>
@@ -1459,17 +1463,12 @@ pattern, and the harness matches it by suffix.</p>
 (<code>csub_hosts</code> in <code>CsubJobs.submit</code>). <code>missing_hosts</code> counts a pattern as allowed only
 when its domain is allowed too.</p>
 <h3 id="reference-github-hosts">GitHub hosts</h3>
-<p>No job reaches GitHub. <code>network_hosts</code> leaves a GitHub host among a record's or a binding's URLs out of
-the job's hosts.</p>
-<p>The one exception is <code>raw.githubusercontent.com</code> (file contents, read only):</p>
-<ul>
-<li>A row of a dataset approves it for that dataset, one dataset at a time.</li>
-<li>The start dialog and the Hosts card offer it for the dataset alone.</li>
-<li>The worker gives it to the jobs of a dataset it is approved for.</li>
-<li>The worker also names it in that dataset's snippets issue. So the job that writes the dataset's reader gets it
-too, and no other issue's job does.</li>
-</ul>
-<p>No job gets another GitHub host.</p>
+<p>A record's files are often on GitHub: in a repository (<code>raw.githubusercontent.com</code>), a release or an
+archive (<code>github.com</code>, which sends the job on to a name under <code>githubusercontent.com</code>). A
+GitHub host is approved like any other host.</p>
+<p>csub lets a job that is given a name reach every name under it. A job given <code>github.com</code> therefore
+also reaches <code>api.github.com</code> and <code>gist.github.com</code>. No job holds a GitHub credential, so it
+reads there what anyone can read and writes nothing.</p>
 <h3 id="reference-the-hosts-of-an-autodev-job">The hosts of an autodev job</h3>
 <p>autodev's agent jobs write a dataset's reader from an issue in the snippets repository.</p>
 <p>An autodev agent job names its <code>agent.allow_hosts</code> plus the hosts its issue names, where the policy
@@ -1483,8 +1482,6 @@ dataset alone.</p>
 <p>When a round comes back to an open issue of an earlier round, it writes that line again. The functions are
 <code>open_snippet_issue</code>, and <code>ask_autodev</code> on a resume. A host approved after the issue was opened
 therefore reaches the issue's next agent job.</p>
-<p>autodev grants no GitHub host but <code>raw.githubusercontent.com</code>, and that one only to an issue that names
-it.</p>
 <p>When no host is usable for the dataset, the reader's job could read no file of the record. The worker then notes
 the record's hosts as refused, so the dataset's Hosts card lists them. The round does not ask autodev. It ends
 <code>blocked</code>, naming the hosts to approve (<code>NoReachableFiles</code>).</p>
@@ -1747,14 +1744,15 @@ level, the harness reduces that level from the array, as above. It reduces no sc
 where it says. It also drops a scale that a crop holds fewer than 16 voxels of along y or x.</p>
 <p><code>stage.json</code> says per level which scale it is, in <code>read_from</code>. The line that says a record is
 servable repeats it (<code>register.scales_read</code>).</p>
-<h3 id="reference-the-plans-estimates-of-a-stage">The plan's estimates of a stage</h3>
-<p>The plan of a round shows two estimates of bytes for each dataset: what its stage job reads from the source, and
-what it writes.</p>
-<p>The round's plan estimates the boxes that a stage reads, per dataset, as <code>est. read</code>, uncompressed. That
-estimate stands beside <code>est. bytes</code>, which is for what the stage writes: a crop's own voxels at each
-level. The plan warns of a dataset estimated over <code>limits.job_bytes</code>.</p>
-<p>A round may be pinned to a harness that reads and writes whole chunks (<code>jobspec.parts_round</code>). Both
-estimates then count the up to 2 × 2 chunks a crop lies in per plane.</p>
+<h3 id="reference-the-plans-estimate-of-a-stage">The plan's estimate of a stage</h3>
+<p>The plan of a round shows one estimate of bytes for each dataset: what its stage job writes.</p>
+<p>The estimate is <code>est. bytes</code>: a crop's own voxels at each level, uncompressed.</p>
+<p>The plan does not estimate what a stage job transfers. That follows the dataset's reader, which may take a whole
+file, plane or chunk for a small box, and the source's compression. A stage that met
+<code>limits.job_bytes</code> says so in the <code>selection</code> of <code>stage.json</code>
+(<code>ended: byte_cap</code>), and the line that says a record is servable names the shortfall.</p>
+<p>A round may be pinned to a harness that reads and writes whole chunks (<code>jobspec.parts_round</code>). The
+estimate then counts the up to 2 × 2 chunks a crop lies in per plane.</p>
 <p>A rule says <code>use_source_multiscales</code> when three things hold:</p>
 <ul>
 <li>the definition asks for the source's levels;</li>
@@ -1762,15 +1760,18 @@ estimates then count the up to 2 × 2 chunks a crop lies in per plane.</p>
 <li>the dataset's prepared row holds scales.</li>
 </ul>
 <p>Whether the harness reads scales is <code>jobspec.reads_scales</code>, which the pins keep.</p>
-<p>Under such a rule, a level's box counts as the voxels of the scale it is taken from, by the harness's own choice
-(<code>plan.read_share</code>). Every other rule has no such key and keeps its digest. Its levels count as the
-array's.</p>
+<p>Every other rule has no such key and keeps its digest.</p>
 <h3 id="reference-how-many-crops-and-where">How many crops, and where</h3>
 <p>A buffer's definition says how many crops it wants. The stage job decides where each of them falls.</p>
 <p>The spec's <code>sampling.crops</code> is the buffer's distinct crops per split. A dataset's count in a split is
 its weight's share of that. The count is at least 1, rounded up to a power of two, and at most
 <code>sampling.max_crops_per_dataset</code>. The function is <code>plan.crops_for</code>, and the count is the plan
 rule's <code>samples</code>.</p>
+<p>The cap's remainder goes to no other dataset. A split for which the pool's expected crops sum to fewer than
+<code>sampling.crops</code> asks is a warning of the plan (<code>plan._short_splits</code>), which also counts the
+datasets whose share is over the cap. The sum follows the weights, the cap, the rounding, held-out datasets and
+volumes that go whole to one split. It is the most a round stages: filters and the job's byte cap can only lower
+it.</p>
 <p>The stage job shares the record's count among its volumes in proportion to the room each holds in the split. The
 room is the footprints of the split's range times those across the other axes.</p>
 <p>The stage job places every crop at random. A position is one whose coarsest footprint lies inside the volume and,
@@ -1790,7 +1791,11 @@ holds side by side. Above 1× the crops overlap.</p>
 <h3 id="reference-filters">Filters</h3>
 <p>A definition's <code>sampling.filters</code> names what a crop must hold. There are two filters:</p>
 <ul>
-<li><code>{name: content}</code>: the crop is not blank and not one value. This is the crop job's test.</li>
+<li><code>{name: content}</code>: the raw's full-resolution box holds an image (<code>content_ok</code> in the
+harness's <code>png.py</code>, which is also the crop job's test). Every channel, plane and frame of the box is
+counted together. A draw fails when more than 5% of its values are not finite, when the standard deviation of the
+finite values is at most 10<sup>-6</sup> of their range, or when one value holds more than 95% of them. Values are
+compared exactly, so a box of noise passes.</li>
 <li><code>{name: labelled}</code>: a label paired with its raw holds a nonzero pixel, and a single point is enough. A
 raw without labels fails every draw. So the plan leaves out a dataset whose binding pairs no label with an array that
 holds the footprint.</li>
@@ -1881,8 +1886,8 @@ the status of a dataset as a subject.</p>
 <p><code>pending</code> is a dataset that waits for one of the round's own stage slots.
 <code>waiting-slot</code> is one that waits for a slot on a host its stage job reads, under its root's
 <code>max_concurrent_jobs</code>, or for room on the share (the Cache tab shows the share's free space): jobs of
-other rounds may hold those, so the dataset has no job, holds nothing,
-and the staged gate opens over it as over a dataset that waits for a lock.</p>
+other rounds may hold those, and most often the round's own do. The dataset has no job and holds nothing. It is
+unfinished at the staged gate, as a <code>pending</code> one is.</p>
 <p>The round drops a <code>blocked</code>, <code>waiting-drop</code> or <code>waiting-slot</code> dataset at
 <code>sourcing.dataset_timeout_days</code>, and a new go abandons one. It does not drop a
 <code>waiting-lock</code> dataset.</p>
@@ -2145,8 +2150,8 @@ request.</li>
 <ul>
 <li><code>requested</code>: the records are admitted and handed to mia-data.</li>
 <li><code>done</code>: every record is <code>prepared</code> or <code>shelved</code>.</li>
-<li><code>stopped</code>: the request stopped, and its entry names the records that did not settle, each with its
-last registry state.</li>
+<li><code>stopped</code>: the request stopped, and its entry counts the records that did not settle by why they did
+not. The outcomes table names them.</li>
 <li><code>cancelled</code>: a person cancelled it.</li>
 </ul>
 <h3 id="reference-what-it-does">Resume or restart the requested datasets</h3>
@@ -2742,6 +2747,9 @@ step;</li>
 Every stage a buffer rests at is Prepare.</p>
 <p>An address may ask for a step already passed, never one ahead. Each step draws a footer with the one way back and
 the one way forward.</p>
+<p>An address that names no step shows the step of the buffer's stage. A button that moves the stage
+(<i>Continue</i>, <i>Run: stage</i>, <i>Approve and serve</i>, <i>Plan a new version</i>) leaves such an address
+(<code>onward</code>), so the page goes on to the next step when the stage does.</p>
 <h3 id="reference-the-version-a-buffers-page-shows">The version a buffer's page shows</h3>
 <p>A buffer has one version per round.</p>
 <p>The page shows one version of the buffer (<code>versionShown</code>), and Plan, Source and Serve are about that
@@ -2774,7 +2782,7 @@ that the controls did not write:</p>
 </ul>
 <p>The page runs the definition through <code>POST /plan</code> with <code>page</code>, debounced 300 ms, for the
 numbers, the charts and one page of rows. The pane under the definition shows them on two tabs. <i>Summary</i>
-has the tiles and the four charts, and <i>Datasets that fit</i> has the table.</p>
+has the tiles and the four charts, and <i>Datasets</i> has the table.</p>
 <p>The shares the pane shows are an estimate. They are a row's <code>share</code>, the heaviest datasets and the
 share by modality.</p>
 <p>The estimate is the definition's weighting over every dataset that fits, as if all were prepared
@@ -3234,7 +3242,7 @@ saved set revokes it and starts rework.</p>
 <p>A buffer's stage is one of the states of its versions, or <code>new</code> or <code>cancelled</code>.</p>
 <p>The page's buttons:</p>
 <ul>
-<li><i>Continue</i> and <i>Plan a new version</i> send go.</li>
+<li><i>Continue</i>, <i>Plan a new version</i> and <i>Stage again</i> send go.</li>
 <li><i>Run: stage</i> and <i>Approve and serve</i> both send approve, at different stages.</li>
 <li><i>Files are in place</i> sends dropped.</li>
 <li><i>Retire</i> ends all versions.</li>
@@ -3477,8 +3485,6 @@ assessments of its gates.</p>
 <tr><td><code>GET /jobs/{address}</code></td><td>read</td><td>-</td><td>gzip JSON</td></tr>
 <tr><td><code>PUT /subjects/{kind}/{number}</code></td><td>worker</td><td>key; stage, data</td><td>subject</td></tr>
 <tr><td><code>POST /timeline/{kind}/{number}</code></td><td>worker</td><td>body, marker, round, stage, data as applicable</td><td>subject and entry</td></tr>
-<tr><td><code>PUT /timeline/{kind}/{number}/{seq}</code></td><td>worker</td><td>comment_url</td><td>ok</td></tr>
-<tr><td><code>PUT /subjects/{kind}/{number}/issue</code></td><td>worker</td><td>issue</td><td>subject</td></tr>
 <tr><td><code>GET /assessments</code></td><td>read</td><td>?subject_kind, subject_ref, gate, by, before, limit</td><td>assessments</td></tr>
 <tr><td><code>GET /assessments/{assessment_id}</code></td><td>read</td><td>-</td><td>assessment</td></tr>
 <tr><td><code>PUT /assessments/{assessment_id}</code></td><td>worker</td><td>AssessmentBody</td><td>assessment</td></tr>

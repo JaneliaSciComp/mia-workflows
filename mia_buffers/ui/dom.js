@@ -13,6 +13,7 @@ export const plural = (n, one) => `${num(n)} ${Number(n) === 1 ? one : one + "s"
 export const fmtBytes = b => {
   b = Number(b) || 0;
   for (const [s, u] of [
+    [1e15, "PB"],
     [1e12, "TB"],
     [1e9, "GB"],
     [1e6, "MB"],
@@ -143,7 +144,6 @@ export const PILL_HELP = {
   "sourcing": "Staging the pool's datasets, several at a time.",
   "serving": "Consumers can draw crops from it. It serves until it is retired, also while nobody draws.",
   "retired": "Its references are released; consumers get 410, and the keeper may reclaim the space.",
-  "superseded": "A newer version of the same buffer replaced this one.",
   // a dataset of a buffer's pool during sourcing (the board)
   "pending": "Not started yet; waits for a sourcing slot.",
   "waiting-dataset": "No approved binding yet; the preparation pipeline is working on the dataset.",
@@ -199,7 +199,7 @@ const STAGE_HELP = {
   "plan-review": "The plan is in the timeline and waits for an approval; no job has run yet.",
   "stopped": "The round stopped.",
   "staged":
-    "Enough has finished to decide; the round waits for Approve. The step lists what is on disk and what is still being staged.",
+    "Enough has finished to approve. The step lists what is on disk and what is still to be staged; the buffer reads needs human once nothing is.",
   "requested": "The request's datasets are handed to the preparation pipeline; it follows them until each has settled.",
   "cancelled": "A person cancelled the round.",
   "failed": "A step of the round failed.",
@@ -358,7 +358,7 @@ export const folderLink = (root, folder, text, title) =>
         title,
       )
     : "";
-// how every table names a dataset: its id links to its page; its GitHub issue (a read-only log) is a small mark
+// how every table names a dataset: its id links to its page; its GitHub issue (a log that is no longer written) is a small mark
 export const datasetLink = record =>
   record ? el("a", { href: "#datasets/" + encodeURIComponent(record) }, record) : "";
 export function ghIcon(repo, n, numbered) {
@@ -371,7 +371,7 @@ export function ghIcon(repo, n, numbered) {
       href: `https://github.com/${repo}/issues/${n}`,
       target: "_blank",
       rel: "noopener",
-      title: `GitHub issue #${n}: a read-only copy of the timeline`,
+      title: `GitHub issue #${n}: a copy of the timeline that is no longer written`,
       "aria-label": `GitHub issue ${n}`,
     },
     ghMark(),

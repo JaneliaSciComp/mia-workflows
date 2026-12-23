@@ -581,6 +581,27 @@ def test_the_agents_answer_is_found_fenced_or_bare():
     )
 
 
+def test_a_wait_whose_hours_are_no_number_is_an_hour_and_one_beyond_every_float_the_limit():
+    """An agent's answer is JSON, which holds NaN and whole numbers of any size: a wait until NaN never ends."""
+    from mia_buffers.diagnose import parse_outcome, reduce_outcome
+
+    answer = '{"diagnosis": "d", "remedies": [{"do": "wait", "hours": NaN}, {"do": "wait", "hours": 1%s}]}' % (
+        "0" * 400
+    )
+    outcome = parse_outcome(answer)
+    assert outcome is not None and outcome["remedies"][0]["hours"] != outcome["remedies"][0]["hours"]
+    assert reduce_outcome(outcome, "dataset", None)["plan"] == [
+        {"do": "wait", "hours": 1.0},
+        {"do": "wait", "hours": 48.0},
+    ]
+    odd = [{"do": "wait", "hours": hours} for hours in (float("inf"), float("-inf"), True, "3", 3)]
+    kept = reduce_outcome({"diagnosis": "d", "remedies": odd[:4]}, "dataset", None)["plan"]
+    assert [step["hours"] for step in kept] == [48.0, 0.5, 1.0, 1.0]
+    assert reduce_outcome({"diagnosis": "d", "remedies": odd[4:]}, "dataset", None)["plan"] == [
+        {"do": "wait", "hours": 3.0}
+    ]
+
+
 def test_only_remedies_on_the_menu_are_kept_with_the_cases_own_issue_and_pull_request():
     from mia_buffers.diagnose import reduce_outcome
 

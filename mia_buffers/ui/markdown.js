@@ -4,7 +4,7 @@ import { el, link, tipOn } from "./dom.js";
 // ---- a timeline entry's markdown: the subset a round writes, built as DOM nodes. Nothing here is ever parsed as
 // HTML (a body can carry text from a sandboxed job), and only an http(s) URL becomes a link.
 // A round's crops table names its images by buffer-api's gallery route (`<page>/gallery/<round>/<sha>/<crop>/…`),
-// or, in an entry written while galleries went to a branch on GitHub, by a file of that branch
+// or by a file of a galleries branch on GitHub
 // (`…/galleries/<record>/<round>/<sha>/<crop>/…?raw=true`). Either names a file of the round's workspace, which
 // buffer-api serves (`GET /gallery/…`): the image is a picture from this origin, whatever host the URL names,
 // small in its table and at its own size in the tooltip while the pointer is on it. Any other image is a link:

@@ -623,7 +623,7 @@ def test_the_banner_says_the_sweeps_findings_and_a_case_is_a_short_row() -> None
             "evidence": "line 3",
         },
     ]
-    assert (stuck["next"], stuck["needs"]) == (["run it again"], "look")
+    assert (stuck["next"], stuck["needs"]) == (["run it again from the beginning"], "look")
     assert stuck["diagnosis"] == {"cause": "defect", "text": "the worker dropped it"}
     assert (job["did"], job["next"], job["needs"], job["diagnosis"]) == ([], ["kill the job"], None, None)
     # each job record a case is about is linked, under the job's name
@@ -1011,6 +1011,30 @@ def test_needs_you_is_narrowed_by_toggle_buttons_not_a_drop_down() -> None:
     assert has('.toggles .btn[aria-pressed="true"]')
 
 
+def test_a_staged_buffer_offers_stage_again_in_its_actions_menu() -> None:
+    """A round at `staged` takes a go, and no step has a button for it there: the Actions menu offers it as
+    Stage again, a go that does not stop at the plan. At every other stage the go keeps its button on a step."""
+    from mia_buffers.config import STAGE_ACTIONS
+
+    assert "go" in STAGE_ACTIONS["staged"][1]
+    buttons, elsewhere = run_js(
+        """
+        const subject = { kind: "buffer", key: "b", number: 7, stage: "staged", revision: 9, asked: null,
+                          actions: ["approve", "go", "cancel"] };
+        const bar = actionBar(subject, () => {}, ownButtons(subject.stage));
+        const buttons = walk(bar).filter(node => node.tag === "button").map(node => [textOf(node), node.attrs.title]);
+        print([buttons, input.map(stage => ownButtons(stage).includes("go"))]);
+        """,
+        {"actions.js": "actionBar", "steps.js": "ownButtons"},
+        [stage for stage in STAGE_ACTIONS if stage != "staged"],
+    )
+    assert [word for word, _ in buttons] == ["Stage again", "Cancel the round"]
+    assert "reused" in buttons[0][1] and "without stopping at the plan" in buttons[0][1]
+    assert all(elsewhere)
+    assert has("head(subject, versions, redraw, ownButtons(subject?.stage))")
+    assert count("plan_first: true") == 1  # the menu's go carries none
+
+
 def test_a_dataset_at_review_offers_a_restart_beside_its_verdicts() -> None:
     from mia_data.config import STAGE_ACTIONS
 
@@ -1158,7 +1182,7 @@ def test_a_judges_findings_show_the_crops_they_name_behind_a_fold() -> None:
 def test_a_github_issue_is_the_mark_with_a_tooltip() -> None:
     """No link to GitHub is spelled out in words ("log on GitHub"): it is the mark, and the tooltip says what it is."""
     assert not has("log on GitHub") and not has("ghIssue")
-    assert has("a read-only copy of the timeline")
+    assert has("a copy of the timeline that is no longer written")
 
 
 def test_the_gist_of_an_entry_is_its_sentence_cut_between_words() -> None:
@@ -1202,7 +1226,6 @@ def timeline_entries(*rows: tuple[str, str, str | None, str | None, str]) -> lis
             "round": round_id,
             "stage": stage,
             "body": body,
-            "mirrored_at": "2026-12-11T17:00:00+00:00",
         }
         for seq, (minute, words, round_id, stage, body) in enumerate(rows, start=1)
     ]
@@ -1418,7 +1441,7 @@ def test_a_repair_case_is_one_row_of_the_timeline() -> None:
     assert same and " ".join(head.split()).endswith("· Repair agent · Catalog record is incomplete · gave up")
     assert said == [
         "Cause: the catalog record. the link is dead",
-        "Did: run it again.",
+        "Did: run it again from the beginning.",
         "What it takes: correct the record",
     ]
     assert [kind, label, opened, repeated] == ["whole", "the whole case", False, False]
@@ -1561,34 +1584,38 @@ def test_an_asked_action_holds_the_buttons_until_its_workflow_answers() -> None:
     assert has("turn !== subjectTurn")
 
 
-def test_what_is_typed_while_a_subjects_page_loads_is_kept() -> None:
-    """A redraw the stream asked for leaves a view someone is typing into alone. So does a load that ends after
-    someone typed into the view: it is not painted over them, one notice offers the change, and taking the offer
-    draws the page."""
-    kept, shown = run_js(
+def test_a_subjects_page_reloads_its_tables_while_someone_searches_in_one() -> None:
+    """A redraw nobody clicked for rebuilds nothing while the cursor is in a table's search box of the page: the
+    tables load their rows again where they stand, also when the search began while the redraw loaded. The first
+    redraw after the cursor left draws the page, so the page goes on following its subject."""
+    searched, shown = run_js(
         """
-        const root = document.getElementById("subjectBody"), was = el("p", {}, "what was there");
-        root.append(was);
-        let answer;  // the service answers when the test says so: no request named k
+        const root = document.getElementById("subjectBody"), table = el("div", { class: "paged" }), was = el("p", {}, "what was there");
+        let reloads = 0, answer;  // the service answers when the test says so: no request named k
+        table.reload = () => reloads++;
+        root.append(was, table);
+        root.contains = () => true;
         globalThis.fetch = () => new Promise(settle => { answer = () => settle({ ok: false, status: 404, statusText: "Not Found", text: async () => "" }); });
         globalThis.location = { hash: "#requests/k" };
-        const typing = [];
-        for (let turn = 0; turn < 2; turn++) {  // typed during the load, then before a later stream redraw
-            const drawn = viewSubject("prep", "k", "stream");
-            root.dataset.dirty = "1";
-            if (answer) answer();
-            answer = null;
-            await drawn;
-            typing.push(root.kids.map(kid => kid.attrs.class || textOf(kid)));
-        }
-        const offered = viewSubject("prep", "k", true);  // Show the change
+        const box = { matches: selector => selector === "input[type=search]" }, searched = [];
+        document.activeElement = box;  // the cursor is in the search box when the stream asks
+        await viewSubject("prep", "k", "stream");
+        searched.push([reloads, root.kids.length, !!answer]);
+        document.activeElement = null;  // the search begins while the redraw loads
+        const drawn = viewSubject("prep", "k", "stream");
+        document.activeElement = box;
         answer();
-        await offered;
-        print([typing, root.kids.map(textOf)]);
+        await drawn;
+        searched.push([reloads, root.kids.length]);
+        document.activeElement = null;  // the cursor left: the next redraw draws the page
+        const later = viewSubject("prep", "k", "stream");
+        answer();
+        await later;
+        print([searched, root.kids.map(textOf)]);
         """,
         {"dom.js": "el", "subjects.js": "viewSubject"},
     )
-    assert kept == [["notice stale", "what was there"], ["notice stale", "what was there"]]
+    assert searched == [[1, 2, False], [2, 2]]
     assert shown == ["k", "No such request."]
 
 
@@ -1683,26 +1710,6 @@ def test_the_page_asks_which_hosts_a_run_lacks_before_it_starts() -> None:
 def test_an_approval_travels_with_the_start_action() -> None:
     """The approved hosts ride on the start action itself; the page has no route of its own to approve them."""
     assert has("approve_hosts") and not has('"/hosts/approve"')
-
-
-HOSTS_DOM = """
-class FakeNode {
-  constructor(tag) { this.tag = tag; this.attrs = {}; this.kids = []; this.listeners = {}; this.checked = false; this.disabled = false; }
-  setAttribute(name, value) { this.attrs[name] = value; }
-  set className(value) { this.attrs.class = value; }
-  addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
-  fire(type) { (this.listeners[type] || []).forEach(fn => fn({})); }
-  append(...kids) { this.kids.push(...kids); }
-  remove() { body.kids = body.kids.filter(kid => kid !== this); }
-  showModal() {}
-  close(value) { this.returnValue = value; this.fire("close"); }
-}
-const body = new FakeNode("body");
-const document = { createElement: tag => new FakeNode(tag), body };
-const walk = (node, found = []) => { if (typeof node === "string") return found; found.push(node); node.kids.forEach(kid => walk(kid, found)); return found; };
-const textOf = node => typeof node === "string" ? node : node.kids.map(textOf).join("");
-const byText = (root, text) => walk(root).find(node => node.tag === "button" && textOf(node) === text);
-"""
 
 
 def hosts_dialog(scenarios: list[dict]) -> list[dict]:
@@ -2044,7 +2051,7 @@ def test_a_request_filed_from_either_list_resumes_its_datasets_or_says_restart()
         "const titles = [];\n"
         "for (const owner of [undefined, 7]) for (const restart of [false, true]) {\n"
         "  const box = document.createElement('span');\n"
-        "  prepareButton(box, ['u937', 'bcss'], null, null, restart ? 'Restart' : 'Resume', owner, restart);\n"
+        "  prepareButton(box, ['u937', 'bcss'], null, restart ? 'Restart' : 'Resume', owner, restart);\n"
         "  const button = walk(box).find(node => node.tag === 'button');\n"
         "  titles.push(button.attrs.title);\n"
         "  button.fire('click');\n"
@@ -2294,7 +2301,6 @@ def test_a_buffer_is_one_page_and_the_tabs_name_no_spec_and_no_preparation() -> 
     # an old address of a buffer's page still opens it
     assert not has('"#specs/"') and has('if (name === "specs" && rest.length)')
     assert has('buffer: key => "#buffer/" + encodeURIComponent(key)')
-    assert "/#buffer/" in (UI_DIR.parent / "mirror.py").read_text()
     # the strip, and what is not a step
     assert has("stripOf(subject?.stage, step, shown.far)", flow)
     assert has("stepToShow(subject.stage, asked || (shown.named ? null : stepOf(subject.stage)), shown.far)", flow)
@@ -2355,6 +2361,31 @@ def test_the_prepare_step_prepares_for_the_buffer_and_goes_on_with_what_is_prepa
     assert has("disabled: !!blocker || !!subject.asked", flow)
 
 
+def test_a_steps_own_button_takes_the_step_out_of_the_address() -> None:
+    """A step's own button (Continue, Run: stage, Approve and serve, Plan a new version) moves the buffer's stage,
+    and the page goes on with it: once the action is sent the address names the buffer alone, which shows the step
+    of the stage, whatever step and version it named before, and the page is read again."""
+    body = (
+        "const asked = [], addresses = [];\n"
+        "globalThis.location = { hash: '#buffer/b%201/i7-e2/prepare' };\n"
+        "globalThis.history = { replaceState: (state, title, address) => {\n"
+        "  addresses.push(address); location.hash = address; } };\n"
+        "globalThis.fetch = async path => {\n"
+        "  asked.push(path);\n"
+        "  return { ok: false, status: 404, statusText: 'none', text: async () => '' };\n"
+        "};\n"
+        "onward({ key: 'b 1' })();\n"
+        "await new Promise(done => setTimeout(done));\n"
+        "print([addresses, asked]);"
+    )
+    addresses, asked = run_js(body, {"flow.js": "onward"})
+    assert addresses == ["#buffer/b%201"] and asked == ["/subjects/buffer/b%201"]
+    flow = squeezed(FILES["flow.js"])
+    assert has("sendAction(subject, go, onward(subject))", flow)  # Continue and Plan a new version
+    assert has("sendAction(subject, run, onward(subject))", flow)  # Run: stage
+    assert has("sendAction(subject, approval(subject), onward(subject))", flow)  # Approve and serve
+
+
 def test_steps_four_to_six_are_the_rounds_own_buttons_and_back_is_a_cancel() -> None:
     """Plan, Source and Serve are the round's stages. Forward is the approve of that stage (the first after the
     host check); back from Plan and Source asks, then cancels the round; Serve names the version by its id."""
@@ -2371,9 +2402,9 @@ def test_steps_four_to_six_are_the_rounds_own_buttons_and_back_is_a_cancel() -> 
         flow,
     )
     assert has("nextLink(subject), buttons, );", flow)
-    # while sourcing, the step says what it waits for: the datasets still staging or pending
+    # while sourcing, the step says what it waits for: the datasets still to be staged
     assert has("restLine(board, S.meta.sourcing)", flow)
-    assert has("`Sourcing: ${num(staging + queued)} datasets to go.`", flow)
+    assert has("`Sourcing: ${num(stillRunning(board).length)} datasets to go.`", flow)
     # the plan is shown as the round wrote it, as text
     assert has("planning ? null : roundPlan(entries, shown.version?.id)", flow) and has("markdown(plan.body", flow)
     # the round's buttons are on the version the buffer's stage is about, never on another one
@@ -2403,28 +2434,35 @@ def test_the_source_step_counts_every_dataset_that_is_not_on_disk() -> None:
 
 
 def test_the_source_step_says_what_an_approve_at_a_gate_with_jobs_running_serves() -> None:
-    """Spec finished-weight §5.5: at `staged` with stage jobs still running the step gives the weight in play that
-    is on disk and that failed, and how many datasets with how much of it still run. Weight that waits for room,
-    a lock or files is on neither side; with nothing running the step says so as before."""
+    """At `staged` with datasets still to be staged the step says how the version's sampling weight is split,
+    each share with what it is a share of: on disk, failed, still to be staged (a dataset with a job, or waiting
+    for a stage slot or a slot on its host) and waiting for something outside the round. The shares are of the
+    whole version and add up; a few datasets may hold most of the weight, so the sentence never puts a count
+    beside a share. With nothing left to stage the step says so."""
     board = [
         {"status": "servable", "weight": 0.44},
         {"status": "failed", "weight": 0.03},
         {"status": "staging", "weight": 0.02},
-        {"status": "pending", "weight": 0.01},
+        {"status": "pending", "weight": 0.005},
+        {"status": "waiting-slot", "weight": 0.005},
         {"status": "blocked", "weight": 0.5},
     ]
     body = "print([gateLine(input), joinLater(input), gateLine(input.slice(0, 2)), joinLater(input.slice(0, 2)),"
-    body += " gateLine(input.map(d => ({ status: d.status })))]);"
-    line, later, quiet, none, bare = run_js(body, {"flow.js": "gateLine, joinLater"}, board)
+    body += " gateLine(input.map(d => ({ status: d.status }))), gateLine(input.slice(0, 3))]);"
+    line, later, quiet, none, bare, single = run_js(body, {"flow.js": "gateLine, joinLater"}, board)
     assert line == (
-        " Enough has finished to approve: 88% of the sampling weight in play is on disk and 6% failed."
-        " 2 datasets with 6% are still being staged and join the buffer as they land."
+        " By sampling weight: 44% is on disk, 3% failed, 3% is still to be staged,"
+        " 50% waits for files, a lock or room in the raw cache."
+        " The 3 datasets still to be staged join the buffer as they land."
     )
-    assert later == " 2 datasets join later." and quiet == " All staging jobs done." and none == ""
-    assert bare == " 2 datasets are still being staged and join the buffer as they land."  # a plan with no weights
+    assert later == " 3 datasets join later." and none == ""
+    assert quiet == " By sampling weight: 94% is on disk, 6% failed. All staging jobs done."
+    assert bare == " The 3 datasets still to be staged join the buffer as they land."  # a plan with no weights
+    assert single.endswith(" The 1 dataset still to be staged joins the buffer as it lands.")
     flow = squeezed(FILES["flow.js"])
     assert has('here && subject.stage === "staged" ? gateLine(board) : ""', flow)
     assert has('"Approval serves what is on disk now." + joinLater(board)', flow)
+    assert has("`Sourcing: ${num(stillRunning(board).length)} datasets to go.`", flow)
 
 
 def test_the_serve_step_counts_the_datasets_still_to_land_and_names_none() -> None:
@@ -2470,9 +2508,9 @@ const later = ms => new Promise(done => setTimeout(done, ms));
 """
 
 
-def designer(body: str, texts: dict[str, str]) -> Any:
+def designer(body: str, texts: dict[str, str], more: dict | None = None) -> Any:
     """Run `body` over designer.js with its controls bound and the service stubbed; `texts` name the definitions
-    the stub can parse (`input.texts.<name>`)."""
+    the stub can parse (`input.texts.<name>`), and `more` is read as `input.<name>` too."""
     from mia_buffers.spec import load_spec_text
 
     def parsed(text: str) -> dict:
@@ -2480,12 +2518,13 @@ def designer(body: str, texts: dict[str, str]) -> Any:
 
     return run_js(
         DESIGNER_STUB + "bindControls();\n" + body,
-        {"designer.js": "bindControls, ensureDefinition, definition, changed, baseRevision, showDesigner"},
+        {"designer.js": "bindControls, ensureDefinition, definition, changed, baseRevision, showDesigner, problem"},
         {
             "api": (UI_DIR / "api.js").as_uri(),
             "texts": texts,
             "parsed": {text: parsed(text) for text in texts.values()},
             "fallback": parsed(next(iter(texts.values()))),
+            **(more or {}),
         },
     )
 
@@ -2555,13 +2594,64 @@ def test_a_redraw_leaves_a_number_being_typed_alone() -> None:
     assert typed == "25000"
 
 
+def test_a_new_buffer_has_no_name_and_is_not_saved_without_one() -> None:
+    """A new buffer's name is empty, and the YAML says so. The way forward is closed until a name is typed; a name
+    of blanks is none."""
+    empty, blank, named = designer(
+        "await ensureDefinition(null);\n"
+        "const name = document.getElementById('specName');\n"
+        "const now = () => [name.value, problem(), definition().split('\\n')[1]];\n"
+        "const empty = now();\n"
+        "name.value = '  '; name.fire('change');\n"
+        "const blank = now()[1];\n"
+        "name.value = 'em pool'; name.fire('change');\n"
+        "print([empty, blank, now()]);",
+        _definitions(),
+    )
+    assert empty == ["", "the buffer needs a name", 'name: ""'] and blank == "the buffer needs a name"
+    assert named == ["em pool", None, "name: em pool"]
+    assert 'id="specName" size="26" required' in FILES["index.html"]
+
+
+def test_the_crop_geometry_says_its_footprint_on_one_line_and_what_a_deep_crop_adds_on_the_next() -> None:
+    """Under the crop geometry the first line says the footprint and the levels. A definition that selects volumes
+    with a z patch above 1 gets a second line for the planes a crop covers."""
+    plane, deep = designer(
+        "const lines = () => document.getElementById('footprint').children.map(textOf);\n"
+        "showDesigner(); await later(50);\n"
+        "const plane = lines();\n"
+        "const volumes = document.getElementById('dims').children[2].children[0];\n"  # the 3D chip
+        "volumes.checked = true; volumes.fire('change'); await later(400);\n"
+        "print([plane, lines()]);",
+        _definitions(),
+    )
+    assert plane == ["footprint 1,024 px = 256 × 4 · levels 1, 2, 4"]
+    assert deep == [plane[0], "3D crops 32 planes deep, 128 at the coarsest level"]
+
+
+def test_the_z_patch_is_asked_only_of_a_definition_that_selects_volumes() -> None:
+    """The z patch is written only into the 3D and 3D+t blocks, so the control shows only while one of them is
+    selected, as the t patch does for a time series."""
+    hidden = designer(
+        "const field = document.getElementById('patchZField');\n"
+        "const chip = index => document.getElementById('dims').children[index].children[0];\n"
+        "const pick = (index, on) => { chip(index).checked = on; chip(index).fire('change'); return field.hidden; };\n"
+        "await ensureDefinition(null);\n"
+        "print([field.hidden, pick(2, true), pick(2, false), pick(3, true), pick(1, true)]);",
+        _definitions(),
+    )
+    assert hidden == [True, False, True, False, False]  # 2D alone, then 3D, none, 3D+t, 3D+t with 2D+t
+    assert 'id="patchZField">z patch <select id="patchZ">' in FILES["index.html"]
+
+
 def test_the_plan_of_a_definition_is_a_summary_or_its_datasets() -> None:
-    """Under the definition its plan has two tabs: Summary (the numbers and charts) and Datasets that fit (the list, where
-    a dataset is taken out). One shows at a time, and the list's tab says how many datasets fit."""
-    panes, label = designer(
+    """Under the definition its plan has two tabs: Summary (the numbers and charts) and Datasets (the list, where
+    a dataset is taken out). One shows at a time. The summary says the size upstream of every dataset that fits,
+    in PB from 1000 TB on, and what staging the pool is estimated to write."""
+    panes, tiles = designer(
         "const service = globalThis.fetch;\n"
         "globalThis.fetch = async (path, options) => path === '/plan'\n"
-        "  ? { ok: true, status: 200, text: async () => JSON.stringify({ rows: [], total: 0, summary: { fitting: 186 } }) }\n"
+        "  ? { ok: true, status: 200, text: async () => JSON.stringify({ rows: [], total: 0, summary: input.summary }) }\n"
         "  : service(path, options);\n"
         "const pane = id => document.getElementById(id);\n"
         "const shown = () => ['paneSummary', 'paneList', 'paneControls'].map(id => !pane(id).hidden);\n"
@@ -2569,11 +2659,16 @@ def test_the_plan_of_a_definition_is_a_summary_or_its_datasets() -> None:
         "pane('tabList').fire('click');\n"
         "const list = shown();\n"
         "pane('tabSummary').fire('click');\n"
-        "print([[list, shown()], pane('tabList').textContent]);",
+        "print([[list, shown()], pane('kpis').children.map(tile => tile.children.map(textOf))]);",
         _definitions(),
+        {"summary": {"fitting": 186, "bytes_pool": 1e9, "bytes_fitting": 2.5e15, "bytes_staged": 92.4e9}},
     )
     assert panes == [[False, True, True], [True, False, True]]  # the definition's own tabs stay as they were
-    assert label == "Datasets that fit (186)"
+    assert ">Datasets</button>" in FILES["index.html"] and "Datasets that fit (" not in FILES["designer.js"]
+    by_label = {label: (value, note) for label, value, note in tiles}
+    assert by_label["Size upstream"] == ("2.5 PB", "total size of every fitting dataset's files")
+    assert by_label["Est. staging size"] == ("92.4 GB", "at most, uncompressed, for the prepared datasets")
+    assert "Dimensionalities" not in by_label
 
 
 def test_the_list_is_the_datasets_that_fit_and_nothing_narrows_it() -> None:
@@ -3396,7 +3491,7 @@ CARD_ENTRIES = [
         },
     },
     {"host": "*.dl.files.example", "why": ["refused"], "state": "waiting", "approval": None},
-    {"host": "raw.githubusercontent.com", "why": ["record"], "state": "waiting", "approval": None},
+    {"host": "github.com", "why": ["record"], "state": "waiting", "approval": None},
     {
         "host": "gone.example.org",
         "why": ["record", "refused"],
@@ -3432,8 +3527,8 @@ CARD_ENTRIES = [
 
 def test_the_hosts_card_says_how_each_host_stands_and_offers_what_fits() -> None:
     """Each host a dataset needs says how it stands, and offers the buttons that change that: a host waiting for
-    approval for this dataset or for all, one approved for this dataset for all or to withdraw; raw GitHub is never
-    offered for all datasets, and a system approval is withdrawn on the Hosts page."""
+    approval for this dataset or for all, one approved for this dataset for all or to withdraw; a system approval
+    is withdrawn on the Hosts page."""
     out = run_js(
         "print(input.map(entry => [standingWords(entry), cardButtons(entry)]));",
         {"hosts.js": "standingWords, cardButtons"},
@@ -3444,9 +3539,9 @@ def test_the_hosts_card_says_how_each_host_stands_and_offers_what_fits() -> None
         ["allowed by the base policy", []],
         ["approved for this dataset 2026-12-11 automatically", ["For all datasets", "Withdraw"]],
         ["not approved", ["For this dataset", "For all datasets"]],
-        ["not approved", ["For this dataset"]],
+        ["not approved", ["For this dataset", "For all datasets"]],
         ["withdrawn 2026-12-10 by page", ["For this dataset", "For all datasets"]],
-        ["approved for this dataset 2026-12-09 by page", ["Withdraw"]],
+        ["approved for this dataset 2026-12-09 by page", ["For all datasets", "Withdraw"]],
     ]
 
 
@@ -3651,8 +3746,8 @@ def hosts_page(arg: str, answer: dict, auto: bool, presses: list[list[str]], typ
 
 def test_the_hosts_pages_buttons_post_what_each_row_is_for() -> None:
     """Each button of the Hosts page posts the host for the datasets that wait for it, for all datasets, takes a
-    system approval back, or approves a withdrawn row again for what it was for; the field approves for all. Raw
-    GitHub is never offered for all datasets, and the base policy's hosts cannot be withdrawn."""
+    system approval back, or approves a withdrawn row again for what it was for; the field approves for all. The
+    base policy's hosts cannot be withdrawn."""
     out = hosts_page(
         "",
         HOSTS_ANSWER,
@@ -3694,7 +3789,7 @@ def test_the_hosts_pages_buttons_post_what_each_row_is_for() -> None:
         [*HOSTS_ANSWER["hosts"][:5], HOSTS_ANSWER["hosts"][-1]],
     )
     assert offered == [[], ["Withdraw"], ["For all datasets"], ["For its datasets", "For all datasets"],
-                       ["For its datasets"], ["For its datasets", "For all datasets"]]  # fmt: skip
+                       ["For its datasets", "For all datasets"], ["For its datasets", "For all datasets"]]  # fmt: skip
 
 
 def test_a_hosts_table_is_sorted_by_a_click_on_a_header_and_hosts_in_domain_order() -> None:
@@ -3884,3 +3979,10 @@ def test_a_jobs_subject_is_read_from_its_address_by_the_served_pattern() -> None
         "snippets #49 round-1",
         "match-1",
     ]
+
+
+def test_the_page_says_a_repair_step_in_the_servers_words() -> None:
+    """A case's plan is shown in the words of the repair agent's own entries: the two tables hold the same steps."""
+    from mia_buffers.repair import STEP_WORDS
+
+    assert run_js("print(STEP_WORDS);", {"operations.js": "STEP_WORDS"}) == STEP_WORDS

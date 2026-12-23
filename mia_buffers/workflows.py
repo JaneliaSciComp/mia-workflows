@@ -61,7 +61,7 @@ with workflow.unsafe.imports_passed_through():
         job_key,
         round_prefix,
     )
-    from .status import render_ready, render_staged
+    from .status import counted, render_ready, render_staged
 
 GO, APPROVE = "buffer:go", "buffer:approve"
 BUSY = "busy, ignored: a round is already running. Cancel it first, or ask again once it has ended."
@@ -77,7 +77,7 @@ MAX_ROUNDS_PER_EXECUTION = 20  # roll the history over between rounds at the lat
 WAITING = ("waiting-dataset", "waiting-drop", "blocked", "waiting-slot")
 NO_HOST_SLOT = "{host}: no slot was free at the round's last look"
 NO_JOB_SLOT = "the round's budget ran as many jobs as it may at the round's last look"
-GATE_WAITING = WAITING + ("waiting-lock",)  # no job of its own: the staged gate opens over these (spec §15)
+GATE_WAITING = WAITING + ("waiting-lock",)  # no job of its own: a go at the gate abandons these (spec §15)
 SETTLED = ("servable", "failed", "dropped")
 ABANDONED = "abandoned: a new buffer:go started another round"
 CANCELLED = "abandoned: the round was cancelled"
@@ -234,14 +234,6 @@ def _prep_count(records: list[str], settled: dict[str, str]) -> str:
     return f"{prepared} of {len(records)} requested datasets are prepared{set_aside}."
 
 
-def _prep_done(records: list[str], settled: dict[str, str]) -> str:
-    """The detail of a request's `done`: its prepared records, then its shelved ones if any."""
-    named = {
-        state: ", ".join(f"`{record}`" for record in records if settled.get(record) == state) for state in PREP_DONE
-    }
-    return f"prepared: {named['prepared'] or 'none'}" + (f"; shelved: {named['shelved']}" if named["shelved"] else "")
-
-
 def _pass_begun(state: BufferState | PrepState, stage: str, opened: bool, carried: int = 0) -> None:
     """The stage was written, and with it the result of the pass that was open and the first `carried` of its
     jobs. A stage the round works or waits at (`opened`) opens the next pass, which takes the jobs submitted while
@@ -255,7 +247,8 @@ def _pass_begun(state: BufferState | PrepState, stage: str, opened: bool, carrie
 
 @workflow.defn(name="MiaBuffer")
 class MiaBuffer:
-    """One buffer issue: go → planning → plan-review → (approve) → sourcing → staged → serving, or stopped."""
+    """One buffer: go → planning → sourcing → staged → (approve) → serving, or stopped. A `plan` round waits at
+    plan-review for an approve before it sources."""
 
     @workflow.init
     def __init__(self, state: BufferState) -> None:
@@ -270,6 +263,7 @@ class MiaBuffer:
         self.lifecycle: list[tuple[str, Any, str]] = []  # (retire|degraded|revoke…, event or signal, buffer)
         self.lifecycle_on = False  # this run takes the d-lifecycle path, decided once at its start
         self.gate_on = False  # this run stages before it asks (staged-gate, spec §15), decided once at its start
+        self.slots_in_play = False  # a dataset that waits for a slot is unfinished at this run's gate (`_outside`)
         self.gate_mark = 0  # at the staged gate: the progress count the board last showed
         self.board: list[asyncio.Task] = []  # fire-and-forget status board writes, awaited before the round goes on
         self.progress = 0  # bumped by every dataset status change; the ticker backs off while it stays put
@@ -315,7 +309,7 @@ class MiaBuffer:
 
     @workflow.signal
     def plan(self, event: LabelEvent) -> None:
-        """`buffer:plan`: a round that waits at the plan too (its event's kind says so; spec §15)."""
+        """The `plan` action: a round that waits at the plan too (its event's kind says so; spec §15)."""
         self.go_events.append(event)
 
     @workflow.signal
@@ -335,7 +329,7 @@ class MiaBuffer:
 
     @workflow.signal
     def revoke(self, event: LabelEvent) -> None:
-        """`buffer:revoke`: the records named as `/revoke <record>` lines by the same person leave this buffer."""
+        """The `revoke` action: the records its payload names leave this buffer."""
         self.lifecycle.append(("revoke", event, ""))
 
     @workflow.signal
@@ -388,6 +382,7 @@ class MiaBuffer:
         rounds = 0
         self.lifecycle_on = workflow.patched("d-lifecycle")
         self.gate_on = workflow.patched("staged-gate")
+        self.slots_in_play = workflow.patched("slots-in-play")
         if state.stage == "plan-review":  # rolled over while waiting for an approve
             await self._guard(self._from_review())
         elif self.lifecycle_on and state.stage == "serving" and state.buffer_id:  # rolled over serving
@@ -772,7 +767,8 @@ class MiaBuffer:
     # --- the round -------------------------------------------------------------------------
 
     async def _round(self, event: LabelEvent) -> None:
-        """Admit, plan, post the plan, wait for review; an approve continues into sourcing."""
+        """Admit, plan and post the plan. A `plan` round waits at plan-review, and an approve continues into
+        sourcing; a `go` round sources at once and asks at the staged gate."""
         state = self.state
         # a staged round a go supersedes is retired like a failed one (a cancelled round retired its own already)
         over = state.stage in ("stopped", "staged")
@@ -904,8 +900,9 @@ class MiaBuffer:
         return sorted(group for group, (servable, total) in groups.items() if servable / total < self._floor(group))
 
     async def _sourcing(self) -> bool:
-        """Create the buffer, source every dataset in parallel, announce ready when the groups allow it. True when
-        the buffer is ready and every dataset settled."""
+        """Create the buffer and source every dataset in parallel: through the staged gate, or in a run without
+        `staged-gate` until the groups allow the buffer to be announced ready. True when the buffer is ready and
+        every dataset settled."""
         state = self.state
         assert state.round_id
         self.timed_out = False
@@ -943,7 +940,7 @@ class MiaBuffer:
                 )
                 if self._ready_now() or all(task.done() for task in tasks):
                     break
-                # d-lifecycle: a keep or retire label while sourcing is refused now, not once the buffer is ready
+                # d-lifecycle: a keep or retire while sourcing is refused now, not once the buffer is ready
                 await self._refuse_lifecycle(SOURCING, sum(not task.done() for task in tasks))
         except TimeoutError:
             self.timed_out = True
@@ -972,7 +969,7 @@ class MiaBuffer:
                 "stopped", f"weighting groups below ready.min_fraction {state.min_fraction:g}: {groups}; {reasons}"
             )
             return False
-        await self._refuse_queued()  # labels that arrived while sourcing ran were busy, as in mia-data
+        await self._refuse_queued()  # actions that arrived while sourcing ran were busy, as in mia-data
         return True
 
     # --- the staged gate (staged-gate, spec §15) ------------------------------------------------------
@@ -988,12 +985,24 @@ class MiaBuffer:
             for task, dataset in self._pairs(tasks)
         )
 
+    def _outside(self, dataset: DatasetStatus) -> bool:
+        """The dataset waits for something outside the round (a person, mia-data, quota, another owner's lock):
+        it is not in play, and the staged gate opens over it. One that waits for a slot is in play: the slot is
+        the round's to take, and most often its own jobs hold it."""
+        return dataset.status in GATE_WAITING and not (self.slots_in_play and dataset.status == "waiting-slot")
+
+    def _idle(self, tasks: list[asyncio.Task]) -> bool:
+        """Nothing in play is unfinished: every dataset is settled or waits for something outside the round."""
+        return all(
+            task.done() or self._outside(dataset) or dataset.status in SETTLED for task, dataset in self._pairs(tasks)
+        )
+
     def _shares(self, tasks: list[asyncio.Task]) -> dict[str, float]:
-        """The weight in play (of the datasets that wait for nothing outside the round), split into the shares
-        that are servable, failed or dropped, and unfinished; empty when no weight is in play."""
+        """The weight in play (of the datasets that wait for nothing outside the round, `_outside`), split into
+        the shares that are servable, failed or dropped, and unfinished; empty when no weight is in play."""
         weights = {"servable": 0.0, "failed": 0.0, "unfinished": 0.0}
         for task, dataset in self._pairs(tasks):
-            if dataset.status in GATE_WAITING:
+            if self._outside(dataset):
                 continue
             settled = dataset.status in SETTLED or task.done()
             weights["unfinished" if not settled else "servable" if dataset.status == "servable" else "failed"] += (
@@ -1004,10 +1013,10 @@ class MiaBuffer:
 
     def _enough(self, tasks: list[asyncio.Task]) -> bool:
         """The finished datasets carry `ready.finished_weight` of the weight in play (spec finished-weight §5.1).
-        At 1, and where no weight is in play, that is `_quiet`: nothing runs."""
+        At 1, and where no weight is in play, that is `_idle`: nothing in play is unfinished."""
         shares = self._shares(tasks)
         if self.state.finished_weight >= 1 or not shares:
-            return self._quiet(tasks)
+            return self._idle(tasks)
         return shares["unfinished"] <= 1 - self.state.finished_weight + 1e-9
 
     def _gate_open(self, tasks: list[asyncio.Task]) -> bool:
@@ -1072,11 +1081,11 @@ class MiaBuffer:
         state = self.state
         assert state.buffer_id
         summary = await self._act("staged_summary", state.buffer_id, seconds=300, result_type=StagedSummary)
-        summary.waiting = [d.record for d in state.datasets if d.status in GATE_WAITING]
+        summary.waiting = [d.record for d in state.datasets if self._outside(d)]
         summary.running = [
             dataset.record
             for task, dataset in self._pairs(tasks)
-            if not task.done() and dataset.status not in GATE_WAITING + SETTLED
+            if not task.done() and not self._outside(dataset) and dataset.status not in SETTLED
         ]
         if summary.running:
             summary.shares, summary.finished_weight = self._shares(tasks), state.finished_weight
@@ -1084,7 +1093,7 @@ class MiaBuffer:
         return render_staged(rows, self._groups(), state.min_fraction, summary)
 
     async def _staged_gate(self, tasks: list[asyncio.Task], limits: SourcingLimits, deadline: asyncio.Task) -> bool:
-        """Stop at `buffer:staged` with the board and wait: an approve newer than the staged comment serves the
+        """Stop at `staged` with the board and wait: an approve newer than the staged entry serves the
         buffer as it is (True); a go abandons the waiting datasets for a new round, the keeper's retire ends the
         round (False). A dataset that lands meanwhile gets a fresh board; the day limit drops the waiting ones.
         Stage jobs may still run here (`_enough`): they go on through the approve, and a go is refused while
@@ -1286,7 +1295,7 @@ class MiaBuffer:
         return True
 
     async def _revoke_label(self, event: LabelEvent) -> bool:
-        """`buffer:revoke`: the records the actor named in `/revoke` lines (within the pool) have their artifacts
+        """The `revoke` action: the records its payload names (within the pool) have their artifacts
         rejected and quarantined, then the buffer is degraded as the keeper's `revoked` signal would do it."""
         state = self.state
         assert state.round_id and state.buffer_id
@@ -1324,7 +1333,7 @@ class MiaBuffer:
         for dataset in hit:
             await self._act("unregister_volumes", state.buffer_id, dataset.record, seconds=300, result_type=list[str])
             await self._fail(dataset, f"revoked: {signal.reason}")
-        records = ", ".join(f"`{dataset.record}`" for dataset in hit)
+        records = counted(len(hit))
         if not self._ready_now():
             below = ", ".join(self._below())
             await self._finish(
@@ -1382,7 +1391,7 @@ class MiaBuffer:
 
     async def _end_rebuild(self) -> bool:
         """Every degraded dataset is servable again or failed: stay while every group is at its floor (say which
-        were rebuilt), else `stopped` naming the records. False: the round is over."""
+        were rebuilt), else `stopped` counting the records. False: the round is over."""
         state = self.state
         assert state.round_id
         await self._close_rebuild()
@@ -1390,7 +1399,7 @@ class MiaBuffer:
         datasets = [dataset for dataset in state.datasets if dataset.record in degraded]
         if not self._ready_now():
             gone = [d for d in state.datasets if d.status != "servable" and (d in datasets or d.reason == RAW_GONE)]
-            records = ", ".join(sorted(d.record for d in gone))
+            records = counted(len(gone))
             await self._finish(
                 "stopped",
                 f"pyramids missing ({self.degraded_reason}): {records}; these weighting groups are now below "
@@ -1399,7 +1408,7 @@ class MiaBuffer:
             return False
         if rebuilt := sorted(d.record for d in datasets if d.status == "servable"):
             await self._comment(
-                f"rebuilt {', '.join(rebuilt)}", f"rebuilt {state.round_id} {' '.join(rebuilt)} {self.progress}"
+                f"rebuilt {counted(len(rebuilt))}", f"rebuilt {state.round_id} {' '.join(rebuilt)} {self.progress}"
             )
         return True
 
@@ -2259,8 +2268,8 @@ class MiaBuffer:
 
 @workflow.defn(name="MiaPrep")
 class MiaPrep:
-    """One preparation request issue: each `prep:go` hands the records it names to mia-data and follows them in
-    the registry to `prep:done` (each prepared or shelved) or `prep:stopped`. One round at a time. A request
+    """One preparation request: each `go` hands the records it names to mia-data and follows them in the
+    registry to `done` (each prepared or shelved) or `stopped`. One round at a time. A request
     resting at `stopped` is told (`recheck`) when one of its datasets settles, and moves to `done` once each
     has."""
 
@@ -2455,7 +2464,7 @@ class MiaPrep:
             return workflow.logger.warning("issue #%d: recheck failed: %s", state.issue, error_message(error))
         if all(found.get(record) in PREP_DONE for record in records):
             state.settled = {record: found[record] for record in records}
-            await self._stage("done", f"{_prep_count(records, found)} {_prep_done(records, found)}")
+            await self._stage("done", _prep_count(records, found))
 
     async def _prep_status(self, records: list[str]) -> dict[str, str]:
         """Each record's word as the request follows it (`prep_status`), as it is called now."""
@@ -2518,7 +2527,7 @@ class MiaPrep:
                 state.settled[record] = outcome.outcome
             elif outcome.outcome in PREP_HUMAN:  # mia-data will not get to it without a human
                 state.settled[record] = "needs human"
-        try:  # best effort: the outcomes stay in the state, and the final stage names the records that need a human
+        try:  # best effort: the outcomes stay in the state, and the final stage counts the records that need a human
             await self._act("comment_prep", state.issue, state.round_id, state.outcomes)
         except ActivityError as error:
             workflow.logger.error("issue #%d: could not post the outcomes: %s", state.issue, error_message(error))
@@ -2559,15 +2568,15 @@ class MiaPrep:
                 break
         self._found(_prep_count(pins.records, state.settled))
         if not stuck:
-            return await self._stage("done", _prep_done(pins.records, state.settled))
-        humans = [f"`{record}`" for record in stuck if state.settled.get(record) == "needs human"]
-        ended = [f"`{record}`" for record in stuck if state.settled.get(record) == "stopped"]
-        waiting = [f"`{record}` ({last.get(record, 'unprepared')})" for record in stuck if record not in state.settled]
+            return await self._stage("done")  # the pass's result says how many are prepared
+        humans = sum(state.settled.get(record) == "needs human" for record in stuck)
+        ended = sum(state.settled.get(record) == "stopped" for record in stuck)
+        waiting = sum(record not in state.settled for record in stuck)
         why = "the outcomes table or its dataset's page says why"
         detail = "; ".join(
-            ([f"needs a human, {why}: {', '.join(humans)}"] if humans else [])
-            + ([f"its round was ended and it is not prepared: {', '.join(ended)}"] if ended else [])
-            + ([f"not prepared after {pins.timeout_days:g} days: {', '.join(waiting)}"] if waiting else [])
+            ([f"needs a human, {why}: {counted(humans)}"] if humans else [])
+            + ([f"its round was ended and it is not prepared: {counted(ended)}"] if ended else [])
+            + ([f"not prepared after {pins.timeout_days:g} days: {counted(waiting)}"] if waiting else [])
         )
         await self._stage("stopped", detail)
         # buffer-api tells a request at `stopped` of a dataset that settles: one that settled between the look

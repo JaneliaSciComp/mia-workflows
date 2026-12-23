@@ -5,34 +5,28 @@ from autodev.config import PROJECT_DIR
 from mia_ops import manifest as manifest_module
 from mia_ops.manifest import Manifest, load_manifest
 
-SERVICES = {
-    "autodev": {"app": "autodev", "config": "autodev.yaml"},
-    "mia-data": {"app": "mia-data", "config": "mia_data.yaml"},
-}
+SERVICES = {"autodev": {"app": "autodev"}, "mia-data": {"app": "mia-data"}}
+PATH = PROJECT_DIR / "mia.yaml"  # where a manifest built here says it was read from; no test reads it
 
 
 def test_example_manifest_loads():
     m = load_manifest(PROJECT_DIR / "mia.yaml.example")
     assert list(m.services) == ["autodev", "snippets", "mia-data", "mia-buffers"] and m.temporal.managed is True
-    assert m.services["snippets"].app == "autodev" and m.services["mia-data"].config is None
+    assert m.services["snippets"].app == "autodev"
     assert m.path == PROJECT_DIR / "mia.yaml.example"
 
 
-def test_service_blocks_carry_sections_and_legacy_config_is_optional():
-    m = Manifest(
-        services={"aa": {"app": "autodev", "github": {"repo": "o/r"}}, "bb": {"app": "mia-data", "config": "x.yaml"}}
-    )
+def test_service_blocks_carry_their_sections():
+    m = Manifest(path=PATH, services={"aa": {"app": "autodev", "github": {"repo": "o/r"}}})
     assert m.services["aa"].model_extra == {"github": {"repo": "o/r"}}
-    assert m.services["bb"].config == PROJECT_DIR / "x.yaml"
 
 
 def test_omitted_temporal_section_means_external():
-    assert Manifest(services=SERVICES).temporal.managed is False
+    assert Manifest(path=PATH, services=SERVICES).temporal.managed is False
 
 
 def test_paths_resolve_against_the_repo():
-    m = Manifest(services=SERVICES)
-    assert m.services["autodev"].config == PROJECT_DIR / "autodev.yaml"
+    m = Manifest(path=PATH, services=SERVICES)
     assert m.sandbox_dir == (PROJECT_DIR / "../agentic-sandbox/scripts").resolve()
     assert m.temporal.state_dir.is_absolute() and "~" not in str(m.temporal.state_dir)
 
@@ -41,15 +35,14 @@ def test_paths_resolve_against_the_repo():
     "services, message",
     [
         ({}, "at least one"),
-        ({"temporal": {"app": "autodev", "config": "a.yaml"}}, "implicit"),
-        ({"Bad.Name": {"app": "autodev", "config": "a.yaml"}}, "Bad.Name"),
-        ({"aa": {"app": "nope", "config": "a.yaml"}}, "nope"),
-        ({"aa": {"app": "autodev", "config": "x.yaml"}, "bb": {"app": "autodev", "config": "x.yaml"}}, "same config"),
+        ({"temporal": {"app": "autodev"}}, "implicit"),
+        ({"Bad.Name": {"app": "autodev"}}, "Bad.Name"),
+        ({"aa": {"app": "nope"}}, "nope"),
     ],
 )
 def test_rejects(services, message):
     with pytest.raises(ValidationError, match=message):
-        Manifest(services=services)
+        Manifest(path=PATH, services=services)
 
 
 def test_load_manifest_missing_file_exits(tmp_path):
@@ -65,13 +58,13 @@ def test_load_manifest_invalid_file_exits(tmp_path):
 
 def test_load_manifest_reads_mia_config_env(tmp_path, monkeypatch):
     p = tmp_path / "m.yaml"
-    p.write_text("services:\n  autodev: {app: autodev, config: autodev.yaml}\n")
+    p.write_text("services:\n  autodev: {app: autodev}\n")
     monkeypatch.setenv("MIA_CONFIG", str(p))
     assert load_manifest().path == p
 
 
 def test_load_manifest_resolves_a_relative_path(tmp_path, monkeypatch):
-    (tmp_path / "m.yaml").write_text("services:\n  autodev: {app: autodev, config: autodev.yaml}\n")
+    (tmp_path / "m.yaml").write_text("services:\n  autodev: {app: autodev}\n")
     monkeypatch.chdir(tmp_path)
     m = load_manifest("m.yaml")
     assert m.path.is_absolute() and m.path == (tmp_path / "m.yaml").resolve()
@@ -88,7 +81,7 @@ def test_manifest_carries_the_csub_paths(tmp_path, monkeypatch):
 
 def write_host_manifest(tmp_path, host: str):
     path = tmp_path / "mia.yaml"
-    path.write_text(f"host: {host}\nservices:\n  autodev: {{app: autodev, config: autodev.yaml}}\n")
+    path.write_text(f"host: {host}\nservices:\n  autodev: {{app: autodev}}\n")
     return path
 
 

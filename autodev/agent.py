@@ -22,7 +22,7 @@ from mia_core.judge.evidence import EVIDENCE_DIR, QUESTION_FILE
 from mia_core.judge.evidence import command as judge_command
 
 from . import jobs
-from .config import RAW_GITHUB, is_github_host
+from .config import USER_AGENT_ENV
 from .jobs import read_untrusted
 from .models import JobOutcome, JobRef, Workspace, check_key
 
@@ -268,15 +268,12 @@ def issue_hosts(body: str | None) -> list[str]:
 def agent_hosts(configured: list[str], named: Sequence[str], policy: list[str]) -> list[str]:
     """What an agent's job may reach: the configured hosts, then those its issue names that the broker's policy
     allows (`policy`: its allowed_hosts patterns). The policy is the ceiling, never the list: a host no issue
-    names is not granted. Never a name csub refuses as a job host, an IP address or a GitHub host other than
-    `raw.githubusercontent.com` (which a dataset round names once a person approved it for that dataset); without
-    repeats. A named pattern `*.<domain>` is kept as it is, and reaches csub as its domain (`csub_hosts`). More than MAX_JOB_HOSTS is a TooManyHostsError: none is dropped to fit."""
+    names is not granted. Never a name csub refuses as a job host or an IP address; without repeats. A named pattern `*.<domain>` is kept as it is, and reaches csub as its domain (`csub_hosts`). More than MAX_JOB_HOSTS is a TooManyHostsError: none is dropped to fit."""
     usable = [
         host
         for host in named
         if is_host_or_pattern(host)
         and not is_ip_literal(pattern_domain(host) or host)
-        and (not is_github_host(pattern_domain(host) or host) or host == RAW_GITHUB)
         and not missing_hosts([host], policy)
     ]
     hosts = list(dict.fromkeys([*configured, *usable]))
@@ -332,7 +329,10 @@ class AgentJobs:
                     *(mount.removesuffix(":ro") for mount in agent_cfg.extra_mounts),  # Config guarantees ":ro"
                     *([str(evidence)] if (evidence := evidence_folder(self.cfg, issue)) is not None else []),
                 ],
-                env={"ANTHROPIC_API_KEY": os.environ[agent_cfg.api_key_env]} if agent_cfg.api_key_env else {},
+                env={
+                    USER_AGENT_ENV: self.cfg.network.user_agent,  # for the `harness` commands the agent runs
+                    **({"ANTHROPIC_API_KEY": os.environ[agent_cfg.api_key_env]} if agent_cfg.api_key_env else {}),
+                },
                 prompt_file="prompt.md",
                 transcript_file=TRANSCRIPT_FILE,
             )

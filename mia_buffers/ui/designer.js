@@ -1,6 +1,6 @@
 // Step 1 of a buffer: its definition as controls and as YAML, the plan of that definition as numbers,
 // charts and a table, and the check that takes a dataset out.
-import { cropsLine, DIMS, fromSpec, levelsOf, LIC, SRC, specDiff, toSpecYaml } from "./spec.js";
+import { DIMS, fromSpec, levelsOf, LIC, SRC, specDiff, toSpecYaml } from "./spec.js";
 import {
   $,
   assetPill,
@@ -72,7 +72,7 @@ function hbars(container, items, opts) {
 // controls write (typed or pasted there, or a saved buffer's own text), that text is the definition (`TEXT`);
 // once a control is changed, the definition is what the controls write.
 const defaults = () => ({
-  name: "microscopy-2d-gray",
+  name: "", // a person names the buffer: the way forward is closed until they do
   paths: "datasets/**", // no control: written on the YAML tab, and carried by the controls
   dims: new Set(["2D"]),
   lic: new Set(["CC0-1.0", "CC-BY-3.0", "CC-BY-4.0", "MIT", "BSD-3-Clause"]),
@@ -115,9 +115,11 @@ export const problem = () =>
     ? "no catalog synced"
     : INVALID
       ? `the YAML is not a definition: ${INVALID}`
-      : S.planError?.status === 422
-        ? `the service refused this definition: ${S.planError.message.split("\n")[0]}`
-        : null;
+      : !C.name.trim()
+        ? "the buffer needs a name"
+        : S.planError?.status === 422
+          ? `the service refused this definition: ${S.planError.message.split("\n")[0]}`
+          : null;
 // Why the pool of a plan (what POST /plan answered) holds no dataset, or null when it holds one. An empty pool
 // is a result the numbers show, so the page says it in their words and never as an error.
 export function emptyPool(plan) {
@@ -180,8 +182,10 @@ function showText() {
   const box = $("specText");
   if (document.activeElement !== box) box.value = definition();
 }
-// the frames of a crop are asked only of a definition that selects a time series
+// the planes of a crop are asked only of a definition that selects volumes, its frames only of one that selects
+// a time series
 function showSeries() {
+  $("patchZField").hidden = !(C.dims.has("3D") || C.dims.has("3D+t"));
   $("patchTField").hidden = !(C.dims.has("2D+t") || C.dims.has("3D+t"));
 }
 function showLock() {
@@ -524,16 +528,19 @@ function renderDesigner() {
   const F = C.patch * C.level,
     deep = C.patchZ > 1 && (C.dims.has("3D") || C.dims.has("3D+t")),
     series = C.dims.has("2D+t") || C.dims.has("3D+t");
-  $("footprint").textContent =
-    `footprint ${num(F)} px = ${C.patch} × ${C.level} · levels ${levelsOf(C.level).join(", ")}` +
-    (deep ? ` · 3D crops ${C.patchZ} planes deep, ${num(C.patchZ * C.level)} at the coarsest level` : "") +
-    (series && C.patchT > 1 ? ` · crops of a time series ${C.patchT} frames long at every level` : "");
+  // two lines under the crop geometry: the footprint and the levels, then what a deep crop or a series adds
+  const beyond = [
+    deep ? `3D crops ${C.patchZ} planes deep, ${num(C.patchZ * C.level)} at the coarsest level` : "",
+    series && C.patchT > 1 ? `crops of a time series ${C.patchT} frames long at every level` : "",
+  ].filter(Boolean);
+  $("footprint").replaceChildren(
+    el("div", {}, `footprint ${num(F)} px = ${C.patch} × ${C.level} · levels ${levelsOf(C.level).join(", ")}`),
+    ...(beyond.length ? [el("div", {}, beyond.join(" · "))] : []),
+  );
   $("tVal").textContent = C.T.toFixed(2);
   renderPlanMessages();
   const plan = S.plan,
-    m = plan?.summary || {},
-    dims = m.dims || [];
-  $("tabList").textContent = plan ? `Datasets that fit (${num(m.fitting)})` : "Datasets that fit";
+    m = plan?.summary || {};
   $("kpis").replaceChildren(
     tile(
       "Datasets that fit",
@@ -547,16 +554,11 @@ function renderDesigner() {
       num(m.unprepared || 0),
       `${num(m.needs_human || 0)} that fit ${m.needs_human === 1 ? "needs" : "need"} a human`,
     ),
+    tile("Size upstream", fmtBytes(m.bytes_fitting || 0), "total size of every fitting dataset's files"),
     tile(
-      "Size upstream",
-      `${fmtBytes(m.bytes_pool || 0)} / ${fmtBytes(m.bytes_fitting || 0)}`,
-      "the prepared datasets now / every fitting dataset; a buffer reads only what its crops touch",
-    ),
-    tile(
-      "Dimensionalities",
-      dims.length ? dims.join(" · ") : "none",
-      cropsLine(plan) || "one buffer, one model",
-      "text",
+      "Est. staging size",
+      m.bytes_staged == null ? "—" : fmtBytes(m.bytes_staged),
+      "at most, uncompressed, for the prepared datasets",
     ),
     tile("Capacity", fmt(m.capacity || 0), "non-overlapping coarsest crops in the fitting datasets"),
     tile(
@@ -665,7 +667,8 @@ export function showDesigner() {
   planTable = pagedTable("plan", {
     source: planPage,
     cols: PLAN_COLS,
-    sort: "decision",
+    sort: "share",
+    dir: "desc",
     search: "search id, title, modality, licence",
     empty: "No dataset fits this definition.",
   });

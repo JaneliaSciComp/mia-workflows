@@ -7,7 +7,7 @@ from mia_core import fs
 
 MOUNTS = (
     "/dev/root / xfs rw 0 0\n"
-    "auto /groups autofs rw 0 0\n"
+    "auto /shared autofs rw 0 0\n"
     "auto /netfs autofs rw 0 0\n"
     "host:/vol /netfs/lab nfs rw 0 0\n"
     "/dev/sdb /mnt/my\\040disk ext4 rw 0 0\n"
@@ -23,7 +23,7 @@ MOUNTS = (
         ("/scratch", "xfs"),  # autofs then xfs at /scratch: the later entry is the visible one
         ("/netfs/lab/mia", "nfs"),
         ("/netfs/other", "autofs"),
-        ("/groups/x/y", "autofs"),
+        ("/shared/x/y", "autofs"),
         ("/mnt/my disk/a", "ext4"),
     ],
 )
@@ -36,7 +36,7 @@ def test_mount_type_unknown_when_nothing_matches():
     assert not fs.is_network_fs(Path("/scratch/mia"), "")
 
 
-@pytest.mark.parametrize("path, network", [("/scratch/mia", False), ("/netfs/lab/mia", True), ("/groups/x", True)])
+@pytest.mark.parametrize("path, network", [("/scratch/mia", False), ("/netfs/lab/mia", True), ("/shared/x", True)])
 def test_is_network_fs(path, network):
     assert fs.is_network_fs(Path(path), MOUNTS) is network
 

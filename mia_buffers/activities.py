@@ -43,8 +43,8 @@ from mia_core.temporal import heartbeats, this_round
 from mia_core.untrusted import loads, neutralize, read_untrusted, text, texts, write_atomic
 from mia_data.activities import mia_permanent_errors
 from mia_data.binding import hosts as job_hosts
-from mia_data.binding import missing_hosts, usable_hosts
-from mia_data.catalog import dataset_folder
+from mia_data.binding import missing_hosts
+from mia_data.catalog import ID_RE, dataset_folder
 from mia_data.config import round_open
 from mia_data.jobspec import (
     COPY_DAYS,
@@ -60,7 +60,6 @@ from mia_data.jobspec import (
 )
 from mia_data.models import RERUNNERS, JobDone, LockTaken, Reservation
 from mia_data.publish import prepared_row
-from mia_data.seed import ID_RE
 from mia_data.status import render_jobs, render_links, render_result, stage_entries
 
 from .api import BufferConfig
@@ -139,7 +138,7 @@ from .repair import standing
 from .select import decide_all
 from .spec import SpecError, load_prep_text, load_spec
 from .specmap import facts
-from .status import render_drop_comment, render_plan_comment
+from .status import counted, render_drop_comment, render_plan_comment
 
 if TYPE_CHECKING:
     from temporalio.client import Client
@@ -281,7 +280,7 @@ class Activities:
         """Write the gate verdict as one assessment per staged artifact among the buffer's volumes, then ask the
         policy per artifact; the records of an artifact it does not authorize come back in `refused`. An artifact
         whose newest assessment is a reject (a revocation) gets no approve: only a deliberate re-judgment or a repair
-        publication supersedes that."""
+        publication supersedes that. `issue` and `round_id` are recorded in histories and not read."""
         registry = self.registry
         rows = await asyncio.to_thread(registry.volumes, buffer_id)
         records: dict[str, list[str]] = {}
@@ -334,7 +333,8 @@ class Activities:
     @mia_permanent_errors
     async def revoke_targets(self, issue: int, actor: str, until: str) -> list[str]:
         """The records a revoke names: those of the revoke action whose time is `until` (the workflow passes the
-        event's own time, which is why an action's `at` is stored exactly as sent; spec webapp-actions §6)."""
+        event's own time, which is why an action's `at` is stored exactly as sent; spec webapp-actions §6).
+        `actor` is recorded in histories and not read."""
         found_subject = await asyncio.to_thread(self.registry.timeline, "buffer", issue)
         for action in (found_subject or {}).get("actions", []):
             if action["action"] == "revoke" and action["at"] == until:
@@ -347,7 +347,8 @@ class Activities:
         self, round_id: str, buffer_id: str, records: list[str], by: str, summary: str
     ) -> RevokedArtifacts:
         """For each distinct artifact among the buffer's volumes of `records`: a reject assessment (gate `staged`)
-        and the quarantine mark on its asset row. Records with no volume in this buffer are left out."""
+        and the quarantine mark on its asset row. Records with no volume in this buffer are left out. `round_id`
+        is recorded in histories and not read."""
         registry, at = self.registry, time.time()
         rows = await asyncio.to_thread(registry.volumes, buffer_id)
         wanted = set(records)
@@ -452,8 +453,7 @@ class Activities:
     ) -> None:
         """Write what a round has to say about its buffer spec (`buffer`) or preparation request (`prep`): a
         stage, a text (once per marker), or both. It is the subject's stage and a timeline entry in the registry,
-        a required write, and no GitHub call: the mirror copies it to the issue whenever GitHub answers (spec
-        webapp-actions §6, §7)."""
+        a required write, and no GitHub call (spec webapp-actions §6)."""
         write = functools.partial(
             self.registry.append_entry, kind, issue, body=body, marker=marker, round_id=round_id, stage=stage
         )
@@ -659,7 +659,6 @@ class Activities:
             bound,
             labels,
             planes,
-            self.cfg.limits.job_bytes,
             bound_access(rows),
             parts_round(pins.stage_version),
             time_round(pins.axes),
@@ -721,7 +720,7 @@ class Activities:
             max_tick_minutes=MAX_POLL_MINUTES,
         )
 
-    # --- the issue ---------------------------------------------------------------------------
+    # --- the timeline ------------------------------------------------------------------------
 
     @activity.defn(name="set_stage")
     @mia_permanent_errors
@@ -1151,7 +1150,7 @@ class Activities:
                 False,
                 errors=[
                     f"no prepared dataset at {dataset_dir}: mia-data saves binding.yaml with a matching manifest.json"
-                    " (the dataset is not data:done)"
+                    " (the dataset is not at `done`)"
                 ],
             )
         if row["record"] != record:
@@ -1172,9 +1171,9 @@ class Activities:
         digest = hashlib.sha256(dest.read_bytes()).hexdigest()
         url_hosts = sorted({host for url in urls if (host := (urlsplit(url).hostname or "").lower())})
         # what is approved for this dataset, of its URLs' hosts and the hosts its rounds were refused (redirect
-        # targets, raw GitHub); buffer-api not asked or not able to say: the read fails and is run again
+        # targets); buffer-api not asked or not able to say: the read fails and is run again
         noted = await asyncio.to_thread(self.registry.dataset_hosts, record, url_hosts)
-        usable, package_hosts = usable_hosts(noted), self.cfg.network.package_hosts
+        usable, package_hosts = noted["usable"], self.cfg.network.package_hosts
         not_usable = missing_hosts(url_hosts, [*noted["usable"], *package_hosts])
         manual = any(url.startswith("manual://") for url in urls) or bool(not_usable)
         staged, artifact, refused = await self._staged_before(round_id, record)
@@ -1447,7 +1446,8 @@ class Activities:
     async def check_quota(self, round_id: str, record: str) -> QuotaCheck:
         """Whether the raw cache, as the registry sums it, is within `quota.raw_bytes` (0 is no limit). The record
         is charged nothing: what its stage adds is known only once its readers have run. A RegistryError
-        propagates: the workflow retries rather than stage past the quota."""
+        propagates: the workflow retries rather than stage past the quota. `round_id` and `record` are recorded
+        in histories and not read."""
         limit = int(self.cfg.quota.raw_bytes)
         if limit == 0:
             return QuotaCheck(True)
@@ -1639,7 +1639,8 @@ class Activities:
     @activity.defn(name="buffer_event")
     @mia_permanent_errors
     async def buffer_event(self, buffer_id: str, kind: str, detail: str = "") -> None:
-        """Append a lifecycle event to a buffer that is not the round's own (a superseded one), best effort."""
+        """Append a lifecycle event to a buffer, best effort: to one that is not the round's own (a superseded
+        one), and in a run without `serving-state` the `approved` of the round's own."""
         registry = self.registry
         await asyncio.to_thread(
             best_effort,
@@ -1670,7 +1671,7 @@ class Activities:
         """Release the buffer's references and archive its draws ({refs, draws, archive}), then write its `retired`
         event (best effort; buffer-api then refuses its consumers). A round that ended before sourcing was never
         registered (its events precede its config): nothing to release, the event alone. A failed retire raises,
-        so the workflow retries."""
+        so the workflow retries. `round_id` is recorded in histories and not read."""
         registry = self.registry
         try:
             retired = await asyncio.to_thread(registry.retire, buffer_id)
@@ -1828,12 +1829,12 @@ class Activities:
         missing, quarantined = status.get("missing") or [], status.get("quarantined") or []
         if quarantined:  # a revocation (spec autonomous-gates §6): the buffer unregisters these volumes
             records = sorted({str(volume).split("/", 1)[0] for volume in quarantined})
-            reason = "quarantined: " + ", ".join(quarantined)
+            reason = f"quarantined: {counted(len(quarantined), 'volume')} of {counted(len(records))}"
             signal = RevokedSignal(records, [str(volume) for volume in quarantined], text(reason, 500), buffer_id)
             signals.append(("revoked", [signal], ",".join(records)))
         if missing:
             records = sorted({volume.split("/", 1)[0] for volume in missing})
-            reason = "pyramid missing: " + ", ".join(missing)
+            reason = f"pyramid missing: {counted(len(missing), 'volume')} of {counted(len(records))}"
             signals.append(("degraded", [DegradedSignal(records, text(reason, 500), buffer_id)], ",".join(records)))
         # unused since the later of its newest event and the last consumer seen: nothing is training on it
         used = max(float(latest["at"]), float(buffer.get("consumers_seen") or 0))

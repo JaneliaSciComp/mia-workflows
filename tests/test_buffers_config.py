@@ -1,11 +1,11 @@
-"""mia_buffers.config: mia_buffers.yaml, mia-data's sections plus the buffer roots, the service and sourcing knobs."""
+"""mia_buffers.config: mia-data's sections plus the buffer roots, the service and sourcing knobs."""
 
 from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
 
-from mia_buffers.config import HUMAN_LABELS, PREP_HUMAN_LABELS, PREP_STAGES, STAGES, Config, load_config
+from mia_buffers.config import HUMAN_LABELS, PREP_STAGES, STAGES, Config, load_config
 
 
 def make_cfg(tmp_path: Path, **overrides) -> Config:
@@ -82,7 +82,7 @@ def test_bad_sourcing_values_are_refused(tmp_path, override):
         make_cfg(tmp_path, **override)
 
 
-def test_load_config_reads_env_path(tmp_path, monkeypatch):
+def test_load_config_reads_the_file_and_the_service_the_environment_names(tmp_path, monkeypatch):
     (tmp_path / "harness").mkdir()
     path = tmp_path / "b.yaml"
     path.write_text(
@@ -90,8 +90,10 @@ def test_load_config_reads_env_path(tmp_path, monkeypatch):
         f"paths: {{state_dir: {tmp_path}/state, work_root: {tmp_path}/work, storage_root: {tmp_path}/store,"
         f" raw_root: {tmp_path}/raw, staged_root: {tmp_path}/staged}}\n"
         f"harness: {{dir: {tmp_path}/harness}}\nservice: {{url: http://svc:1}}\n"
+        "services: {buffers: {app: mia-buffers}}\n"
     )
-    monkeypatch.setenv("MIA_BUFFERS_CONFIG", str(path))
+    monkeypatch.setenv("MIA_CONFIG", str(path))
+    monkeypatch.setenv("MIA_SERVICE", "buffers")
     monkeypatch.setenv("MIA_BUFFERS_TEMPORAL_VIA_PROXY", "true")
     monkeypatch.delenv("TEMPORAL_ADDRESS", raising=False)
     cfg = load_config()
@@ -181,19 +183,6 @@ def test_keeper_cfg_defaults(tmp_path):
         make_cfg(tmp_path, keeper={"minutes": 0})
 
 
-def test_every_label_description_fits_github():
-    """GitHub refuses a label description over 100 characters (422 on init-labels)."""
-    from mia_data.config import EXTRA_LABELS
-    from mia_data.config import HUMAN_LABELS as DATA_HUMAN
-    from mia_data.config import STAGES as DATA_STAGES
-
-    tables = [DATA_STAGES, DATA_HUMAN, STAGES, HUMAN_LABELS, PREP_STAGES, PREP_HUMAN_LABELS]
-    descriptions = [spec[1] for table in tables for spec in table.values()] + [
-        spec[1] for spec in EXTRA_LABELS.values()
-    ]
-    assert all(len(text) <= 100 for text in descriptions), [text for text in descriptions if len(text) > 100]
-
-
 def test_every_buffer_and_prep_stage_has_a_rule():
     from mia_buffers.config import CANCELLABLE, PREP_STAGE_ACTIONS, STAGE_ACTIONS
     from mia_data.config import PHASES
@@ -218,7 +207,7 @@ def test_every_buffer_and_prep_stage_has_a_rule():
     # the definition changes exactly where the buffer rests: no round open, not serving (spec buffer-flow §3.2)
     resting = {"new", "retired", "stopped", "cancelled"}
     assert {stage for stage, (_, actions) in STAGE_ACTIONS.items() if "edit" in actions} == resting
-    # stop is offered exactly where closing the issue retired a buffer when a poller watched for that
+    # stop is offered exactly where a round is in progress or the buffer serves
     live = {"planning", "plan-review", "sourcing", "staged", "serving"}
     assert {stage for stage, (_, actions) in STAGE_ACTIONS.items() if "stop" in actions} == live
     # a round in progress takes cancel and nothing that starts or ends something else; a serving buffer no cancel

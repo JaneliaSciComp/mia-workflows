@@ -162,7 +162,8 @@ class Mocks(Held):
         self.quota_after = quota_after or {}  # record -> the record whose stage must be submitted before its quota
         self.lock_first = lock_first or {}  # record -> the record whose lock must be tried before its quota
         self.missing = missing  # missing_records' answers in turn (the last repeats); default: every pool record
-        self.paused, self.reservations = paused, reservations or {}  # job kind -> Reservation (default ok)
+        # job kind, or a job's workspace name (`stage-<record>`) -> Reservation (default ok)
+        self.paused, self.reservations = paused, reservations or {}
         self.assess_refused = assess_refused or {}  # record -> the policy's reason at the gate approve
         self.revoke_targets_answer = revoke_targets_answer or []  # the records a buffer:revoke names
         self.submit_error = submit_error  # a message: every stage submit raises it, non-retryable
@@ -223,7 +224,7 @@ class Mocks(Held):
         async def read_binding(round_id: str, record: str) -> BindingInfo:
             rec("read_binding", record)
             if record in self.unbound and record not in self.bound:
-                return BindingInfo(False, errors=[f"no prepared dataset at /s/{record}: the dataset is not data:done"])
+                return BindingInfo(False, errors=[f"no prepared dataset at /s/{record}: the dataset is not at `done`"])
             manual = next(d.manual for d in self.plan.pool if d.record == record)
             default = (
                 BindingInfo(True, f"/s/{record}.yaml", "bh", [], [[f"manual://{record}/a.zip", "a.zip"]])
@@ -394,7 +395,8 @@ class Mocks(Held):
         ) -> Reservation:
             rec("reserve", root, reservation_id, kind, usd)
             self.asked.append((reservation_id, hosts, workspace))
-            return turn(self.reservations, kind, Reservation(True))
+            named = turn(self.reservations, Path(workspace).name, None)  # a job's own answers, before its kind's
+            return named or turn(self.reservations, kind, Reservation(True))
 
         @activity.defn(name="slot_room")
         async def slot_room(
@@ -510,7 +512,7 @@ IDLE_EVENTS = (
 
 @contextlib.asynccontextmanager
 async def started(env, m, first=None, runner=None, signal="plan", state=None):
-    """Start a round; `signal="plan"` keeps the plan-review gate the older tests go through (spec §15: a `go` round
+    """Start a round; `signal="plan"` starts a `plan` round, which waits at plan-review (spec §15: a `go` round
     skips it and stops at the staged gate only). `state`: the state a run takes over, as after a rollover."""
     tq = f"tq-{uuid.uuid4()}"
     kw = {"workflow_runner": runner} if runner else {}
@@ -527,7 +529,7 @@ async def started(env, m, first=None, runner=None, signal="plan", state=None):
             start_signal_args=[first or ev(signal, "11")],
         )
         h = env.client.get_workflow_handle(h0.id)  # follows continue-as-new
-        h.first_run_id = h0.run_id
+        h.first_run_id = h0.result_run_id  # the run this call started; `run_id` is unset on such a handle
         try:
             yield h
         finally:
@@ -818,7 +820,7 @@ async def test_partial_approve_sets_the_floor_and_a_rebuild_respects_it(env):
         assert state.accepted == {"TEM": 1.0, "SEM": 0.0}
         assert "below ready.min_fraction 1: SEM 0/1, approved" in m.of("set_stage")[-1][2]
         await h.signal(MiaBuffer.degraded, DegradedSignal(["a"], "pyramid missing", "i7-e11"))
-        await until(lambda: any(c[0] == "rebuilt a" for c in m.of("comment")), m=m)
+        await until(lambda: any(c[0] == "rebuilt 1 dataset" for c in m.of("comment")), m=m)
         state = await h.query(MiaBuffer.status)
     assert state.stage == "serving" and "stopped" not in m.stages and dataset(state, "a").rebuilds == 1
 
@@ -879,7 +881,7 @@ async def test_the_gate_opens_once_the_finished_datasets_carry_enough_of_the_wei
         await idle(h, m, "staged")
         board = m.of("set_stage")[-1][2]
         assert dataset(await h.query(MiaBuffer.status), "b").status == "staging"
-        assert "Still running: `b`." in board
+        assert "Still running: 1 dataset." in board
         assert "Of the weight in play: 95% servable, 0% failed, 5% unfinished (ready.finished_weight 0.9)." in board
         await approve_staged(h, m)
         await idle(h, m, "serving")
@@ -933,7 +935,7 @@ async def test_a_dataset_that_lands_at_an_open_gate_gets_a_fresh_board_while_ano
         m.gates["b"].set()
         await until(lambda: any("`b` | servable" in c[0] for c in staged_comments(m)), m=m)
         (board,) = [c[0] for c in staged_comments(m) if "`b` | servable" in c[0]]
-    assert "Still running: `c`." in board and "95% servable, 0% failed, 5% unfinished" in board
+    assert "Still running: 1 dataset." in board and "95% servable, 0% failed, 5% unfinished" in board
     assert m.stages == ["planning", "sourcing", "staged"]
 
 
@@ -963,7 +965,7 @@ async def test_weight_that_waits_for_space_is_on_neither_side_of_the_share(env):
         board = m.of("set_stage")[-1][2]
         state = await h.query(MiaBuffer.status)
     assert dataset(state, "big").status == "blocked" and dataset(state, "c").status == "staging"
-    assert "Waiting: `big`." in board and "Still running: `c`." in board
+    assert "Waiting: 1 dataset." in board and "Still running: 1 dataset." in board
     assert "95% servable, 0% failed, 5% unfinished" in board
 
 
@@ -1081,7 +1083,7 @@ async def test_gate_waits_while_a_drop_is_pending(env):
     m = Mocks()
     async with started(env, m, signal="go") as h:
         await idle(h, m, "staged")
-        assert "Waiting: `bcss`" in m.of("set_stage")[-1][2]
+        assert "Waiting: 1 dataset." in m.of("set_stage")[-1][2]
         await h.signal(MiaBuffer.dropped, "bcss")
         await until(lambda: len(m.of("register_dataset")) == 2, m=m)
         await until(lambda: staged_comments(m), m=m)
@@ -1229,6 +1231,8 @@ SERVING_HISTORY = HISTORY.with_name("buffer_history_serving.json")
 SOURCES_HISTORY = HISTORY.with_name("buffer_history_m.json")
 SLOT_FIRST_HISTORY = HISTORY.with_name("buffer_history_s.json")
 REUSE_HISTORY = HISTORY.with_name("buffer_history_reuse.json")
+SLOT_GATE_HISTORY = HISTORY.with_name("buffer_history_slot_gate.json")
+SLOTS_IN_PLAY_HISTORY = HISTORY.with_name("buffer_history_slots_in_play.json")
 PREP_RESULTS_HISTORY = HISTORY.with_name("prep_history_r.json")
 
 
@@ -1240,8 +1244,9 @@ def _scrub(obj):
 
 async def test_replay_buffer_history(recorder):
     """The recorded go → plan → approve → sourcing → ready run (with a manual drop) must replay on today's
-    MiaBuffer. Re-record after an intended change guarded by workflow.patched():
-    MIA_BUFFERS_RECORD_HISTORY=1 pytest tests/test_buffers_workflows.py -k replay"""
+    MiaBuffer. An intended change is guarded by workflow.patched() and gets a replay test and a fixture of its own.
+    Its fixture was recorded with the command below and is never recorded again (docs/development.md):
+    MIA_BUFFERS_RECORD_HISTORY=1 pixi run pytest tests/test_buffers_workflows.py::test_replay_buffer_history"""
     if os.environ.get("MIA_BUFFERS_RECORD_HISTORY"):
         m = Mocks()
         async with started(recorder, m) as h:
@@ -1256,8 +1261,9 @@ async def test_replay_buffer_history(recorder):
 
 async def test_replay_buffer_history_c(recorder):
     """The go → ready run under the `c-cache` patch: u937 waits once for its raw lock and stages online,
-    bcss is dropped by hand; as test_replay_buffer_history. Re-record this one alone, so the older fixture keeps
-    the unpatched path: MIA_BUFFERS_RECORD_HISTORY=1 pixi run pytest tests/test_buffers_workflows.py -k replay_buffer_history_c"""
+    bcss is dropped by hand; as test_replay_buffer_history.
+    Its fixture was recorded with the command below and is never recorded again (docs/development.md):
+    MIA_BUFFERS_RECORD_HISTORY=1 pixi run pytest tests/test_buffers_workflows.py::test_replay_buffer_history_c"""
     if os.environ.get("MIA_BUFFERS_RECORD_HISTORY"):
         m = Mocks(locks={"u937": [HELD, LockTaken(True)]})
         async with started(recorder, m) as h:
@@ -1273,8 +1279,9 @@ async def test_replay_buffer_history_c(recorder):
 
 
 async def test_replay_buffer_history_k(recorder):
-    """The staged gate (spec §15): a `go` round stages u937, stops at `staged`, and the approve serves it. Re-record
-    this one alone: MIA_BUFFERS_RECORD_HISTORY=1 pixi run pytest tests/test_buffers_workflows.py -k replay_buffer_history_k"""
+    """The staged gate (spec §15): a `go` round stages u937, stops at `staged`, and the approve serves it.
+    Its fixture was recorded with the command below and is never recorded again (docs/development.md):
+    MIA_BUFFERS_RECORD_HISTORY=1 pixi run pytest tests/test_buffers_workflows.py::test_replay_buffer_history_k"""
     if os.environ.get("MIA_BUFFERS_RECORD_HISTORY"):
         m = Mocks(plan=ONLY_U937)
         async with started(recorder, m, signal="go") as h:
@@ -1287,9 +1294,9 @@ async def test_replay_buffer_history_k(recorder):
 async def test_replay_buffer_history_serving(recorder):
     """A run under `serving-state` and `keeper-retires-serving` (spec buffer-states): a `go` round stages u937 and
     is approved to `serving` with no event beside its stage write, an `idle` is dropped, a `keep` is refused, and
-    the keeper's retire of the serving version retires it. Re-record this one alone, so the older fixtures keep
-    their paths:
-    MIA_BUFFERS_RECORD_HISTORY=1 pixi run pytest tests/test_buffers_workflows.py -k replay_buffer_history_serving"""
+    the keeper's retire of the serving version retires it.
+    Its fixture was recorded with the command below and is never recorded again (docs/development.md):
+    MIA_BUFFERS_RECORD_HISTORY=1 pixi run pytest tests/test_buffers_workflows.py::test_replay_buffer_history_serving"""
     if os.environ.get("MIA_BUFFERS_RECORD_HISTORY"):
         m = Mocks(plan=ONLY_U937)
         async with started(recorder, m, signal="go") as h:
@@ -1327,8 +1334,9 @@ def two_sources() -> Mocks:
 
 async def test_replay_buffer_history_m(recorder):
     """A run under the `m-sources` patch (stage slots by source): two datasets of one host are staged one after
-    the other beside a third of another host. Re-record this one alone, so the older fixtures keep their paths:
-    MIA_BUFFERS_RECORD_HISTORY=1 pixi run pytest tests/test_buffers_workflows.py -k replay_buffer_history_m"""
+    the other beside a third of another host.
+    Its fixture was recorded with the command below and is never recorded again (docs/development.md):
+    MIA_BUFFERS_RECORD_HISTORY=1 pixi run pytest tests/test_buffers_workflows.py::test_replay_buffer_history_m"""
     if os.environ.get("MIA_BUFFERS_RECORD_HISTORY"):
         m = two_sources()
         async with started(recorder, m) as h:
@@ -1343,9 +1351,9 @@ async def test_replay_buffer_history_m(recorder):
 
 async def test_replay_buffer_history_s(recorder):
     """A run under the `slot-lock` patch (the stage slot before the record's lock): a `go` round finds u937's raw
-    lock held with its slot in hand, gives the slot back for one tick, then stages it. Re-record this one alone,
-    so the older fixtures keep their paths:
-    MIA_BUFFERS_RECORD_HISTORY=1 pixi run pytest tests/test_buffers_workflows.py -k replay_buffer_history_s"""
+    lock held with its slot in hand, gives the slot back for one tick, then stages it.
+    Its fixture was recorded with the command below and is never recorded again (docs/development.md):
+    MIA_BUFFERS_RECORD_HISTORY=1 pixi run pytest tests/test_buffers_workflows.py::test_replay_buffer_history_s"""
     if os.environ.get("MIA_BUFFERS_RECORD_HISTORY"):
         m = Mocks(plan=ONLY_U937, locks={"u937": [HELD, LockTaken(True)]})
         async with started(recorder, m, signal="go") as h:
@@ -1362,8 +1370,9 @@ async def test_replay_buffer_history_s(recorder):
 async def test_replay_buffer_history_reuse(recorder):
     """A run under the `reuse-lock` patch (a pyramid on disk is registered under the record's lock): a `go` round
     finds u937's pyramid staged and its lock held, waits a tick, registers under the lock, is told the lock was
-    lost, waits as a lock waiter does, and looks and registers again. Re-record this one alone, so the older fixtures keep their paths:
-    MIA_BUFFERS_RECORD_HISTORY=1 pixi run pytest tests/test_buffers_workflows.py -k replay_buffer_history_reuse"""
+    lost, waits as a lock waiter does, and looks and registers again.
+    Its fixture was recorded with the command below and is never recorded again (docs/development.md):
+    MIA_BUFFERS_RECORD_HISTORY=1 pixi run pytest tests/test_buffers_workflows.py::test_replay_buffer_history_reuse"""
     if os.environ.get("MIA_BUFFERS_RECORD_HISTORY"):
         on_disk = BindingInfo(True, "/s/u937.yaml", "bh", ["zenodo.org"], sources=["zenodo.org"], staged=True)
         m = Mocks(
@@ -1460,7 +1469,6 @@ async def test_timeout_lets_a_staging_job_finish_then_announces_ready(env):
 # --- the raw-cache lock, the quota wait, the stage ---------------------------------------
 
 ONLY_U937 = PlanResult(True, [], [DatasetPlan("u937", "confocal", 1.0, False)], 1, levels=[1], patch=64)
-U937_URL = "https://zenodo.org/u937.zip"
 OWNER = "mia-buffers i7-e11 u937"
 HELD = LockTaken(False, "mia-buffers i9-e9 rec")
 
@@ -1763,24 +1771,77 @@ async def test_a_dataset_refused_a_host_its_first_binding_did_not_name_waits_for
     assert list(m.looked[0].values()) == [["cdn.example.net"]]
 
 
-async def test_the_staged_gate_opens_over_a_dataset_that_waits_for_a_host_slot(env):
-    """A dataset that waits for a slot has no job and holds nothing, as one that waits for a lock: other rounds'
-    jobs fill the host. The gate opens over it, it is named as waiting, and it joins once a look finds room."""
-    two = [DatasetPlan("first", "TEM", 0.6, False), DatasetPlan("second", "TEM", 0.4, False)]
-    m = Mocks(
-        plan=PlanResult(True, [], two, 1, levels=[1], patch=64),
-        reservations={"stage": [Reservation(True), ZENODO_FULL, Reservation(True)]},
-    )
+def one_waits_for_a_slot(heavy=0.6, **plan) -> Mocks:
+    """Two datasets, `first` with the share `heavy` of the weight: `second` is refused a host slot once and
+    waits, and gets one at the round's next look."""
+    two = [DatasetPlan("first", "TEM", heavy, False), DatasetPlan("second", "TEM", 1 - heavy, False)]
+    plan = PlanResult(True, [], two, 1, levels=[1], patch=64, **plan)
+    return Mocks(plan=plan, reservations={"stage-second": [ZENODO_FULL, Reservation(True)]})
+
+
+async def test_a_dataset_that_waits_for_a_slot_keeps_the_gate_shut(env):
+    """A dataset that waits for a slot is work the round still has to do: it is in play and unfinished, so the
+    round stays at `sourcing` over it and is offered at `staged` once a look found room and it landed."""
+    m = one_waits_for_a_slot()
+    async with started(env, m, signal="go") as h:
+        await until(lambda: len(m.of("register_dataset")) == 1, m=m)
+        await settled(h, m)
+        state = await h.query(MiaBuffer.status)
+        assert sorted(d.status for d in state.datasets) == ["servable", "waiting-slot"]
+        assert m.stages == ["planning", "sourcing"]
+        await env.sleep(timedelta(minutes=5))
+        await idle(h, m, "staged")
+        assert {d.status for d in (await h.query(MiaBuffer.status)).datasets} == {"servable"}
+    assert "Waiting" not in m.of("set_stage")[-1][2] and "Still running" not in m.of("set_stage")[-1][2]
+
+
+async def test_a_slot_wait_is_unfinished_weight_at_an_open_gate(env):
+    """`second` holds 5% of the weight and waits for a slot: under `ready.finished_weight` 0.9 the gate opens,
+    and the board counts it with the datasets that still run, not with those that wait for something outside
+    the round."""
+    m = one_waits_for_a_slot(heavy=0.95, finished_weight=0.9)
     async with started(env, m, signal="go") as h:
         await idle(h, m, "staged")
         state = await h.query(MiaBuffer.status)
-        assert sorted(d.status for d in state.datasets) == ["servable", "waiting-slot"]
-        (waits,) = [d.record for d in state.datasets if d.status == "waiting-slot"]
-        assert f"Waiting: `{waits}`" in m.of("set_stage")[-1][2]
-        await env.sleep(timedelta(minutes=5))
-        await until(lambda: len(m.of("register_dataset")) == 2, m=m)
-        await settled(h, m)
-        assert {d.status for d in (await h.query(MiaBuffer.status)).datasets} == {"servable"}
+        board = m.of("set_stage")[-1][2]
+    assert sorted(d.status for d in state.datasets) == ["servable", "waiting-slot"]
+    assert "Still running: 1 dataset." in board and "Waiting:" not in board
+    assert "Of the weight in play: 95% servable, 0% failed, 5% unfinished (ready.finished_weight 0.9)." in board
+
+
+async def test_replay_buffer_history_slot_gate(recorder):
+    """A run from before `slots-in-play`: its gate opened over a dataset that waited for a host slot, which
+    joined at the round's next look. It replays as it ran.
+    Its fixture was recorded with the command below and is never recorded again (docs/development.md):
+    MIA_BUFFERS_RECORD_HISTORY=1 pixi run pytest tests/test_buffers_workflows.py::test_replay_buffer_history_slot_gate"""
+    if os.environ.get("MIA_BUFFERS_RECORD_HISTORY"):
+        m = one_waits_for_a_slot()
+        async with started(recorder, m, signal="go") as h:
+            await idle(h, m, "staged")
+            await recorder.sleep(timedelta(minutes=5))
+            await until(lambda: len(m.of("register_dataset")) == 2, m=m)
+            await settled(h, m)
+            SLOT_GATE_HISTORY.write_text(json.dumps(_scrub((await h.fetch_history()).to_json_dict()), indent=1) + "\n")
+    history = WorkflowHistory.from_json("buffers-slot-gate", SLOT_GATE_HISTORY.read_text())
+    await Replayer(workflows=[MiaBuffer]).replay_workflow(history)
+
+
+async def test_replay_buffer_history_slots_in_play(recorder):
+    """A run under `slots-in-play`: the round stays at `sourcing` while a dataset waits for a host slot and is
+    offered at `staged` once it landed.
+    Its fixture was recorded with the command below and is never recorded again (docs/development.md):
+    MIA_BUFFERS_RECORD_HISTORY=1 pixi run pytest tests/test_buffers_workflows.py::test_replay_buffer_history_slots_in_play"""
+    if os.environ.get("MIA_BUFFERS_RECORD_HISTORY"):
+        m = one_waits_for_a_slot()
+        async with started(recorder, m, signal="go") as h:
+            await until(lambda: len(m.of("register_dataset")) == 1, m=m)
+            await settled(h, m)
+            await recorder.sleep(timedelta(minutes=5))
+            await idle(h, m, "staged")
+            text = json.dumps(_scrub((await h.fetch_history()).to_json_dict()), indent=1)
+            SLOTS_IN_PLAY_HISTORY.write_text(text + "\n")
+    history = WorkflowHistory.from_json("buffers-slots-in-play", SLOTS_IN_PLAY_HISTORY.read_text())
+    await Replayer(workflows=[MiaBuffer]).replay_workflow(history)
 
 
 async def test_a_dataset_that_would_start_to_wait_for_a_slot_after_the_timeout_is_dropped(env):
@@ -2237,7 +2298,7 @@ async def test_degraded_rebuilds_from_the_raw_cache(env):
         await approve(h, m)
         await ready(h, m)
         await h.signal(MiaBuffer.degraded, DegradedSignal(["u937"], "pyramid missing: u937/v0.zarr", "i7-e11"))
-        await until(lambda: any(c[0] == "rebuilt u937" for c in m.of("comment")), m=m)
+        await until(lambda: any(c[0] == "rebuilt 1 dataset" for c in m.of("comment")), m=m)
         await h.signal(MiaBuffer.degraded, DegradedSignal(["u937"], "pyramid missing: u937/v0.zarr", "i7-e11"))
         await until(lambda: len(m.of("missing_records")) == 3, m=m)
         await settled(h, m)
@@ -2263,7 +2324,7 @@ async def test_degraded_manual_dataset_rebuilds_without_a_new_drop(env):
         await h.signal(MiaBuffer.dropped, "bcss")
         await ready(h, m)
         await h.signal(MiaBuffer.degraded, DegradedSignal(["bcss"], "pyramid missing: bcss/v0.zarr"))
-        await until(lambda: any(c[0] == "rebuilt bcss" for c in m.of("comment")), m=m)
+        await until(lambda: any(c[0] == "rebuilt 1 dataset" for c in m.of("comment")), m=m)
         state = await h.query(MiaBuffer.status)
     assert len(m.of("comment_drop")) == 1 and m.of("verify_drop") == [("bcss",)]
     assert dataset(state, "bcss").rebuilds == 1 and m.of("prepare_stage") == [("bcss",), ("bcss", 1)]
@@ -2275,7 +2336,7 @@ async def test_a_rebuild_reads_upstream_and_does_not_ask_for_the_raw_cache(env):
         await approve(h, m)
         await ready(h, m)
         await h.signal(MiaBuffer.degraded, DegradedSignal(["u937"], "pyramid missing: u937/v0.zarr", "i7-e11"))
-        await until(lambda: any(c[0] == "rebuilt u937" for c in m.of("comment")), m=m)
+        await until(lambda: any(c[0] == "rebuilt 1 dataset" for c in m.of("comment")), m=m)
         state = await h.query(MiaBuffer.status)
     assert not m.of("raw_ready") and dataset(state, "u937").status == "servable"
     rebuild = m.of("submit")[1][1]
@@ -2292,7 +2353,7 @@ async def test_a_rebuild_follows_the_binding_not_the_plans_manual_mark(env):
         await approve(h, m)
         await ready(h, m)
         await h.signal(MiaBuffer.degraded, DegradedSignal(["u937"], "pyramid missing: u937/v0.zarr", "i7-e11"))
-        await until(lambda: any(c[0] == "rebuilt u937" for c in m.of("comment")), m=m)
+        await until(lambda: any(c[0] == "rebuilt 1 dataset" for c in m.of("comment")), m=m)
         state = await h.query(MiaBuffer.status)
     assert not m.of("raw_ready") and not m.of("comment_drop") and dataset(state, "u937").status == "servable"
     assert [args[1].hosts for args in m.of("submit")] == [["zenodo.org"]] * 2
@@ -2341,7 +2402,7 @@ async def test_degraded_without_dropped_files_is_stopped_only_below_the_floor(en
         state = await h.query(MiaBuffer.status)
     assert m.of("raw_ready") == [("a",), ("b",)] and dataset(state, "b").status == "failed"
     detail = m.of("set_stage")[-1][1]
-    assert "a, b" in detail and "TEM" in detail
+    assert "): 2 datasets;" in detail and "TEM" in detail
 
 
 async def test_waiters_share_one_ticker(env):
@@ -2490,7 +2551,7 @@ async def test_a_rebuild_another_buffer_finished_while_this_one_waited_is_reused
         await h.signal(MiaBuffer.degraded, DegradedSignal(["u937"], "pyramid missing: u937/v0.zarr", "i7-e11"))
         await waits_on_lock(h, "u937")
         await env.sleep(timedelta(minutes=3))
-        await until(lambda: any(c[0] == "rebuilt u937" for c in m.of("comment")), m=m)
+        await until(lambda: any(c[0] == "rebuilt 1 dataset" for c in m.of("comment")), m=m)
         state = await h.query(MiaBuffer.status)
     assert len(m.of("submit")) == 1 and m.of("prepare_stage") == [("u937",)]
     assert m.of("read_stage") == [("u937",), ("u937", 1)] and len(m.of("register_dataset")) == 2
@@ -2570,15 +2631,16 @@ async def test_a_lifecycle_label_while_sourcing_is_refused_at_once(env):
 async def test_replay_buffer_history_d_rebuild(recorder):
     """The degraded path under `d-lifecycle` and `d-tick`: ready, the keeper finds u937's pyramid gone, it is still
     missing when asked again under the raw lock, so it is staged again with a job of its own and the buffer stays
-    ready; as test_replay_buffer_history. Re-record this one alone:
-    MIA_BUFFERS_RECORD_HISTORY=1 pixi run pytest tests/test_buffers_workflows.py -k replay_buffer_history_d_rebuild"""
+    ready; as test_replay_buffer_history.
+    Its fixture was recorded with the command below and is never recorded again (docs/development.md):
+    MIA_BUFFERS_RECORD_HISTORY=1 pixi run pytest tests/test_buffers_workflows.py::test_replay_buffer_history_d_rebuild"""
     if os.environ.get("MIA_BUFFERS_RECORD_HISTORY"):
         m = Mocks(plan=ONLY_U937, missing=[["u937"]])
         async with started(recorder, m) as h:
             await approve(h, m)
             await ready(h, m)
             await h.signal(MiaBuffer.degraded, DegradedSignal(["u937"], "pyramid missing: u937/v0.zarr", "i7-e11"))
-            await until(lambda: any(c[0] == "rebuilt u937" for c in m.of("comment")), m=m)
+            await until(lambda: any(c[0] == "rebuilt 1 dataset" for c in m.of("comment")), m=m)
             await until(lambda: m.board.count(("u937", "servable")) == 2, m=m)  # the rebuild is on the board
             assert len(m.of("submit")) == 2 and len(m.of("missing_records")) == 2
             REBUILD_HISTORY.write_text(json.dumps(_scrub((await h.fetch_history()).to_json_dict()), indent=1) + "\n")
@@ -2763,7 +2825,7 @@ async def test_prep_round_opens_nudges_and_closes_done(env):
     assert round_id == "p8-e21" and [o.outcome for o in outcomes] == ["opened", "prepared", "in-progress"]
     # b settled at the nudge; every record is looked at once more before the request ends
     assert m.of("prep_status") == [(["a", "c"],), (["a", "c"],), (["a", "b", "c"],)]
-    assert "`a`" in m.of("set_prep_stage")[-1][1] and "`b`" in m.of("set_prep_stage")[-1][1]
+    assert m.of("set_prep_stage")[-1][0] == "done" and "requested datasets are prepared" in m.of("result")[-1][1]
     assert m.of("refuse_label") == [("prep:go", workflows.BUSY, "22")]
     assert state.settled == {"a": "prepared", "b": "prepared", "c": "prepared"} and state.stage == "done"
     # `requested` is the request's one pass: the write that sets `done` carries its result
@@ -2781,8 +2843,8 @@ async def test_prep_stopped_on_timeout(env):
         await prep_settled(h, m, "stopped")
         state = await h.query(workflows.MiaPrep.status)
     detail = m.of("set_prep_stage")[-1][1]
-    assert m.stages == ["requested", "stopped"] and "`b`" in detail and "`c`" in detail and "`a`" not in detail
-    assert "`b` (working)" in detail and state.settled == {"a": "prepared", "c": "needs human"}
+    assert m.stages == ["requested", "stopped"] and "says why: 1 dataset; not prepared after" in detail
+    assert detail.endswith("days: 1 dataset") and state.settled == {"a": "prepared", "c": "needs human"}
     # the write that sets `stopped` carries the pass that ended there, with what it came to
     assert m.of("result") == [("requested", "1 of 3 requested datasets are prepared.", "stopped")]
 
@@ -2794,7 +2856,7 @@ async def test_prep_is_done_when_each_dataset_is_prepared_or_shelved(env):
     async with prep_started(env, m) as h:
         await polled(env, m, 1)
         await prep_settled(h, m, "done")
-    assert m.stages == ["requested", "done"] and m.of("set_prep_stage")[-1][1] == "prepared: `a`; shelved: `b`, `c`"
+    assert m.stages == ["requested", "done"] and m.of("set_prep_stage")[-1][1] == ""
     assert m.of("result") == [("requested", "1 of 3 requested datasets are prepared, 2 shelved.", "done")]
 
 
@@ -2836,16 +2898,16 @@ async def test_prep_follows_a_dataset_that_was_revoked_after_it_settled(env):
     assert state.settled == {"a": "prepared", "b": "prepared", "c": "shelved"}
 
 
-async def test_prep_stops_naming_a_dataset_that_stays_revoked(env):
+async def test_prep_stops_on_a_dataset_that_stays_revoked(env):
     """Every dataset had settled when the request started, and a's saved set was rejected since with no rework
-    that prepares it: the request rests at `stopped` naming a, never at `done`."""
+    that prepares it: the request rests at `stopped` counting a, never at `done`."""
     statuses = {"a": "revoked", "b": "prepared", "c": "shelved"}
     outcomes = {"a": PrepOutcome("a", "prepared"), "b": PrepOutcome("b", "prepared"), "c": PrepOutcome("c", "shelved")}
     m = PrepMocks(outcomes=outcomes, statuses=statuses, days=SHORT_DAYS)
     async with prep_started(env, m) as h:
         await prep_settled(h, m, "stopped")
         state = await h.query(workflows.MiaPrep.status)
-    assert m.stages == ["requested", "stopped"] and "`a` (revoked)" in m.of("set_prep_stage")[-1][1]
+    assert m.stages == ["requested", "stopped"] and m.of("set_prep_stage")[-1][1].endswith("days: 1 dataset")
     assert state.settled == {"b": "prepared", "c": "shelved"}
 
 
@@ -2871,7 +2933,7 @@ async def test_a_stopped_request_moves_to_done_when_told_its_datasets_settled(en
         await h.signal(workflows.MiaPrep.go, ev("go", "21"))  # a redelivery, sent to see the recheck was handled
         await settled(h, m)
     assert m.of("prep_status") == [(["c"],), *[(["a", "b", "c"],)] * 4]
-    detail = "2 of 3 requested datasets are prepared, 1 shelved. prepared: `a`, `b`; shelved: `c`"
+    detail = "2 of 3 requested datasets are prepared, 1 shelved."
     assert m.of("set_prep_stage")[-1] == ("done", detail)
     assert state.stage == "done" and state.settled == {"a": "prepared", "b": "prepared", "c": "shelved"}
 
@@ -2910,7 +2972,9 @@ async def test_prep_a_failed_nudge_settles_that_record_alone(env):
     # the poll, the last look at every record, the look as it rests
     assert m.of("prep_status") == [(["a"],), (["a", "b", "c"],), (["a", "b", "c"],)]
     detail = m.of("set_prep_stage")[-1][1]
-    assert "`b`, `c`" in detail and "unclear modality" not in detail  # the outcomes table has each one's reason
+    assert (
+        "says why: 2 datasets" in detail and "unclear modality" not in detail
+    )  # the outcomes table has each one's reason
     assert "`a`" not in detail and state.settled == {"a": "prepared", "b": "needs human", "c": "needs human"}
 
 
@@ -2932,8 +2996,8 @@ async def test_prep_follows_a_dataset_until_its_status_says_a_human_is_needed(en
     assert m.of("prep_status")[:4] == [(["a", "b", "c"],), (["a", "b"],), (["a"],), (["a"],)]
     assert state.settled == {"a": "needs human", "b": "stopped", "c": "prepared"}
     detail = m.of("set_prep_stage")[-1][1]
-    assert "needs a human, the outcomes table or its dataset's page says why: `a`" in detail
-    assert "its round was ended and it is not prepared: `b`" in detail and "`c`" not in detail
+    assert "needs a human, the outcomes table or its dataset's page says why: 1 dataset" in detail
+    assert "its round was ended and it is not prepared: 1 dataset" in detail and "not prepared after" not in detail
 
 
 async def test_prep_cancel_stops_opening_issues(env):
@@ -2972,8 +3036,9 @@ async def test_buffer_fails_an_unprepared_record_instead_of_waiting(env):
 
 
 async def test_replay_prep_history(recorder):
-    """The recorded prep:go → requested → polls → done run must replay on today's MiaPrep. Re-record this one alone:
-    MIA_BUFFERS_RECORD_HISTORY=1 pixi run pytest tests/test_buffers_workflows.py -k replay_prep_history"""
+    """The recorded prep:go → requested → polls → done run must replay on today's MiaPrep.
+    Its fixture was recorded with the command below and is never recorded again (docs/development.md):
+    MIA_BUFFERS_RECORD_HISTORY=1 pixi run pytest tests/test_buffers_workflows.py::test_replay_prep_history"""
     if os.environ.get("MIA_BUFFERS_RECORD_HISTORY"):
         m = prep_round()
         async with prep_started(recorder, m) as h:
@@ -2986,8 +3051,8 @@ async def test_replay_prep_history(recorder):
 
 async def test_replay_prep_history_r(recorder):
     """The prep:go → requested → polls → done run under the `stage-results` patch, as test_replay_prep_history.
-    Re-record this one alone, so the older fixtures keep their paths:
-    MIA_BUFFERS_RECORD_HISTORY=1 pixi run pytest tests/test_buffers_workflows.py -k replay_prep_history_r"""
+    Its fixture was recorded with the command below and is never recorded again (docs/development.md):
+    MIA_BUFFERS_RECORD_HISTORY=1 pixi run pytest tests/test_buffers_workflows.py::test_replay_prep_history_r"""
     if os.environ.get("MIA_BUFFERS_RECORD_HISTORY"):
         m = prep_round()
         async with prep_started(recorder, m) as h:
@@ -3001,8 +3066,9 @@ async def test_replay_prep_history_r(recorder):
 
 async def test_replay_buffer_history_e(recorder):
     """The run under `e-prep`: b has no binding and fails at once, a alone makes the buffer ready; as
-    test_replay_buffer_history. Re-record this one alone:
-    MIA_BUFFERS_RECORD_HISTORY=1 pixi run pytest tests/test_buffers_workflows.py -k replay_buffer_history_e"""
+    test_replay_buffer_history.
+    Its fixture was recorded with the command below and is never recorded again (docs/development.md):
+    MIA_BUFFERS_RECORD_HISTORY=1 pixi run pytest tests/test_buffers_workflows.py::test_replay_buffer_history_e"""
     if os.environ.get("MIA_BUFFERS_RECORD_HISTORY"):
         m = Mocks(plan=ONE_GROUP, unbound={"b"})
         async with started(recorder, m) as h:
@@ -3134,7 +3200,7 @@ async def test_a_revoked_signal_unregisters_the_record_and_serves_on_at_the_floo
         state = await h.query(MiaBuffer.status)
     assert m.of("unregister_volumes") == [("i7-e11", "a")]
     assert dataset(state, "a").status == "failed" and dataset(state, "a").reason == "revoked: quarantined: a/v0.zarr"
-    assert state.stage == "serving" and any("serving without `a`" in c[0] for c in m.of("comment"))
+    assert state.stage == "serving" and any("serving without 1 dataset" in c[0] for c in m.of("comment"))
 
 
 async def test_a_revoked_signal_below_the_floor_is_stopped(env):
@@ -3319,8 +3385,9 @@ async def test_cancel_while_a_stage_job_is_being_submitted_kills_the_job_that_wa
 
 
 async def test_replay_buffer_history_cancel(recorder):
-    """A go round cancelled while a stage job ran and a dataset waited for its files. Re-record this one alone:
-    MIA_BUFFERS_RECORD_HISTORY=1 pixi run pytest tests/test_buffers_workflows.py -k replay_buffer_history_cancel"""
+    """A go round cancelled while a stage job ran and a dataset waited for its files.
+    Its fixture was recorded with the command below and is never recorded again (docs/development.md):
+    MIA_BUFFERS_RECORD_HISTORY=1 pixi run pytest tests/test_buffers_workflows.py::test_replay_buffer_history_cancel"""
     if os.environ.get("MIA_BUFFERS_RECORD_HISTORY"):
         m = Mocks(gate=asyncio.Event(), gate_on="stage-u937")
         async with started(recorder, m, signal="go") as h:
@@ -3540,8 +3607,9 @@ async def test_a_redelivered_retire_is_dropped(env):
 
 async def test_replay_buffer_history_retire(recorder):
     """A go round retired while a stage job ran and a dataset waited for its files, then a retire of the retired
-    buffer. Re-record this one alone:
-    MIA_BUFFERS_RECORD_HISTORY=1 pixi run pytest tests/test_buffers_workflows.py -k replay_buffer_history_retire"""
+    buffer.
+    Its fixture was recorded with the command below and is never recorded again (docs/development.md):
+    MIA_BUFFERS_RECORD_HISTORY=1 pixi run pytest tests/test_buffers_workflows.py::test_replay_buffer_history_retire"""
     if os.environ.get("MIA_BUFFERS_RECORD_HISTORY"):
         m = Mocks(gate=asyncio.Event(), gate_on="stage-u937", live=["i7-e5"])
         async with started(recorder, m, signal="go") as h:
@@ -3583,9 +3651,9 @@ async def test_cancelling_a_request_cancels_the_dataset_rounds_it_started_and_a_
 
 async def test_replay_prep_history_final(recorder):
     """A request that looks at every record before it ends (`prep-final-look`) and follows one that was revoked
-    meanwhile, as test_prep_follows_a_dataset_that_was_revoked_after_it_settled. Re-record this one alone, so
-    the older fixtures keep their paths:
-    MIA_BUFFERS_RECORD_HISTORY=1 pixi run pytest tests/test_buffers_workflows.py -k replay_prep_history_final"""
+    meanwhile, as test_prep_follows_a_dataset_that_was_revoked_after_it_settled.
+    Its fixture was recorded with the command below and is never recorded again (docs/development.md):
+    MIA_BUFFERS_RECORD_HISTORY=1 pixi run pytest tests/test_buffers_workflows.py::test_replay_prep_history_final"""
     if os.environ.get("MIA_BUFFERS_RECORD_HISTORY"):
         m = revoked_meanwhile()
         async with prep_started(recorder, m) as h:
@@ -3598,8 +3666,9 @@ async def test_replay_prep_history_final(recorder):
 
 
 async def test_replay_prep_history_cancel(recorder):
-    """A request cancelled mid-round. Re-record this one alone:
-    MIA_BUFFERS_RECORD_HISTORY=1 pixi run pytest tests/test_buffers_workflows.py -k replay_prep_history_cancel"""
+    """A request cancelled mid-round.
+    Its fixture was recorded with the command below and is never recorded again (docs/development.md):
+    MIA_BUFFERS_RECORD_HISTORY=1 pixi run pytest tests/test_buffers_workflows.py::test_replay_prep_history_cancel"""
     if os.environ.get("MIA_BUFFERS_RECORD_HISTORY"):
         m = PrepMocks(records=["a", "b"], slow=("b",))
         async with prep_started(recorder, m) as h:

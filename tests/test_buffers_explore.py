@@ -84,9 +84,9 @@ def plan_row(record: str, **fields) -> dict:
 PLAN = {
     "rows": [
         plan_row("c", admitted=False, rule="not prepared", prepared="unprepared", bytes=30, positions=7),
-        plan_row("a", positions=10, weight=0.75, bytes=100),
+        plan_row("a", positions=10, weight=0.75, bytes=100, planned_bytes=40),
         plan_row("e", admitted=False, rule="record unreadable: boom", fit=None, prepared="unprepared"),
-        plan_row("b", positions=5, weight=0.25, bytes=50, modality_group="confocal"),
+        plan_row("b", positions=5, weight=0.25, bytes=50, planned_bytes=2, modality_group="confocal"),
         plan_row("d", fit={"ok": False, "reason": "footprint 4096 px exceeds the 1024 px array"}, prepared="stopped"),
     ],
     "excluded": {"dims 3D not in ['2D']": 4, "license unknown and allow_unknown is false": 2},
@@ -122,6 +122,7 @@ def test_the_plan_summary_counts_over_every_row() -> None:
     assert (summary["fitting"], summary["pool"], summary["prepared"], summary["in_progress"]) == (3, 2, 2, 0)
     assert (summary["unprepared"], summary["needs_human"], summary["not_prepared"]) == (1, 0, 1)
     assert (summary["bytes_fitting"], summary["bytes_pool"]) == (180, 150)  # the datasets' size upstream
+    assert summary["bytes_staged"] == 42  # what the pool's planned crops hold once staged, uncompressed
     assert "bytes_to_fetch" not in summary  # a stage reads what its crops touch: no dataset is fetched
     assert (summary["dims"], summary["capacity"]) == (["2D"], 22)
     assert [(step["label"], step["value"], step.get("remaining")) for step in summary["funnel"]] == [

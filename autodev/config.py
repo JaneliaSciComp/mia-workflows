@@ -1,4 +1,4 @@
-"""autodev configuration: autodev.yaml, with a few environment-variable overrides.
+"""autodev configuration: the service's block of mia.yaml, with a few environment-variable overrides.
 
 Secrets are never in the YAML file. They come from the environment, from ./.env, or from key files whose
 paths the YAML names. The pydantic models validate the file and normalize paths on load, so the rest of the
@@ -13,7 +13,6 @@ import sys
 from pathlib import Path
 from typing import Literal, Protocol
 
-import yaml
 from pydantic import BaseModel, ValidationError, model_validator
 
 from mia_core.config import PROJECT_DIR as PROJECT_DIR
@@ -24,7 +23,6 @@ from mia_core.layout import Layout
 
 # environment variable -> the YAML key path it overrides
 _ENV_OVERRIDES = {
-    "AUTODEV_DEPLOYMENT": ("deployment",),
     "TEMPORAL_ADDRESS": ("temporal", "address"),
     "AUTODEV_TEMPORAL_VIA_PROXY": ("temporal", "via_https_proxy"),
 }
@@ -38,16 +36,6 @@ STAGES = {
     "answered": ("c2e0c6", "autodev: looked into it, nothing to change"),
     "done": ("5319e7", "autodev: merged"),
 }
-
-
-# Public file contents, read only: the one GitHub host a job may get, and only for a dataset a person approved it for.
-RAW_GITHUB = "raw.githubusercontent.com"
-
-
-def is_github_host(host: str) -> bool:
-    """True for github.com, githubusercontent.com and any of their subdomains."""
-    host = host.strip().lower().rstrip(".")
-    return any(host == base or host.endswith("." + base) for base in ("github.com", "githubusercontent.com"))
 
 
 class GitHubCfg(BaseModel):
@@ -87,6 +75,17 @@ class AgentCfg(BaseModel):
     # where whoever asks for a fix leaves what the agent should look at: `<evidence_dir>/issue-<n>/` is mounted
     # read-only into the job of issue n when it exists (mia-data's judged crops, spec judge-decides §4.1)
     evidence_dir: Path | None = None  # the older name of `paths.evidence_root`
+
+
+USER_AGENT_ENV = "MIA_HARNESS_USER_AGENT"  # the job variable the harness reads its User-Agent from
+
+
+class NetworkCfg(BaseModel):
+    """What a job's requests say of the installation."""
+
+    # the whole User-Agent of every request a job's harness sends, as hosts are to see it: a name, then in
+    # brackets a page about the requests and an address to write to. Empty: the HTTP library's own
+    user_agent: str = "MIA workflows (+https://github.com/JaneliaSciComp/mia-workflows)"
 
 
 class GitHubAuth(Protocol):
@@ -130,13 +129,14 @@ class Deployment(Protocol):
 
 
 class Config(BaseModel):
-    """The whole autodev.yaml, validated, plus the derived names (labels, branches, markers) built from it."""
+    """An autodev service's config, validated, plus the derived names (labels, branches, markers) built from it."""
 
     deployment: str = "autodev"
     github: GitHubCfg
     temporal: TemporalCfg = TemporalCfg()
     paths: PathsCfg
     agent: AgentCfg = AgentCfg()
+    network: NetworkCfg = NetworkCfg()
     judge: JudgeCfg = JudgeCfg()
     service: ServiceCfg | None = None  # buffer-api, where the judge's assessments go (spec autonomous-gates §5)
 
@@ -194,9 +194,6 @@ class Config(BaseModel):
     def _check_agent(self) -> None:
         if self.agent.max_budget_usd is not None and self.agent.max_budget_usd <= 0:
             raise ValueError("agent.max_budget_usd must be positive")
-        for host in self.agent.allow_hosts:
-            if is_github_host(host):
-                raise ValueError(f"agent.allow_hosts: {host.strip()!r} would let the agent reach GitHub")
 
     def _check_mounts(self) -> None:
         """Extra mounts are read-only, absolute, and must not expose anything that holds credentials or trusted
@@ -255,23 +252,11 @@ class Config(BaseModel):
 
 
 def load_config(path: str | os.PathLike | None = None, *, service: str | None = None) -> Config:
-    """Load and validate the config, exiting with a readable message if it is missing or invalid.
-
-    With a service name (or $MIA_SERVICE) the config is that service's block of mia.yaml; otherwise autodev.yaml."""
+    """Load and validate service `service` (else $MIA_SERVICE) of the mia.yaml at `path` (else $MIA_CONFIG, else
+    mia.yaml in the checkout), exiting with a readable message if it is missing or invalid."""
     load_dotenv()
-    service = service or os.environ.get("MIA_SERVICE")
-    source: str | Path
-    if service:
-        source = f"{manifest_path(path)} (service {service})"
-        data = load_service_config(service, path)
-    else:
-        path = Path(path or os.environ.get("AUTODEV_CONFIG") or PROJECT_DIR / "autodev.yaml")
-        if not path.is_file():
-            sys.exit(
-                f"autodev: config not found at {path} (copy mia.yaml.example to mia.yaml and set MIA_SERVICE, or set $AUTODEV_CONFIG)"
-            )
-        source = path
-        data = yaml.safe_load(path.read_text()) or {}
+    data = load_service_config(service, path)
+    source = f"{manifest_path(path)} (service {data['deployment']})"
     for env_var, key_path in _ENV_OVERRIDES.items():
         if os.environ.get(env_var):
             node = data

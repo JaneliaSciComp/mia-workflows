@@ -72,11 +72,12 @@ def fits(volume: Volume, patch: int, levels: list[int]) -> str | None:
 
 
 def misplaced(volume: Volume, patch: int, sizes: dict[str, int]) -> str | None:
-    """Why a volume with a cut cannot be served, or None: every candidate has exactly the volume's size, which
-    along each axis is the buffer's (`sizes`), and every level of it, by the source voxels its start and size
-    cover, lies inside the volume and, along the cut axis, inside the range of the split it is listed under. So
-    no two splits share a voxel, with no pair of crops compared. A descriptor is served verbatim: what is wrong
-    with one would otherwise fail at a consumer."""
+    """Why a volume with a cut cannot be served, or None: every candidate has the buffer's `patch` and exactly
+    the volume's size, which along each axis is the buffer's (`sizes`), and every level of it, by the source
+    voxels its start and size cover, lies inside the volume and, along the cut axis, inside the range of the
+    split it is listed under. So no two splits share a voxel, with no pair of crops compared. A descriptor is
+    served verbatim and a reader takes a crop's edge from the descriptor's own `patch`: what is wrong with one
+    would otherwise fail at a consumer, and one of another patch would be read beyond what is checked here."""
     assert volume.cut is not None
     for axis, size in volume.size.items():
         if sizes.get(axis) != size:
@@ -88,6 +89,8 @@ def misplaced(volume: Volume, patch: int, sizes: dict[str, int]) -> str | None:
         low, high = ranges.get(split, (0, 0))
         for index, candidate in enumerate(candidates):
             where = f"{split} candidate {index}"
+            if candidate.get("patch") != patch:
+                return f"{where}: patch {candidate.get('patch')} where the buffer's is {patch}"
             if (candidate.get("size") or {}) != volume.size:
                 return f"{where}: size {candidate.get('size') or {}} where the volume's rule has {volume.size}"
             covered: list[tuple[str, int, int]] = []  # (axis, first source voxel, one past the last), per level
@@ -175,7 +178,7 @@ def draw_frozen(
     choices = [volume for volume in served if not volume.samples or taken[volume.id] < lengths[volume.id]]
     if not choices:
         return None
-    volume = rng.choices(choices, weights=[max(v.weight, 0.0) for v in choices])[0]
+    volume = rng.choices(choices, weights=[v.weight for v in choices])[0]
     index = None
     if volume.samples:
         index = rng.choice([i for i in range(lengths[volume.id]) if (volume.id, i) not in used])

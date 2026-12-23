@@ -1,4 +1,4 @@
-"""Rendering mia-buffers' issue comments: the plan, a manual-drop request, the staged board, the ready notice."""
+"""Rendering mia-buffers' timeline entries: the plan, a manual-drop request, the staged board, the ready notice."""
 
 from __future__ import annotations
 
@@ -8,7 +8,12 @@ from mia_buffers.models import StagedSummary
 from mia_buffers.plan import crop_text, human_bytes
 from mia_data.status import render_links, safe_text
 
-COMMENT_LIMIT = 60_000  # GitHub allows 65,536 characters; leave room for the marker and links
+COMMENT_LIMIT = 60_000  # the most characters of an entry: the plan's table and the staged board are cut to fit
+
+
+def counted(n: int, one: str = "dataset") -> str:
+    """`1 dataset`, `3 datasets`: a sentence counts the datasets, and a table names them."""
+    return f"{n} {one}{'' if n == 1 else 's'}"
 
 
 def _in_pool(row: dict) -> bool:
@@ -22,10 +27,9 @@ def _voxel(row: dict) -> str:
 
 
 def render_plan_comment(plan: dict, link: str | None, dropped: dict[str, str] | None = None) -> str:
-    """The plan as an issue comment: errors, warnings, the pool as a table (cut at COMMENT_LIMIT), a link to
+    """The plan as a timeline entry: errors, warnings, the pool as a table (cut at COMMENT_LIMIT), a link to
     the browsable copy of plan.md and plan.json. Each row says the dataset's dimensionality, the estimate of
-    what its crops stage (`planned_bytes`, uncompressed) and of what staging them reads from the source
-    (`source_bytes`), and the lines above the table what a crop of each
+    what its crops stage (`planned_bytes`, uncompressed), and the lines above the table what a crop of each
     dimensionality is and the estimate for the whole pool. The splits' names stand once, in the table's head:
     every row of a plan has the same ones in the same order, and a row gives its counts alone. `dropped` (record id -> reason) lists datasets that
     left the pool during sourcing; they are kept out of the table and the count."""
@@ -42,11 +46,9 @@ def render_plan_comment(plan: dict, link: str | None, dropped: dict[str, str] | 
     crops = sorted({(row.get("dims") or "", crop_text(row["plan_rule"])) for row in pool if row.get("plan_rule")})
     if crops:
         staged = human_bytes(sum(int(row.get("planned_bytes") or 0) for row in pool))
-        read = sum(int(row.get("source_bytes") or 0) for row in pool)  # 0 in a plan written before it was estimated
         head += [
             f"Crops {' · '.join(f'{dims}: {crop}' for dims, crop in crops)}. "
-            f"An estimated {staged} to stage in all, uncompressed"
-            + (f", reading at most {human_bytes(read)} from the sources." if read else "."),
+            f"An estimated {staged} to stage in all, uncompressed.",
             "",
         ]
     if plan.get("errors"):
@@ -58,9 +60,8 @@ def render_plan_comment(plan: dict, link: str | None, dropped: dict[str, str] | 
     tail = render_links({"Full plan": link}) if link else ""
     names = " / ".join((pool[0].get("splits") or {}) if pool else {})
     table = [
-        f"| id | dims | modality | voxel nm | weight | splits{f': {names}' if names else ''} | est. bytes "
-        "| est. read | notes |",
-        "|---|---|---|---|---|---|---:|---:|---|",  # the bytes are right-aligned
+        f"| id | dims | modality | voxel nm | weight | splits{f': {names}' if names else ''} | est. bytes | notes |",
+        "|---|---|---|---|---|---|---:|---|",  # the bytes are right-aligned
     ]
     budget = COMMENT_LIMIT - len("\n".join(head)) - len(tail) - 200
     truncated = False
@@ -70,7 +71,6 @@ def render_plan_comment(plan: dict, link: str | None, dropped: dict[str, str] | 
             f"| `{safe_text(row.get('id'))}` | {safe_text(row.get('dims') or '')} | "
             f"{safe_text(row.get('modality_group') or '')} | {_voxel(row)} | {float(row.get('weight') or 0):.5f} | "
             f"{splits} | {human_bytes(int(row['planned_bytes'])) if row.get('planned_bytes') else ''} | "
-            f"{human_bytes(int(row['source_bytes'])) if row.get('source_bytes') else ''} | "
             f"{safe_text('; '.join(row.get('notes') or []))} |"
         )
         if budget - len(line) - 1 < 0:
@@ -115,8 +115,9 @@ def render_staged(
 ) -> str:
     """The staged gate's comment (spec §15): every dataset's outcome (`(record, status, reason)`, a failure with its
     error), each weighting group's servable/total against `min_fraction` with the short ones marked, volumes per
-    split, bytes on disk, the datasets still waiting, at a gate that opened while jobs run the datasets still
-    running and the shares of the weight in play, and what to do next."""
+    split, bytes on disk, how many datasets still wait, at a gate that opened while jobs run how many still
+    run and the shares of the weight in play, and what to do next. The table names the datasets, the sentences
+    count them."""
     served = sum(1 for _, status, _ in datasets if status == "servable")
     lines: list[str] = []
     budget = COMMENT_LIMIT - 2_000  # room for the head, the groups, the summary and the call to action
@@ -136,11 +137,11 @@ def render_staged(
         for group, (servable, total) in sorted(groups.items())
     )
     splits = ", ".join(f"{safe_text(split)} {count}" for split, count in summary.servable.items())
-    waiting = f"\nWaiting: {', '.join(f'`{safe_text(r)}`' for r in summary.waiting)}." if summary.waiting else ""
+    waiting = f"\nWaiting: {counted(len(summary.waiting))}." if summary.waiting else ""
     if summary.running:
         shares = ", ".join(f"{summary.shares.get(name, 0):.0%} {name}" for name in ("servable", "failed", "unfinished"))
         waiting += (
-            f"\nStill running: {', '.join(f'`{safe_text(r)}`' for r in summary.running)}."
+            f"\nStill running: {counted(len(summary.running))}."
             f"\nOf the weight in play: {shares} (ready.finished_weight {summary.finished_weight:g})."
         )
     return (
@@ -158,7 +159,7 @@ def render_staged(
 def render_ready(
     buffer_id: str, service_url: str, servable: list[str], short: Sequence[str] = (), min_fraction: float = 1.0
 ) -> str:
-    """The ready notice: the buffer id, the service and the dataset cell from docs/development.md; `short` names
+    """The ready notice: the buffer id, the service and the lines that open the buffer in a trainer; `short` names
     the weighting groups (as "group servable/total") the approve accepted below `min_fraction`."""
     datasets = "\n".join(f"- `{safe_text(record)}`" for record in servable)
     accepted = (

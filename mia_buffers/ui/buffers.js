@@ -29,7 +29,7 @@ import {
   when,
 } from "./dom.js";
 import { load, S } from "./api.js";
-import { pagedTable, pageOf, reloadTables } from "./table.js";
+import { pagedTable, pageOf, reloadTables, searching } from "./table.js";
 
 // ---- buffers
 const SPLIT_ORDER = ["train", "val", "test"]; // a split of another name follows them
@@ -234,8 +234,7 @@ function healthLine(usage) {
 async function viewBuffer(root, id, refresh) {
   const hash = location.hash,
     e = encodeURIComponent(id);
-  if (refresh && root.contains(document.activeElement) && document.activeElement.matches("input[type=search]"))
-    return reloadTables(root); // not under someone typing a search
+  if (refresh && searching(root)) return reloadTables(root);
   if (!refresh) root.replaceChildren(el("div", { class: "empty" }, "loading…"));
   const n = issueOf(id);
   // status and usage exist from sourcing on (create_buffer writes the config); a planned buffer has only events
@@ -404,7 +403,12 @@ async function viewBuffer(root, id, refresh) {
                 (status.quarantined || []).length
                   ? [
                       "quarantined",
-                      el("span", { class: "pills" }, assetPill("quarantined"), " " + status.quarantined.join(", ")),
+                      el(
+                        "span",
+                        { class: "pills" },
+                        assetPill("quarantined"),
+                        " " + plural(status.quarantined.length, "volume"),
+                      ),
                     ]
                   : null,
               ])

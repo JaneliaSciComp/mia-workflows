@@ -24,7 +24,6 @@ WORKFLOW_TYPES = frozenset(
         "PollWorkflow",
         "MiaDataDataset",
         "MiaDataPoll",
-        "MiaMirror",
         "MiaBuffer",
         "MiaPrep",
         "MiaCacheKeeper",
@@ -90,7 +89,7 @@ STEP_WORDS = {
 
 
 def plan_words(plan: list[dict]) -> str:
-    """A plan as a person reads it: "cancel the round, then run it again"."""
+    """A plan as a person reads it: "cancel the round, then resume it"."""
     return ", then ".join(step.get("text") or STEP_WORDS.get(step["do"], step["do"]) for step in plan) or "nothing"
 
 
@@ -526,8 +525,6 @@ def plan_for(found: dict, item: dict) -> list[dict]:
             return [{"do": "await_fix", "pr": pull}, {"do": "await_download", "pr": pull}, {"do": "go"}]
         text = "its catalog record needs a decision or a correction; the dataset is restarted once the record changes"
         return [{"do": "needs", "text": text}]
-    if rule == "input changed":
-        return [{"do": "go"}]
     if rule == "activity retrying":
         failure = found["activity"]["failure"]
         if NOT_REGISTERED_RE.search(failure):

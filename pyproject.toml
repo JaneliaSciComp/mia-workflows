@@ -61,7 +61,9 @@ biome = "2.6.*"  # formats and lints the page's modules (biome.jsonc)
 [tool.pixi.feature.notebook.dependencies]
 pytorch = "*"
 ipykernel = "*"
-# mia-harness declares no runtime deps in its pyproject (they live in the harness pixi.toml); mirrored here
+# what the harness reads files with, beside the harness itself (below)
+# ponytail: the harness comes from a branch; depend on the released `mia-harness[stage]` and drop these lines
+# when the notebook's environment is next solved
 numpy = "*"
 tifffile = "*"
 imagecodecs = "*"

@@ -45,7 +45,7 @@ export function toSpecYaml(c, ref, repo) {
     filters = [...(c.filterContent ? ["{name: content}"] : []), ...(c.filterLabelled ? ["{name: labelled}"] : [])];
   return [
     "schema_version: 1",
-    `name: ${yq(c.name.trim() || "buffer")}`,
+    `name: ${yq(c.name.trim())}`,
     "",
     "catalog:",
     `  repo: ${yq(repo || "")}`,
@@ -62,7 +62,7 @@ export function toSpecYaml(c, ref, repo) {
     `      required: ${c.annRequired}`,
     `      source: ${sources.length === SRC.length ? "any" : `{in: ${flow(sources)}}`}`,
     `    min_size_voxels: ${c.minVox}`,
-    // a dataset unchecked on the Datasets step
+    // a dataset unchecked in the list of step 1
     ...(c.exclude?.size ? ["  exclude:", `    ids: ${flow([...c.exclude].sort())}`] : []),
     "  dedup:",
     `    by: ${flow(c.dedup ? ["doi"] : [])}`,

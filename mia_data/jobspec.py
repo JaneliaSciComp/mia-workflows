@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 import yaml
 
+from autodev.config import USER_AGENT_ENV
 from autodev.gitops import GitError, Mirror, git
 from autodev.jobs import JobSpec
 from mia_core.jobrecord import STREAM_FLAGS, TRANSCRIPT_FILE, keep_result
@@ -40,7 +41,7 @@ from mia_core.judge.evidence import command as judge_command
 from mia_core.locks import LockDir
 
 from .binding import hosts, missing_hosts, record_urls
-from .seed import ID_RE
+from .catalog import ID_RE
 
 if TYPE_CHECKING:
     from .config import Config
@@ -56,6 +57,7 @@ HARNESS_ENV = (
     "MIA_HARNESS_ALLOWED_HOSTS",
     "MIA_HARNESS_CACHE_DIR",
     "MIA_HARNESS_CACHE_WRITABLE",
+    USER_AGENT_ENV,
 )  # every job's env; csub's env_allow must cover it
 quote = shlex.quote
 BINDING_FILE = "binding.yaml"  # the round's checked binding, copied into the workspace by prepare_job
@@ -78,15 +80,15 @@ class PinMoved(RuntimeError):
 class NoReachableFiles(RuntimeError):
     """A new reader is needed, and the job that would write it may reach none of the hosts the record's files are
     on, so it could test nothing. Not retryable: the fix is approving `approvable` (`hosts`) for the dataset on its
-    page, or, with none to approve, file URLs in the catalog record on a host a job may reach."""
+    page, or, with none to approve, file URLs in the catalog record on a host that can be approved."""
 
     def __init__(self, approvable: list[str]):
         self.approvable = self.hosts = approvable
         fix = (
             f"(host not allowed: {', '.join(approvable)}); approve them on the dataset's page, under Hosts"
             if approvable
-            else "(its URLs are on GitHub hosts no job reaches). Its catalog record needs file URLs on "
-            "`raw.githubusercontent.com`, which a person can approve for one dataset, or on another host"
+            else "(none of its URLs is on a host that can be approved). Its catalog record needs file URLs on "
+            "a host a job may reach"
         )
         super().__init__(
             f"a new reader is needed, and the job that writes one could reach none of this record's files {fix}"
@@ -355,7 +357,7 @@ def assert_pin(cfg: Config, pins: HarnessPinned) -> None:
 
 
 def with_hosts(spec: JobSpec, more: list[str]) -> JobSpec:
-    """The job with `more` hosts it may reach (those approved for its dataset, `usable_hosts`);
+    """The job with `more` hosts it may reach (those approved for its dataset);
     a job that reaches no host stays offline."""
     if not (spec.allow_hosts and more):
         return spec
@@ -478,6 +480,7 @@ def _spec(
         "MIA_HARNESS_ALLOWED_HOSTS": ",".join(allow_hosts),
         "MIA_HARNESS_CACHE_DIR": "",
         "MIA_HARNESS_CACHE_WRITABLE": "0",
+        USER_AGENT_ENV: cfg.network.user_agent,
     }
     ro_mounts = [str(cfg.harness.dir), str(harness_src), *(str(path) for path in ro_inputs if path)]
     rw_mounts: list[str] = []
@@ -509,7 +512,7 @@ def _spec(
 
 
 def match_job(cfg: Config, args: JobArgs) -> JobSpec:
-    """The match agent: Claude Code with the harness's `smoke` and `list` commands as its only tools besides
+    """The match agent: Claude Code with the harness's `smoke`, `list` and `describe` commands as its only tools besides
     reading and writing in its workspace.
 
     The caller has written `prompt.md` (match_prompt), `record.yaml`, `downloads.json`, any `conversion.json`

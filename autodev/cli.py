@@ -20,7 +20,7 @@ from urllib.parse import urlsplit
 
 from mia_core.transfers import TRANSFERS_ENV
 
-from .config import STAGES, load_config
+from .config import STAGES, USER_AGENT_ENV, load_config
 
 if TYPE_CHECKING:
     from temporalio.client import Client
@@ -83,9 +83,17 @@ def _csub_problems(cfg: Config, probe: Any) -> list[str]:
             else [f"work_root {work_root} not under allowed_roots {probe.allowed_roots}"]
         ),
         *(
-            []  # the job runner sets TRANSFERS_ENV for every job, and csub refuses a submit whose env it does not allow
-            if any(fnmatchcase(TRANSFERS_ENV, pattern) for pattern in probe.env_allow)
-            else [f'env not allowed: {TRANSFERS_ENV} (broker.toml [broker]: add "MIA_HARNESS_*" to env_allow)']
+            # the job runner sets TRANSFERS_ENV for every job and the agent's job carries the User-Agent, and csub
+            # refuses a submit whose env it does not allow
+            [f'env not allowed: {", ".join(missing)} (broker.toml [broker]: add "MIA_HARNESS_*" to env_allow)']
+            if (
+                missing := [
+                    var
+                    for var in (TRANSFERS_ENV, USER_AGENT_ENV)
+                    if not any(fnmatchcase(var, pattern) for pattern in probe.env_allow)
+                ]
+            )
+            else []
         ),
     ]
 
@@ -316,7 +324,7 @@ async def cmd_schedule(cfg: Config, args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="autodev", description=__doc__)
-    parser.add_argument("--config", help="path to autodev.yaml (default: $AUTODEV_CONFIG or ./autodev.yaml)")
+    parser.add_argument("--config", help="path to mia.yaml (default: $MIA_CONFIG or ./mia.yaml)")
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("check", help="verify GitHub identity, Temporal, csub policy and directories")
     sub.add_parser("init-labels", help="create the stage labels")

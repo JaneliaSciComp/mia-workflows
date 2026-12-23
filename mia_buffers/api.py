@@ -1,8 +1,11 @@
-"""buffer-api: the one sampler and ledger for a buffer, as a small HTTP service (spec v0.5 §5).
+"""buffer-api: the installation's registry as one small HTTP service. It holds the subjects (datasets, buffers,
+requests) with their timelines and actions, the prepared datasets, the buffers with their volumes, the sampler
+that serves their crops, the host approvals, the budgets and host slots, the repair agent's cases and the job
+records, and it serves the page.
 
 `BufferService.handle` does all routing and validation without sockets; `make_server` wraps it in the standard
-library's threading HTTP server. Consumers are untrusted (§7): bodies are validated strictly and a consumer can
-only name its split.
+library's threading HTTP server. Consumers are untrusted (spec training-buffers §7): bodies are validated
+strictly and a consumer can only name its split.
 """
 
 from __future__ import annotations
@@ -30,7 +33,6 @@ from urllib.parse import parse_qsl, quote, unquote, urlparse, urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from autodev.config import RAW_GITHUB
 from mia_core.assets import ASSET_STATES
 from mia_core.checkout import code_version
 from mia_core.disk import Room, room
@@ -87,6 +89,7 @@ from .repair import CATALOG, WORK_DIR
 from .sampler import Level, Volume, capacity, draw, draw_frozen, fits, misplaced, of_dims, servable
 from .spec import DIMS, SpecError, load_prep_text, load_spec_text, shape_errors, spec_text_hash
 from .specmap import facts
+from .status import counted
 from .stream import Changes
 from .sync import scan_assets, scan_storage
 from .throughput import by_level, by_minute, summary
@@ -138,7 +141,7 @@ LINES = {kind: [stage for stage in table if stage not in OFF_LINE] for kind, tab
 SHELVABLE = ("not started", "stopped", "done")
 HOLD_ACTIONS = ("shelve", "unshelve")  # carried out by this service: the subject's workflow hears of neither
 ISSUE_URL_RE = re.compile(r"^https://github\.com/([^/]+/[^/]+)/issues/(\d+)")
-RECORD_ID_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,120}")  # a catalog record id (mia_data.seed.ID_RE)
+RECORD_ID_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,120}")  # a catalog record id (mia_data.catalog.ID_RE)
 MAX_ASKED = 64  # GET /datasets/<record>/hosts: the most hosts one `ask` may name
 DROP_QUIET_S = 60  # `dropped` is refused while a file under incoming/ changed this recently
 # a key sent again this soon is the same click again (a retry after a lost answer) and is not checked a second
@@ -296,7 +299,7 @@ class SubjectBody(_Strict):
 
 
 class AdoptBody(_Strict):
-    """An existing issue adopted as a subject: its key, the stage its label names, what its body carried."""
+    """A subject written under the number its route names: its key, its stage and what it carries."""
 
     key: str
     stage: str = "new"
@@ -323,10 +326,6 @@ class EntryBody(_Strict):
         return self
 
 
-class MirroredBody(_Strict):
-    comment_url: str | None = None
-
-
 def _action_entry(action: dict) -> tuple[str, str]:
     """The timeline entry (body, marker) of an action that was carried out: who asked for what, and with what."""
     payload = action["payload"]
@@ -334,11 +333,11 @@ def _action_entry(action: dict) -> tuple[str, str]:
     if payload.get("plan_first"):
         text += " (plan first)"
     if payload.get("records"):
-        text += ": " + ", ".join(f"`{neutralize(record)}`" for record in payload["records"])
+        text += f": {counted(len(payload['records']))}"
     if payload.get("record"):
         text += f": `{neutralize(payload['record'])}`"
     if note := payload.get("note"):
-        # the mirror posts this under the bot's name: it must ping nobody (no mentions; spec §2 non-goals)
+        # a note is quoted in the entry and mentions nobody (spec §2 non-goals)
         quiet = neutralize(note)[:16000].replace("@", "@\u200b")
         text += "\n\n" + "\n".join(f"> {line}" for line in quiet.splitlines())
     if spec := payload.get("spec"):  # the timeline, and so the issue, says exactly what ran
@@ -399,10 +398,6 @@ class RefusalBody(_Strict):
     detail: str
 
 
-class IssueBody(_Strict):
-    issue: int
-
-
 # a case is in work (`open`, `working`, `waiting`) or has ended: `resolved`, `dropped` (somebody acted), or
 # `gave-up` (the repair agent could not repair it; the case says what it takes). Whether a human is needed is the
 # subject's status to say, never a case's (spec overview §4).
@@ -431,7 +426,7 @@ def with_status(row: dict, statuses: dict[str, str]) -> dict:
     return {**row, "status": status} if status else row
 
 
-def status_of(phase: str, shelved: bool, repair: dict | None, acting: bool, judging: bool = False) -> str:
+def status_of(phase: str, shelved: bool, repair: dict | None, acting: bool, busy: bool = False) -> str:
     """Who moves the subject next, the one word a person reads and the only one that says a human is needed
     (spec overview §3.2): `shelved`, `needs catalog`, `in repair`, `needs human`, `done`, `not started` or
     `working`. `repair` is the repair agent's case about the subject as it stands (`BufferService._repair_of`),
@@ -439,8 +434,8 @@ def status_of(phase: str, shelved: bool, repair: dict | None, acting: bool, judg
     any phase: a stage its own step produced (`cancelled` before its resume) is part of the repair. A case that
     waits for the catalog to take a fix of the subject's record (`awaits`) makes it `needs catalog`: the person
     who has to act is outside this system. One the agent gave up on needs a human wherever it left the
-    subject. `judging` (`judge_looks`): the subject waits for the crop judge, not for a person, so it is
-    `working`."""
+    subject. `busy` (`BufferService._busy`): at a stage that waits, automation has the next move and no person
+    is needed yet, so the subject is `working`."""
     if shelved:
         return "shelved"
     state = repair["state"] if repair else None
@@ -457,7 +452,7 @@ def status_of(phase: str, shelved: bool, repair: dict | None, acting: bool, judg
         return "needs human"
     if phase in ("done", "not started", "working"):
         return phase
-    return "working" if judging else "needs human"
+    return "working" if busy else "needs human"
 
 
 REPAIR_REPORT = "repair"  # the ledger's key of the repair agent's last sweep (`PUT /repair`)
@@ -790,7 +785,6 @@ ROUTES = [
     ("GET", re.compile(r"^/stream$"), "stream", "read"),
     ("POST", re.compile(r"^/timeline/([a-z]+)/(\d+)$"), "append_entry", "worker"),
     ("GET", re.compile(r"^/timeline/([a-z]+)/(\d+)$"), "timeline", "read"),
-    ("PUT", re.compile(r"^/timeline/([a-z]+)/(\d+)/(\d+)$"), "mark_mirrored", "worker"),
     # the routes the page's buttons call: no token; JSON from this origin only (`_guard_action`)
     ("POST", re.compile(r"^/datasets/([^/]+)/actions$"), "dataset_action", "action"),
     ("POST", re.compile(r"^/specs$"), "put_spec", "action"),
@@ -799,7 +793,6 @@ ROUTES = [
     ("POST", re.compile(r"^/prep/(\d+)/actions$"), "prep_action", "action"),
     ("GET", re.compile(r"^/actions/(\d+)$"), "get_action", "read"),
     ("PUT", re.compile(r"^/actions/(\d+)$"), "refuse_action", "worker"),
-    ("PUT", re.compile(r"^/subjects/([a-z]+)/(\d+)/issue$"), "set_subject_issue", "worker"),
     ("GET", re.compile(r"^/health$"), "health", "read"),
     ("GET", re.compile(r"^/run/([a-z]+)/(\d+)$"), "run_status", "read"),
     ("POST", re.compile(r"^/hosts/missing$"), "hosts_missing", "read"),
@@ -843,7 +836,6 @@ class BufferService:
         dispatcher: Any = None,
         hosts: HostCheck | None = None,
         peeker: Any = None,
-        job_bytes: float | None = None,
         headroom_bytes: float = 0.0,
         disk_usage: Callable[[Path], Any] = shutil.disk_usage,
     ):
@@ -873,7 +865,6 @@ class BufferService:
         self.locks = locks  # the workers' lock files, shown read-only; None shows none
         self.archive_dir = archive_dir  # a retire writes the buffer's draws here; None keeps them (a dev service)
         self.meta = meta  # what the page needs from mia.yaml (page_meta); None answers nulls
-        self.job_bytes = job_bytes  # limits.job_bytes: the designer's plan warns of a dataset estimated to read more
         self.ui_dir = ui_dir  # the page's files; None serves no page
         self.changes = Changes()  # every write to a subject is announced here; `GET /stream` follows it
         # (kind, number) -> (the action sent to its workflow, when): there until the workflow writes anything.
@@ -914,6 +905,7 @@ class BufferService:
         except HttpError as error:
             return error.status, {"error": str(error)}, {}
         except Exception as error:  # a bug answers 500 instead of dropping the connection
+            log.exception("%s %s failed", method, path)
             return 500, {"error": f"{type(error).__name__}: {error}"}, {}
 
     def _config(self, buffer: str) -> BufferConfig:
@@ -1498,8 +1490,7 @@ class BufferService:
     def _dataset_issues(self, record: str | None = None) -> dict[str, int | None]:
         """Each dataset's GitHub issue, or that of `record` alone. A dataset row's `issue` is the number of the
         workflow that prepares it: for a dataset a label started that is its issue, but for one started from the
-        page it is the subject's number, and the issue is the one the mirror opened for the subject (none until
-        it has)."""
+        page it is the subject's number, and its issue is the subject's, where the subject has one."""
         issues = {row["id"]: row.get("issue") for row in self._dataset_reads(record)}
         return issues | {row["key"]: row["issue"] for row in self.ledger.find_subjects(kind="dataset", key=record)}
 
@@ -1637,7 +1628,14 @@ class BufferService:
         hold = holds.get((row["kind"], row["number"]))
         repair = self._repair_of(row, repairs.cases.get((row["kind"], row["number"])))
         phase = SUBJECT_RULES[row["kind"]][row["stage"]][0]
-        return status_of(phase, hold is not None, repair, repairs.acting, judge_looks(row))
+        return status_of(phase, hold is not None, repair, repairs.acting, self._busy(row))
+
+    def _busy(self, row: dict) -> bool:
+        """Automation has the next move at a stage that waits for a person: an active crop judge owes its verdict
+        (`judge_looks`), or a buffer's round that is offered at `staged` still has datasets to stage
+        (`Ledger.still_staging`). A person may act there, and nothing waits for one."""
+        staged = row["kind"] == "buffer" and row["stage"] == "staged"
+        return judge_looks(row) or (staged and self.ledger.still_staging(row["number"]))
 
     def _dataset_statuses(self, record: str | None = None) -> dict[str, str]:
         """Each dataset's status, by record, for every dataset that has a subject (or for `record` alone)."""
@@ -1663,7 +1661,7 @@ class BufferService:
         asked = self._asking(row["kind"], row["number"])
         repairs = self._repairs() if repairs is None else repairs
         repair = self._repair_of(row, repairs.cases.get((row["kind"], row["number"])))
-        status = status_of(phase, hold is not None, repair, repairs.acting, judge_looks(row))
+        status = status_of(phase, hold is not None, repair, repairs.acting, self._busy(row))
         view = {**row, "phase": phase, "status": status, "repair": repair}
         view |= {"actions": sorted(actions), "asked": asked, "gaps": gaps, "shelved": hold}
         needed = status == "needs human"
@@ -1672,7 +1670,7 @@ class BufferService:
             view["hosts"] = self._unapproved(row["key"])
             refused = (self.ledger.kv("refused_hosts") or {}).get(row["key"], [])
             # refused once, allowed by now; a name under a pattern that still waits is neither, and a name that is
-            # never approved (a GitHub host, an own host) waits for nobody and is not approved either
+            # never approved (an own host) waits for nobody and is not approved either
             waiting = view["hosts"]
             view["hosts_approved"] = sorted(
                 host
@@ -1834,7 +1832,7 @@ class BufferService:
         headers = {"Content-Type": "text/event-stream", "Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
         return 200, self.changes.stream(), headers
 
-    # --- the timeline: what happened to a subject; rounds write it, the page reads it, the mirror copies it ---
+    # --- the timeline: what happened to a subject; rounds write it, the page reads it ---
 
     def _numbered(self, kind: str, number: str) -> dict:
         found = self.ledger.find_subjects(kind=kind, number=int(number)) if kind in SUBJECT_RULES else []
@@ -1843,14 +1841,8 @@ class BufferService:
         return found[0]
 
     def _changed(self, kind: str, number: int) -> None:
-        """Tell the page's stream that something was written. The mirror is off: no write kicks one."""
+        """Tell the page's stream that something was written."""
         self.changes.announce(kind, number)
-
-    def kick_unmirrored(self) -> None:
-        """Kick the mirror of every subject with an entry not yet posted. Nothing calls it: the mirror is off."""
-        if self.dispatcher is not None:
-            for kind, number in self.ledger.unmirrored_subjects():
-                self.dispatcher.kick_mirror(kind, number)
 
     def _append_entry(self, kind: str, number: str, *, query: dict[str, str], body: bytes) -> Response:
         self._numbered(kind, number)
@@ -1980,10 +1972,7 @@ class BufferService:
         auto = {record: self._auto_hosts(record) for record in {record for ids in absent.values() for record in ids}}
         absent = {host: [record for record in ids if host not in auto[record]] for host, ids in absent.items()}
         absent = {host: ids for host, ids in absent.items() if ids}
-        # `per_dataset`: approving it lets these datasets' jobs reach it and no other dataset's, whatever the choice
-        scope = {RAW_GITHUB: {"per_dataset": True}}
-        rows = [{"host": host, "records": ids, **scope.get(host, {})} for host, ids in absent.items()]
-        return 200, {"hosts": rows}, {}
+        return 200, {"hosts": [{"host": host, "records": ids} for host, ids in absent.items()]}, {}
 
     def _hosts_action(self, *, query: dict[str, str], body: bytes, headers: dict[str, str]) -> Response:
         """Approve or withdraw hosts for the named datasets or for all, starting nothing. The page's buttons call
@@ -2013,8 +2002,6 @@ class BufferService:
             for host in parsed.hosts:
                 if reason := check.never_approved(host):
                     raise HttpError(422, f"{host!r} {reason} and is never approved")
-                if records is None and host == RAW_GITHUB:
-                    raise HttpError(422, f"{host!r} is approved for one dataset at a time, never for all")
             waiting: dict[int, list[str]] = {}
             if records is not None:
                 needed = self._needed(records=records)
@@ -2452,15 +2439,13 @@ class BufferService:
         yet, then regenerate the policy once; returns the rows it wrote. The rows are committed before the policy
         is written, so a generation elsewhere (`mia up`) reads them; when the policy cannot be written they are
         put back as they were and the PolicyError is raised. ValueError, with nothing written, for a host that is
-        never approved, or `raw.githubusercontent.com` for all datasets. `numbers` (record -> its dataset subject's
+        never approved. `numbers` (record -> its dataset subject's
         number) gives a record's row its own subject; a row of a record not in it takes `kind` and `number`."""
         check = self.hosts
         assert check is not None
-        for host, record in pairs:
+        for host, _ in pairs:
             if reason := check.never_approved(host):
                 raise ValueError(f"{host!r} {reason} and is never approved")
-            if host == RAW_GITHUB and not record:
-                raise ValueError(f"{host!r} is approved for one dataset at a time, never for all")
         now = datetime.now(UTC).isoformat()
         numbers = numbers or {}
         with self._lock:
@@ -2540,7 +2525,7 @@ class BufferService:
         sent again under its id, whatever the stage is by now. `approve_hosts` (only with `needed`, the hosts this
         run needs) is checked, approved and written to the timeline after every other refusal and before the
         action is recorded: for each dataset of the run that needs the host, or with `approve_for: all` for all
-        datasets, except `raw.githubusercontent.com`, which is only ever approved for its datasets."""
+        datasets."""
         kind, number = subject["kind"], subject["number"]
         self._accepts(subject, parsed)
         if parsed.action in HOLD_ACTIONS:
@@ -2555,10 +2540,10 @@ class BufferService:
                 starting = []
             self._auto_approve(starting)
         if (wanted := self._check_hosts(parsed, needed, kind, number)) is not None:
-            everyone = parsed.approve_for == "all"
-            system = [host for host in parsed.approve_hosts if everyone and host != RAW_GITHUB]
-            pairs = [(host, "") for host in system]
-            pairs += [(host, record) for host in parsed.approve_hosts if host not in system for record in wanted[host]]
+            if parsed.approve_for == "all":
+                pairs = [(host, "") for host in parsed.approve_hosts]
+            else:
+                pairs = [(host, record) for host in parsed.approve_hosts for record in wanted[host]]
             try:
                 written = self._approve_pairs(pairs, by=actor, kind=kind, number=number)
             except PolicyError as error:
@@ -2672,13 +2657,6 @@ class BufferService:
         self.changes.announce(action["kind"], action["number"])
         return 200, action, {}
 
-    def _set_subject_issue(self, kind: str, number: str, *, query: dict[str, str], body: bytes) -> Response:
-        subject = self.ledger.set_subject_issue(kind, int(number), _parse(IssueBody, body).issue)
-        if subject is None:
-            raise HttpError(404, f"no {kind} #{number}")
-        self.changes.announce(kind, int(number))
-        return 200, self._subject_view(subject), {}
-
     def _health(self, *, query: dict[str, str], body: bytes) -> Response:
         """Whether Temporal answers and whether a worker polls each task queue: the page's banner (spec §8.3)."""
         if self.dispatcher is None:
@@ -2749,10 +2727,7 @@ class BufferService:
         states = tuple(part for part in query.get("state", ",".join(CASES_OPEN)).split(",") if part)
         if unknown := [state for state in states if state not in CASE_STATES]:
             raise HttpError(422, f"state must be among {list(CASE_STATES)}, got {unknown}")
-        try:
-            since = time.time() - float(query["days"]) * 86400 if "days" in query else None
-        except ValueError:
-            raise HttpError(422, "days must be a number") from None
+        since = time.time() - self._number(query, "days", 0) * 86400 if "days" in query else None
         return 200, {"cases": self.ledger.cases(states, since)}, {}
 
     def _case(self, case_id: str, *, query: dict[str, str], body: bytes) -> Response:
@@ -2831,13 +2806,6 @@ class BufferService:
 
     def _workers(self, *, query: dict[str, str], body: bytes) -> Response:
         return 200, {"workers": self.ledger.kv("workers") or {}}, {}
-
-    def _mark_mirrored(self, kind: str, number: str, seq: str, *, query: dict[str, str], body: bytes) -> Response:
-        parsed = _parse(MirroredBody, body)
-        if not self.ledger.mark_mirrored(kind, int(number), int(seq), parsed.comment_url):
-            raise HttpError(404, f"no entry {seq} of {kind} #{number}")
-        self.changes.announce(kind, int(number))
-        return 200, {"ok": True}, {}
 
     # --- assessments and budgets: what the gates decided and what each root request has spent ------
 
@@ -3053,7 +3021,7 @@ class BufferService:
                 if rounds := self.ledger.next_waiters(host, self._slot_limit(host)):
                     self.dispatcher.wake(rounds, SLOT_FREED)
         except Exception as error:  # the request is an accounting write: it never fails for a wake
-            log.warning("no wake on %s: %s", ", ".join(hosts), error)
+            log.warning("no wake on %s: %s", ", ".join(hosts), error, exc_info=True)
 
     def _get_budget(self, root: str, *, query: dict[str, str], body: bytes) -> Response:
         row = self.ledger.budget(root)
@@ -3186,7 +3154,6 @@ class BufferService:
                 prepared=prepared,
                 bound=bound,
                 labels=labels,
-                job_bytes=self.job_bytes,
                 access=access,
                 scales=scales,
             ).to_dict(states)
@@ -3210,7 +3177,7 @@ class BufferService:
         if root is None:
             raise HttpError(503, "the service has no storage_root")
         if not self._sync_lock.acquire(blocking=False):
-            raise HttpError(409, "a datasets sync is running")
+            raise HttpError(409, "a sync is running")
         try:
             # an unmounted or empty storage_root would demote every prepared row
             if not (root.is_dir() and any(root.iterdir())):
@@ -3253,7 +3220,12 @@ class BufferService:
         row = _parse(BoardBody, body)
         if row.status not in BOARD_STATUSES:
             raise HttpError(422, f"status must be one of {list(BOARD_STATUSES)}, got {row.status!r}")
-        return 200, self.ledger.put_buffer_dataset(buffer, record, row.status, row.reason, row.job, row.at), {}
+        number = _round_of(buffer)[0]
+        was_staging = self.ledger.still_staging(number)
+        held = self.ledger.put_buffer_dataset(buffer, record, row.status, row.reason, row.job, row.at)
+        if self.ledger.still_staging(number) != was_staging:  # the buffer's status changed with the row (`_busy`)
+            self._changed("buffer", number)
+        return 200, held, {}
 
     def _board(self, buffer: str, *, query: dict[str, str], body: bytes) -> Response:
         self._config(buffer)
@@ -3830,7 +3802,6 @@ def serve(cfg: Config) -> None:
         locks=LockDir(locks),
         archive_dir=cfg.paths.state("archive"),
         meta=page_meta(cfg),
-        job_bytes=cfg.limits.job_bytes,
         headroom_bytes=cfg.quota.headroom_bytes,
         ui_dir=Path(__file__).parent / "ui",
         dispatcher=dispatcher_for(cfg),

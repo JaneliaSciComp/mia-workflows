@@ -34,7 +34,7 @@ def test_csub_problems_roots_are_path_prefixes():
     assert _csub_problems(cfg, probe) == []
 
 
-def test_csub_problems_name_the_transfers_variable():
+def test_csub_problems_name_the_variables_every_job_is_given():
     from pathlib import Path
     from types import SimpleNamespace
 
@@ -43,8 +43,11 @@ def test_csub_problems_name_the_transfers_variable():
     cfg = SimpleNamespace(agent=SimpleNamespace(allow_hosts=[]), paths=SimpleNamespace(work_root=Path("/x/work")))
     probe = SimpleNamespace(agents=["claude"], allowed_hosts=[], allowed_roots=["/x"], env_allow=["ANTHROPIC_*"])
     assert _csub_problems(cfg, probe) == [
-        'env not allowed: MIA_HARNESS_TRANSFERS_DIR (broker.toml [broker]: add "MIA_HARNESS_*" to env_allow)'
+        "env not allowed: MIA_HARNESS_TRANSFERS_DIR, MIA_HARNESS_USER_AGENT "
+        '(broker.toml [broker]: add "MIA_HARNESS_*" to env_allow)'
     ]
+    probe.env_allow = ["MIA_HARNESS_*"]
+    assert _csub_problems(cfg, probe) == []
 
 
 async def test_apply_schedule_updates_when_the_server_says_already_registered():

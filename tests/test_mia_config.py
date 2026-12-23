@@ -2,7 +2,8 @@ import pytest
 from mia_helpers import make_cfg
 from pydantic import ValidationError
 
-from mia_data.config import PROJECT_DIR, load_config
+from mia_core.config import PROJECT_DIR
+from mia_data.config import load_config
 
 
 def test_defaults(tmp_path):
@@ -14,7 +15,6 @@ def test_defaults(tmp_path):
     "override",
     [
         {"paths": {"state_dir": "{tmp}/work/s"}},
-        {"network": {"package_hosts": ["api.github.com"]}},
         {"limits": {"max_pr_revisions": 0}},
     ],
 )

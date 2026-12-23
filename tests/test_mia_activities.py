@@ -925,18 +925,22 @@ def approval(host: str, record: str, state: str = "approved") -> dict:
             "number": 1, "round": ""}  # fmt: skip
 
 
-async def test_a_job_reaches_raw_github_only_once_a_person_approved_it_for_its_dataset(tmp_path):
+async def test_a_job_reaches_a_github_host_only_once_it_is_approved_for_its_dataset(tmp_path):
     raw = "raw.githubusercontent.com"
     t = _setup(
         tmp_path, probe=lambda: ["*.example.org", raw, "pypi.org", "*.pythonhosted.org", "*.anaconda.org", "*.dev"]
     )
+    record = {**RECORD, "technical": {"sample": {"urls": [f"https://{raw}/o/r/main/a.tif"]}}}
+    t.cat.files[("datasets/rec-1.yaml", REC_SHA)] = yaml.safe_dump(record).encode()
     pins, ws = await _match_ws(t, None)
     t.ledger.put_host_approvals([approval(raw, "rec-other")])  # the policy allows it: another dataset was approved
-    await t.a.submit(job_key(1, ROUND, "match", 1), "match", JobArgs(str(ws), ROUND, pins))
+    with pytest.raises(ApplicationError) as refused:
+        await t.a.submit(job_key(1, ROUND, "match", 1), "match", JobArgs(str(ws), ROUND, pins))
+    assert refused.value.type == "HostsNotAllowed" and t.csub.submitted == []
+    assert t.a.registry.dataset_hosts("rec-1")["hosts"] == [raw]  # on the dataset's page
     t.ledger.put_host_approvals([approval(raw, "rec-1")])
     await t.a.submit(job_key(1, ROUND, "match", 2), "match", JobArgs(str(ws), ROUND, pins))
-    first, second = t.csub.submitted
-    assert raw not in first["allow_hosts"] and raw in second["allow_hosts"]
+    assert raw in t.csub.submitted[0]["allow_hosts"]
 
 
 async def test_submit_match_once(tmp_path):
@@ -963,7 +967,7 @@ async def test_set_stage_appends_one_entry_per_stage_and_leaves_the_issue_alone(
     assert f"[Workspace](https://fg.example/work/issue-1/{ROUND})" in bodies[2]
     assert "**Totals:** 16 new" in bodies[1] and "[Crops](https://fg.example/crops/lm-human-rec-1)" in bodies[1]
     assert "Gallery" not in bodies[1]  # the round's pictures are in its timeline, from its workspace
-    assert [x["name"] for x in t.data.issues[1]["labels"]] == ["data:new", "has-labels"]  # the label is the mirror's
+    assert [x["name"] for x in t.data.issues[1]["labels"]] == ["data:new", "has-labels"]  # a round writes no label
     assert t.data.comments == {}
 
 
@@ -1277,10 +1281,11 @@ async def test_no_reader_is_asked_for_while_its_job_could_reach_none_of_the_reco
     with pytest.raises(ApplicationError) as refused:
         await t.a.open_snippet_issue(1, ROUND, draft)
     assert refused.value.type == "NoReachableFiles" and refused.value.non_retryable and not t.snip.created
-    assert f"(host not allowed: {raw})" in str(refused.value)  # what the repair agent's "host not approved" reads
+    # what the repair agent's "host not approved" reads
+    assert f"(host not allowed: github.com, {raw})" in str(refused.value)
     t.ledger.put_host_approvals([approval(raw, "rec-1")])
     number = await t.a.open_snippet_issue(1, ROUND, draft)
-    assert issue_hosts(t.snip.issues[number]["body"]) == [raw]  # never github.com
+    assert issue_hosts(t.snip.issues[number]["body"]) == [raw]  # github.com is not approved for the dataset
     assert f"The reader's job may reach `{raw}`." in t.snip.issues[number]["body"]
 
     # an issue written before the approval names the host when a resumed round asks autodev again
@@ -1294,11 +1299,11 @@ async def test_no_reader_is_asked_for_while_its_job_could_reach_none_of_the_reco
         await t.a.ask_autodev(number, "resume i1-e99 13", ROUND)
     assert len(t.snip.comments[number]) == 1
 
-    # a record on github.com alone has no host a person could approve
+    # a record on github.com alone waits for that host
     record["technical"] = {}
     t.cat.files[("datasets/rec-1.yaml", REC_SHA)] = yaml.safe_dump(record).encode()
     await t.a.admit(1, "98")  # a round pins its record
-    with pytest.raises(ApplicationError, match="GitHub hosts no job reaches"):
+    with pytest.raises(ApplicationError, match=r"\(host not allowed: github.com\)"):
         await t.a.open_snippet_issue(1, "i1-e98", draft)
 
 
@@ -2320,7 +2325,7 @@ async def test_read_judge_at_an_active_gate_grants_on_an_approve_and_on_nothing_
     assert doubted.effective == "reject" and not doubted.authorized
 
 
-# --- with buffer-api: a round writes the timeline, the mirror writes the issue (spec webapp-actions §6, §7) ---
+# --- with buffer-api: a round writes the timeline and never its issue (spec webapp-actions §6) ---
 
 
 async def test_a_stage_write_tells_the_page_which_sets_a_verdict_may_name(tmp_path):
@@ -2363,10 +2368,7 @@ def _with_service(t, tmp_path):
     return t.ledger
 
 
-async def test_a_round_completes_its_writes_with_every_issue_call_failing_and_the_mirror_catches_up(tmp_path):
-    from mia_data.config import STAGES
-    from mia_data.mirror import Mirror
-
+async def test_a_round_completes_its_writes_with_every_issue_call_failing(tmp_path):
     t = _setup(tmp_path)
     ledger = _with_service(t, tmp_path)
     state = DatasetState(1, round_id=ROUND, pins=await t.a.admit(1, "99"))
@@ -2387,13 +2389,6 @@ async def test_a_round_completes_its_writes_with_every_issue_call_failing_and_th
     entries = ledger.timeline("dataset", 1)
     assert [entry["stage"] for entry in entries] == ["matching", None, "failed"]
     assert entries[0]["round"] == ROUND and "<!-- x" not in entries[2]["body"] and "host" in entries[2]["body"]
-    for name, method in working.items():  # GitHub is back: the issue reads as it always did
-        setattr(t.data, name, method)
-    mirror = Mirror(t.data, t.a.registry, "bot", {"dataset": (t.cfg.label, STAGES)})
-    assert await mirror.mirror("dataset", 1) == 3
-    bodies = [comment["body"] for comment in t.data.comments[1]]
-    assert bodies[0].startswith("**Stage:** `data:matching`") and bodies[1].startswith("Test crops: **passed**")
-    assert [label["name"] for label in t.data.issues[1]["labels"]] == ["data:failed"]
 
 
 async def test_a_write_for_a_dataset_the_registry_does_not_know_fails(tmp_path):
@@ -2409,7 +2404,7 @@ async def test_a_refusal_is_a_timeline_entry(tmp_path):
     t.a.registry.adopt_subject("dataset", 1, "rec-1")
     t.data.issues[1]["labels"] = [{"name": "data:go"}]
     await t.a.refuse_label(1, "data:go", "a round is running", "42")  # an event that is no action
-    assert t.data.removed == [] and t.data.comments == {}  # the issue is the mirror's
+    assert t.data.removed == [] and t.data.comments == {}  # nothing is written to the issue
     (entry,) = ledger.timeline("dataset", 1)
     assert entry["body"].startswith("Ignoring `data:go`: a round is running") and entry["stage"] is None
 

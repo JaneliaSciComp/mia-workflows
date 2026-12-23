@@ -16,10 +16,10 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import ClassVar, Literal
 
-import yaml
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
-from autodev.config import PROJECT_DIR, AgentCfg, TemporalCfg, is_github_host, load_dotenv
+from autodev.config import AgentCfg, TemporalCfg, load_dotenv
+from autodev.config import NetworkCfg as JobNetworkCfg
 from mia_core.config import AutonomyCfg, JudgeCfg, ServiceCfg, load_service_config, manifest_path
 from mia_core.layout import Layout
 
@@ -28,39 +28,26 @@ _ENV_OVERRIDES = {
     "MIA_DATA_TEMPORAL_VIA_PROXY": ("temporal", "via_https_proxy"),
 }
 
-# stage -> (label color, description); labels are `data:<stage>`
-STAGES = {
-    "new": ("ededed", "mia-data: nothing has run yet"),
-    "matching": ("fbca04", "mia-data: matching the dataset to a snippet"),
-    "developing": ("fbca04", "mia-data: agent writing a snippet"),
-    "testing": ("fbca04", "mia-data: making the crops to review"),
-    "review": ("1d76db", "mia-data: waiting for review"),
-    "merging": ("1d76db", "mia-data: crops approved; autodev is merging the snippet PR"),
-    "debugging": (
-        "fbca04",
-        "mia-data: a round stopped and is run again; the new round's debugging agent reads why first",
-    ),
-    "done": ("5319e7", "mia-data: crops saved"),
-    "failed": ("d93f0b", "mia-data: a step failed; running it again may pass"),
-    "blocked": ("b60205", "mia-data: stopped until a person decides or changes something"),
-    "cancelled": ("cccccc", "mia-data: the round was cancelled"),
-}
-HUMAN_LABELS = {  # the actions a person takes
-    "go": ("0e8a16", "Start (or restart) a mia-data round"),
-    "resume": ("0e8a16", "Resume the round: every step that finished is kept, on the same pins"),
-    "approve": (
-        "0e8a16",
-        "Approve the crops under review: they are saved to the dataset's folder (a snippet PR merges first)",
-    ),
-    "reject": (
-        "d93f0b",
-        "Reject the crops under review: your feedback goes to the agent fixing the snippet",
-    ),
-    "revoke": (
-        "b60205",
-        "Revoke this dataset's saved crops: buffers that drew from it are degraded, nothing is deleted",
-    ),
-}
+STAGES = (  # a dataset's stages
+    "new",  # nothing has run yet
+    "matching",  # matching the dataset to a snippet
+    "developing",  # an agent writes a snippet
+    "testing",  # making the crops to review
+    "review",  # waiting for review
+    "merging",  # crops approved; autodev is merging the snippet PR
+    "debugging",  # a round stopped and is run again; the new round's debugging agent reads why first
+    "done",  # crops saved
+    "failed",  # a step failed; running it again may pass
+    "blocked",  # stopped until a person decides or changes something
+    "cancelled",  # the round was cancelled
+)
+HUMAN_LABELS = (  # the actions a person takes
+    "go",  # start (or restart) a round
+    "resume",  # resume the round: every step that finished is kept, on the same pins
+    "approve",  # approve the crops under review: they are saved to the dataset's folder (a snippet PR merges first)
+    "reject",  # reject the crops under review: the feedback goes to the agent fixing the snippet
+    "revoke",  # revoke the dataset's saved crops: buffers that drew from it are degraded, nothing is deleted
+)
 # what a round does at a stage: none has run, one is in progress, one is open and waits for a person's answer,
 # none is open short of the lifecycle's end, the end (spec overview §3.1). A worker decides by it; the status a
 # person reads is buffer-api's, from the phase, the subject's hold and the repair agent's case about it.
@@ -102,9 +89,9 @@ STAGE_SENTENCES = {
 
 
 def stage_word(stage: str) -> str:
-    """`stage` as it is called now. A dataset once had a stage `needs-human`, a stop that did not say whether the
-    round failed or was blocked: a run that carries it, or still writes it, means `failed` (spec overview §3.3).
-    It goes once no such run can be open."""
+    """`stage` as it is called now. An open run may carry, or still write, the stage `needs-human`, a stop that
+    does not say whether the round failed or was blocked: it means `failed` (spec overview §3.3). It goes once no
+    such run can be open."""
     return "failed" if stage == "needs-human" else stage
 
 
@@ -124,17 +111,12 @@ def dataset_state(stage: str, saved: bool) -> str:
 
 
 def row_state(state: str, stage: str | None) -> str:
-    """A dataset row's `state` as it is called now, `stage` being the row's stage: a worker that runs the code
-    of before the rename still writes `needs-human` for a round that waits at `review` or has ended. It goes
+    """A dataset row's `state` as it is called now, `stage` being the row's stage: a worker that runs older code
+    writes `needs-human` for a round that waits at `review` or has ended. It goes
     with `stage_word`."""
     if state != "needs-human":
         return state
     return "in-progress" if round_open(stage) else "stopped"
-
-
-EXTRA_LABELS = {  # the plain labels `init-labels` creates beside the stage labels
-    "has-labels": ("c5def5", "Dataset ships labels or annotations"),
-}
 
 
 class GitHubCfg(BaseModel):
@@ -219,7 +201,7 @@ class HostSlotsCfg(BaseModel):
         return self
 
 
-class NetworkCfg(BaseModel):
+class NetworkCfg(JobNetworkCfg):
     package_hosts: list[str] = ["pypi.org", "files.pythonhosted.org", "conda.anaconda.org", "repo.prefix.dev"]
     # buffer-api approves the exact host names a dataset needs, for that dataset, without waiting for a person
     auto_approve: bool = False
@@ -231,7 +213,7 @@ class EvaluateCfg(BaseModel):
 
 
 class Config(BaseModel):
-    """The whole mia_data.yaml, validated, plus the derived names (labels, markers, queues) built from it."""
+    """A mia-data service's config, validated, plus the derived names (labels, markers, queues) built from it."""
 
     deployment: str = "mia-data"
     github: GitHubCfg
@@ -258,7 +240,6 @@ class Config(BaseModel):
         self._resolve_paths()
         self._check_limits()
         self._check_agent()
-        self._check_network()
         return self
 
     def _check_github(self) -> None:
@@ -298,12 +279,6 @@ class Config(BaseModel):
                     "mounts from the job builders); remove it"
                 )
 
-    def _check_network(self) -> None:
-        """No GitHub host may be allowed to a job."""
-        for host in self.network.package_hosts:
-            if is_github_host(host):
-                raise ValueError(f"network: {host!r} is a GitHub host")
-
     @property
     def task_queue(self) -> str:
         return self.deployment
@@ -312,12 +287,6 @@ class Config(BaseModel):
     def await_queue(self) -> str:
         """The task queue for the long-running job waits, kept apart from the short activities."""
         return self.deployment + "-await"
-
-    @property
-    def mirror_queue(self) -> str:
-        """The task queue of the mirror's passes, kept apart from the rounds' activities: a pass waits on
-        GitHub, and no round waits for a pass."""
-        return self.deployment + "-mirror"
 
     def label(self, stage: str) -> str:
         return f"data:{stage}"
@@ -339,30 +308,17 @@ def load_config(
     path: str | os.PathLike | None = None,
     *,
     cls: type[Config] = Config,
-    env_var: str = "MIA_DATA_CONFIG",
-    default_name: str = "mia_data.yaml",
     prog: str = "mia-data",
     overrides: Mapping[str, tuple[str, ...]] = _ENV_OVERRIDES,
     service: str | None = None,
 ) -> Config:
-    """Load and validate the config file, exiting with a readable message if it is missing or invalid.
+    """Load and validate service `service` (else $MIA_SERVICE) of the mia.yaml at `path` (else $MIA_CONFIG, else
+    mia.yaml in the checkout), exiting with a readable message if it is missing or invalid.
 
-    With a service name (or $MIA_SERVICE) the config is that service's block of mia.yaml instead of the file.
-    mia_buffers loads its `Config` subclass through the same function (`cls`, its own env var and file name)."""
+    mia_buffers loads its `Config` subclass through the same function (`cls`, its own name and overrides)."""
     load_dotenv()
-    service = service or os.environ.get("MIA_SERVICE")
-    source: str | Path
-    if service:
-        source = f"{manifest_path(path)} (service {service})"
-        data = load_service_config(service, path)
-    else:
-        path = Path(path or os.environ.get(env_var) or PROJECT_DIR / default_name)
-        if not path.is_file():
-            sys.exit(
-                f"{prog}: config not found at {path} (copy mia.yaml.example to mia.yaml and set MIA_SERVICE, or set ${env_var})"
-            )
-        source = path
-        data = yaml.safe_load(path.read_text()) or {}
+    data = load_service_config(service, path)
+    source = f"{manifest_path(path)} (service {data['deployment']})"
     for env_name, key_path in overrides.items():
         if os.environ.get(env_name):
             node = data

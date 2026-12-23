@@ -92,7 +92,7 @@ All in the current directory:
 
    - The binding passes smoke:
 
-         {"outcome": "matched", "binding": <binding.yaml as JSON>}
+         {"outcome": "matched"}
 
    - No available snippet can read some array:
 
@@ -156,5 +156,5 @@ All in the current directory:
   the redirect in `reason`. The pattern is one of those names with its first label replaced by `*`, nothing
   wider. A name that stays the same is asked for as it is.
 - Your only network access is the harness (`harness smoke`, `harness list`, `harness describe`), on the record's
-  hosts; you have no GitHub access. Don't try to download files yourself; the harness reads the data.
+  hosts. Don't try to download files yourself; the harness reads the data.
 - A missing or partial `outcome.json` counts as `failed`.

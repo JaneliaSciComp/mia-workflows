@@ -30,7 +30,6 @@ class ServiceCfg(BaseModel):
     model_config = ConfigDict(extra="allow")  # the service's own sections, validated by its application
 
     app: Literal["autodev", "mia-data", "mia-buffers"]
-    config: Path | None = None  # deprecated: a separate per-app config file, relative to the repo
 
 
 class Manifest(BaseModel):
@@ -39,7 +38,7 @@ class Manifest(BaseModel):
     temporal: TemporalCfg = TemporalCfg()
     services: dict[str, ServiceCfg]
     csub: CsubCfg = CsubCfg()
-    path: Path | None = None  # the file this was loaded from (set by load_manifest)
+    path: Path  # the file this was loaded from (set by load_manifest)
 
     @model_validator(mode="after")
     def _finish(self) -> Manifest:
@@ -52,27 +51,26 @@ class Manifest(BaseModel):
                 raise ValueError(f"services: {name!r}: use 2-31 chars of a-z, 0-9, '-'")
         self.sandbox_dir = (PROJECT_DIR / self.sandbox_dir).resolve()
         self.temporal.state_dir = self.temporal.state_dir.expanduser().resolve()
-        seen: dict[Path, str] = {}
-        for name, service in self.services.items():
-            if service.config is None:
-                continue
-            service.config = (PROJECT_DIR / service.config).resolve()
-            if service.config in seen:
-                raise ValueError(f"services: {name!r} and {seen[service.config]!r} use the same config file")
-            seen[service.config] = name
         return self
+
+
+def manifest_for_host(path: str | os.PathLike | None = None) -> tuple[Path, dict]:
+    """mia.yaml ($MIA_CONFIG) as every `mia` command first reads it: its path and its parsed text, exiting with a
+    readable message if it is missing, not a YAML mapping, or names another host. No service block is validated,
+    so a command that needs none of them runs while one is invalid."""
+    # absolute: the worker runs from its state dir and mounts this file
+    path = manifest_path(path or os.environ.get("MIA_CONFIG")).expanduser().resolve()
+    data = read_manifest(path)
+    host, hostname = data.get("host"), socket.gethostname()
+    if host and str(host).split(".")[0] != hostname.split(".")[0]:
+        sys.exit(f"mia: {path} is for host {host}; this is {hostname}")
+    return path, data
 
 
 def load_manifest(path: str | os.PathLike | None = None) -> Manifest:
     """Load and validate mia.yaml ($MIA_CONFIG), exiting with a readable message if it is missing or invalid."""
-    # absolute: the worker runs from its state dir and mounts this file
-    path = manifest_path(path or os.environ.get("MIA_CONFIG")).expanduser().resolve()
-    data = read_manifest(path)
+    path, data = manifest_for_host(path)
     try:
-        manifest = Manifest(**{**data, "csub": csub_config(data), "path": path})
+        return Manifest(**{**data, "csub": csub_config(data), "path": path})
     except ValidationError as e:
         sys.exit(f"mia: {path}: {e}")
-    hostname = socket.gethostname()
-    if manifest.host and manifest.host.split(".")[0] != hostname.split(".")[0]:
-        sys.exit(f"mia: {path} is for host {manifest.host}; this is {hostname}")
-    return manifest

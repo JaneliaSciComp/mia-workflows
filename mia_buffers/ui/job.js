@@ -6,7 +6,7 @@ import { $, ago, card, el, fmtBytes, KIND_WORDS, kv, link, num, SUBJECT_HASH } f
 import { api, banner, S } from "./api.js";
 
 const STILL_RUNNING = "This job is still running, or its end was not recorded.";
-const NO_RECORD = "No record for this job."; // a job that ran before records were kept has none
+const NO_RECORD = "No record for this job."; // a job may have none
 const NO_OUTPUT = "No output: the job printed nothing to stdout or stderr.";
 const DIRECTORIES_SUB =
   "The directories the job was given, each with what it could do there (rw: read and write, ro: read), and " +

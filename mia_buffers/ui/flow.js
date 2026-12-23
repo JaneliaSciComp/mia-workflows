@@ -1,6 +1,6 @@
 // A buffer's page: its name and state, the version shown, the strip of its five steps, the step being shown, and
 // its timeline.
-import { editable, STEP_TITLES, STEPS, stepOf, stepToShow, stripOf, versionReach } from "./steps.js";
+import { editable, ownButtons, STEP_TITLES, STEPS, stepOf, stepToShow, stripOf, versionReach } from "./steps.js";
 import {
   $,
   card,
@@ -403,7 +403,7 @@ function includedCard(subject, version, redraw) {
     }),
   );
 }
-// ---- the steps. Each draws its pane; `turnOf()` tells a step that loaded something whether it is still wanted.
+// ---- the steps. Each draws its pane; `wanted()` tells a step that loaded something whether it is still the one to draw.
 // the footer of a step: on the left the way back, on the right a line on where things stand and the way forward.
 // `bar`: where it is drawn; a step whose pane ends in a long table gives one of its own, above that table.
 function foot(back, hint, forward, bar = $("bufferFoot")) {
@@ -467,10 +467,16 @@ async function defineStep(_pane, subject, _redraw, wanted) {
   showDesigner();
   defineFoot(subject);
 }
+// What follows the action of a step's own button, which moves the buffer's stage: the address names the buffer
+// alone from then on, so the page shows the step of the stage and goes on to the next one when the stage does.
+export const onward = subject => () => {
+  history.replaceState(null, "", SUBJECT_HASH.buffer(subject.key));
+  viewFlow(subject.key, [], true);
+};
 // The go that plans a buffer. It always stops at its plan: the Run there starts the jobs.
-function planRound(subject, redraw) {
+function planRound(subject) {
   const go = { action: "go", plan_first: true, revision: subject.revision, key: newKey() };
-  sendAction(subject, go, redraw);
+  sendAction(subject, go, onward(subject));
 }
 // On a step the buffer has passed: the way on is the furthest step of the version shown, which is the step of
 // the buffer's stage when the stage is about that version.
@@ -518,7 +524,7 @@ function planRefusal(plan) {
   return errors.length ? "the plan has errors: " + errors.join("; ") : emptyPool(plan);
 }
 // `plan`: the plan of the definition as the step last read it; null while it is being read.
-function prepareFoot(subject, plan, redraw) {
+function prepareFoot(subject, plan) {
   const prepared = plan?.summary?.prepared || 0,
     resting = stepOf(subject.stage) === "prepare";
   const blocker = !plan
@@ -543,7 +549,7 @@ function prepareFoot(subject, plan, redraw) {
             disabled: !!blocker || !!subject.asked,
             onclick: e => {
               e.target.disabled = true;
-              planRound(subject, redraw);
+              planRound(subject);
             },
           },
           subject.asked?.action === "go"
@@ -657,7 +663,7 @@ function prepareStep(pane, subject, redraw, wanted) {
       checkAll.disabled = !m.unprepared;
     }
     show();
-    if (wanted() && page.out) prepareFoot(subject, page.out, redraw);
+    if (wanted() && page.out) prepareFoot(subject, page.out);
   };
   const toggles = el(
     "div",
@@ -729,7 +735,7 @@ function prepareStep(pane, subject, redraw, wanted) {
     ),
   );
   show();
-  prepareFoot(subject, null, redraw);
+  prepareFoot(subject, null);
 }
 // An entry's kind is the first word of its marker.
 const entryKind = entry => /^<!-- \S+ (\S+)/.exec(entry.marker || "")?.[1];
@@ -780,7 +786,7 @@ function planStep(pane, subject, redraw, _wanted, entries) {
                   ...approval(subject),
                   ...(hosts.length ? { approve_hosts: hosts, approve_for: approveFor } : {}),
                 };
-                sendAction(subject, run, redraw);
+                sendAction(subject, run, onward(subject));
               }).finally(() => {
                 checking = false;
               });
@@ -818,10 +824,11 @@ export function restLine(board, limits) {
       .map(status => `${num(counts[status])} ${DOING[status] || status}${status === "pending" ? slots : ""}`);
   return rest.length ? ` ${parts.join(", ")}.` : "";
 }
-// At the staged gate a round may still run stage jobs: enough of the sampling weight in play has finished, and
-// the rest joins the version as it lands. In play is a dataset that waits for nothing outside the round.
-const RUNNING = new Set(["staging", "pending"]),
-  OUTSIDE = new Set(["blocked", "waiting-lock", "waiting-slot", "waiting-drop", "waiting-dataset"]);
+// At the staged gate a round may still have datasets to stage: enough of the sampling weight in play has
+// finished, and the rest joins the version as it lands. In play is a dataset that waits for nothing outside the
+// round; one that waits for a slot on a host is still to be staged, as one with a job is.
+const RUNNING = new Set(["staging", "pending", "waiting-slot"]),
+  OUTSIDE = new Set(["blocked", "waiting-lock", "waiting-drop", "waiting-dataset"]);
 const stillRunning = board => board.filter(dataset => RUNNING.has(dataset.status));
 const weightOf = rows => rows.reduce((sum, dataset) => sum + (dataset.weight || 0), 0);
 // `rows`' share of the board's weight in play as a percentage, or "" for a board whose plan gives no weights
@@ -829,21 +836,30 @@ const shareOf = (rows, board) => {
   const inPlay = weightOf(board.filter(dataset => !OUTSIDE.has(dataset.status)));
   return inPlay ? `${Math.round((100 * weightOf(rows)) / inPlay)}%` : "";
 };
-// What an approve at the gate serves: the shares of the weight in play that are on disk and that failed, and the
-// datasets still being staged with theirs. A board whose plan gives no weights names the datasets alone.
+// What becomes of a version's sampling weight, in the order a round passes it: every dataset is in one part
+const WEIGHT_PARTS = [
+  ["is on disk", dataset => dataset.status === "servable"],
+  ["failed", dataset => dataset.status === "failed"],
+  ["was left out", dataset => dataset.status === "dropped"],
+  ["is still to be staged", dataset => RUNNING.has(dataset.status)],
+  ["waits for files, a lock or room in the raw cache", dataset => OUTSIDE.has(dataset.status)],
+];
+// What an approve at the gate serves: how the version's sampling weight is split (a few datasets may hold most
+// of it, so the shares are not those of the counts before them), and how many datasets are still to be staged.
+// A board whose plan gives no weights names the datasets alone.
 export function gateLine(board) {
-  const running = stillRunning(board);
-  if (!running.length) return " All staging jobs done.";
-  const share = rows => shareOf(rows, board),
-    settled = board.filter(dataset => !RUNNING.has(dataset.status) && !OUTSIDE.has(dataset.status)),
-    onDisk = settled.filter(dataset => dataset.status === "servable"),
-    one = running.length === 1,
-    joins = `${one ? "is" : "are"} still being staged and ${one ? "joins" : "join"} the buffer as ${one ? "it lands" : "they land"}.`;
-  return share(running)
-    ? ` Enough has finished to approve: ${share(onDisk)} of the sampling weight in play is on disk and ` +
-        `${share(settled.filter(dataset => dataset.status !== "servable"))} failed. ` +
-        `${plural(running.length, "dataset")} with ${share(running)} ${joins}`
-    : ` ${plural(running.length, "dataset")} ${joins}`;
+  const running = stillRunning(board).length,
+    total = weightOf(board),
+    parts = WEIGHT_PARTS.map(([what, has]) => [what, board.filter(has)])
+      .filter(([, rows]) => rows.length)
+      .map(([what, rows]) => `${Math.round((100 * weightOf(rows)) / total)}% ${what}`),
+    one = running === 1;
+  return (
+    (total ? ` By sampling weight: ${parts.join(", ")}.` : "") +
+    (running
+      ? ` The ${plural(running, "dataset")} still to be staged ${one ? "joins" : "join"} the buffer as ${one ? "it lands" : "they land"}.`
+      : " All staging jobs done.")
+  );
 }
 // What the approve leaves to land, beside what it serves.
 export const joinLater = board => {
@@ -871,8 +887,6 @@ async function sourceStep(pane, subject, redraw, wanted) {
   const here = shown.live && stepOf(subject.stage) === "source",
     count = status => board.filter(d => d.status === status).length,
     onDisk = count("servable"),
-    staging = count("staging"),
-    queued = count("pending"), // the two statuses with a job running or still to run: sourcing lasts while any is left
     share = status => `${board.length ? (100 * count(status)) / board.length : 0}%`,
     bar = el("i"),
     failedBar = el("i", { class: "bad" }), // the failed datasets, after those on disk
@@ -905,7 +919,7 @@ async function sourceStep(pane, subject, redraw, wanted) {
     here
       ? subject.stage === "staged"
         ? "Approval serves what is on disk now." + joinLater(board)
-        : `Sourcing: ${num(staging + queued)} datasets to go.`
+        : `Sourcing: ${num(stillRunning(board).length)} datasets to go.`
       : null,
     here
       ? el(
@@ -917,7 +931,7 @@ async function sourceStep(pane, subject, redraw, wanted) {
             disabled: subject.stage !== "staged" || !!subject.asked,
             onclick: e => {
               e.target.disabled = true;
-              sendAction(subject, approval(subject), redraw);
+              sendAction(subject, approval(subject), onward(subject));
             },
           },
           subject.asked?.action === "approve" ? "Approving…" : "Approve and serve",
@@ -1011,7 +1025,7 @@ function serveStep(pane, subject, redraw, wanted) {
               if (!confirm("Plan a new version of this buffer over the datasets that are prepared now?")) return;
               e.target.disabled = true;
               e.target.textContent = "Planning…";
-              planRound(subject, redraw);
+              planRound(subject);
             },
           },
           subject.asked?.action === "go" ? "Planning…" : "Plan a new version",
@@ -1041,7 +1055,7 @@ export const bufferTimeline = (entries, actions, cases) =>
   timelineCard(shownEntries(entries), entry => DATASET_ROWS[entryKind(entry)], actions, cases);
 
 function draw(subject, step, entries, run, actions, redraw, versions = [], cases = []) {
-  head(subject, versions, redraw, ["go", "revoke", "approve"]); // each has its own button on a step
+  head(subject, versions, redraw, ownButtons(subject?.stage)); // each has its own button on a step
   strip(subject, step);
   if (subject) notes(subject, entries, run, actions, redraw);
   else $("bufferNotes").replaceChildren();

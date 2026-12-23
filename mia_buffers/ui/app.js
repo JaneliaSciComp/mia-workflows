@@ -1,5 +1,5 @@
 // The shell: the Docs view, health, the stream, hash routing, the top bar, the theme and boot.
-// The page holds no token. It reads with GETs (and with POST /plan and POST /hosts/missing, which write nothing)
+// The page holds no token. It reads with GETs (and with POST /plan, POST /specs/parse and POST /hosts/missing, which write nothing)
 // and asks for things through the action routes, which take none. All hosts and repos come from GET /meta.
 import { $, el, hideTip, SUBJECT_HASH, SUBJECT_TAB, SUBJECT_VIEWS, toEpoch } from "./dom.js";
 import { downLines, HttpError, load, S, send } from "./api.js";
@@ -315,12 +315,6 @@ export async function boot() {
       if (a.getAttribute("href") === location.hash) route();
     }),
   );
-  for (const id of ["subjectBody", "overviewBody"])
-    $(id).addEventListener("input", e => {
-      // the Overview reloads its tables in place, so a search typed there holds nothing back; a note does
-      if (id === "overviewBody" && e.target.type === "search") return;
-      $(id).dataset.dirty = "1";
-    });
   $("lookup").addEventListener("keydown", e => {
     const text = e.target.value.trim();
     if (e.key === "Enter" && text) {

@@ -246,7 +246,7 @@ def run_threads(target, count: int = 20) -> list[BaseException]:
     def guarded(index: int) -> None:
         try:
             target(index)
-        except BaseException as error:  # noqa: BLE001 - collected and asserted empty by the caller
+        except BaseException as error:  # collected and asserted empty by the caller
             errors.append(error)
 
     threads = [threading.Thread(target=guarded, args=(index,)) for index in range(count)]

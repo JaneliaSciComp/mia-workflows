@@ -26,6 +26,8 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 
+from mia_core.judge.policy import set_commit
+
 from .config import OLD_WORDS, VERSION_STATES
 from .sampler import Level, Volume, servable
 
@@ -42,6 +44,9 @@ BOARD_STATUSES = (
     "failed",
     "dropped",
 )
+# a board row of a dataset its round still has to stage: it has a job, or waits for one of the round's stage slots
+# or for a slot on a host
+UNFINISHED = ("pending", "staging", "waiting-slot")
 EVENT_KINDS = VERSION_STATES  # a version's events: the newest one's kind is the version's state
 
 HEAD_RE = re.compile(r"[0-9a-f]{12}")
@@ -52,7 +57,9 @@ def head_of(subject: dict) -> str | None:
     PR head's ref begins with it. A person's verdict on the crops of a PR head is recorded on the head, the crop
     judge's on the crop set, and this joins the two."""
     kind, ref = subject.get("kind"), str(subject.get("ref") or "")
-    head = ref.rsplit("-", 1)[-1] if kind == "crop_set" else ref[:12] if kind == "pr_head" else ""
+    if kind == "crop_set":
+        return found[0] if (found := set_commit(ref)) else None
+    head = ref[:12] if kind == "pr_head" else ""
     return head if HEAD_RE.fullmatch(head) else None
 
 
@@ -120,7 +127,7 @@ HOST_APPROVAL_COLUMNS = ("host", "record", "state", "at", "by", "kind", "number"
 ACTION_COLUMNS = ("id", "kind", "number", "action", "actor", "at", "key", "payload", "state", "detail")
 NUMBER_EPOCH = 1767225600  # 2026-01-01T00:00:00Z: a new subject's number is the whole seconds since then
 
-TIMELINE_COLUMNS = ("seq", "at", "round", "stage", "body", "marker", "mirrored_at", "comment_url")
+TIMELINE_COLUMNS = ("seq", "at", "round", "stage", "body", "marker")
 UNSHELVED_BY_RETIRE = "unshelved: the buffer was retired"  # the entry of a hold that ended with a `retired` write
 
 SUBJECT_COLUMNS = ("kind", "number", "key", "stage", "revision", "issue", "data", "updated")
@@ -353,6 +360,21 @@ class Ledger:
                 f"SELECT {', '.join(BOARD_COLUMNS)} FROM buffer_datasets WHERE buffer = ? ORDER BY record", (buffer,)
             ).fetchall()
         return [dict(zip(BOARD_COLUMNS, row, strict=True)) for row in rows]
+
+    def still_staging(self, number: int) -> bool:
+        """Whether a round of the buffer spec `number` that is offered at `staged` still has datasets to stage:
+        a version of the spec whose newest event is `staged` holds a board row that is one of `UNFINISHED`."""
+        marks = ", ".join("?" * len(UNFINISHED))
+        # ponytail: scans the spec's board rows on each read of a buffer at `staged`; an index on
+        # buffer_datasets (status) once boards hold millions of rows
+        with self._lock:
+            found = self._db.execute(
+                f"SELECT 1 FROM buffer_datasets AS row WHERE row.buffer LIKE ? AND row.status IN ({marks}) AND "
+                "(SELECT kind FROM buffer_events AS event WHERE event.buffer = row.buffer "
+                "ORDER BY seq DESC LIMIT 1) = 'staged' LIMIT 1",
+                (f"i{number}-e%", *UNFINISHED),
+            ).fetchone()
+        return found is not None
 
     def boards_of(self, record: str) -> list[dict]:
         """The record's row on every buffer's board, newest first: the board's columns plus `buffer`."""
@@ -799,7 +821,7 @@ class Ledger:
         with self._lock:
             return self._subjects(self._db, where, tuple(value for _, value in filters))
 
-    # --- timeline: what happened to a subject, in order; what the page shows and the mirror copies (§4.3) ---
+    # --- timeline: what happened to a subject, in order; what the page shows (§4.3) ---
 
     @staticmethod
     def _entries(db: sqlite3.Connection, where: str, values: tuple) -> list[dict]:
@@ -873,23 +895,6 @@ class Ledger:
             ).fetchone()
         return found[0] if found else None
 
-    def mark_mirrored(self, kind: str, number: int, seq: int, comment_url: str | None) -> bool:
-        """The mirror's write-back for one entry; False when there is no such entry."""
-        with self._transaction() as db:
-            done = db.execute(
-                "UPDATE timeline SET mirrored_at = ?, comment_url = ? WHERE kind = ? AND number = ? AND seq = ?",
-                (datetime.now(UTC).isoformat(), comment_url, kind, number, seq),
-            )
-            return done.rowcount > 0
-
-    def unmirrored_subjects(self) -> list[tuple[str, int]]:
-        """The subjects with an entry the mirror has not posted: what the service kicks when it starts."""
-        with self._lock:
-            rows = self._db.execute(
-                "SELECT DISTINCT kind, number FROM timeline WHERE mirrored_at IS NULL ORDER BY kind, number"
-            )
-            return [(kind, number) for kind, number in rows]
-
     # --- new subjects and actions: the ids the registry issues (spec webapp-actions §4.1, §4.2) ---
 
     @staticmethod
@@ -935,10 +940,6 @@ class Ledger:
         """Replace what the subject carries (a buffer's definition text); None when there is no such subject.
         `revise` raises the revision, so an action decided on the text as it was is refused."""
         return self._set_subject(kind, number, "data", json.dumps(data), revise=revise)
-
-    def set_subject_issue(self, kind: str, number: int, issue: int) -> dict | None:
-        """The mirror's write-back: the GitHub issue it opened for the subject."""
-        return self._set_subject(kind, number, "issue", issue)
 
     @staticmethod
     def _actions(db: sqlite3.Connection, where: str, values: tuple) -> list[dict]:
@@ -1325,7 +1326,7 @@ class Ledger:
             elif not reason:
                 full, reason = self._full_host(db, root, named, limits or {}, now)
                 wait = bool(full)
-            waiting = row.setdefault("waiting", {})  # a row written before the note has none
+            waiting = row.setdefault("waiting", {})  # a row may hold none
             waiting.pop(reservation_id, None)
             db.execute("DELETE FROM host_waits WHERE root = ? AND reservation = ?", (root, reservation_id))
             if wait:
@@ -1681,7 +1682,7 @@ class Ledger:
                     continue
                 new += known is None
                 if "scanned_at" in fields and (known is None or not known[0].get("last_used")):
-                    # a new row (or one from before last_used) was last used when first seen, never later
+                    # a new row, or one with no `last_used`, was last used when first seen, never later
                     fields = {"last_used": fields["scanned_at"], **fields}
                 at_rest = (None, "missing", "evicted") + (("partial", "fetching") if kind == "raw" else ())
                 becomes_ready = known is None or known[0].get("state") in at_rest  # no job holds a raw row
@@ -1746,21 +1747,13 @@ class Ledger:
     def record_draws(self, buffer: str, consumer_id: str, descriptors: list[dict]) -> list[dict]:
         """Assign the next sequence numbers and store the draws, atomically; returns the descriptors with seq."""
         now = time.time()
-        with self._lock:
-            self._db.execute("BEGIN IMMEDIATE")
-            try:
-                (last,) = self._db.execute(
-                    "SELECT COALESCE(MAX(seq), 0) FROM draws WHERE buffer = ?", (buffer,)
-                ).fetchone()
-                out = [{**descriptor, "seq": last + i + 1} for i, descriptor in enumerate(descriptors)]
-                self._db.executemany(
-                    "INSERT INTO draws VALUES (?, ?, ?, ?, ?)",
-                    [(buffer, d["seq"], consumer_id, json.dumps(d), now) for d in out],
-                )
-                self._db.execute("COMMIT")
-            except Exception:
-                self._db.execute("ROLLBACK")
-                raise
+        with self._transaction() as db:
+            (last,) = db.execute("SELECT COALESCE(MAX(seq), 0) FROM draws WHERE buffer = ?", (buffer,)).fetchone()
+            out = [{**descriptor, "seq": last + i + 1} for i, descriptor in enumerate(descriptors)]
+            db.executemany(
+                "INSERT INTO draws VALUES (?, ?, ?, ?, ?)",
+                [(buffer, d["seq"], consumer_id, json.dumps(d), now) for d in out],
+            )
         return out
 
     def frozen(self, buffer: str, split: str) -> list[dict]:
@@ -1771,11 +1764,11 @@ class Ledger:
         return [json.loads(row[0]) for row in rows]
 
     def extend_frozen(self, buffer: str, split: str, descriptors: list[dict]) -> None:
-        with self._lock:
-            (start,) = self._db.execute(
+        with self._transaction() as db:
+            (start,) = db.execute(
                 "SELECT COUNT(*) FROM frozen WHERE buffer = ? AND split = ?", (buffer, split)
             ).fetchone()
-            self._db.executemany(
+            db.executemany(
                 "INSERT INTO frozen VALUES (?, ?, ?, ?)",
                 [(buffer, split, start + i, json.dumps(d)) for i, d in enumerate(descriptors)],
             )

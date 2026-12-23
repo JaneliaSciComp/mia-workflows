@@ -46,36 +46,37 @@
   <a class="btn help" href="#docs/guide/choices" target="_blank" rel="noopener" title="Choosing sampling settings" aria-label="Choosing sampling settings">?</a>
   <fieldset class="lock" id="controlsLock">
   <section class="filters" aria-label="The buffer's definition">
-    <fieldset><legend>Name (a label; it need not be unique)</legend><input type="text" id="specName" size="26" aria-label="the buffer's name"></fieldset>
-    <fieldset><legend>Dimensionality</legend><div class="chips" id="dims"></div></fieldset>
+    <fieldset><legend>Name (a label; it need not be unique)</legend><input type="text" id="specName" size="26" required aria-label="the buffer's name"></fieldset>
+    <fieldset><legend>Source dimensionality</legend><div class="chips" id="dims"></div></fieldset>
     <fieldset><legend>Licence allowlist</legend><div class="chips" id="lic"></div>
       <label class="inline" style="margin-top:4px"><input type="checkbox" id="allowUnknown"> allow unknown</label></fieldset>
     <fieldset><legend>Annotation source (labelled sets)</legend><div class="chips" id="src"></div>
       <label class="inline" style="margin-top:4px"><input type="checkbox" id="annRequired"> annotations required</label></fieldset>
     <fieldset><legend>Smallest array (voxels)</legend>
       <select id="minVox"><option value="0">no minimum</option><option value="100000">100 K</option><option value="1000000">1 M</option><option value="10000000">10 M</option></select></fieldset>
-    <fieldset><legend>Crop geometry</legend>
-      <label class="inline">patch <select id="patch"><option>64</option><option>128</option><option>256</option><option>512</option></select></label>
-      <label class="inline">coarsest level <select id="level"><option>1</option><option>2</option><option>4</option><option>8</option><option>16</option><option>32</option></select></label>
-      <label class="inline">z patch <select id="patchZ"><option>1</option><option>8</option><option>16</option><option>32</option><option>64</option><option>128</option><option>256</option></select></label>
-      <label class="inline" id="patchTField">t patch <select id="patchT"><option>1</option><option>2</option><option>4</option><option>8</option><option>16</option><option>32</option></select></label>
-      <div class="footprint" id="footprint"></div>
-      <label class="inline"><input type="checkbox" id="useSourceMultiscales"> use source multiscales</label>
-      <div class="small">off: every coarse level is averaged here from the finest, the same way for every dataset · on: a level the source's multiscales store is taken as the source made it, which reads less and differs from that average</div></fieldset>
     <fieldset><legend>Dedup</legend>
       <label class="inline"><input type="checkbox" id="dedup"> one record per DOI</label></fieldset>
     <fieldset><legend>Weighting temperature <span id="tVal" class="footprint"></span></legend>
       <input type="range" id="temp" min="0" max="1" step="0.05" aria-label="temperature"><div class="small">0 = uniform over modalities, then over datasets · 1 = proportional to capacity</div></fieldset>
+    <fieldset><legend>Crop geometry</legend>
+      <label class="inline">xy patch <select id="patch"><option>64</option><option>128</option><option>256</option><option>512</option></select></label>
+      <label class="inline" id="patchZField">z patch <select id="patchZ"><option>1</option><option>8</option><option>16</option><option>32</option><option>64</option><option>128</option><option>256</option></select></label>
+      <label class="inline" id="patchTField">t patch <select id="patchT"><option>1</option><option>2</option><option>4</option><option>8</option><option>16</option><option>32</option></select></label>
+      <label class="inline">coarsest level <select id="level"><option>1</option><option>2</option><option>4</option><option>8</option><option>16</option><option>32</option></select></label>
+      <div class="footprint" id="footprint"></div>
+      <label class="inline"><input type="checkbox" id="useSourceMultiscales"> use source multiscales</label>
+      <span class="small">(may read less data)</span></fieldset>
     <fieldset><legend>Crops</legend>
       <label class="inline">train <input type="number" id="cropsTrain" min="1" step="1"></label>
       <label class="inline">val <input type="number" id="cropsVal" min="1" step="1"></label>
       <label class="inline">test <input type="number" id="cropsTest" min="1" step="1"></label>
-      <label class="inline">most per dataset <input type="number" id="maxCrops" min="1" step="1"></label>
+      <label class="inline">max per dataset <input type="number" id="maxCrops" min="1" step="1"></label>
       <div class="small">shared among the datasets by weight · val and test are also the lengths of their lists</div></fieldset>
     <fieldset><legend>Crop filters</legend>
+      <a class="btn help" href="#docs/guide/filters" target="_blank" rel="noopener" title="What the crop filters test" aria-label="What the crop filters test">?</a>
       <label class="inline"><input type="checkbox" id="filterContent"> skip blank crops</label>
       <label class="inline"><input type="checkbox" id="filterLabelled"> skip crops without annotation</label>
-      <div class="small">tested when a dataset is staged, so it may stage fewer crops than planned · one annotated pixel is enough, and a dataset with no label stages nothing</div></fieldset>
+      <div class="small">tested when a dataset is staged, so it may stage fewer crops than planned</div></fieldset>
   </section>
   </fieldset>
     </div>
@@ -90,7 +91,7 @@
   <div class="pane">
     <div class="panetabs" role="tablist" aria-label="The plan of this definition, as a summary or as its datasets">
       <button type="button" role="tab" id="tabSummary" aria-controls="paneSummary" aria-selected="true" title="The plan of this definition in numbers and charts">Summary</button>
-      <button type="button" role="tab" id="tabList" aria-controls="paneList" aria-selected="false" title="The datasets that fit this definition: uncheck one to take it out of the buffer">Datasets that fit</button>
+      <button type="button" role="tab" id="tabList" aria-controls="paneList" aria-selected="false" title="The datasets that fit this definition: uncheck one to take it out of the buffer">Datasets</button>
       <span class="small hint" id="planStatus" aria-live="polite"></span>
     </div>
     <div class="panebody" id="paneSummary" role="tabpanel" aria-labelledby="tabSummary">

@@ -156,7 +156,7 @@ def server(acts, token_server):  # noqa: F811
 
 
 def posted(acts, kind="buffer", number=7) -> list[str]:
-    """The texts a round wrote to the subject's timeline, in order (they were issue comments before the mirror)."""
+    """The texts a round wrote to the subject's timeline, in order."""
     return [entry["body"] for entry in acts.registry.timeline(kind, number)["entries"]]
 
 
@@ -410,10 +410,10 @@ def test_render_staged_lists_outcomes_groups_and_the_call_to_action():
         "`brightfield` 0/1 **below**" in text and "`confocal` 1/1," in text and "`confocal` 1/1 **below**" not in text
     )
     assert "ready.min_fraction 1" in text and "train 2, val 1, test 0" in text and "2.0 MB" in text
-    assert "Waiting: `bcss`" in text and CALL_TO_ACTION in text and "Still running" not in text
+    assert "Waiting: 1 dataset." in text and CALL_TO_ACTION in text and "Still running" not in text
 
 
-def test_render_staged_at_a_gate_with_jobs_running_names_them_and_the_shares():
+def test_render_staged_at_a_gate_with_jobs_running_counts_them_and_the_shares():
     """Spec finished-weight §5.3: the datasets still running, the weight in play as servable, failed and
     unfinished against the setting, and a call to action that says the rest joins."""
     shares = {"servable": 0.882, "failed": 0.059, "unfinished": 0.059}
@@ -421,7 +421,7 @@ def test_render_staged_at_a_gate_with_jobs_running_names_them_and_the_shares():
     text = render_staged(
         [("a", "servable", ""), ("b", "staging", ""), ("c", "pending", "")], {"TEM": (1, 3)}, 1.0, summary
     )
-    assert "Still running: `b`, `c`." in text
+    assert "Still running: 2 datasets." in text
     assert "Of the weight in play: 88% servable, 6% failed, 6% unfinished (ready.finished_weight 0.9)." in text
     assert "the datasets still running join the buffer as they land" in text and CALL_TO_ACTION not in text
 
@@ -517,13 +517,11 @@ def test_plan_comment_says_dims_weight_and_bytes():
     ]
     rows = [{**row, "admitted": True, "fit": {"ok": True}} for row in rows]
     body = render_plan_comment({"spec_name": "s", "spec_hash": "h", "catalog_ref": REF, "rows": rows}, None)
-    assert (
-        "| weight | splits: train / val / test | est. bytes | est. read |" in body
-    )  # the names once, a row its counts
-    assert "|---|---|---|---|---|---|---:|---:|---|" in body  # the bytes are right-aligned
-    assert "| `deep` | 3D |  |  | 0.00002 | 8 / 1 / 0 | 6.6 GB |  |  |" in body  # a plan from before `source_bytes`
-    assert "| `flat` | 2D |  |  | 0.50000 |  | 80.2 MB |  |  |" in body
-    assert "| `old` |  |  |  | 0.50000 |  |  |  |  |" in body
+    assert "| weight | splits: train / val / test | est. bytes | notes |" in body  # the names once, a row its counts
+    assert "|---|---|---|---|---|---|---:|---|" in body  # the bytes are right-aligned
+    assert "| `deep` | 3D |  |  | 0.00002 | 8 / 1 / 0 | 6.6 GB |  |" in body
+    assert "| `flat` | 2D |  |  | 0.50000 |  | 80.2 MB |  |" in body
+    assert "| `old` |  |  |  | 0.50000 |  |  |  |" in body
     assert "Crops 2D: 256 × 256 · 3D: 32 × 256 × 256. An estimated 6.7 GB to stage in all, uncompressed." in body
     assert "Crops" not in render_plan_comment({"spec_name": "s", "spec_hash": "h", "rows": rows[2:]}, None)
 
@@ -877,10 +875,9 @@ async def test_a_harness_commit_that_keeps_the_staging_version_keeps_the_volume(
     assert pinned(stage_version="", harness_commit="i" * 40) != pinned(stage_version="")  # as it was: by the commit
 
 
-async def test_a_round_estimates_its_reads_by_the_scales_its_pinned_harness_reads(acts, tmp_path):
+async def test_a_round_asks_for_scales_only_of_a_pinned_harness_that_reads_them(acts, tmp_path):
     """A round's harness is pinned at admission and a dataset may be bound to a reader of scales after it: under a
-    definition that asks for the source's levels, the estimate counts a row's scales only under a pin that reads
-    them."""
+    definition that asks for the source's levels, a rule names a row's scales only under a pin that reads them."""
     acts.registry.put_dataset(BCSS, raw_scales=[[{"y": 2, "x": 2}, {"y": 4, "x": 4}]])
     set_spec(acts, spec_text().replace("use_source_multiscales: false", "use_source_multiscales: true"))
     pins = await admitted(acts)
@@ -895,8 +892,6 @@ async def test_a_round_estimates_its_reads_by_the_scales_its_pinned_harness_read
     finest = planned()
     assert "use_source_multiscales" not in finest["plan_rule"]  # a harness that reads no scales is not asked for them
     await acts.plan(7, ROUND, dataclasses.replace(pins, reads_scales=True))
-    # levels 2 and 4 from the source's scales: what each reads is in test_buffers_plan
-    assert planned()["source_bytes"] < finest["source_bytes"]
     assert planned()["plan_rule"]["use_source_multiscales"] is True
     module = tmp_path / "hsnap" / "src" / "mia_harness" / "scales.py"  # the snapshot of the pinned commit
     module.parent.mkdir(parents=True, exist_ok=True)
@@ -1127,7 +1122,7 @@ async def test_set_stage_writes_the_subjects_stage_and_one_entry(acts):
     assert f"name: {SPEC_NAME}" in subject["data"]["spec"] and subject["status"] == "needs human"
     bodies = posted(acts)
     assert len(bodies) == 1 and "`buffer:plan-review`" in bodies[0] and "approve the plan" in bodies[0]
-    assert [x["name"] for x in acts.gh.issues[7]["labels"]] == ["buffer:planning"]  # the label is the mirror's
+    assert [x["name"] for x in acts.gh.issues[7]["labels"]] == ["buffer:planning"]  # a round writes no label
     await acts.set_stage(7, "serving")  # outside a round: the stage alone
     assert acts.registry.timeline("buffer", 7)["subject"]["stage"] == "serving" and len(posted(acts)) == 1
 
@@ -1222,7 +1217,7 @@ async def test_refusing_an_event_that_is_no_action_explains_and_touches_no_label
     prep_issue(acts)
     await acts.refuse_label(8, "prep:go", "busy", "13")  # MiaPrep refuses a go while its round runs
     assert "Ignoring `prep:go`: busy" in posted(acts, "prep", 8)[0]
-    assert acts.gh.removed == [] and acts.gh.comments == {}  # the issue is the mirror's
+    assert acts.gh.removed == [] and acts.gh.comments == {}  # nothing is written to the issue
     with pytest.raises(ApplicationError):
         await acts.refuse_label(7, "data:go", "x", "12")
 
@@ -2235,12 +2230,12 @@ async def test_keeper_signals_degraded_revoked_and_retire(acts, keeper_server, m
         (
             acts.cfg.workflow_id(16),
             "revoked",
-            [RevokedSignal(["rec-h"], ["rec-h/v0"], "quarantined: rec-h/v0", "i16-e17")],
+            [RevokedSignal(["rec-h"], ["rec-h/v0"], "quarantined: 1 volume of 1 dataset", "i16-e17")],
         ),
         (
             acts.cfg.workflow_id(2),
             "degraded",
-            [DegradedSignal(["rec-a", "rec-b"], "pyramid missing: rec-a/v0.zarr, rec-b/v0.zarr", "i2-e3")],
+            [DegradedSignal(["rec-a", "rec-b"], "pyramid missing: 2 volumes of 2 datasets", "i2-e3")],
         ),
         (acts.cfg.workflow_id(6), "retire", [None, "i6-e7"]),
     ]
@@ -2517,7 +2512,7 @@ async def test_a_request_that_says_again_starts_prepared_and_stopped_datasets_to
 
 async def test_a_request_that_says_again_starts_a_dataset_at_review_over(acts, gateway):
     """A set that waits at review is dropped for a new round when the request says `again`; without it the
-    dataset is left to its review (test_nudge_dataset_in_a_round_or_at_review_is_left_alone)."""
+    dataset is left to its review (test_nudge_dataset_in_a_round_is_left_alone)."""
     prep_issue(acts, records=[U937], again=True)
     await acts.prep_admit(8, "21")
     acts.registry.put_dataset(U937, state="in-progress", data_stage="review", issue=5)
@@ -2591,7 +2586,7 @@ async def test_set_prep_stage_writes_the_requests_stage_and_one_entry(acts):
     assert (subject["key"], subject["stage"]) == ("prep-8", "done") and "kind: preparation" in subject["data"]["spec"]
     (comment,) = posted(acts, "prep", 8)
     assert "`prep:done`" in comment and "every record is prepared" in comment
-    assert [x["name"] for x in acts.gh.issues[8]["labels"]] == ["prep:requested"]  # the label is the mirror's
+    assert [x["name"] for x in acts.gh.issues[8]["labels"]] == ["prep:requested"]  # a round writes no label
     with pytest.raises(ApplicationError):
         await acts.set_prep_stage(8, "new", state, "")
 

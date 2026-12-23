@@ -139,8 +139,9 @@ over the gate's evidence. It earns authority in three steps, per gate, and nothi
 - `autodev/workflows.py` and `autodev/decide.py` are workflow code: changing their decisions or command order
   breaks in-flight workflows on replay. `test_replay_recorded_history` replays a recorded run
   (`tests/fixtures/autodev_issue_history.json`) and fails on such a change. If the change is intentional, guard it
-  with `workflow.patched()` (there is no Worker Versioning yet) so runs in flight keep their old path, then
-  re-record: `AUTODEV_RECORD_HISTORY=1 pixi run pytest tests/test_autodev_workflows.py -k recorded_history`.
+  with `workflow.patched()` (there is no Worker Versioning yet) so runs in flight keep their old path, and add a
+  replay test with a fixture of its own for the new path; the fixture already there is never recorded again
+  (`docs/development.md`, Replay fixtures).
 - `[bot]` logins are treated as having no permission (never looked up), so no bot can trigger, approve or revise
   unless `github.trusted_bots` lists it.
 

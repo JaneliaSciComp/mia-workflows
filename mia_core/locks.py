@@ -1,4 +1,4 @@
-"""Lock files on host-local disk: one JSON file per (kind, key), taken with O_EXCL, kept alive by heartbeats."""
+"""Lock files on host-local disk: one JSON file per (kind, key), taken by hard-linking a complete file into place, kept alive by heartbeats."""
 
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ class Holder:
 
 
 class LockDir:
-    """Locks under `<root>/<kind>/<key>`; `root` must be host-local disk (O_EXCL is not safe on NFS)."""
+    """Locks under `<root>/<kind>/<key>`; `root` must be host-local disk (a link that fails because the name exists is not safe on NFS)."""
 
     def __init__(self, root: Path, now: Callable[[], float] = time.time) -> None:
         self.root = root
@@ -156,16 +156,12 @@ class LockDir:
         return False
 
     def holders(self) -> list[Holder]:
-        """Every lock file under the root (renamed-aside stale copies and temporaries excluded), by kind then key."""
+        """Every lock file under the root (renamed-aside stale copies excluded), by kind then key."""
         found = []
         if self.root.is_dir():
             for kind_dir in sorted(p for p in self.root.iterdir() if p.is_dir() and NAME_RE.fullmatch(p.name)):
                 for lock_file in sorted(kind_dir.iterdir()):
-                    if (
-                        ".stale-" in lock_file.name
-                        or ".tmp-" in lock_file.name
-                        or not NAME_RE.fullmatch(lock_file.name)
-                    ):
+                    if ".stale-" in lock_file.name or not NAME_RE.fullmatch(lock_file.name):
                         continue
                     holder = self.holder(kind_dir.name, lock_file.name)
                     if holder is not None:

@@ -849,13 +849,12 @@ def test_timeline_entries_are_once_per_marker_and_a_stage_always_moves(tmp_path)
         "dataset", 1, body="testing\nm1", marker="m1", round_id="i1-e2", stage="testing"
     )
     assert (subject["stage"], subject["revision"]) == ("testing", 1)
-    assert {name: entry[name] for name in ("seq", "round", "stage", "body", "marker", "mirrored_at")} == {
+    assert {name: entry[name] for name in ("seq", "round", "stage", "body", "marker")} == {
         "seq": 1,
         "round": "i1-e2",
         "stage": "testing",
         "body": "testing\nm1",
         "marker": "m1",
-        "mirrored_at": None,
     }
     ledger.append_entry("dataset", 1, body="review", marker="m2", stage="review")
     # the round enters testing again: nothing is appended, the stage and the revision still move
@@ -864,23 +863,6 @@ def test_timeline_entries_are_once_per_marker_and_a_stage_always_moves(tmp_path)
     subject, none = ledger.append_entry("dataset", 1, stage="done")  # a stage with nothing to say
     assert (subject["stage"], none) == ("done", None)
     assert [row["seq"] for row in ledger.timeline("dataset", 1)] == [1, 2]
-
-
-def test_mark_mirrored_and_the_subjects_still_to_mirror(tmp_path):
-    ledger = Ledger(tmp_path / "l.sqlite")
-    ledger.adopt_subject("dataset", 1, "rec-a")
-    ledger.adopt_subject("buffer", 8, "pool")
-    ledger.append_entry("dataset", 1, body="a", marker="a")
-    ledger.append_entry("buffer", 8, body="b", marker="b")
-    assert ledger.unmirrored_subjects() == [("buffer", 8), ("dataset", 1)]
-    assert ledger.mark_mirrored("buffer", 8, 1, "https://x/c1") and not ledger.mark_mirrored("buffer", 8, 9, None)
-    assert ledger.unmirrored_subjects() == [("dataset", 1)]
-    row = ledger.timeline("buffer", 8)[0]
-    assert row["comment_url"] == "https://x/c1" and row["mirrored_at"]
-    assert [row["number"] for row in ledger.find_subjects(kind="buffer", number=8)] == [8]
-
-
-# --- actions and the ids the registry issues (spec webapp-actions §4.1, §4.2) ---
 
 
 def test_new_subjects_get_numbers_from_the_clock_that_never_repeat(tmp_path, monkeypatch):
@@ -930,12 +912,11 @@ def test_an_action_is_recorded_once_per_key_and_settled_with_its_entry(tmp_path,
     assert ledger.settle_action(1, "sent") is None
 
 
-def test_subject_data_and_issue_can_be_written(tmp_path):
+def test_subject_data_can_be_written(tmp_path):
     ledger = Ledger(tmp_path / "l.sqlite")
     number = ledger.create_subject("buffer", "pool", data={"spec": "a"})["number"]
     assert ledger.set_subject_data("buffer", number, {"spec": "b"})["data"] == {"spec": "b"}
-    assert ledger.set_subject_issue("buffer", number, 77)["issue"] == 77
-    assert ledger.find_subjects(issue=77)[0]["key"] == "pool" and ledger.set_subject_issue("buffer", 1, 2) is None
+    assert ledger.set_subject_data("buffer", number + 1, {"spec": "c"}) is None  # no such subject
 
 
 def test_cases_are_opened_updated_and_listed_by_state_or_age(tmp_path):
@@ -1336,3 +1317,13 @@ def test_a_ledger_whose_wait_notes_name_no_round_gets_the_columns_and_keeps_its_
     assert [wait["reservation"] for wait in ledger.host_waits("files.example.org")] == ["old-wait", "job-b"]
     ledger.settle("o/buffers#7", "job-1")
     assert ledger.next_waiters("files.example.org", 1) == [("data-ns", "data/1")]
+
+
+def test_the_commit_of_a_crop_set_is_read_from_a_later_attempts_id_too():
+    from mia_buffers.ledger import head_of
+
+    sha = "0123456789ab"
+    assert head_of({"kind": "crop_set", "ref": f"i7-e11:i7-e11-{sha}"}) == sha
+    assert head_of({"kind": "crop_set", "ref": f"i7-e11:i7-e11-{sha}-a2"}) == sha  # a resumed round's set
+    assert head_of({"kind": "pr_head", "ref": sha + "c" * 28}) == sha
+    assert head_of({"kind": "crop_set", "ref": "i7-e11:revoked"}) is None

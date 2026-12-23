@@ -23,7 +23,7 @@ RERUNNERS = (DEBUGGER, REPAIR, REPAIR_ADVISED, OLD_REPAIR, OLD_REPAIR_ADVISED)
 class LabelEvent:
     """An action somebody asked of a subject through buffer-api, delivered to its workflow as a signal."""
 
-    kind: str  # go | approve | reject; mia-buffers adds plan
+    kind: str  # the action's name, a word of the subject's `STAGE_ACTIONS`
     event_id: str  # the action's id in the registry
     actor: str
     at: str  # ISO-8601, as buffer-api stored the action
@@ -135,13 +135,13 @@ class CropSet:
 
 @dataclass
 class DatasetState:
-    """The durable state of one dataset issue's workflow, carried across continue_as_new.
+    """The durable state of one dataset's workflow, carried across continue_as_new.
 
     Most fields describe the current round and are reset when a new `go` starts one."""
 
     issue: int
     schema: int = 1
-    handled: list[str] = field(default_factory=list)  # go + approve event ids, newest last; keep <= 50
+    handled: list[str] = field(default_factory=list)  # the ids of the actions it took, newest last; keep <= 50
     round_id: str | None = None  # i<issue>-e<event id>
     seed: str | None = None
     stage: str = "new"

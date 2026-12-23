@@ -259,7 +259,6 @@ RULE_GROUPS: list[tuple[re.Pattern[str], str]] = [
         (r"^no patch for dims", "no patch for dims"),
         (r"^no array shape", "no array shape"),
         (r"^footprint", "footprint too large"),
-        (r"^patch z", "too few z slices"),
         (r"^filter labelled", "no label"),
         (r"^voxel size unknown", "voxel size unknown"),
         (rf"^{re.escape(NOT_PREPARED)}$", NOT_PREPARED),
@@ -441,6 +440,7 @@ def plan_view(
         "not_prepared": sum(1 for row in plan["rows"] if row["rule"] == NOT_PREPARED),
         "bytes_fitting": total(fitting, "bytes"),
         "bytes_pool": total(pool, "bytes"),
+        "bytes_staged": total(pool, "planned_bytes"),  # the plan's estimate of what staging the pool writes
         "dims": sorted({row["dims"] for row in fitting if row.get("dims")}),
         "capacity": total(fitting, "positions"),
         "top_share": max((row["share"] for row in fitting), default=0),

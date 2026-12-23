@@ -326,8 +326,8 @@ small source with a large share repeats its examples.</td></tr>
 <tr><td>What must be independent?</td><td>To test generalization to new datasets, hold out entire records. To test
 generalization to new specimens or labs, also check that no specimen or lab appears in records on both sides.
 Adjacent regions of one volume may not be independent of each other.</td></tr>
-<tr><td>Is background informative?</td><td>A content filter removes blank examples, and a labelled filter keeps
-crops that hold annotation. Keep examples without the structure if the model must learn its absence as well as its
+<tr><td>Is background informative?</td><td>One crop filter skips crops that hold no image, and the other keeps only
+crops that hold annotation: <a href="#docs/guide/filters">what the crop filters test</a>. Keep examples without the structure if the model must learn its absence as well as its
 presence.</td></tr>
 <tr><td>Does relative brightness matter?</td><td>This is the scope of percentile normalization. The scope patch
 scales each crop by its own values, which gives local contrast. The scope volume uses shared bounds for a scan, so
@@ -398,31 +398,59 @@ plan: {auto_approve: false}</pre>
   The planner rounds that to 128 before applying the per-dataset cap.
 </p>
 <p>
+  <b>A low cap can leave a buffer short.</b> A dataset whose share is over
+  <code>max_crops_per_dataset</code> stages the cap and no more, and no other dataset makes up the difference. The
+  most a pool can supply for a split is its datasets times the cap. A lower temperature spreads the shares more
+  evenly, so fewer datasets meet the cap.
+</p>
+<p>
+  The designer and the round's plan warn when the pool is planned to supply fewer crops than a split asks for. A
+  short <code>train</code> split repeats its crops more often, and a short <code>val</code> or <code>test</code>
+  list ends early.
+</p>
+<p>
   Rounding lets small changes in a pool reuse the same staged data. The Source table reports what was actually
   staged.
 </p>
-<h3 id="guide-when-the-experiment-needs-labelled-pixels">When the experiment needs labelled pixels</h3>
+<h3 id="guide-filters">What the crop filters test</h3>
 <p>
-  Requiring annotations in the catalog admits datasets that report having labels. It says nothing about a particular
-  field of view. For an experiment where a blank mask is uninformative, the following optional part of
-  <code>sampling</code> asks the stage job to check each candidate:
+  A crop filter is a test the stage job runs on each crop it draws. A crop that fails is not staged, and the job
+  draws another position in the same volume. Both filters are optional.
 </p>
+<p>
+  <b>Skip blank crops</b> (<code>content</code>) rejects a crop that holds no image. A crop fails in two cases:
+</p>
+<ul>
+  <li>One value fills more than 95% of it. Any value counts: black, white or a fill value.</li>
+  <li>More than 5% of its values are not numbers (NaN or infinite).</li>
+</ul>
+<p>The filter compares values exactly. It does not measure darkness, contrast or structure:</p>
+<ul>
+  <li>A dark crop passes when its pixels differ from one another, as they do with detector noise.</li>
+  <li>A crop of background alone passes for the same reason.</li>
+  <li>A crop at the edge of an image passes while the empty part fills no more than 95% of it.</li>
+  <li>All channels are counted together, so a crop with one empty channel beside a filled one passes.</li>
+</ul>
+<p>
+  The filter looks at the crop's finest level, and at every plane and frame of a crop that has depth or time. The
+  controls of a new buffer enable it.
+</p>
+<p>
+  <b>Skip crops without annotation</b> (<code>labelled</code>) requires annotation in the crop itself. Requiring
+  annotations in the catalog admits datasets that report having labels, and says nothing about a particular field
+  of view. Use this filter for an experiment where a blank mask is uninformative.
+</p>
+<ul>
+  <li>One annotated pixel is enough, so a point or a thin outline counts.</li>
+  <li>The filter looks at the whole area the crop covers at its coarsest level, so the finest level of a crop may
+  hold none.</li>
+  <li>A dataset with only image-level annotations (a class, a count) has no label array. The plan excludes it
+  under this filter and explains why.</li>
+</ul>
+<p>In YAML the filters are an optional part of <code>sampling</code>. The example above leaves them out.</p>
 <pre>filters:
   - {name: content}
   - {name: labelled}</pre>
-<p>
-  The content check rejects blank or constant images. The controls of a new buffer enable it, and the example above
-  leaves it out.
-</p>
-<p>
-  The labelled check requires annotation in the crop itself. One annotated pixel is enough, so a point or a thin
-  outline counts. The check looks at the whole area the crop covers at its coarsest level, so the finest level of a
-  crop may hold none.
-</p>
-<p>
-  A dataset with only image-level annotations (a class, a count) has no label array. The plan excludes it under
-  this filter and explains why.
-</p>
 <p>
   A filter may leave a dataset with fewer samples. It does not make another dataset contribute the missing samples.
 </p>
@@ -492,6 +520,12 @@ plan: {auto_approve: false}</pre>
   definition can request automatic approval as described below.
 </p>
 <p>
+  To try the datasets that failed again, choose <b>Stage again</b> under <b>Actions…</b>. It plans the buffer over
+  the datasets that are prepared now and starts the stage jobs at once. What is already staged is reused, so only
+  a dataset that failed, is new or was prepared again gets a job. The version waiting for approval is ended, and
+  the new one stops at <code>staged</code> for your approval.
+</p>
+<p>
   Some sources require files to be placed by hand. When the page asks for them, follow the timeline's instructions.
   Select <b>Files are in place</b> after copying finishes.
 </p>
@@ -542,14 +576,16 @@ and record the shortfall. Meeting a percentage alone does not establish scientif
 </p>
 <p>
   <code>ready.finished_weight</code> (default 0.9) controls <b>when</b> you can decide.
-  At least one dataset must be servable.
+  At least one dataset must be servable. You can approve from then on. The buffer reads <b>working</b> while
+  any of its datasets is still being staged or waits for a job slot, and <b>needs human</b> once none is.
 </p>
 <p>
   Finished work includes successes, failures and dropped records, weighted by their planned shares. Records
-  waiting for files, cache space or a lock do not count on either side.
+  waiting for files, cache space or a lock do not count on either side. A record waiting for a job slot counts
+  as unfinished.
 </p>
 <p>
-  Set <code>ready.finished_weight</code> to 1 to wait until no staging jobs or registrations are in flight,
+  Set <code>ready.finished_weight</code> to 1 to wait until no record is being staged or waiting for a job slot,
   <b>not</b> to require every record. Check the Source rows for any outstanding waits.
 </p>
 <p>
@@ -810,7 +846,7 @@ current versions. On a request this also repeats work for prepared records.</li>
 <p>
   On <a href="#hosts">Hosts</a>, check the approval scope, recent transfers and failures. Select a host to see
   which datasets need it. If automatic approval is enabled, some names still require a decision, including
-  patterns and <code>raw.githubusercontent.com</code>. Check the
+  patterns and hosts that were withdrawn. Check the
   <a href="#docs/reference/automatic-approval">approval rules and exceptions</a> before acting.
 </p>
 <p>

@@ -1,6 +1,6 @@
-"""Rendering the pieces of mia-data's issue comments.
+"""Rendering the pieces of mia-data's timeline entries.
 
-Every stage change and every result is a new comment, never an edit, so the issue reads as a log. All
+Every stage change and every result is a new entry, never an edit, so the timeline reads as a log. All
 text that came from a record or a job goes through `safe_text` or `neutralize` first.
 """
 
@@ -123,7 +123,7 @@ def render_crops_table(rows: list[dict]) -> str:
     return f"<details><summary>{len(rows)} crops</summary>\n\n{table}\n</details>\n" if len(rows) > 4 else table
 
 
-BINDING_SHOWN = 20_000  # characters of a binding an entry shows: GitHub refuses a comment over 65,536, report included
+BINDING_SHOWN = 20_000  # characters of a binding an entry shows, so that the entry holds the report too
 
 
 def render_binding(path: str | None, digest: str | None) -> str:

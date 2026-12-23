@@ -103,6 +103,11 @@ def test_load_service_config_reads_mia_config_env(tmp_path, monkeypatch):
         load_service_config("nope")
     with pytest.raises(SystemExit, match="not found"):
         load_service_config("mia-data", tmp_path / "missing.yaml")
+    monkeypatch.setenv("MIA_SERVICE", "snippets")
+    assert load_service_config()["deployment"] == "snippets"
+    monkeypatch.delenv("MIA_SERVICE")
+    with pytest.raises(SystemExit, match="no service is named"):
+        load_service_config()
 
 
 @pytest.mark.parametrize(
@@ -119,7 +124,7 @@ def test_example_mia_yaml_loads_every_service(service, module, attr, expected, m
 
     from mia_core.config import PROJECT_DIR
 
-    for name in ("TEMPORAL_ADDRESS", "AUTODEV_DEPLOYMENT", "MIA_SERVICE"):
+    for name in ("TEMPORAL_ADDRESS", "MIA_SERVICE"):
         monkeypatch.delenv(name, raising=False)
     cfg = importlib.import_module(module).load_config(PROJECT_DIR / "mia.yaml.example", service=service)
     section, field = attr.split(".")
