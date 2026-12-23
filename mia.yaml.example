@@ -115,6 +115,14 @@ network:
   # rest. An agent job that writes a reader also reads every directory listed in `agent.extra_mounts`: before you turn
   # this on, make sure those directories hold nothing that should not leave the installation.
   auto_approve: false
+  # The whole User-Agent of every request the jobs send to a data host, exactly as the host is to see it. Hosts ask
+  # scripts to say who runs them, and limit or block those that do not. The usual form is a name and a version, then
+  # in brackets a page about the requests (after a `+`) and an address to write to; either may be left out:
+  #   user_agent: "Example Lab pipeline/1.0 (+https://example.org/our-requests; data-team@example.org)"
+  #   user_agent: "Example Lab pipeline/1.0 (data-team@example.org)"
+  # Keep it in quotes and in plain ASCII. Left out, it is
+  # "MIA workflows (+https://github.com/JaneliaSciComp/mia-workflows)".
+  # user_agent: "Example Lab pipeline/1.0 (+https://example.org/our-requests; data-team@example.org)"
 
 # csub's policy. `base_policy` is the operator's broker.toml: mia reads it and never writes it. `policy_dir` is where
 # mia keeps the policy it generates (default: <paths.state_root>/csub). Two rules for `policy_dir`: it is under the
