@@ -16,7 +16,7 @@ from typing import Literal, Protocol
 from pydantic import BaseModel, ValidationError, model_validator
 
 from mia_core.config import PROJECT_DIR as PROJECT_DIR
-from mia_core.config import JudgeCfg, ServiceCfg, load_service_config, manifest_path
+from mia_core.config import GatewayCfg, JudgeCfg, ServiceCfg, load_service_config, manifest_path
 from mia_core.config import TemporalCfg as TemporalCfg
 from mia_core.config import load_dotenv as load_dotenv
 from mia_core.layout import Layout
@@ -71,7 +71,6 @@ class AgentCfg(BaseModel):
     path_prepend: list[str] = []  # dirs put first on PATH inside the job (e.g. where pixi lives)
     max_revisions: int = 3
     max_budget_usd: float | None = None  # passed to `claude -p --max-budget-usd`
-    api_key_env: str | None = None  # bill the API with this env var's key instead of the broker account's login
     # where whoever asks for a fix leaves what the agent should look at: `<evidence_dir>/issue-<n>/` is mounted
     # read-only into the job of issue n when it exists (mia-data's judged crops, spec judge-decides §4.1)
     evidence_dir: Path | None = None  # the older name of `paths.evidence_root`
@@ -139,6 +138,7 @@ class Config(BaseModel):
     network: NetworkCfg = NetworkCfg()
     judge: JudgeCfg = JudgeCfg()
     service: ServiceCfg | None = None  # buffer-api, where the judge's assessments go (spec autonomous-gates §5)
+    gateway: GatewayCfg | None = None  # set: agent jobs and judges go through it, never on the Claude login
 
     @model_validator(mode="before")
     @classmethod
@@ -194,6 +194,8 @@ class Config(BaseModel):
     def _check_agent(self) -> None:
         if self.agent.max_budget_usd is not None and self.agent.max_budget_usd <= 0:
             raise ValueError("agent.max_budget_usd must be positive")
+        if self.gateway is not None and self.agent.max_budget_usd is None:
+            raise ValueError("a gateway makes agent.max_budget_usd required: it is the only limit on an agent job")
 
     def _check_mounts(self) -> None:
         """Extra mounts are read-only, absolute, and must not expose anything that holds credentials or trusted

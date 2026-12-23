@@ -89,7 +89,6 @@ systemd on a cluster-attached host) is [`docs/deployment.md`](../docs/deployment
    `local`; a made-up name fails every submit with `No such queue`). Config rejects GitHub
    hosts in `agent.allow_hosts`, and `agent.extra_mounts` must be absolute and end in `:ro`.
 3. **Claude** for the service account: `claude auth login` as that account (a team seat).
-   `agent.api_key_env` is refused by `mia up` for now.
 4. **GitHub App** owned by the org, installed on the repo, permissions: Contents RW, Pull requests RW, Issues
    RW, Checks R, Commit statuses R, Metadata R. **Not** Workflows, **not** Administration. Private key at
    `~svc/.config/autodev/app.pem` (mode 600); `github.auth: app`, `app_id`, `installation_id`,

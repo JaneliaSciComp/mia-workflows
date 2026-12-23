@@ -1231,6 +1231,16 @@ domain the host is.</li>
 </ul>
 <p>The policy holds an approved pattern's domain beside the pattern. A job that gets the pattern names the domain to
 csub. A pattern's row therefore approves its domain for the same datasets.</p>
+<h3 id="reference-the-gateway">The gateway</h3>
+<p>A gateway is a server that holds the vendors' keys and answers model requests for a key of its own. The
+<code>gateway</code> block of <code>mia.yaml</code> names one, for every service:</p>
+<ul>
+<li><code>url</code>: the gateway's address. It is <code>https</code>, a host name and nothing after it; an IP
+address is refused.</li>
+<li><code>key_file</code>: the file that holds the gateway's key, alone in its directory.</li>
+<li><code>claude_code</code>: Claude Code's program, a file named <code>claude</code>, alone in its directory.</li>
+</ul>
+<p>With a gateway, autodev's <code>agent.max_budget_usd</code> is required.</p>
 <h3 id="reference-hosts-that-are-never-approved">Hosts that are never approved</h3>
 <p>Two kinds of host stay closed to every job. Neither a person, an agent nor automatic approval opens such a host.
 Nothing approves any of these hosts (<code>HostCheck.never_approved</code>):</p>

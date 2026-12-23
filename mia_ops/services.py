@@ -513,8 +513,6 @@ def service_up(svc: Service, stack: Stack, temporal: Temporal) -> int:
     Re-running on a live session only re-applies the schedule, so a run that failed partway is repaired by
     running it again; a session with a dead window is reported, not repaired."""
     cfg = svc.cfg
-    if cfg.agent.api_key_env:
-        sys.exit(f"{svc.name}: agent.api_key_env is not supported by `mia up` yet; give the account a Claude login")
     if not svc.secret:  # the sandbox masks .env and tmux passes no env, so the GitHub secret must be a file
         sys.exit(f"{svc.name}: set github.token_file (auth: token) or github.private_key_path (auth: app)")
     sandbox = stack.manifest.sandbox_dir / "sandbox-run.sh"

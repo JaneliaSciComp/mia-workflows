@@ -16,6 +16,7 @@ from urllib.parse import urlparse
 import yaml
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from .hosts import is_ip_literal
 from .layout import Layout
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
@@ -56,6 +57,44 @@ class ServiceCfg(BaseModel):
         if urlparse(url).port is None:
             raise ValueError("service.url needs an explicit port, e.g. http://host.example.org:8765")
         return url
+
+
+class GatewayCfg(BaseModel):
+    """The model gateway every agent job and judge of the installation goes through, in place of the Claude Code
+    login: its address, the file that holds the installation's key and nothing else, and Claude Code's program.
+    Each of the two files is alone in its directory, which is what a job is given."""
+
+    url: str  # https and a host name, no path: `/v1/...` is appended by whoever calls
+    key_file: Path  # comes out expanded and absolute
+    claude_code: Path  # the program, named `claude`: its directory is put on a job's PATH
+
+    @property
+    def host(self) -> str:
+        """The gateway's host name, as a job's request and the csub policy name it."""
+        return (urlparse(self.url).hostname or "").lower()
+
+    @field_validator("key_file", "claude_code")
+    @classmethod
+    def _expand(cls, path: Path) -> Path:
+        return path.expanduser().absolute()  # not resolve(): follow no symlink
+
+    @field_validator("url")
+    @classmethod
+    def _address(cls, url: str) -> str:
+        parsed = urlparse(url)
+        host = parsed.hostname or ""
+        if parsed.scheme != "https" or not host or parsed.path not in ("", "/") or parsed.query or parsed.username:
+            raise ValueError("gateway.url is https://<host>[:port], with no path: the routes are appended to it")
+        if is_ip_literal(host):
+            raise ValueError("gateway.url names a host, never an IP address")
+        return url.rstrip("/")
+
+    @field_validator("claude_code")
+    @classmethod
+    def _named_claude(cls, path: Path) -> Path:
+        if path.name != "claude":
+            raise ValueError("gateway.claude_code is a file named `claude`: its directory joins a job's PATH")
+        return path
 
 
 class CsubCfg(BaseModel):

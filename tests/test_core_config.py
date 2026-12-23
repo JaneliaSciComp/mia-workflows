@@ -326,3 +326,31 @@ def test_max_suspect_in_a_config_is_refused_with_a_sentence():
     with pytest.raises(ValidationError, match="max_suspect is gone"):
         GateCfg.model_validate({"mode": "active", "max_suspect": 3})
     assert GateCfg.model_validate({"mode": "active", "max_reworks": 3}).max_reworks == 3
+
+
+GATEWAY = {"url": "https://gateway.example.org", "key_file": "~/k/key", "claude_code": "/opt/cc/claude"}
+
+
+def test_gateway_block():
+    from mia_core.config import GatewayCfg
+
+    cfg = GatewayCfg(**GATEWAY)
+    assert cfg.host == "gateway.example.org"
+    assert cfg.key_file.is_absolute() and "~" not in str(cfg.key_file)
+    assert GatewayCfg(**{**GATEWAY, "url": "https://Gateway.Example.org:8443/"}).host == "gateway.example.org"
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"url": "http://gateway.example.org"},  # not https
+        {"url": "https://gateway.example.org/v1"},  # a path: the routes are appended by their users
+        {"url": "https://10.0.0.5"},  # an IP address
+        {"claude_code": "/opt/cc/claude-2.1"},  # the file is named `claude`: its directory joins PATH
+    ],
+)
+def test_gateway_block_refused(bad):
+    from mia_core.config import GatewayCfg
+
+    with pytest.raises(ValueError):
+        GatewayCfg(**{**GATEWAY, **bad})

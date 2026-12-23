@@ -27,9 +27,7 @@ def test_rejected(tmp_path, override):
         make_cfg(tmp_path, **override)
 
 
-@pytest.mark.parametrize(
-    "key, value", [("allow_hosts", ["x.example.org"]), ("extra_mounts", ["/data:ro"]), ("api_key_env", "KEY")]
-)
+@pytest.mark.parametrize("key, value", [("allow_hosts", ["x.example.org"]), ("extra_mounts", ["/data:ro"])])
 def test_rejects_autodev_only_agent_settings(tmp_path, key, value):
     with pytest.raises(ValidationError, match=f"agent.{key} is not used by mia-data"):
         make_cfg(tmp_path, agent={key: value})

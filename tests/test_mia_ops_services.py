@@ -329,13 +329,9 @@ def test_up_refuses_without_prerequisites(tmp_path, fake, missing):
     assert not tmux_calls(fake, "new-session")
 
 
-def test_up_refuses_api_key_env_and_missing_secret(tmp_path, fake):
+def test_up_refuses_missing_secret(tmp_path, fake):
     s = make_stack(tmp_path)
     svc = s.services["autodev"]
-    svc.cfg.agent.api_key_env = "KEY"
-    with pytest.raises(SystemExit, match="api_key_env"):
-        services.service_up(svc, s, Temporal(s))
-    svc.cfg.agent.api_key_env = None
     svc.cfg.github.token_file = None
     with pytest.raises(SystemExit, match="token_file"):
         services.service_up(svc, s, Temporal(s))

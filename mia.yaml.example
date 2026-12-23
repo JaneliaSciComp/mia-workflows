@@ -144,6 +144,15 @@ csub:
   # ssh_key: ~/.ssh/csub_ed25519
   # run_dir: /scratch/<user>
 
+# A model gateway (LiteLLM or another that speaks Anthropic's API), for agent jobs that run on a key of the gateway
+# and not on the account's Claude login. `url` is https, a host name and nothing after it. `key_file` holds the key
+# (chmod 600, alone in its directory). `claude_code` is Claude Code's program, a file named `claude`, alone in its
+# directory. Both directories are outside the home directory and under a root csub lets a job mount.
+# gateway:
+#   url: https://gateway.example.org
+#   key_file: /srv/mia/gateway-key/key
+#   claude_code: /srv/mia/claude-code/claude
+
 # buffer-api (`mia-buffers serve`) and its clients. The port is required in `url`. `token_file` holds the worker
 # token its write routes need (chmod 600; `mia init-token` creates it). buffer-api also reaches Temporal (the
 # `temporal.address` above), on mia-buffers' namespace and on that of the service whose app is mia-data: an action
@@ -239,9 +248,8 @@ services:
   # check-run names that must be present and green before a merge; `trusted_bots` are GitHub App slugs whose `go`,
   # `/approve` and `/revise` count. Under `agent`: the model, the job's shape (walltime <= 60 lands in the short
   # queue; mem_mb under one slot keeps the job at 1 slot), the hosts it may reach, extra read-only mounts and PATH
-  # entries for its tests, how many revisions it gets, an optional `max_budget_usd` passed to claude -p, and
-  # `api_key_env` to bill an API key instead of a login (`mia up` refuses a service that sets it: give the account
-  # a Claude login).
+  # entries for its tests, how many revisions it gets, and `max_budget_usd` passed to claude -p (required with a
+  # `gateway` block).
   autodev:
     app: autodev
     temporal: {namespace: default}
@@ -264,7 +272,6 @@ services:
       path_prepend: []
       max_revisions: 3
       # max_budget_usd: 5
-      api_key_env: null
 
   # autodev on mia-snippets: the same app writing reader snippets.
   snippets:
@@ -285,7 +292,7 @@ services:
   # round's crop pictures from its workspace under paths.work_root). `crops`: the round's set
   # (`per_round`, reviewed and, approved, saved) and the hand-run `test-pr` command's `test_per_round`.
   # `agent` is the match agent: its walltime is
-  # limits.job_walltime_min, and autodev's allow_hosts, extra_mounts and api_key_env are not accepted here. `evaluate` is a switch for the evaluate job after cropping; nothing runs behind it yet.
+  # limits.job_walltime_min, and autodev's allow_hosts and extra_mounts are not accepted here. `evaluate` is a switch for the evaluate job after cropping; nothing runs behind it yet.
   mia-data:
     app: mia-data
     temporal: {namespace: mia-data}

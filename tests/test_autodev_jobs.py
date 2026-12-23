@@ -173,10 +173,7 @@ async def test_recorded_id_skips_building_the_spec(tmp_path, monkeypatch):
     from autodev.agent import AgentJobs
     from autodev.models import Workspace
 
-    monkeypatch.delenv("UNSET_KEY", raising=False)
-    j = AgentJobs(
-        make_cfg(tmp_path, agent={"api_key_env": "UNSET_KEY"}), client_factory=lambda: pytest.fail("client used")
-    )
+    j = AgentJobs(make_cfg(tmp_path), client_factory=lambda: pytest.fail("client used"))
     (j.cfg.paths.state_dir / "jobs").mkdir(parents=True)
     (j.cfg.paths.state_dir / "jobs" / f"issue-7-{K}-r1.id").write_text("444")
     assert (await j.submit(7, K, 1, Workspace(str(tmp_path), "a", "b"))).job_id == "444"
