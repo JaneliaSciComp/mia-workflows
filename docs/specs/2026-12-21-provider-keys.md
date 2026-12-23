@@ -145,7 +145,10 @@ gateway:
   `judge.model` are names the gateway lists: the vendor's own model name behind the prefix under which the
   gateway routes to the installation's account with that vendor (`<prefix>/claude-opus-5-5`). `mia up` asks
   the gateway for its models and refuses a name it does not list.
-- An installation with no `gateway` block runs as today, on the login.
+- An installation with no `gateway` block runs as today, on the login, with Claude models only. Both ways
+  stay in the code, and one place decides between them: where an agent job's request and command are made.
+  Which way an installation runs is read when it starts. Changing it is the operator's act: the block, the
+  model names (the gateway's have its prefix), the policy's `[agents]` table, and a restart.
 
 The key file:
 
@@ -275,6 +278,8 @@ judge:
     astra:        {model: <prefix>/gpt-6.3-astra}
 ```
 
+- Named judges need a gateway: the program calls it with the key. `mia up` refuses `judge.judges` and
+  `judge.crops.by` in an installation without the block.
 - A named judge is the program of §4.2 with a model. An entry sets the model and nothing else: the budget,
   the walltime and the least confidence are those the round's judge has today.
 - `judge.crops.by` makes a named judge the crop judge of live rounds. Left out, nothing about who judges
