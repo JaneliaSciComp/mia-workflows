@@ -1,6 +1,6 @@
 # MIA: a buffer round whose history follows its jobs and is renewed while it runs — Spec
 
-**Status:** v0.3 · 2026-12-24 · draft, not approved, nothing built. v0.3 takes in a review of v0.2, whose five
+**Status:** v0.4 · 2026-12-24 · approved 2026-12-24 with the defaults of §10; nothing built yet. v0.3 took in a review of v0.2, whose five
 findings were each checked against the code and hold, and its rule that every round begins in a run of its
 own, whatever the history's length (§5.6). The findings: a start that runs again must find its job before it
 checks anything, and the ledger must say whether a reservation is open (§5.4); an `await_turn` that outlived
@@ -456,7 +456,7 @@ Left to the builder: how many datasets one `read_bindings` and one `reuse_stages
 finds a job under its key (the cluster, or the job's file in the workspace), whether the quota is asked at
 every ask of `await_turn` or less often, and the server's own limits (§5.10) against its settings.
 
-## 10. Decisions for the user (defaults in bold)
+## 10. Decisions for the user (defaults in bold; the user took every default, 2026-12-24)
 
 1. A run hands over at **10,000 events or 10 MB, or when Temporal suggests it**. Lower hands over more often,
    at a cost of seconds each; the limit is 51,200 events and 50 MB.
