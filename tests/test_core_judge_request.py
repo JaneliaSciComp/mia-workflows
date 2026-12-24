@@ -103,6 +103,10 @@ class Gateway(BaseHTTPRequestHandler):
         body = json.loads(sent) if sent else None
         self.server.log.append((self.path, self.headers.get("Authorization"), body))
         answers = self.server.answers
+        if answers and answers[0] == "drop":  # the connection ends with no answer
+            answers.pop(0)
+            self.close_connection = True
+            return
         status, headers, text = (
             answers.pop(0)
             if answers
@@ -272,6 +276,17 @@ def test_a_busy_gateway_is_asked_again_and_a_refusal_is_not(evidence, gateway, c
     assert main(["--name", "astra", "--model", "vendor/m"]) == 1
     out = capsys.readouterr()
     assert "401" in out.out and KEY not in out.out + out.err and len(gateway.log) == 1
+
+
+def test_a_connection_that_ends_with_no_answer_is_asked_again(evidence, gateway, capsys):
+    gateway.answers = ["drop", "drop"]
+    assert main(["--name", "astra", "--model", "vendor/m"]) == 0
+    assert json.loads(last_result(capsys)["result"]) == VERDICT and len(gateway.log) == 3
+
+    gateway.log.clear()
+    gateway.answers = ["drop"] * 4
+    assert main(["--name", "astra", "--model", "vendor/m"]) == 1
+    assert parse_verdict(last_result(capsys)["result"]).verdict == "escalate" and len(gateway.log) == 4
 
 
 def test_the_key_follows_no_redirect(evidence, gateway, capsys):

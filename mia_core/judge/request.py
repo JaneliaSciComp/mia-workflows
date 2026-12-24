@@ -219,9 +219,9 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def _ask(url: str, key: str, body: dict) -> tuple[int, dict, bytes]:
-    """Post the request: (the status, the answer's headers, its body). A 429 or a 5xx is asked again after each
-    of `PAUSES`. Nothing of an answer that is not a 200 is returned: a gateway may repeat the key in one. Status 0
-    is no answer at all."""
+    """Post the request: (the status, the answer's headers, its body). A 429, a 5xx and a connection that gave
+    no answer (status 0) are asked again after each of `PAUSES`. Nothing of an answer that is not a 200 is
+    returned: a gateway may repeat the key in one."""
     opener = urllib.request.build_opener(_NoRedirect)
     data = json.dumps(body).encode()
     headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
@@ -232,9 +232,11 @@ def _ask(url: str, key: str, body: dict) -> tuple[int, dict, bytes]:
         except urllib.error.HTTPError as error:
             status = error.code
             error.close()
-        except (OSError, ValueError):  # no connection, no answer in time, no address
+        except OSError:  # no connection, or no answer in time
             status = 0
-        if pause is None or not (status == 429 or status >= 500):
+        except ValueError:  # no address to ask
+            return 0, {}, b""
+        if pause is None or not (status in (0, 429) or status >= 500):
             break
         time.sleep(pause)
     return status, {}, b""

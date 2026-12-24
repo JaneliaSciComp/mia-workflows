@@ -3746,10 +3746,11 @@ any fence in it, a PNG as a picture;</li>
 <li>sends a PNG of 16 bits as a copy of 8 (<code>grey8</code>): each sample divided by 256 and rounded down,
 nothing stretched. Vendors differ in what they make of 16 bits, and every named judge is sent the same copy;</li>
 <li>sends nothing when a listed file cannot be sent: one that is missing, over 5 MB, neither text nor a PNG, or a
-PNG that is interlaced or of another depth. Its answer is then an <code>escalate</code> that names the file;</li>
+PNG of neither 8 bits nor 16 (one of 16 bits that is interlaced cannot be sent either). Its answer is then an
+<code>escalate</code> that names the file;</li>
 <li>asks for the verdict as an object of the verdict's schema, by the API's structured output, in one request
-that is not streamed. It repeats a request the gateway answers with 429 or a 5xx three times, and follows no
-redirect;</li>
+that is not streamed. It repeats a request three times when the gateway answers 429 or a 5xx or the connection
+gives no answer, and follows no redirect;</li>
 <li>takes the answer only when it is one JSON object and nothing else. Any other answer is an
 <code>escalate</code>;</li>
 <li>prints one result line, which is kept where Claude Code's is (<code>claude.json</code>): the answer, the
