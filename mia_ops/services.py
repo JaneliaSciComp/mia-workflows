@@ -457,7 +457,7 @@ def _key_problems(key: Path) -> list[str]:
         found.append(f"gateway.key_file: {key} has mode {stat.S_IMODE(held.st_mode):o}; it must be 600")
     if not stat.S_ISDIR(folder.st_mode):
         found.append(f"gateway.key_file: {key.parent} is not a directory (a link is refused)")
-    elif stat.S_IMODE(folder.st_mode) != 0o700:
+    elif folder.st_mode & 0o777 != 0o700:  # the setgid bit a shared file system gives a directory lets nobody in
         found.append(
             f"gateway.key_file: its directory {key.parent} has mode {stat.S_IMODE(folder.st_mode):o}; it must be 700"
         )
