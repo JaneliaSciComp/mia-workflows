@@ -1,6 +1,12 @@
 # MIA: a buffer round whose history follows its jobs and is renewed while it runs — Spec
 
-**Status:** v0.2 · 2026-12-24 · draft, not approved, nothing built. v0.2 takes in a second design, read on
+**Status:** v0.3 · 2026-12-24 · draft, not approved, nothing built. v0.3 takes in a review of v0.2, whose five
+findings were each checked against the code and hold, and its rule that every round begins in a run of its
+own, whatever the history's length (§5.6). The findings: a start that runs again must find its job before it
+checks anything, and the ledger must say whether a reservation is open (§5.4); an `await_turn` that outlived
+its run must be refused (§5.3); the waits get a queue of their own (§5.3); the waiting list is the ledger's
+and is never sent whole twice (§5.3); and the plan refuses a pool its state cannot hold (§5.10). v0.2 took in a
+second design, read on
 the user's word (2026-12-24): a round's progress is kept in the workflow's state and the round goes on in a
 new run whenever its history is long, so no pool is too large for a history; the child workflows and batches
 of v0.1 go, and with them every message between runs. From v0.1 stay the coarse steps, the wait as an activity
@@ -89,11 +95,13 @@ Goals:
    activities for a dataset that is staged, and one for every 50 datasets whose pyramid is on disk.
 2. A round goes on in a new run at any point of its life: while it sources, at the staged gate, while
    stragglers finish after the approve, while it rebuilds. Going on stops no job and waits for none.
-3. A `go`, an approve, a cancel and a retire at any time end no run and are never lost, also not at the moment
-   a run hands over.
+3. Every round begins in a run of its own. A `go`, an approve, a cancel and a retire at any time end no run
+   and are never lost, also not at the moment a run hands over.
 4. One limit says how many jobs of a round run at once: the root's `max_concurrent_jobs`, in the ledger.
 5. A slot that frees is taken within the time between two asks (30 seconds), with no signal.
-6. Restarts lose nothing: every new activity can run again as a whole.
+6. Restarts lose nothing: every new activity can run again as a whole, and one that runs late or twice does
+   nothing its round no longer wants.
+7. A pool that is too large for a round is refused when it is planned, with the number, never after it began.
 
 Non-goals:
 
@@ -136,7 +144,7 @@ A dataset's row in the workflow's state (`DatasetStatus`) says what the dataset 
 | nothing, and its binding is not read | status `pending` | reads it (`read_bindings`) |
 | nothing, and its pyramid is on disk | the kind of its binding | registers it (`reuse_stages`) |
 | nothing, and it is to be staged | status `pending` or a wait | names it to `await_turn` |
-| a reservation | the reservation's id | starts its job (`start_stage`) |
+| a reservation | which try it is (the reservation's id follows from the job key and the try) | starts its job (`start_stage`) |
 | a job | the job's id and workspace | waits for the job (`watch`), then finishes it (`finish_stage`) |
 | nothing more | status `servable`, `failed` or `dropped` | nothing |
 
@@ -161,8 +169,9 @@ starts, it starts at most once per key, as the steps inside it do today.
 | --- | --- | --- | --- |
 | `read_bindings` | up to 200 datasets | reads each one's binding | per dataset: not prepared, refused, files a person drops, pyramid on disk, to stage (with its hosts) |
 | `reuse_stages` | up to 50 datasets whose pyramid is on disk | for each: takes the record's lock, reads the binding again, registers the volumes, releases the lock, writes the board row and the timeline entry | per dataset: `servable`, `gone` (the keeper evicted it: the dataset is staged), lock held (asked again with the next), `failed` |
-| `await_turn` | the datasets of the round that are to be staged | waits until one of them may start (§5.3) | the datasets that hold a reservation now; the datasets whose wait changed kind (§5.4) |
-| `start_stage` | a dataset that holds its reservation | pause switch, binding, quota, the record's lock, workspace, submit; writes the board row `staging` | `submitted` (the job), or what kept it (§5.4), with its reservation given back |
+| `open_turns` | a round that begins to source, or is taken over | writes the round's waiting list to the ledger, or names what joined and left it (§5.3) | the list's generation |
+| `await_turn` | the round's waiting list, by its generation | waits until one of its datasets may start (§5.3) | the datasets that hold a reservation now; the datasets whose wait changed kind (§5.4) |
+| `start_stage` | a dataset that holds its reservation | looks for its job first (§5.4); then the reservation, pause switch, binding, quota, the record's lock, workspace, submit; writes the board row `staging` | `submitted` (the job), or what kept it (§5.4), with its reservation given back |
 | `watch` | a submitted job | waits for the job on the await queue and renews the record's lock, as today | the job's end |
 | `finish_stage` | a job that ended | reads the job's report, settles the reservation with what the job transferred, registers the volumes under the lock, releases the lock, writes the board row and the timeline entry | `servable` or `failed`, with the reason, the volumes and the job's workspace |
 
@@ -177,19 +186,47 @@ starts, it starts at most once per key, as the steps inside it do today.
 
 ### 5.3 The wait is an activity that asks
 
-`await_turn` runs on the await queue, beside the waits for jobs, and takes one place there for a round,
-however many of its datasets wait.
+**The waiting list is the ledger's.** A round that begins to source writes it once (`open_turns`): for each
+dataset to stage, its reservation id, its hosts, its weight and the address its job's record will have. After
+that the workflow names only what changed: a dataset that joined (a drop arrived, a pyramid was `gone`, a
+start was kept) and one that left (dropped, abandoned). A dataset that is given its reservation leaves the
+list by that. So the list is sent whole once, and what a round writes about its waits grows with the pool,
+not with its square: a list sent again at every grant would be two million entries for 2,000 datasets.
 
-1. Every 30 seconds it sends buffer-api every job of the round that waits, heaviest dataset first: each with
-   its reservation id, its hosts and the address its job's record will have (`POST /budgets/<root>/turn`,
-   worker token).
-2. buffer-api takes the list in order and, in one transaction, gives each job its reservation exactly as
+**`await_turn` is given the list's generation and nothing else.**
+
+1. Every 30 seconds it asks buffer-api for the round's turn (`POST /budgets/<root>/turn`, worker token),
+   leaving out the datasets that could not start now (§5.4).
+2. buffer-api takes the list heaviest first and, in one transaction, gives each job its reservation exactly as
    `reserve` would: the root's caps and a slot on every host, all or none, by the order of host slots §5.2.
-   A job that gets none is noted as waiting, with the time, as a look notes it today. A note of the round
-   that the list no longer names is dropped.
-3. The activity heartbeats after each ask. It returns as soon as one job holds a reservation, and names all
-   that do.
-4. The workflow starts each of those (`start_stage`) and calls `await_turn` again for the rest.
+   A job that gets none is noted as waiting, with the time, as a look notes it today.
+3. The answer says of each job what its reservation is: `open` (given now or before), waiting, or `closed`
+   (it was given and has ended, §5.4).
+4. The activity heartbeats after each ask. It returns as soon as a job's reservation is `open` or `closed`,
+   and names all of them.
+5. The workflow starts each `open` one (`start_stage`), gives each `closed` one its next try, and calls
+   `await_turn` again.
+
+**An activity that outlived its run is refused.** Temporal's cancel reaches an activity at a heartbeat, and
+the SDK sends heartbeats no more often than it must, so a cancelled `await_turn` can ask once more after its
+successor began, or after its round ended.
+
+- A list has a generation, a number the workflow keeps in its state and raises with every `open_turns`: at the
+  start of a pass, at every change of the list, and when a run takes the round over.
+- The ledger holds the highest generation it was given for a round. It answers an ask of a lower one with
+  `stale`, gives it nothing and notes nothing, and the activity ends. An ask of the current one can be
+  repeated: it gives what is free and says what is open.
+- A pass that ends closes its list (`open_turns` with no datasets and the word that it is closed). The ledger
+  drops the round's notes, frees every reservation of the list that is open and was never started, and
+  refuses every later ask of that round.
+- A run that takes a round over opens the next generation with the datasets its state holds as waiting. A
+  reservation the old `await_turn` was given and never reported is `open` in the first answer, so the new run
+  starts it.
+
+**The waits have a queue of their own.** `watch` renews the lock of a running job, and nothing may keep a
+job from its watcher. `await_turn` runs on a third queue of the worker with its own number of places
+(`max_turns`), never on the await queue: however many rounds wait, and however old and new activities overlap
+at a handover, every job that runs has its `watch`.
 
 What follows from it:
 
@@ -198,18 +235,11 @@ What follows from it:
 - **An ask is free.** Temporal records an activity's start and end, never what it does between them or how
   often a worker took it up again. A round that waits weeks on a full host writes nothing.
 - **It survives a restart of either side.** A stopped worker hands the activity back and the next one asks
-  with the same ids; a reservation id the ledger knows answers `ok` and takes nothing, so a grant whose answer
-  was lost is given again. While buffer-api is down the activity goes on asking.
+  for the same generation. While buffer-api is down the activity goes on asking.
 - **The repair agent reads a wait.** Every ask renews the notes, so a waiting round always has a note fresher
   than the 25 minutes a note lasts.
-- **A round that stops waiting says so.** A sourcing pass that ends sends one last list, empty, and the ledger
-  drops the round's notes. An `await_turn` that is cancelled sends nothing: the run that takes the round over
-  asks again within 30 seconds.
-- **No wake.** A note written by `await_turn` names no round to tell. Where the job that comes next on a host
+- **No wake.** A note written for a turn names no round to tell. Where the job that comes next on a host
   has such a note, buffer-api tells nobody: that round asks within 30 seconds.
-- **The list changes rarely.** Every dataset to stage is known once the bindings are read. A dataset that
-  joins later (a drop arrived, a pyramid was `gone`, a start was kept) makes the workflow cancel the running
-  `await_turn` and start one with the new list.
 
 ### 5.4 The slot comes first, and a wait still holds nothing
 
@@ -217,20 +247,40 @@ Today a dataset takes its lock first and its reservation last. Here the reservat
 is what the dataset waits for.
 
 - **A dataset that waits holds nothing:** no lock, no reservation, no workspace.
-- **A reservation is held without a job only for the length of `start_stage`.** A reservation whose
-  `start_stage` never ran (the worker stopped between the two) is closed by the repair agent's rule for a
-  reservation with no record (host slots §5.4).
 - **`await_turn` asks only for a dataset that could start.** Before each ask it looks at the record's lock and
   at the raw cache's quota, both on the worker. A dataset whose lock another owner holds is `waiting-lock`, one
-  whose stage the quota keeps is `blocked`, and neither is in the list sent to buffer-api. The board rows are
-  written by the activity. So a wait for a lock or for the quota writes nothing either.
+  whose stage the quota keeps is `blocked`, and neither is asked for. The board rows are written by the
+  activity. So a wait for a lock or for the quota writes nothing either.
 - **The workflow hears of a wait's kind only when it changes.** The staged gate opens over a dataset that waits
   for something outside the round (a lock, the quota) and not over one that waits for a slot. So `await_turn`
   also returns when a dataset moved between the two, at most once in ten minutes.
-- **A start that is kept gives its reservation back.** `start_stage` tries the lock once and asks the quota
-  once. Kept by either, or by the pause switch, it settles the reservation at no cost and says why; the
-  dataset waits again. It then asks under a new reservation id: the ledger answers an id it gave back as
-  given, which would be wrong for a second try. Its job key and its workspace stay the same.
+
+**The ledger says what a reservation is.** Today a reservation id the ledger knows answers `ok`, whether the
+reservation is open or was closed long ago, and the repair agent closes one that has no job record after 30
+minutes. That is right for a repeated call and wrong for a start that comes late. So the ledger answers one
+of three: `open`, `closed`, or unknown. A reservation's id is its job's key and the number of the try, and no
+id is asked for again once it was given: a dataset whose reservation is gone takes its next try under the
+next id. Its job key and its workspace stay the same.
+
+**`start_stage` looks for its job before it checks anything.** In this order:
+
+1. **Is there a job under this key?** If the cluster or the workspace knows one, the activity answers
+   `submitted` with it and touches nothing else. A start that ran before, submitted and lost its answer must
+   never give back the reservation of a job that runs, whatever the quota or the pause switch say by now.
+2. **Is the reservation open?** If the ledger says `closed` or unknown, nothing is submitted and the dataset
+   takes its next try.
+3. **May it start?** The pause switch, the binding, the quota, the record's lock, each once. Kept by one of
+   them, the activity gives the reservation back and says why; the dataset waits again.
+4. **Workspace and submit,** at most once per key, and the board row `staging`.
+
+**A reservation given back was never a job.** Today's `settle` closes a reservation and leaves the root's
+count of jobs launched as it is, which is right for a job that ran. A reservation that is given back unused
+is released: its slots are freed and its place in the root's `max_jobs` and in what the root reserved is
+undone. A dataset that is kept by a lock ten times has launched no job.
+
+**A reservation is held without a job only for the length of `start_stage`.** One whose `start_stage` never
+ran (the worker stopped between the two) is closed by the repair agent's rule for a reservation with no
+record (host slots §5.4), and the start that comes after finds it `closed` (step 2).
 
 ### 5.5 A round goes on in a new run
 
@@ -241,11 +291,15 @@ is what the dataset waits for.
   The run then continues as new with its state. It waits for no job: the `watch` of each running job and the
   `await_turn` are left as they are.
 - **What the new run does.** For each dataset, the step its row calls for (§5.1): a `watch` for every job that
-  runs, found by the job's id, one `await_turn` for the datasets that wait, and so on. It writes no stage and
-  creates no version again; it goes on at the stage the state names.
-- **What an activity does when its run has ended.** Temporal cancels it at its next heartbeat. A cancelled
-  `watch` leaves its job, the record's lock and the reservation as they are; a cancelled `await_turn` gives
-  up nothing. A job is killed only by the workflow, when a round is cancelled, as today.
+  runs, found by the job's id, and the next generation of the waiting list with its `await_turn` (§5.3). It
+  writes no stage and creates no version again; it goes on at the stage the state names.
+- **What an activity does when its run has ended.** Temporal cancels it at a heartbeat, which can be a
+  minute later. A cancelled `watch` leaves its job, the record's lock and the reservation as they are. An
+  `await_turn` of the old run is refused by the ledger from the moment the new generation is open. A job is
+  killed only by the workflow, when a round is cancelled, as today.
+- **A cancel or a retire while a run hands over** is in the queue the new run reads (§5.6). It ends the round
+  as it does today: the jobs are killed, the list is closed, which frees the reservations that were never
+  started, and the rest unwinds.
 - **The lock is not left alone.** The old `watch` renews the record's lock until its heartbeat is answered
   with the cancel, and the new one renews it from its first poll. The lock's lease is 15 minutes.
 - **The same in every place a round waits:** while it sources, at the staged gate, while stragglers finish
@@ -256,15 +310,21 @@ is what the dataset waits for.
 At about 24 events a dataset, a run hands over every 400 datasets or so, and the new run begins with about
 three events per running job.
 
-### 5.6 No action is lost when a run hands over
+### 5.6 A run holds one round, and no action is lost when a run hands over
 
-The queues of a buffer's workflow (`go`, approve, cancel, retire, lifecycle) are kept in its state, and the
-state is what a run hands over. A signal that arrives while a run ends is in the state of the run that takes
-over or is answered by the one that ends: Temporal fails a continue-as-new that a signal overtakes, and the
-task runs again with the signal in the queue.
+**Every round begins in a run of its own.** A run that accepts a `go` does not start the round: it continues
+as new with the `go` in its state, and the round is the first thing the new run does. This holds wherever the
+buffer rests (`new` after an earlier round, `plan-review`, `stopped`, `cancelled`, the staged gate, `serving`)
+and however short the run's history is. Only a workflow's very first round runs in the run that was started
+for it. So no round ever begins in the history of the round before it, which is what ended the run of §2, and
+a round's history in Temporal is that round's alone. The cost is one handover per round. The limit on rounds
+per run (`MAX_ROUNDS_PER_EXECUTION`) goes: a run holds one.
 
-So a `go` that ends a round at the gate travels with the state, and its round begins in a new run. The limit
-on rounds per run (`MAX_ROUNDS_PER_EXECUTION`) goes: a run is ended by its history, never by a count.
+**The queues are in the state.** The queues of a buffer's workflow (`go`, approve, cancel, retire, lifecycle)
+are kept in its state, and the state is what a run hands over, at a round's start and at a handover within a
+round (§5.5) alike. A signal that arrives while a run ends is in the state of the run that takes over or is
+answered by the one that ends: Temporal fails a continue-as-new that a signal overtakes, and the task runs
+again with the signal in the queue.
 
 ### 5.7 One limit for the jobs at once
 
@@ -292,9 +352,15 @@ run that took a round over. New activity results are new dataclasses in `models.
 - A slot that frees stays unused for up to 30 seconds.
 - A reservation can be held with no job for as long as a `start_stage` takes or waits for a worker.
 - **The state is one payload, and Temporal refuses a payload over 2 MB.** Measured on the production
-  installation: 128 kB for 298 datasets, 409 bytes a dataset and 49 for the workspace of its job. So a round
-  holds about 4,000 datasets. This limit is today's, not a new one, and it is the one limit on a pool that is
-  left. The upgrade is a state that names its datasets and reads their rows from the ledger.
+  installation with today's state: 128 kB for 298 datasets, 409 bytes a dataset and 49 for the workspace of
+  its job. The new rows add a job's id and a try's number; a dataset's hosts and its reservation id are not in
+  the state (the hosts are the binding's and the ledger's list holds them, the id follows from the try).
+- **So the plan refuses a pool the state cannot hold.** The limit is a number of datasets (`MAX_POOL`), set
+  so that the state of that many, with the longest names and reasons the system writes, is under half of
+  Temporal's limit; a test builds that state with the dataclasses as they are and fails when it is larger.
+  A definition whose pool is over the limit is refused where it is planned, and the designer's plan says so
+  before a round exists: no round begins that could not hand its state over. By today's measure the limit is
+  about 2,000 datasets. The upgrade is a state that names its datasets and reads their rows from the ledger.
 - Temporal allows 2,000 open activities per run by default. A round's open activities are its jobs at once and
   a few more, far below it.
 
@@ -308,7 +374,9 @@ run that took a round over. New activity results are new dataclasses in `models.
 | jobs at once | `limits.parallel` and the root's cap | the root's cap |
 | reservation and lock | lock first, reservation last | reservation first, lock at the start |
 | a history that is long | ends the run | the round goes on in a new run, with its jobs running |
-| a `go` after a round | the next round in the same run | a new run, with the queue in its state |
+| a reservation the ledger knows | answers `ok`, open or closed | `open`, `closed` or unknown; one given back unused was no job |
+| a pool too large for a round | ends the run midway | refused at the plan, with the number |
+| a round's run | the run of the rounds before it, up to twenty | a run of its own, always, with the queue in its state |
 | who may take a slot, host limits, artifacts, the board, the page | | unchanged |
 
 ## 7. Constraints
@@ -323,6 +391,9 @@ run that took a round over. New activity results are new dataclasses in `models.
 - Workflow code is deterministic: what a run does next is a function of its state.
 - Every stage write is awaited. A run that takes a round over writes none.
 - buffer-api reads the ledger alone when it gives a turn, never the share.
+- `reserve` and `settle` answer as they do today for the rounds that use them (dataset rounds, snippet rounds,
+  buffer rounds in flight). What a reservation is, and the release of one that was never used, are new answers
+  beside them.
 
 ## 8. Tests and the check on the installation
 
@@ -330,10 +401,17 @@ Tests, each named after what it holds:
 
 - The ledger gives a list of jobs their reservations in order, all or none per job, and notes the rest; an id
   it knows answers `ok` again; a note the list no longer names is dropped.
-- `await_turn` asks until one is given, leaves out a dataset whose lock is held or whose quota is full, and
-  a cancelled one gives up nothing.
-- `start_stage` kept by the lock, the quota or the pause switch gives its reservation back; run twice, it
-  submits once.
+- The ledger answers a reservation as `open`, `closed` or unknown; one released unused frees its slots and
+  leaves the root's jobs launched and reserved cost as they were before it.
+- The ledger refuses an ask of a generation below the round's highest, and every ask of a round whose list is
+  closed; closing frees the list's open reservations that were never started.
+- `await_turn` asks until one is given, leaves out a dataset whose lock is held or whose quota is full; one
+  that is answered `stale` ends and has changed nothing.
+- **`start_stage` that submitted and lost its answer, run again with the quota full and the pause switch on,**
+  answers the job and keeps the reservation.
+- `start_stage` whose reservation the repair agent closed submits nothing.
+- `start_stage` kept by the lock, the quota or the pause switch releases its reservation; a dataset kept ten
+  times has launched no job.
 - `finish_stage` and `reuse_stages` run twice settle, register and write their entries once.
 - **A buffer of 2,000 datasets runs over several runs** and ends with every dataset settled once: no job
   submitted twice, no registration lost, no reservation left open.
@@ -344,29 +422,39 @@ Tests, each named after what it holds:
   waiters on the fourteenth.
 - **An approve, a `go`, a cancel and a retire that arrive while a run hands over** are each answered once.
 - **A worker stopped just before and just after a handover** loses nothing.
-- A `go` at the staged gate starts its round in a new run.
+- **A handover while every place of the await queue is taken:** each running job keeps a `watch` and its lock
+  never lapses.
+- **An `await_turn` that asks after its round was cancelled** is given nothing and leaves no note.
+- **History bytes per dataset:** a round of 2,000 datasets that are given their reservations one at a time
+  writes no more bytes of activity input per dataset than a round of 100.
+- The state of `MAX_POOL` datasets is under half of Temporal's payload limit, and the plan refuses a pool of
+  one more with the number.
+- **Every round begins in a new run:** a `go` at each place a buffer rests starts its round in a run whose
+  history holds no earlier round, also when the run that took the `go` held ten events.
 - A round that starts with no version in its state retires the versions a lost run left.
 - The replay fixtures of the new path, and the fixtures there are replay unchanged.
 
 The check on dev: a buffer over at least 300 prepared datasets with one host held to two slots, and the
-handover threshold set low enough that the round hands over several times. Measured: events and activities per
-job, reservations given per ask, the time a freed slot stays unused, the time from the last activity of a run
-to the first of the next, and a `go` at the gate.
+handover threshold set low enough that the round hands over several times. Measured: events, history bytes and
+activities per job, reservations given per ask, the time a freed slot stays unused, the time from the last activity of a run
+to the first of the next, and a `go` at the gate and one at `serving`, each of which must begin a new run.
 
 ## 9. Build order
 
-1. The ledger's turn for a list of jobs and its route, with the notes that name no round to tell.
-2. The activities `read_bindings`, `reuse_stages`, `await_turn`, `start_stage`, `finish_stage`.
+1. The ledger: a round's waiting list with its generation, the turn and its route, what a reservation is, the
+   release of an unused one, and notes that name no round to tell.
+2. The activities `read_bindings`, `reuse_stages`, `open_turns`, `await_turn`, `start_stage`, `finish_stage`,
+   and the worker's queue for `await_turn`.
 3. The rows of §5.1 and a sourcing pass that works from them, in one run: the staged gate, the day limit, the
    stragglers and the rebuilds over the rows.
 4. The queues in the state, and the handover of §5.5 in every place a round waits.
-5. A round's first step retires the versions a lost run left.
+5. A round's first step retires the versions a lost run left; the plan's limit on a pool, with its test.
 6. The Reference, the developer guide and `AGENTS.md`.
 7. The check on dev.
 
-Left to the builder: how many datasets one `read_bindings` and one `reuse_stages` take, the reservation id of
-a second try, whether the quota is asked at every ask of `await_turn` or less often, and the server's own
-limits (§5.10) against its settings.
+Left to the builder: how many datasets one `read_bindings` and one `reuse_stages` take, how `start_stage`
+finds a job under its key (the cluster, or the job's file in the workspace), whether the quota is asked at
+every ask of `await_turn` or less often, and the server's own limits (§5.10) against its settings.
 
 ## 10. Decisions for the user (defaults in bold)
 
@@ -380,11 +468,17 @@ limits (§5.10) against its settings.
 5. Dataset rounds and snippet rounds keep the look and the wake: **yes, they are not in this spec**. Each waits
    for one job at a time and its history is not at risk. Moving them to `await_turn` would remove the wake and
    the signal altogether; it needs a count of how many such rounds wait at once before it is specified.
-6. The state's 2 MB (§5.10, about 4,000 datasets a round) is left as it is: **yes**, until a pool comes near it.
+6. The plan refuses a pool whose state would be over half of Temporal's payload limit (§5.10, about 2,000
+   datasets by today's measure): **yes**. Keeping a round's rows in the ledger, which lifts the limit, is not
+   built until a pool comes near it.
+7. `await_turn` gets a queue and a number of places of its own (`max_turns`, default **100**).
 
 ## 11. Rollout
 
-- No setting is added. `limits.parallel` is ignored by new rounds and stays valid in `mia.yaml`.
+- One setting is added, with a default: `max_turns`, the waits for a turn a worker runs at once.
+  `limits.parallel` is ignored by new rounds and stays valid in `mia.yaml`.
+- A definition whose pool is over the plan's limit is refused from the release on; none on the production
+  installation is near it.
 - A round in flight at the release ends in the shape it began. A buffer that rests starts its next round in
   the new shape.
 - Until the release, a Restart of a buffer whose run holds more than about 38,000 events ends the run; the
