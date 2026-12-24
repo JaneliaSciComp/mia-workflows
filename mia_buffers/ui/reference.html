@@ -369,6 +369,31 @@ each is noted as waiting at the time of the look, in the budget row and with a <
 A reservation the root holds or has closed is no waiter. Every note of the root whose reservation begins with
 <code>renew</code> is a wait at the time of the look too, and the notes of the reservations in <code>gone</code>
 are removed. While the share is short of room, every count above zero is answered as 0.</li>
+<li><code>POST /budgets/&lt;root&gt;/turns</code> is a worker route. It writes, changes or closes a
+<b>waiting list</b>: the jobs of one sourcing pass that wait for their turn. It takes
+<code>{name, generation, joined, left, whole, closed}</code>. Each job of <code>joined</code> is
+<code>{reservation, kind, hosts, weight, record}</code>; <code>left</code> names reservations that wait no longer;
+<code>whole</code> says that <code>joined</code> is the whole list. A list keeps the highest
+<code>generation</code> it was written with: a call with a lower one answers <code>stale</code> and changes
+nothing. <code>closed</code> ends the list for good, releases every reservation it gave whose job was never
+started, and makes every later call <code>stale</code>.</li>
+<li><code>POST /budgets/&lt;root&gt;/turn</code> is a worker route. It takes
+<code>{name, generation, caps, skip}</code> and gives the list's jobs their reservations in one transaction, the
+heaviest dataset's first, each as <code>reserve</code> would. It answers <code>{stale, jobs, hosts}</code>:
+each job's <code>state</code> is <code>open</code> (it holds its reservation), <code>waiting</code>,
+<code>closed</code> (its reservation was given and has ended) or <code>refused</code> (a cap that ends work
+forbids it), with the <code>reason</code> and <code>host</code> of a wait. A job that waits is noted at the time
+of the ask and names no round to tell. The jobs of <code>skip</code> are asked for nothing and are not noted on
+a host. A stale generation is given nothing and notes nothing.</li>
+<li><code>POST /budgets/&lt;root&gt;/started</code> is a worker route. It takes
+<code>{name, reservation_id}</code>: the job was submitted, and the list holds it no longer.</li>
+<li><code>POST /budgets/&lt;root&gt;/release</code> is a worker route. It takes <code>{reservation_id}</code> and
+gives back an open reservation whose job was never started: its slot rows are removed and its place in the
+root's jobs launched, jobs running and reserved cost is undone. Its id is unknown afterwards. A closed or
+unknown reservation is a no-op.</li>
+<li><code>POST /budgets/&lt;root&gt;/reservation</code> is a worker route. It takes
+<code>{reservation_id}</code> and answers <code>{state}</code>: <code>open</code>, <code>closed</code> or
+<code>unknown</code>. It writes nothing.</li>
 <li><code>GET /budgets/&lt;root&gt;</code> and <code>GET /budgets</code> are read routes.</li>
 </ul>
 <p>A budget row is
@@ -3566,6 +3591,11 @@ last report and the budget of each root request.</p>
 <tr><td><code>POST /budgets/{root}/reserve</code></td><td>worker</td><td>reservation_id, kind; usd, caps, hosts, record, namespace, workflow</td><td>reservation decision</td></tr>
 <tr><td><code>POST /budgets/{root}/settle</code></td><td>worker</td><td>reservation_id; usd, fetched_bytes, staged_bytes</td><td>updated budget</td></tr>
 <tr><td><code>POST /budgets/{root}/room</code></td><td>worker</td><td>caps, hosts, waiting, renew, gone, namespace, workflow</td><td>jobs and host slots free now</td></tr>
+<tr><td><code>POST /budgets/{root}/turns</code></td><td>worker</td><td>name, generation; joined, left, whole, closed</td><td>the waiting list as written, or stale</td></tr>
+<tr><td><code>POST /budgets/{root}/turn</code></td><td>worker</td><td>name, generation; caps, skip</td><td>each waiting job's reservation: open, waiting, closed or refused</td></tr>
+<tr><td><code>POST /budgets/{root}/started</code></td><td>worker</td><td>name, reservation_id</td><td>-</td></tr>
+<tr><td><code>POST /budgets/{root}/release</code></td><td>worker</td><td>reservation_id</td><td>the hosts whose slots were given back</td></tr>
+<tr><td><code>POST /budgets/{root}/reservation</code></td><td>worker</td><td>reservation_id</td><td>open, closed or unknown</td></tr>
 </tbody></table>
 <h3 id="reference-api-health">Health, repair and page</h3>
 <p>These routes are about the installation itself: the health of Temporal and the queues, the workers, the open runs,

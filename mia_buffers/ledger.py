@@ -1527,6 +1527,12 @@ class Ledger:
             str(job.get("record") or ""),
         )
 
+    def turn_hosts(self, root: str, name: str) -> list[str]:
+        """Every host a job of the waiting list takes a slot on, sorted: those a turn needs the limits of."""
+        with self._lock:
+            rows = self._db.execute("SELECT hosts FROM turn_jobs WHERE root = ? AND name = ?", (root, name)).fetchall()
+        return sorted({host for (hosts,) in rows for host in json.loads(hosts)})
+
     def turn_started(self, root: str, name: str, reservation_id: str) -> None:
         """The job of a reservation the list gave was submitted: it is the list's no longer, and a close of the
         list leaves its reservation to the job's settle."""

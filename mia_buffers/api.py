@@ -577,6 +577,41 @@ class RoomBody(_Strict):
     workflow: str = ""  # and its workflow id
 
 
+class TurnJob(_Strict):
+    """One job of a round's waiting list."""
+
+    reservation: str
+    kind: str = "stage"
+    hosts: list[str] = []  # the hosts the job is given for its dataset: it takes a slot on each
+    weight: float = 0.0  # its dataset's weight: the heaviest is given its reservation first
+    record: str = ""  # the address the job's record will have
+
+
+class TurnsBody(_Strict):
+    name: str  # the list: one sourcing pass of a round
+    generation: int  # raised with every write; a lower one than the list holds is stale
+    joined: list[TurnJob] = []
+    left: list[str] = []  # reservations that wait no longer
+    whole: bool = False  # `joined` is the whole list
+    closed: bool = False  # the pass ended: the list is closed for good
+
+
+class TurnBody(_Strict):
+    name: str
+    generation: int
+    caps: dict[str, float] = {}
+    skip: list[str] = []  # reservations whose job could not start now whatever is free (a lock, the quota)
+
+
+class ReservationBody(_Strict):
+    reservation_id: str
+
+
+class StartedBody(_Strict):
+    name: str
+    reservation_id: str
+
+
 class SettleBody(_Strict):
     reservation_id: str
     usd: float | None = None
@@ -766,6 +801,11 @@ ROUTES = [
     ("POST", re.compile(r"^/budgets/([^/]+)/reserve$"), "reserve", "worker"),
     ("POST", re.compile(r"^/budgets/([^/]+)/settle$"), "settle", "worker"),
     ("POST", re.compile(r"^/budgets/([^/]+)/room$"), "room", "worker"),
+    ("POST", re.compile(r"^/budgets/([^/]+)/turns$"), "turns", "worker"),
+    ("POST", re.compile(r"^/budgets/([^/]+)/turn$"), "turn", "worker"),
+    ("POST", re.compile(r"^/budgets/([^/]+)/started$"), "started", "worker"),
+    ("POST", re.compile(r"^/budgets/([^/]+)/release$"), "release", "worker"),
+    ("POST", re.compile(r"^/budgets/([^/]+)/reservation$"), "reservation", "worker"),
     ("GET", re.compile(r"^/budgets/([^/]+)$"), "get_budget", "read"),
     ("GET", re.compile(r"^/budgets$"), "list_budgets", "read"),
     ("DELETE", re.compile(r"^/buffers/([^/]+)/volumes/([^/]+)$"), "delete_volume", "worker"),
@@ -2969,12 +3009,7 @@ class BufferService:
         """Charge a job to its root and take its slot on each host it names, each within the host's limit. A
         host the job names beside a pattern that covers it takes the pattern's slot alone."""
         parsed = _parse(ReserveBody, body)
-        hosts = sorted({host.lower() for host in parsed.hosts})
-        if strange := [host for host in hosts if not is_host_or_pattern(host)]:
-            raise HttpError(422, f"not a host name or a pattern: {', '.join(strange)[:200]}")
-        # a name under a pattern the job also names is counted under the pattern: one slot, and one limit
-        patterns = [host for host in hosts if pattern_domain(host) is not None]
-        hosts = [host for host in hosts if host in patterns or not any(covered(host, over) for over in patterns)]
+        hosts = self._counted(parsed.hosts)
         limits = {host: self._slot_limit(host) for host in hosts}
         answer = self.ledger.reserve(
             root,
@@ -2990,6 +3025,64 @@ class BufferService:
         )
         self._wake(answer["hosts"])
         return 200, answer, {}
+
+    @staticmethod
+    def _counted(named: list[str]) -> list[str]:
+        """The hosts a job that is given `named` takes a slot on, lowercase and sorted. A name under a pattern
+        the job also names is counted under the pattern: one slot, and one limit."""
+        hosts = sorted({host.lower() for host in named})
+        if strange := [host for host in hosts if not is_host_or_pattern(host)]:
+            raise HttpError(422, f"not a host name or a pattern: {', '.join(strange)[:200]}")
+        patterns = [host for host in hosts if pattern_domain(host) is not None]
+        return [host for host in hosts if host in patterns or not any(covered(host, over) for over in patterns)]
+
+    def _turns(self, root: str, *, query: dict[str, str], body: bytes) -> Response:
+        """Write, change or close a round's waiting list (`Ledger.open_turns`): the jobs of a sourcing pass that
+        wait for their turn, each with the hosts it takes a slot on. Where a wait was given up or a reservation
+        released, the round that comes next on the host is told (`_wake`)."""
+        parsed = _parse(TurnsBody, body)
+        joined = [{**job.model_dump(), "hosts": self._counted(job.hosts)} for job in parsed.joined]
+        answer = self.ledger.open_turns(
+            root,
+            parsed.name,
+            parsed.generation,
+            joined=joined,
+            left=parsed.left,
+            whole=parsed.whole,
+            closed=parsed.closed,
+        )
+        self._wake(answer["hosts"])
+        return 200, answer, {}
+
+    def _turn(self, root: str, *, query: dict[str, str], body: bytes) -> Response:
+        """Give the jobs of a round's waiting list their reservations, the heaviest dataset's first, each within
+        the root's caps and its hosts' limits (`Ledger.turn`). The answer says of every job of the list whether
+        its reservation is open, waits, is closed or is refused. While the share is short of room every job
+        the caps allow waits."""
+        parsed = _parse(TurnBody, body)
+        limits = {host: self._slot_limit(host) for host in self.ledger.turn_hosts(root, parsed.name)}
+        answer = self.ledger.turn(
+            root, parsed.name, parsed.generation, parsed.caps, limits, skip=parsed.skip, short=self._short("stage")
+        )
+        self._wake(answer["hosts"])
+        return 200, answer, {}
+
+    def _started(self, root: str, *, query: dict[str, str], body: bytes) -> Response:
+        """The job of a reservation a waiting list gave was submitted: the list holds it no longer."""
+        parsed = _parse(StartedBody, body)
+        self.ledger.turn_started(root, parsed.name, parsed.reservation_id)
+        return 200, {}, {}
+
+    def _release(self, root: str, *, query: dict[str, str], body: bytes) -> Response:
+        """Give back a reservation whose job was never started (`Ledger.release`), and tell the round that comes
+        next on each host it held a slot on."""
+        hosts = self.ledger.release(root, _parse(ReservationBody, body).reservation_id)
+        self._wake(hosts)
+        return 200, {"hosts": hosts}, {}
+
+    def _reservation(self, root: str, *, query: dict[str, str], body: bytes) -> Response:
+        """What a reservation is: `open`, `closed` or `unknown`. A POST only to carry the id; it writes nothing."""
+        return 200, {"state": self.ledger.reservation_state(root, _parse(ReservationBody, body).reservation_id)}, {}
 
     def _settle(self, root: str, *, query: dict[str, str], body: bytes) -> Response:
         """Close a job's reservation and free its slots, then tell the round that comes next on each host it
