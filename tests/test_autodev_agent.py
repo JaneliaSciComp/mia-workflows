@@ -364,13 +364,6 @@ async def test_submit_ignores_same_name_job_from_another_round_dir(tmp_path):
     assert ref.job_id == "777" and len(fake.submitted) == 1
 
 
-async def test_api_key_mode_passes_key_in_job_env(tmp_path, monkeypatch):
-    monkeypatch.setenv("SVC_KEY", "sk-1")
-    fake = FakeCsub()
-    await _jobs(tmp_path, fake, api_key_env="SVC_KEY").submit(7, K, 1, Workspace(str(tmp_path / "round"), "a", "b"))
-    assert fake.submitted[0]["env"]["ANTHROPIC_API_KEY"] == "sk-1"
-
-
 async def test_wait_heartbeats_until_terminal(tmp_path):
     fake = FakeCsub(states=["PEND", "RUN", "DONE"])
     j = _jobs(tmp_path, fake)

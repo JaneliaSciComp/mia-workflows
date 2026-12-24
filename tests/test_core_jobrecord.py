@@ -264,3 +264,11 @@ def test_records_that_ended_lately_are_listed(tmp_path):
     os.utime(layout_of(root).record_file("r1/old"), (1.0, 1.0))
     assert [where for where, _ in jobrecord.ended_since(layout_of(root), time.time() - 60)] == ["r1/a"]
     assert list(jobrecord.ended_since(layout_of(tmp_path / "nothing"), 0.0)) == []
+
+
+def test_a_key_is_scrubbed_from_a_records_keys_as_from_its_values():
+    key = "sk-TESTKEY0000000000000000"
+    scrubbed = jobrecord._scrub({key: "x", "a": [{"b": f"t {key}", f"env {key}": {key: 1}}]})
+    assert key not in json.dumps(scrubbed)
+    assert scrubbed == {"[redacted]": "x", "a": [{"b": "t [redacted]", "env [redacted]": {"[redacted]": 1}}]}
+    assert key not in json.dumps(jobrecord._scrub({"line": json.dumps({"text": f"printed\n{key}"})}))

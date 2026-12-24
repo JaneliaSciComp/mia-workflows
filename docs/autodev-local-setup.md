@@ -125,6 +125,5 @@ Logs: worker logs are in `<state_dir>/logs`, the broker log in `<state_dir>-host
   hosts need to be in `agent.allow_hosts`. Nothing installs them for you.
 - **The Temporal dev server is unauthenticated.** Anyone with a login on the host can signal or terminate
   workflows, so don't run this on a shared host.
-- **`agent.api_key_env` is refused** by `mia up` for now. Use a Claude login.
 - **No cancel command.** `temporal workflow terminate -w <id>` stops a workflow but leaves its job running. Also
   run `csub kill <job>`.

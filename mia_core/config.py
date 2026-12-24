@@ -8,14 +8,16 @@ from __future__ import annotations
 
 import copy
 import os
+import re
 import sys
 from pathlib import Path
-from typing import Literal
+from typing import Literal, overload
 from urllib.parse import urlparse
 
 import yaml
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from .hosts import is_ip_literal
 from .layout import Layout
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
@@ -56,6 +58,44 @@ class ServiceCfg(BaseModel):
         if urlparse(url).port is None:
             raise ValueError("service.url needs an explicit port, e.g. http://host.example.org:8765")
         return url
+
+
+class GatewayCfg(BaseModel):
+    """The model gateway every agent job and judge of the installation goes through, in place of the Claude Code
+    login: its address, the file that holds the installation's key and nothing else, and Claude Code's program.
+    Each of the two files is alone in its directory, which is what a job is given."""
+
+    url: str  # https and a host name, no path: `/v1/...` is appended by whoever calls
+    key_file: Path  # comes out expanded and absolute
+    claude_code: Path  # the program, named `claude`: its directory is put on a job's PATH
+
+    @property
+    def host(self) -> str:
+        """The gateway's host name, as a job's request and the csub policy name it."""
+        return (urlparse(self.url).hostname or "").lower()
+
+    @field_validator("key_file", "claude_code")
+    @classmethod
+    def _expand(cls, path: Path) -> Path:
+        return path.expanduser().absolute()  # not resolve(): follow no symlink
+
+    @field_validator("url")
+    @classmethod
+    def _address(cls, url: str) -> str:
+        parsed = urlparse(url)
+        host = parsed.hostname or ""
+        if parsed.scheme != "https" or not host or parsed.path not in ("", "/") or parsed.query or parsed.username:
+            raise ValueError("gateway.url is https://<host>[:port], with no path: the routes are appended to it")
+        if is_ip_literal(host):
+            raise ValueError("gateway.url names a host, never an IP address")
+        return url.rstrip("/")
+
+    @field_validator("claude_code")
+    @classmethod
+    def _named_claude(cls, path: Path) -> Path:
+        if path.name != "claude":
+            raise ValueError("gateway.claude_code is a file named `claude`: its directory joins a job's PATH")
+        return path
 
 
 class CsubCfg(BaseModel):
@@ -120,6 +160,15 @@ class AutonomyCfg(BaseModel):
     # agent job's reservation and its cost times this, so `max_usd` is money paid.
     price_factor: float = Field(default=1.0, gt=0)
 
+    @overload
+    def booked(self, usd: float) -> float: ...
+    @overload
+    def booked(self, usd: None) -> None: ...
+    def booked(self, usd: float | None) -> float | None:
+        """What a budget books for `usd` dollars as Claude Code or the gateway counts them: that times
+        `price_factor`, the one place it is applied. None, a cost nobody read, stays None."""
+        return None if usd is None else usd * self.price_factor
+
     def caps(self) -> dict[str, float]:
         """The root caps as the `caps` dict buffer-api's reserve route takes."""
         return dict(self.root.model_dump())
@@ -133,6 +182,7 @@ class GateCfg(BaseModel):
 
     mode: Literal["off", "shadow", "active"] = "off"
     max_reworks: int = Field(default=1, ge=0)
+    by: str | None = None  # a name under `judge.judges`; none: the judge of the block, a Claude Code job
 
     @model_validator(mode="before")
     @classmethod
@@ -149,6 +199,16 @@ class GateCfg(BaseModel):
         return "off" if value is False else value
 
 
+class NamedJudgeCfg(BaseModel):
+    """A judge that is one request with the whole evidence, sent by the judge program (`mia_core/judge/request.py`)
+    to a model of the gateway. An entry sets the model and nothing else: the budget, the walltime and the least
+    confidence are the block's."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    model: str
+
+
 class JudgeCfg(BaseModel):
     """The judge job (spec autonomous-gates §4): the model (a different one from the authors' is a precaution, not
     a rule), what one run may cost and run for, the confidence under which it abstains, and the mode of each gate."""
@@ -159,6 +219,24 @@ class JudgeCfg(BaseModel):
     min_confidence: float = Field(default=0.6, ge=0, le=1)
     crops: GateCfg = GateCfg()
     review: GateCfg = GateCfg()
+    judges: dict[str, NamedJudgeCfg] = {}
+
+    @model_validator(mode="after")
+    def _named(self) -> JudgeCfg:
+        """A named judge has a name a job can be given, `crops.by` names one, and the review judge is the block's."""
+        for name in self.judges:
+            if name == "current" or not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", name):
+                raise ValueError(
+                    f"judge.judges: {name!r} is no judge's name (lower-case letters, digits, . _ -; "
+                    "`current` is the judge of the block)"
+                )
+        if self.crops.by is not None and self.crops.by not in self.judges:
+            raise ValueError(f"judge.crops.by {self.crops.by!r} is not one of judge.judges")
+        if self.review.by is not None:
+            raise ValueError(
+                "judge.review.by is not available: the review judge reads a checkout, as a Claude Code job"
+            )
+        return self
 
     @field_validator("review")
     @classmethod
@@ -258,6 +336,10 @@ def service_config(manifest: dict, name: str) -> dict:
     for key, value in block.items():
         if key == "app":
             continue
+        if key == "gateway":  # `mia up` checks one gateway: its key, its program, the models it lists
+            raise ValueError(
+                f"services.{name}.gateway: the gateway is the installation's; set `gateway` at the top of mia.yaml"
+            )
         if not isinstance(value, dict):
             raise ValueError(f"services.{name}.{key}: a service block holds sections; {key!r} is not a mapping")
         shared = result.get(key) or {}

@@ -145,3 +145,19 @@ def test_judge_section_loads(tmp_path):
     cfg = make_cfg(tmp_path, judge={"review": {"mode": "shadow"}})
     assert cfg.judge.review.mode == "shadow" and cfg.judge.model == "opus"
     assert make_cfg(tmp_path, judge={"review": {"mode": "shadow"}, "model": "sonnet"}).judge.model == "sonnet"
+
+
+GATEWAY = {"url": "https://gateway.example.org", "key_file": "/k/key", "claude_code": "/c/claude"}
+
+
+def test_a_gateway_makes_the_agents_budget_required(tmp_path):
+    with pytest.raises(ValueError, match="agent.max_budget_usd"):
+        make_cfg(tmp_path, gateway=GATEWAY)
+    assert make_cfg(tmp_path, gateway=GATEWAY, agent={"max_budget_usd": 5}).gateway.host == "gateway.example.org"
+    assert make_cfg(tmp_path).gateway is None
+
+
+def test_no_key_is_taken_from_the_workers_environment():
+    from autodev.config import AgentCfg
+
+    assert "api_key_env" not in AgentCfg.model_fields

@@ -648,9 +648,23 @@ installation's configuration names.</p>
 <p>
   An agent job has only the tools its command names. Claude Code's web search is run by Anthropic, where no
   sandbox and no host approval applies, and its tools that act on the login's account talk to Anthropic's hosts,
-  which every agent job has. No agent command leaves them in. A connector of the login is reached at its own
-  host, through the job's proxy, so a job uses one only if that host is approved for it; the commands load none.
+  which an agent job on the login has. No agent command leaves them in. A connector of the login is reached at its
+  own host, through the job's proxy, so a job uses one only if that host is approved for it; the commands load none.
 </p>
+<p>
+  An agent job is given its model where it is submitted (<code>through_gateway</code> in
+  <code>autodev/jobs.py</code>), in one of two ways:
+</p>
+<ul>
+  <li><b>On the login.</b> An installation with no <code>gateway</code> block submits the job in csub's Claude
+  mode. csub binds the account's Claude Code login into the job and lets it reach Anthropic's hosts.</li>
+  <li><b>Through the gateway.</b> An installation with a <code>gateway</code> block submits the job with no Claude
+  mode, so the job holds nothing of the login. The job gets two directories read-only, the one that holds the
+  gateway's key and the one that holds Claude Code's program, and the gateway's host. Its command reads the key
+  from the file before anything else. The key is in no request, no environment a job is submitted with and no
+  command line.</li>
+</ul>
+<p>The code that builds a job's command is the same for both.</p>
 <p>
   Network access follows the csub broker policy. A person approves a host for one dataset or for all datasets: on a
   dataset's Hosts card, on the Hosts tab or when starting a run. Each approval is a row of the ledger that

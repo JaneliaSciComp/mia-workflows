@@ -362,3 +362,63 @@ def test_ledger_hosts_refuses_a_file_it_cannot_read(tmp_path):
     broken.write_text("this is not a database" * 100)
     with pytest.raises(PolicyError, match="l.sqlite"):
         ledger_hosts(broken)
+
+
+GATEWAY_HOST = "gateway.example.org"
+
+
+def base_allowing(tmp_path: Path, hosts: list[str]) -> Path:
+    """A base policy whose allowed hosts are these."""
+    path = tmp_path / "operator" / "broker.toml"
+    path.parent.mkdir()
+    path.write_text(f"[broker]\nallowed_hosts = {json.dumps(hosts)}\n")
+    return path
+
+
+def test_the_gateways_host_is_in_the_generated_policy_and_no_approval_opens_it(tmp_path, policy_dir):
+    """An approved vendor host, a pattern over the gateway's host and a domain above a vendor's are left out."""
+    approved = ["data.example.org", "api.openai.com", "*.example.org", "openai.com", "example.org"]
+    base = base_allowing(tmp_path, ["pypi.org"])
+    generate_policy(base, policy_dir, approved=lambda: approved, gateway=GATEWAY_HOST)
+    assert allowed_patterns(policy_dir) == ["pypi.org", "data.example.org", GATEWAY_HOST]
+
+
+def test_with_no_gateway_a_vendors_host_is_a_host_like_any_other(tmp_path, policy_dir):
+    generate_policy(base_allowing(tmp_path, ["api.anthropic.com"]), policy_dir, approved=lambda: ["api.openai.com"])
+    assert allowed_patterns(policy_dir) == ["api.anthropic.com", "api.openai.com"]
+
+
+@pytest.mark.parametrize(
+    "entry", [GATEWAY_HOST, "*.example.org", "example.org", "*", "api.anthropic.com", "anthropic.com", "*.openai.com"]
+)
+def test_a_base_policy_that_opens_a_model_host_to_every_job_is_refused(tmp_path, policy_dir, entry):
+    base = base_allowing(tmp_path, ["pypi.org", entry])
+    with pytest.raises(PolicyError, match=re.escape(repr(entry))):
+        generate_policy(base, policy_dir, approved=lambda: [], gateway=GATEWAY_HOST)
+    assert not (policy_dir / POLICY_NAME).exists()
+
+
+@pytest.mark.parametrize(
+    "more, named",
+    [('[agents]\nclaude = ["api.anthropic.com"]\n', "agents"), ("[queues.mpi]\nnode_slots = 48\n", "node_slots")],
+)
+def test_with_a_gateway_no_policy_is_written_from_a_base_with_an_agent_mode_or_a_multi_node_queue(
+    tmp_path, policy_dir, more, named
+):
+    """An agent mode binds the account's Claude login into a job, and a multi-node job runs outside the sandbox's
+    proxy: buffer-api writes the policy again after every approval, long after `mia up` looked at the base."""
+    base = base_allowing(tmp_path, ["pypi.org"])
+    base.write_text(base.read_text() + more)
+    with pytest.raises(PolicyError, match=named):
+        generate_policy(base, policy_dir, approved=lambda: [], gateway=GATEWAY_HOST)
+    assert not (policy_dir / POLICY_NAME).exists()
+    generate_policy(base, policy_dir, approved=lambda: [])  # with no gateway both are the operator's to have
+    assert (policy_dir / POLICY_NAME).exists()
+
+
+def test_an_approved_pattern_whose_bare_domain_is_a_model_host_is_left_out(tmp_path, policy_dir):
+    """A row approved before the installation had a gateway: a pattern adds its bare domain to the policy, and
+    that domain is the vendor's host, or the gateway's."""
+    approved = ["*.api.openai.com", f"*.{GATEWAY_HOST}", "*.data.example.net"]
+    generate_policy(base_allowing(tmp_path, ["pypi.org"]), policy_dir, approved=lambda: approved, gateway=GATEWAY_HOST)
+    assert allowed_patterns(policy_dir) == ["pypi.org", "*.data.example.net", "data.example.net", GATEWAY_HOST]

@@ -151,7 +151,7 @@ async def cmd_worker(cfg: Config, args: argparse.Namespace | None = None) -> int
     activities = Activities(
         cfg,
         *clients,
-        jobs=CsubJobs(cfg.deployment, cfg.paths.state("jobs"), paths=cfg.paths),
+        jobs=CsubJobs(cfg.deployment, cfg.paths.state("jobs"), paths=cfg.paths, gateway=cfg.gateway),
         bot=bot,
         client=client,
     )
@@ -405,7 +405,7 @@ async def cmd_assets_sync(cfg: Config, args: argparse.Namespace) -> int:
         activities = Activities(
             cfg,
             *clients,
-            jobs=CsubJobs(cfg.deployment, cfg.paths.state("jobs"), paths=cfg.paths),
+            jobs=CsubJobs(cfg.deployment, cfg.paths.state("jobs"), paths=cfg.paths, gateway=cfg.gateway),
             bot=await bot_login(cfg),
         )
         report = await activities.keep(dry_run=args.dry_run)

@@ -89,6 +89,22 @@ so the workflow module never imports the activity implementations.</p>
 <li>Reduce it to a small typed result before it enters workflow history.</li>
 <li>Run it through <code>neutralize</code> before posting it to GitHub.</li>
 </ol>
+<p>A job may print a credential it holds. What has a credential's shape (<code>SECRET_RE</code> in
+<code>mia_core/untrusted.py</code>: a model key, a GitHub token, a JWT) is replaced by <code>[redacted]</code> in
+three places:</p>
+<ul>
+<li>in the text <code>read_untrusted</code> returns, so no result, history or ledger row holds it. Bytes are
+returned as written;</li>
+<li>in a job's record, in its keys and its values;</li>
+<li>in an agent's commits: autodev pushes none whose added lines or messages hold such a shape, and the round fails
+naming the files (<code>SecretInCommitError</code>).</li>
+</ul>
+<p>Two things a job writes are acted on as written, so nothing in them is replaced. One that holds such a shape is
+refused:</p>
+<ul>
+<li>a match's binding: the match fails and names the line of <code>binding.yaml</code>;</li>
+<li>a record fix: <code>check_fix</code> refuses a fixed record whose added lines hold one.</li>
+</ul>
 <h3 id="reference-the-stage-tables-are-the-state-machine">The stage tables are the state machine</h3>
 <p>Every subject (a dataset, a buffer or a preparation request) is at one stage. One table per kind of subject says
 what each stage allows.</p>
@@ -216,7 +232,7 @@ it has no pass open. It writes plain stage entries until its next pass starts.</
 directory by its name or by the id that names it, and no other module joins a name onto a root. A setting that is
 left out has the default of this table.</p>
 <table><thead><tr><th>Setting (<code>paths.</code>)</th><th>Holds</th><th>Default</th></tr></thead><tbody>
-<tr><td><code>work_root</code></td><td>job workspaces: <code>issue-&lt;n&gt;/&lt;round&gt;/&lt;job&gt;/</code>, <code>repair/case-&lt;id&gt;/&lt;job&gt;/</code>, <code>test-pr/&lt;pr&gt;/&lt;commit&gt;/</code>, and autodev's <code>&lt;owner&gt;__&lt;repo&gt;/issue-&lt;n&gt;/&lt;key&gt;/round-&lt;n&gt;/</code></td><td>required</td></tr>
+<tr><td><code>work_root</code></td><td>job workspaces: <code>issue-&lt;n&gt;/&lt;round&gt;/&lt;job&gt;/</code>, <code>repair/case-&lt;id&gt;/&lt;job&gt;/</code>, <code>test-pr/&lt;pr&gt;/&lt;commit&gt;/</code>, the crop judge's evaluation sets <code>judge-sets/&lt;set&gt;/&lt;item&gt;/</code> and their runs <code>judge-runs/&lt;set&gt;/&lt;item&gt;/&lt;judge&gt;/</code>, and autodev's <code>&lt;owner&gt;__&lt;repo&gt;/issue-&lt;n&gt;/&lt;key&gt;/round-&lt;n&gt;/</code></td><td>required</td></tr>
 <tr><td><code>records_root</code></td><td>job records, <code>&lt;address&gt;.json.gz</code></td><td><code>&lt;work_root&gt;/_jobs</code></td></tr>
 <tr><td><code>raw_root</code></td><td>the raw cache, <code>&lt;record&gt;/</code></td><td><code>&lt;work_root&gt;/_cache</code></td></tr>
 <tr><td><code>staged_root</code></td><td>the staged pyramids</td><td>required by mia-buffers</td></tr>
@@ -1231,26 +1247,51 @@ domain the host is.</li>
 </ul>
 <p>The policy holds an approved pattern's domain beside the pattern. A job that gets the pattern names the domain to
 csub. A pattern's row therefore approves its domain for the same datasets.</p>
+<h3 id="reference-the-gateway">The gateway</h3>
+<p>A gateway is a server that holds the vendors' keys and answers model requests for a key of its own. The
+<code>gateway</code> block at the top of <code>mia.yaml</code> names one, for every service. A service's own
+block cannot set another: <code>mia up</code> checks the one gateway. The block holds:</p>
+<ul>
+<li><code>url</code>: the gateway's address. It is <code>https</code>, a host name and nothing after it; an IP
+address is refused.</li>
+<li><code>key_file</code>: the file that holds the gateway's key, alone in its directory.</li>
+<li><code>claude_code</code>: Claude Code's program, a file named <code>claude</code>, alone in its directory.</li>
+</ul>
+<p>With a gateway, autodev's <code>agent.max_budget_usd</code> is required. Only an installation with a gateway
+can have <a href="#docs/reference/named-judges">named judges</a>.</p>
 <h3 id="reference-hosts-that-are-never-approved">Hosts that are never approved</h3>
-<p>Two kinds of host stay closed to every job. Neither a person, an agent nor automatic approval opens such a host.
+<p>Some hosts stay closed to every dataset. Neither a person, an agent nor automatic approval opens such a host.
 Nothing approves any of these hosts (<code>HostCheck.never_approved</code>):</p>
 <ul>
 <li>an IP address;</li>
-<li>the deployment's own host, a domain above it or a pattern over it.</li>
+<li>the deployment's own host, a domain above it or a pattern over it;</li>
+<li>in an installation with a <a href="#docs/reference/the-gateway">gateway</a>: the gateway's host and the hosts of the
+model vendors (<code>VENDOR_HOSTS</code> in <code>mia_core/hosts.py</code>), a domain above one or a pattern over
+one.</li>
 </ul>
 <p>The deployment's own hosts are the hosts of <code>service.url</code>, <code>service.public_url</code>, Temporal's
 addresses and the machine's full name.</p>
 <p>csub lets a job that gets a name reach every name under that name. Approving a domain above buffer-api's host would
 therefore open buffer-api's action routes, which take no token.</p>
+<p>The gateway's host is the worker's to give: the job runner adds it to an agent job as the job is submitted, and
+to no other job. A dataset's job is given neither that host nor a pattern over it, whatever rows the table holds
+(<code>HostCheck.usable</code>). The vendors' hosts are given to no job: a model is reached through the gateway
+alone.</p>
 <h3 id="reference-the-policy-file">The policy file</h3>
 <p>The policy file is the list of hosts that the brokers check every job against.
-<code>mia_core.hosts.generate_policy</code> generates the file from three sources:</p>
+<code>mia_core.hosts.generate_policy</code> generates the file from these sources:</p>
 <ul>
 <li>the operator's <code>csub.base_policy</code>;</li>
 <li>every host the table holds as <code>approved</code>, for a dataset or for all;</li>
-<li>the package hosts.</li>
+<li>the package hosts;</li>
+<li>the gateway's host, in an installation with a gateway.</li>
 </ul>
 <p>A pattern adds itself and its domain. The domain is what a job names to csub.</p>
+<p>In an installation with a gateway, an approved host that would open the gateway's host or a vendor's is left out
+of the file. A base policy whose <code>broker.allowed_hosts</code> opens one of them is refused, and the message
+names the entry: the base policy's hosts are every job's. So is a base policy with an entry in its
+<code>[agents]</code> table, which binds the account's Claude login into a job, or with a queue that has
+<code>node_slots</code>, whose jobs run outside the sandbox's proxy.</p>
 <p>buffer-api generates the file when it starts and after every change to the table. If buffer-api cannot write the
 policy for a change, it keeps no row and answers 503.</p>
 <p><code>mia up</code> generates the file before buffer-api starts. It reads the ledger file without writing it
@@ -2261,8 +2302,14 @@ through the steps the case has left.</p>
 <li><code>GET /health</code>: Temporal, and a worker per task queue;</li>
 <li><code>GET /workers</code>: what each worker said it started on, against the checkout's now;</li>
 <li><code>GET /schedules</code>;</li>
-<li><code>autonomy.pause</code>.</li>
+<li><code>autonomy.pause</code>;</li>
+<li>in an installation with a <a href="#docs/reference/the-gateway">gateway</a>: the gateway's answer when it is
+asked for its models with the installation's key (<code>mia_core.gateway.models</code>).</li>
 </ul>
+<p>A gateway that refuses the key, or gives no answer, is the finding <code>gateway</code>. It holds every kind of
+subject: no agent job can run, and neither can a diagnosis. The key is read from its file at every pass, so the
+finding ends at the pass after the key was replaced or the gateway came back. What a job says about its key is
+never the finding: a job's output is untrusted.</p>
 <p>What a worker started on is <code>mia_core.checkout.code_digest</code>, a digest of the packages as committed.
 A commit that touches only docs, tests or the page's files changes nothing.</p>
 <p>Every worker reports when it starts (<code>mia_core.registry.report_worker</code>): the mia-data and mia-buffers
@@ -3664,6 +3711,10 @@ directory holds these, listed with sha256 in <code>evidence.json</code>:</p>
 <p>Nothing from the author's workspace enters unless the caller names that exact file. Any other file of that
 workspace raises <code>IndependenceError</code>.</p>
 <p>The binding goes in without its <code>reasons</code>. Agent-written text is fenced and labelled as data.</p>
+<p>A crop set's evidence is built by one function, for a round and for an evaluation set alike
+(<code>crop_evidence</code> in <code>mia_data/gallery.py</code>). It names no directory and no host of the
+installation: in every file that is no picture, such a name reads <code>(installation)</code>
+(<code>installation_words</code>). A round's id stays, since the crops are named after it.</p>
 <p>The judge's final message is one JSON verdict (<code>schema.parse_verdict</code>). Policy then changes some
 verdicts (<code>schema.effective_verdict</code>):</p>
 <ul>
@@ -3672,8 +3723,46 @@ verdicts (<code>schema.effective_verdict</code>):</p>
 <li>At the crops gate one <code>suspect</code> finding rejects too (<code>suspect_rejects</code>), since a doubted
 set is sent back for rework.</li>
 </ul>
+<p>A crop verdict covers its set. Its findings are exactly the set's crops, one finding each, as the evidence
+lists them (<code>evidence.crop_ids</code>). The worker checks this, outside the model
+(<code>schema.uncovered</code>). A verdict that leaves a crop out, names a crop twice or names something that is no
+crop of the set is recorded as an <code>escalate</code> that says which, with the findings the judge gave. A verdict
+may hold 64 findings, or as many as the set has crops where the set is larger.</p>
 <p>The result is an assessment <code>by: judge</code> with the evidence digest, model and prompt version. A
 <code>judge.model</code> other than <code>agent.model</code> is a precaution, not a rule.</p>
+<h3 id="reference-named-judges">Named judges</h3>
+<p>A named judge is one request to a model of the <a href="#docs/reference/the-gateway">gateway</a> that holds the
+whole evidence. <code>judge.judges</code> names them, each with a <code>model</code> and nothing else: the budget,
+the walltime and the least confidence are those of the <code>judge</code> block. <code>judge.crops.by</code> gives
+the crops gate of live rounds to one of them. Left out, the crop judge is the Claude Code job. The review judge is
+always that job. Named judges need a <code>gateway</code> block, and <code>mia up</code> checks that the gateway
+lists each one's model.</p>
+<p>The worker reads <code>judge.crops.by</code> when it prepares a judge's workspace and copies the judge program
+(<code>mia_core/judge/request.py</code>) beside the evidence. The job runs that file with the node's
+<code>python3</code> (<code>evidence.program_command</code>). A round issues the same steps and reserves the same
+budget for either judge. The job reaches the gateway's host and no other, and runs nothing that the evidence or a
+model wrote. The program:</p>
+<ul>
+<li>sends the question as the instruction, then every other file <code>evidence.json</code> lists, in the list's
+order. Each file is a part of its own after a part that names its path: a text inside a fence that is longer than
+any fence in it, a PNG as a picture;</li>
+<li>sends a PNG of 16 bits as a copy of 8 (<code>grey8</code>): each sample divided by 256 and rounded down,
+nothing stretched. Vendors differ in what they make of 16 bits, and every named judge is sent the same copy;</li>
+<li>sends nothing when a listed file cannot be sent: one that is missing, over 5 MB, neither text nor a PNG, or a
+PNG of neither 8 bits nor 16 (one of 16 bits that is interlaced cannot be sent either). Its answer is then an
+<code>escalate</code> that names the file;</li>
+<li>asks for the verdict as an object of the verdict's schema, by the API's structured output, in one request
+that is not streamed. It repeats a request three times when the gateway answers 429 or a 5xx or the connection
+gives no answer, and follows no redirect;</li>
+<li>takes the answer only when it is one JSON object and nothing else. Any other answer is an
+<code>escalate</code>;</li>
+<li>prints one result line, which is kept where Claude Code's is (<code>claude.json</code>): the answer, the
+judge's name, the model that answered, the gateway's cost (its <code>x-litellm-response-cost</code> header), the
+tokens, and <code>presented_digest</code>, the sha256 over the program's version (<code>PROGRAM_VERSION</code>),
+the question and the parts as they were sent.</li>
+</ul>
+<p>The assessment records the model and, under <code>checks.judge</code>, the name, both as the program wrote
+them. A job that got no answer from the gateway fails, and its verdict is an <code>escalate</code>.</p>
 <h3 id="reference-an-active-crop-judge-decides-and-a-person-can-overturn-it">An active crop judge decides, and a person can overturn it</h3>
 <p>The crop judge looks at each set of crops that passed its test. An active judge's verdict moves the round without
 asking a person: an approved set is saved, and a doubted one goes back to the developer.</p>
@@ -3756,10 +3845,70 @@ operator's switches, the pause and the root budget, outrank it.</p>
 <p>The Decisions tab pairs each judge verdict with the newest human verdict on the same subject
 (<code>Ledger.agreement</code>).</p>
 <ul>
-<li><code>mia judge eval &lt;gate&gt; &lt;dir&gt;</code> scores a judge over an evaluation set.</li>
-<li><code>mia exec mia-data collect-judge-set &lt;dir&gt;</code> builds the crops set from human-reviewed rounds on
-disk.</li>
+<li><code>mia exec mia-data collect-judge-set &lt;set&gt;</code> builds an evaluation set of the crop judge from
+rounds whose workspaces are on disk: the crop sets a person gave a verdict on, or with <code>--judged &lt;n&gt;</code>
+the newest n the live judge judged, with a person's verdict or none. A person's verdict on a snippet PR head is
+the verdict on the crop set made from that head. An item holds the evidence, built by the
+function a round uses, and <code>expected.json</code>: the person's verdict or none, the category, the dataset,
+the evidence's digest, the presented digest, and under <code>judged_then</code> what the live judge said of
+exactly that evidence, where an assessment has its digest. The command says how many items a person rejected
+and how many datasets the items are of.</li>
+<li><code>mia exec mia-data judge-compare &lt;set&gt; --judge &lt;name&gt; …</code> runs judges over the set and
+reports them against a person's verdict (<a href="#docs/reference/comparing-judges">Comparing judges</a>).</li>
 </ul>
+<h3 id="reference-comparing-judges">Comparing judges</h3>
+<p><code>judge-compare</code> (<code>mia_data/compare.py</code>) runs each named judge over each item of an
+evaluation set. <code>current</code> is the Claude Code judge of the <code>judge</code> block. Any other name is
+one of <code>judge.judges</code>.</p>
+<p><b>A run is a job</b> of the mia-data service, in a workspace of its own under
+<code>judge-runs/&lt;set&gt;/&lt;item&gt;/</code>. The workspace holds a copy of the item's evidence and, for a
+named judge, the judge program. No job mounts the set, where the person's verdict and the other judges' answers
+are. A run is reserved and settled under the budget root <code>judge-set:&lt;set&gt;</code> like a round's judge,
+and eight runs of a set run at a time.</p>
+<p><b>The command keeps the answer in the item</b>, as <code>run-&lt;judge&gt;.json</code>: the verdict as policy
+reads it (<code>read_verdict</code>, <code>effective_verdict</code>, with the coverage rule), the findings, the
+cost, the seconds the job ran, and the run's fingerprint. The fingerprint names four things: the model, the
+question's sha256, what the judge was presented with (the presented digest of a named judge, the evidence's digest
+for <code>current</code>) and the program's version. A second call runs the pairs with no kept run and those whose
+fingerprint is another now. <code>--again</code> runs the named judges anew.</p>
+<p><b>A job that did not end cleanly gave no answer.</b> Nothing is kept as its run, so the report counts no
+abstention for it. The command says <code>not run</code> with the job's record, ends with an error, and the next
+call runs the pair as another job.</p>
+<p><b>A kept run counts while its fingerprint is the one a run would have now.</b> A run of another model,
+question, evidence or program is in no figure of the report, which says how many of a judge's kept runs it left
+out.</p>
+<p><b>The command says a judge's verdict only beside a person's.</b> For an item no person gave a verdict it
+prints <code>kept</code>, so whoever gives that verdict has read no judge's.</p>
+<p><b>The report</b> is printed and written to <code>report.md</code> in the set. It holds, in this order:</p>
+<ul>
+<li>the set: its items, the datasets they are of, how many have a person's verdict and how many of those a person
+rejected;</li>
+<li>each judge, in all and for each category (modality and label kind): its sets and their datasets, agreement
+with the person, false approvals (of the sets a person rejected), false rejections (of those a person approved),
+abstentions, mean cost and mean time;</li>
+<li>each pair of judges, over the sets with a person's verdict: on how many the two differ, and on how many of
+those each was right;</li>
+<li>the live judge then against <code>current</code> now, over the items whose <code>judged_then</code> is there:
+how often the same judge differs from itself;</li>
+<li>the line for each candidate;</li>
+<li>the sets on which judges differ. An item with a person's verdict shows each judge's findings. An item
+without one shows its evidence directory alone.</li>
+</ul>
+<p><b>A judge is measured against a person's verdict</b>, never against another judge.
+<code>judge-compare &lt;set&gt; --expect &lt;item&gt; approve|reject</code> writes a person's verdict into an item,
+names the item's evidence and no judge's answer, and makes the report again from the kept runs.</p>
+<p><b>The line</b> (<code>promotable</code>) is about the sets with a person's verdict. It is read only where
+the candidate and <code>current</code> each have a run that counts on every one of those sets: totals over
+different sets compare nothing. A candidate passes when:</p>
+<ul>
+<li>at least 30 of the sets it ran were rejected by a person (<code>MIN_REJECTED</code>);</li>
+<li>it approves at most a tenth of those (<code>FLOOR</code>), however <code>current</code> does;</li>
+<li>it approves no more of them than <code>current</code>, and in no category more by over one;</li>
+<li>its false rejections and abstentions together are no more than <code>current</code>'s;</li>
+<li>on the sets where the two differ, it is right at least as often.</li>
+</ul>
+<p>The report says each reason a candidate does not pass. A person changes the judge, by
+<code>judge.crops.by</code>.</p>
 <h3 id="reference-revocation-deletes-nothing-and-stops-everything">Dataset revocation and quarantine</h3>
 <p>A revocation withdraws the approval of a dataset's saved crops. It deletes nothing. It marks the dataset's row and
 quarantines the artifacts staged from the record, and no buffer draws from them afterwards.</p>

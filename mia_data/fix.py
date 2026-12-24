@@ -12,7 +12,7 @@ from dataclasses import dataclass
 
 import yaml
 
-from mia_core.untrusted import neutralize
+from mia_core.untrusted import SECRET_RE, neutralize
 
 from .models import FixResult
 
@@ -126,7 +126,8 @@ def check_fix(source: str, fixed: str, entries: object, private: Sequence[str] =
     record's identity and its file's place alone, gives a reason for every field it changes (an entry at the
     field or above it) and adds nothing a parsed record does not show (a comment). `private` are the names
     of this installation (its directories, hosts and the round): the catalog is public, so a fixed record that
-    names one is refused, and a reason or a line of evidence is kept without the words that do."""
+    names one is refused, as is one that adds what has the shape of a credential (`SECRET_RE`), and a reason or a
+    line of evidence is kept without the words that do."""
     if len(fixed.encode()) > FIX_BYTES:
         raise FixRefused("the fixed record is larger than a record may be")
     after, before = _one_mapping(fixed), yaml.safe_load(source)
@@ -154,6 +155,8 @@ def check_fix(source: str, fixed: str, entries: object, private: Sequence[str] =
     added = [line for line in fixed.splitlines() if line not in held]
     if any(COMMENT_RE.search(line) for line in added):
         raise FixRefused("the fixed record adds a comment")
+    if any(SECRET_RE.search(line) for line in added):
+        raise FixRefused("the fixed record adds what has the shape of a credential")
     if any(_without(line, private) != line for line in added):
         raise FixRefused("the fixed record names a path, a host or a job of this installation")
     return changes

@@ -26,7 +26,9 @@ def test_csub_problems_roots_are_path_prefixes():
 
     from autodev.cli import _csub_problems
 
-    cfg = SimpleNamespace(agent=SimpleNamespace(allow_hosts=[]), paths=SimpleNamespace(work_root=Path("/x/work2")))
+    cfg = SimpleNamespace(
+        agent=SimpleNamespace(allow_hosts=[]), paths=SimpleNamespace(work_root=Path("/x/work2")), gateway=None
+    )
     hosts = ["api.anthropic.com", "claude.ai", "platform.claude.com"]
     probe = SimpleNamespace(agents=["claude"], allowed_hosts=hosts, allowed_roots=["/x/work"], env_allow=["MIA_*"])
     assert any("allowed_roots" in m for m in _csub_problems(cfg, probe))
@@ -40,7 +42,9 @@ def test_csub_problems_name_the_variables_every_job_is_given():
 
     from autodev.cli import _csub_problems
 
-    cfg = SimpleNamespace(agent=SimpleNamespace(allow_hosts=[]), paths=SimpleNamespace(work_root=Path("/x/work")))
+    cfg = SimpleNamespace(
+        agent=SimpleNamespace(allow_hosts=[]), paths=SimpleNamespace(work_root=Path("/x/work")), gateway=None
+    )
     probe = SimpleNamespace(agents=["claude"], allowed_hosts=[], allowed_roots=["/x"], env_allow=["ANTHROPIC_*"])
     assert _csub_problems(cfg, probe) == [
         "env not allowed: MIA_HARNESS_TRANSFERS_DIR, MIA_HARNESS_USER_AGENT "
@@ -48,6 +52,34 @@ def test_csub_problems_name_the_variables_every_job_is_given():
     ]
     probe.env_allow = ["MIA_HARNESS_*"]
     assert _csub_problems(cfg, probe) == []
+
+
+def test_csub_problems_with_a_gateway_ask_for_its_host_and_directories_and_for_no_claude_mode():
+    """`check` on a gateway installation: `mia up` wants the policy's [agents] table empty, so the check may not
+    ask for the Claude mode; what an agent job needs there is the gateway's host and its two directories."""
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from autodev.cli import _csub_problems
+
+    gateway = SimpleNamespace(
+        host="gateway.example.org", key_file=Path("/x/key/key"), claude_code=Path("/x/program/claude")
+    )
+    cfg = SimpleNamespace(
+        agent=SimpleNamespace(allow_hosts=[]), paths=SimpleNamespace(work_root=Path("/x/work")), gateway=gateway
+    )
+    probe = SimpleNamespace(
+        agents=[], allowed_hosts=["gateway.example.org"], allowed_roots=["/x"], env_allow=["MIA_HARNESS_*"]
+    )
+    assert _csub_problems(cfg, probe) == []
+    probe.allowed_hosts = []
+    assert _csub_problems(cfg, probe) == ["gateway host not allowed: gateway.example.org (`mia up` adds it)"]
+    probe.allowed_hosts, probe.allowed_roots = ["gateway.example.org"], ["/x/work", "/x/key"]
+    assert _csub_problems(cfg, probe) == ["gateway.claude_code: /x/program is not under allowed_roots"]
+    probe.allowed_roots, probe.agents = ["/x"], ["claude"]
+    assert _csub_problems(cfg, probe) == [
+        "agent mode permitted: claude (with a gateway the policy's [agents] table is empty)"
+    ]
 
 
 async def test_apply_schedule_updates_when_the_server_says_already_registered():

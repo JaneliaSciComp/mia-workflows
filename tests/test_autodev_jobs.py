@@ -1,6 +1,7 @@
 import asyncio
 import gzip
 import json
+import subprocess
 import threading
 import time
 from types import SimpleNamespace
@@ -9,8 +10,9 @@ import pytest
 from layout_helpers import layout_of
 from test_autodev_agent import FakeCsub
 
-from autodev.jobs import BROKER_CALLS, CsubJobs, JobSpec
+from autodev.jobs import BROKER_CALLS, CsubJobs, JobSpec, through_gateway
 from mia_core import jobrecord
+from mia_core.config import GatewayCfg
 from mia_data.crop_test import describe_failure
 from mia_data.models import JobDone
 
@@ -173,10 +175,7 @@ async def test_recorded_id_skips_building_the_spec(tmp_path, monkeypatch):
     from autodev.agent import AgentJobs
     from autodev.models import Workspace
 
-    monkeypatch.delenv("UNSET_KEY", raising=False)
-    j = AgentJobs(
-        make_cfg(tmp_path, agent={"api_key_env": "UNSET_KEY"}), client_factory=lambda: pytest.fail("client used")
-    )
+    j = AgentJobs(make_cfg(tmp_path), client_factory=lambda: pytest.fail("client used"))
     (j.cfg.paths.state_dir / "jobs").mkdir(parents=True)
     (j.cfg.paths.state_dir / "jobs" / f"issue-7-{K}-r1.id").write_text("444")
     assert (await j.submit(7, K, 1, Workspace(str(tmp_path), "a", "b"))).job_id == "444"
@@ -452,3 +451,105 @@ def test_a_job_runner_has_few_calls_at_the_broker_at_once(tmp_path):
     for caller in callers:
         caller.join(10)
     assert peak == BROKER_CALLS and client.session == "dep"
+
+
+GATEWAY = GatewayCfg(url="https://gateway.example.org", key_file="/keys/mia/key", claude_code="/programs/cc/claude")
+TEST_KEY = "sk-TESTKEY0000000000000000"
+
+
+def test_agent_job_through_the_gateway():
+    spec = JobSpec(
+        "j",
+        "claude -p hi",
+        "/work/j",
+        10,
+        allow_hosts=["data.example.org"],
+        agent="claude",
+        env={"MIA_HARNESS_ALLOWED_HOSTS": "data.example.org"},
+    )
+    given = through_gateway(spec, GATEWAY)
+    assert given.agent is None
+    assert given.ro_mounts == ["/keys/mia", "/programs/cc"]
+    assert given.allow_hosts == ["data.example.org", "gateway.example.org"]
+    assert given.env == spec.env
+    assert given.command.endswith("claude -p hi") and "/keys/mia/key" in given.command
+    assert through_gateway(given, GATEWAY) == given  # applied twice changes nothing more
+    assert spec.agent == "claude" and spec.ro_mounts == [] and spec.allow_hosts == ["data.example.org"]
+
+
+def test_judge_has_the_gateway_and_no_other_host():
+    assert through_gateway(JobSpec("j", "c", "/w", 10, agent="claude"), GATEWAY).allow_hosts == ["gateway.example.org"]
+
+
+def test_a_mount_or_host_the_job_already_has_is_named_once():
+    spec = JobSpec(
+        "j",
+        "c",
+        "/w",
+        10,
+        allow_hosts=["gateway.example.org", "a.example.org"],
+        ro_mounts=["/keys/mia"],
+        agent="claude",
+    )
+    given = through_gateway(spec, GATEWAY)
+    assert given.ro_mounts == ["/keys/mia", "/programs/cc"]
+    assert given.allow_hosts == ["a.example.org", "gateway.example.org"]
+
+
+@pytest.mark.parametrize("gateway, agent", [(None, "claude"), (GATEWAY, None)])
+def test_left_as_it_is(gateway, agent):
+    spec = JobSpec("j", "c", "/w", 10, allow_hosts=["data.example.org"], agent=agent)
+    assert through_gateway(spec, gateway) == spec
+
+
+def _gateway_at(tmp_path):
+    """A gateway whose key file exists and holds the test key and a newline."""
+    (tmp_path / "keys").mkdir()
+    (tmp_path / "keys" / "key").write_text(TEST_KEY + "\n")
+    return GatewayCfg(
+        url="https://gateway.example.org", key_file=tmp_path / "keys" / "key", claude_code=tmp_path / "cc" / "claude"
+    )
+
+
+async def test_a_submitted_agent_job_asks_for_the_gateway_and_holds_no_key(tmp_path):
+    fake, gateway = FakeCsub(), _gateway_at(tmp_path)
+    jobs = CsubJobs("dep", tmp_path / "ids", client_factory=lambda: fake, poll_s=0, gateway=gateway)
+    await jobs.submit("k1", JobSpec("j", "claude -p hi", str(tmp_path / "ws"), 10, agent="claude"))
+    request = fake.submitted[0]
+    assert request["agent"] is None and request["allow_hosts"] == ["gateway.example.org"]
+    read_only = [mount["path"] for mount in request["mounts"] if mount["mode"] == "ro"]
+    assert read_only == [str(tmp_path / "keys"), str(tmp_path / "cc")]
+    assert TEST_KEY not in json.dumps(request)
+
+
+async def test_a_job_that_is_no_agent_is_submitted_as_it_was(tmp_path):
+    fake = FakeCsub()
+    jobs = CsubJobs("dep", tmp_path / "ids", client_factory=lambda: fake, poll_s=0, gateway=_gateway_at(tmp_path))
+    await jobs.submit("k1", JobSpec("j", "true", str(tmp_path / "ws"), 10, allow_hosts=["data.example.org"]))
+    request = fake.submitted[0]
+    assert request["command"] == "true" and request["allow_hosts"] == ["data.example.org"]
+    assert [mount["mode"] for mount in request["mounts"]] == ["rw"]
+
+
+def _run_prefix(gateway, tail):
+    """Run what an agent job's command starts with, then `tail`, as the job's shell does."""
+    command = through_gateway(JobSpec("j", tail, "/w", 10, agent="claude"), gateway).command
+    return subprocess.run(["/bin/sh", "-c", command], capture_output=True, text=True, timeout=30)
+
+
+def test_the_command_reads_the_key_from_its_file(tmp_path):
+    gateway = _gateway_at(tmp_path)
+    ran = _run_prefix(gateway, 'printf "%s|%s|%s" "$ANTHROPIC_AUTH_TOKEN" "$ANTHROPIC_BASE_URL" "${PATH%%:*}"')
+    assert ran.returncode == 0
+    assert ran.stdout == f"{TEST_KEY}|https://gateway.example.org|{tmp_path / 'cc'}"
+
+
+@pytest.mark.parametrize("content", [None, "", " \n"])
+def test_a_key_that_cannot_be_read_ends_the_job_before_its_command(tmp_path, content):
+    gateway = _gateway_at(tmp_path)
+    if content is None:
+        gateway.key_file.unlink()
+    else:
+        gateway.key_file.write_text(content)
+    ran = _run_prefix(gateway, "echo reached")
+    assert ran.returncode == 1 and "reached" not in ran.stdout and "the gateway's key cannot be read" in ran.stderr

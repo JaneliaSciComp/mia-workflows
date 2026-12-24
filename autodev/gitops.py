@@ -16,6 +16,8 @@ import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
+from mia_core.untrusted import SECRET_RE
+
 
 class GitError(RuntimeError):
     pass
@@ -27,6 +29,10 @@ class RejectedBundleError(GitError):
 
 class ProtectedPathError(RejectedBundleError):
     """The agent changed a path the config lists as protected."""
+
+
+class SecretInCommitError(RejectedBundleError):
+    """The agent's commits hold what has a credential's shape, in a line they add or in a message."""
 
 
 def _git_env(token: str | None) -> dict[str, str]:
@@ -46,7 +52,12 @@ def _git_env(token: str | None) -> dict[str, str]:
 def git(*args: str, cwd: Path | None = None, token: str | None = None) -> str:
     """Run one git command (hooks disabled) and return its stdout, raising GitError on failure."""
     proc = subprocess.run(
-        ["git", "-c", "core.hooksPath=/dev/null", *args], cwd=cwd, env=_git_env(token), capture_output=True, text=True
+        ["git", "-c", "core.hooksPath=/dev/null", *args],
+        cwd=cwd,
+        env=_git_env(token),
+        capture_output=True,
+        text=True,
+        errors="replace",  # a patch may hold bytes that are no text
     )
     if proc.returncode:
         raise GitError(f"git {' '.join(args)}: {proc.stderr.strip()[-2000:]}")
@@ -90,13 +101,35 @@ class Mirror:
         git("config", "user.email", self.author[1], cwd=repo)
         return git("rev-parse", "HEAD", cwd=repo)
 
+    def _secrets(self, base_sha: str, new_sha: str) -> list[str]:
+        """Where the commits `base_sha..new_sha` hold a credential's shape (`SECRET_RE`): the files with such a
+        line added by any of the commits, and "a commit message". Every commit is read, since each is pushed: a
+        key that a later commit removes again is still in the branch's history. A file's name is taken from the
+        patch's headers and never holds the match itself."""
+        where = []
+        if SECRET_RE.search(git("log", "--format=%B", f"{base_sha}..{new_sha}", cwd=self.path)):
+            where.append("a commit message")
+        # `--text`: a file git takes for binary is read like any other, as the bytes between its line breaks
+        patches = git(
+            "log", "-p", "--text", "-U0", "-m", "--no-renames", "--format=", f"{base_sha}..{new_sha}", cwd=self.path
+        )
+        file = "a file"
+        for line in patches.splitlines():
+            if line.startswith("+++ b/"):
+                file = SECRET_RE.sub("[redacted]", line.removeprefix("+++ b/"))
+            # a header is read as an added line too: a line a job wrote may pose as one
+            if line.startswith("+") and SECRET_RE.search(line) and file not in where:
+                where.append(file)
+        return where
+
     def publish(
         self, bundle: Path, base_sha: str, branch: str, ref: str, protected: list[str], force: bool
     ) -> str | None:
         """Import the agent's bundle and push it to `branch`. Returns the new head, or None if no commits.
 
-        The commits must descend from `base_sha` and must not touch `protected` paths; `force` allows a
-        non-fast-forward push (only for a round that owns the branch)."""
+        The commits must descend from `base_sha`, must not touch `protected` paths and must hold nothing with a
+        credential's shape (`_secrets`); `force` allows a non-fast-forward push (only for a round that owns the
+        branch)."""
         bundle = Path(bundle)
         if not bundle.exists() and not bundle.is_symlink():
             return None
@@ -135,6 +168,10 @@ class Mirror:
                 if any(path == prefix.rstrip("/") or path.startswith(prefix) for prefix in protected)
             ]:
                 raise ProtectedPathError(f"agent changed protected paths: {', '.join(bad[:10])!r}")
+            if where := self._secrets(base_sha, new_sha):
+                raise SecretInCommitError(
+                    f"agent commits hold what looks like a credential, in {', '.join(where[:10])}; nothing was pushed"
+                )
         except GitError:
             git("update-ref", "-d", ref, cwd=self.path)
             raise

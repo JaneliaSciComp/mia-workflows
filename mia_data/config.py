@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from autodev.config import AgentCfg, TemporalCfg, load_dotenv
 from autodev.config import NetworkCfg as JobNetworkCfg
-from mia_core.config import AutonomyCfg, JudgeCfg, ServiceCfg, load_service_config, manifest_path
+from mia_core.config import AutonomyCfg, GatewayCfg, JudgeCfg, ServiceCfg, load_service_config, manifest_path
 from mia_core.layout import Layout
 
 _ENV_OVERRIDES = {
@@ -227,6 +227,7 @@ class Config(BaseModel):
     harness: HarnessCfg
     network: NetworkCfg = NetworkCfg()
     service: ServiceCfg | None = None
+    gateway: GatewayCfg | None = None  # set: agent jobs and judges go through it, never on the Claude login
     evaluate: EvaluateCfg = EvaluateCfg()
 
     @model_validator(mode="after")
@@ -240,6 +241,8 @@ class Config(BaseModel):
         self._resolve_paths()
         self._check_limits()
         self._check_agent()
+        if self.gateway is None and (self.judge.judges or self.judge.crops.by):
+            raise ValueError("judge.judges needs a gateway: a named judge's program asks it with the key")
         return self
 
     def _check_github(self) -> None:
@@ -272,7 +275,7 @@ class Config(BaseModel):
 
     def _check_agent(self) -> None:
         """The agent section is autodev's; mia-data's jobs never read these fields, so setting them is a mistake."""
-        for name in ("allow_hosts", "extra_mounts", "api_key_env"):
+        for name in ("allow_hosts", "extra_mounts"):
             if getattr(self.agent, name):
                 raise ValueError(
                     f"agent.{name} is not used by mia-data (job hosts come from the binding and network.*, "

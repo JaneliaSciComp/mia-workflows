@@ -124,11 +124,12 @@ def _now() -> str:
 
 
 def _scrub(value: Any) -> Any:
-    """`value` with everything that looks like a credential replaced, in every string at any depth."""
+    """`value` with everything that looks like a credential replaced, in every string at any depth, a dict's
+    keys among them."""
     if isinstance(value, str):
         return SECRET_RE.sub("[redacted]", value)
     if isinstance(value, dict):
-        return {key: _scrub(item) for key, item in value.items()}
+        return {_scrub(key): _scrub(item) for key, item in value.items()}
     if isinstance(value, list | tuple):
         return [_scrub(item) for item in value]
     return value

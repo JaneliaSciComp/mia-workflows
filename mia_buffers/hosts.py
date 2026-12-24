@@ -13,7 +13,9 @@ from urllib.parse import urlsplit
 import yaml
 
 from mia_core.hosts import (
+    VENDOR_HOSTS,
     base_hosts,
+    closed_hosts,
     covered,
     is_host_or_pattern,
     is_ip_literal,
@@ -52,6 +54,13 @@ class HostCheck:
     rounds_dir: Path  # <state_dir>/rounds, where a buffer round writes plan.json
     writable: tuple[Path, ...] = ()  # this service's worker-writable roots, for placement_problem
     own_hosts: tuple[str, ...] = ()  # the hosts of the service's and Temporal's URLs and the machine's full name
+    gateway: str | None = None  # the model gateway's host, when agent jobs go through one
+
+    @property
+    def closed_hosts(self) -> tuple[str, ...]:
+        """With a gateway, its host and the model vendors': the worker gives the first to agent jobs, and no
+        approval gives either to a dataset."""
+        return closed_hosts(self.gateway)
 
     @classmethod
     def from_config(cls, cfg: Config) -> HostCheck:
@@ -66,12 +75,13 @@ class HostCheck:
             rounds_dir=paths.state("rounds"),
             writable=tuple(paths.directories().values()),
             own_hosts=tuple(sorted({host.rstrip(".") for url in urls if url and (host := urlsplit(url).hostname)})),
+            gateway=cfg.gateway.host if cfg.gateway else None,
         )
 
     def never_approved(self, host: str) -> str | None:
-        """Why a host is never approved (an IP address, this deployment's own host or a domain it is under), or
-        None. A pattern `*.<domain>` is judged by its domain, which is what its jobs name to csub: never an IP
-        address, an own host or a domain an own host is under."""
+        """Why a host is never approved (an IP address, this deployment's own host or a domain it is under, a
+        model host or a domain it is under), or None. A pattern `*.<domain>` is judged by its domain, which is
+        what its jobs name to csub: never an IP address, an own host or a domain an own host is under."""
         name = pattern_domain(host) or host
         if is_ip_literal(name):
             return "is an IP address"
@@ -81,6 +91,18 @@ class HostCheck:
         # csub lets a job given a name reach every name under it, so a parent domain opens the own host too
         if any(own.endswith(f".{bare}") for own in self.own_hosts):
             return "covers this deployment's own host"
+        return self._closed(bare)
+
+    def _closed(self, host: str) -> str | None:
+        """Why a host is closed to every dataset (it is the model gateway's host or a vendor's, or a pattern or a
+        domain over one), or None."""
+        bare = pattern_domain(host) or host
+        for closed in self.closed_hosts:
+            whose = "a model vendor's host" if closed in VENDOR_HOSTS else "the model gateway's host"
+            if bare == closed:
+                return f"is {whose}"
+            if closed.endswith(f".{bare}"):
+                return f"covers {whose}"
         return None
 
     def group(self, hosts_by_record: dict[str, list[str]]) -> Needed:
@@ -157,6 +179,7 @@ class HostCheck:
         lacking = {
             host: [record for record in records if self.approved_as(host, record, rows, base) is None]
             for host, records in needed.items()
+            if self._closed(host) is None  # nobody can approve it, so nobody waits for it
         }
         return {host: records for host, records in lacking.items() if records}
 
@@ -206,7 +229,8 @@ class HostCheck:
 
     def usable(self, record: str, hosts: Iterable[str], rows: list[dict], base: list[str]) -> list[str]:
         """Of the hosts, those approved for the dataset, sorted and each once; a name under a row's pattern is
-        given as that pattern, and the pattern's bare domain as itself."""
+        given as that pattern, and the pattern's bare domain as itself. A model host is given to no dataset,
+        whatever rows there are, and neither is a pattern over one."""
         found = set()
         for host in hosts:
             if (scope := self.approved_as(host, record, rows, base)) is None:
@@ -215,7 +239,7 @@ class HostCheck:
             approving = [row["host"] for row in rows if self._row_approves(row, host, owner)]
             # a name under a pattern is given as the pattern; the pattern's own domain is given as itself
             found.add(host if scope == "base" or host in approving or f"*.{host}" in approving else approving[0])
-        return sorted(found)
+        return sorted(host for host in found if self._closed(host) is None)
 
     def needs(
         self, record: str, record_hosts: list[str], refused: list[str], rows: list[dict], base: list[str]
