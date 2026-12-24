@@ -109,8 +109,10 @@ class Mirror:
         where = []
         if SECRET_RE.search(git("log", "--format=%B", f"{base_sha}..{new_sha}", cwd=self.path)):
             where.append("a commit message")
-        # ponytail: a binary file's change is not read (git prints no lines for it); `--text` if that ever matters
-        patches = git("log", "-p", "-U0", "-m", "--no-renames", "--format=", f"{base_sha}..{new_sha}", cwd=self.path)
+        # `--text`: a file git takes for binary is read like any other, as the bytes between its line breaks
+        patches = git(
+            "log", "-p", "--text", "-U0", "-m", "--no-renames", "--format=", f"{base_sha}..{new_sha}", cwd=self.path
+        )
         file = "a file"
         for line in patches.splitlines():
             if line.startswith("+++ b/"):

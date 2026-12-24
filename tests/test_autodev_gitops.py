@@ -201,6 +201,13 @@ def test_a_key_after_an_escaped_line_break_in_a_json_file_is_refused(setup):
     _assert_refused(origin, m, ws, base, SecretInCommitError)
 
 
+def test_a_key_in_a_file_git_takes_for_binary_is_refused(setup):
+    origin, m, ws, base = setup
+    agent_commit(ws / "repo", "model.bin", f"\x00\x01\x02{KEY}\x00\x03", base)
+    with pytest.raises(SecretInCommitError, match="model.bin"):
+        _publish(m, ws, base)
+
+
 def test_a_key_in_a_commit_message_is_refused(setup):
     origin, m, ws, base = setup
     repo = ws / "repo"
