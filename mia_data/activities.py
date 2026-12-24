@@ -39,14 +39,16 @@ from mia_core.config import manifest_path
 from mia_core.hosts import covered, csub_hosts, is_host_or_pattern, missing_hosts
 from mia_core.jobrecord import job_link, transferred_bytes
 from mia_core.judge.evidence import build as build_evidence
-from mia_core.judge.evidence import evidence_digest, read_claude_json
+from mia_core.judge.evidence import crop_ids, evidence_digest, read_claude_json
 from mia_core.judge.policy import POLICY_VERSION, authorized, new_assessment
 from mia_core.judge.schema import (
+    MAX_FINDINGS,
     Verdict,
     effective_verdict,
     parse_verdict,
     prompt_text,
     prompt_version,
+    uncovered,
     worst_finding,
 )
 from mia_core.layout import Layout
@@ -725,13 +727,18 @@ class Activities:
         """Read the judge's claude.json, apply policy (serious issues only, the confidence floor), write the
         assessment `by: judge` to the registry and `verdict.json` beside the evidence, and render the comment.
         A missing or unreadable verdict is an `escalate` on record, never an error: shadow must not block.
-        At an active gate an approve the policy takes is `authorized` (see _granted)."""
+        So is a crop verdict whose findings are not exactly the set's crops, one each (`uncovered`): what the
+        judge did say is kept as its findings. At an active gate an approve the policy takes is `authorized`
+        (see _granted)."""
         path = self._job_workspace(issue, round_id, workspace)
         text, cost, model = read_claude_json(path)
+        crops = crop_ids(path) if gate == "crops" else []
         try:
-            verdict = parse_verdict(text)
+            verdict = parse_verdict(text, max(MAX_FINDINGS, len(crops)))
         except ValueError as error:
             verdict = Verdict("escalate", 0.0, (), f"unreadable verdict: {_text(str(error), 400)}")
+        if gate == "crops" and verdict.verdict != "escalate" and (gap := uncovered(verdict, crops)):
+            verdict = Verdict("escalate", 0.0, verdict.findings, gap)
         effective, why = effective_verdict(verdict, self.cfg.judge.min_confidence, suspect_rejects=gate == "crops")
         findings = [
             {"item": self._clean(f.item), "severity": f.severity, "note": self._clean(f.note)} for f in verdict.findings

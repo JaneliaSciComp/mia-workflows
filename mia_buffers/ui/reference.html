@@ -3709,6 +3709,11 @@ verdicts (<code>schema.effective_verdict</code>):</p>
 <li>At the crops gate one <code>suspect</code> finding rejects too (<code>suspect_rejects</code>), since a doubted
 set is sent back for rework.</li>
 </ul>
+<p>A crop verdict covers its set. Its findings are exactly the set's crops, one finding each, as the evidence
+lists them (<code>evidence.crop_ids</code>). The worker checks this, outside the model
+(<code>schema.uncovered</code>). A verdict that leaves a crop out, names a crop twice or names something that is no
+crop of the set is recorded as an <code>escalate</code> that says which, with the findings the judge gave. A verdict
+may hold 64 findings, or as many as the set has crops where the set is larger.</p>
 <p>The result is an assessment <code>by: judge</code> with the evidence digest, model and prompt version. A
 <code>judge.model</code> other than <code>agent.model</code> is a precaution, not a rule.</p>
 <h3 id="reference-an-active-crop-judge-decides-and-a-person-can-overturn-it">An active crop judge decides, and a person can overturn it</h3>

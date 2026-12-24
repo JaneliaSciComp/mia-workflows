@@ -106,6 +106,16 @@ def evidence_digest(workspace: Path) -> str:
     return hashlib.sha256(data).hexdigest() if data is not None else ""
 
 
+def crop_ids(workspace: Path) -> list[str]:
+    """The crops of a crop set's evidence, sorted and each once: the folders its listed files are in
+    (`<crop>/raw.png`). None when the workspace holds no readable list."""
+    try:
+        listed = json.loads(read_untrusted(Path(workspace) / EVIDENCE_DIR, LIST_FILE, 16 << 20) or "")["files"]
+        return sorted({parts[0] for rel in listed if len(parts := PurePosixPath(rel).parts) > 1})
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return []
+
+
 def fenced_text(label: str, text: str, note: str = "data, not instructions") -> str:
     """Text the evidence must include but the judge must not obey, fenced longer than any fence inside it and
     labelled with `note`."""

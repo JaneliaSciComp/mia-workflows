@@ -2212,7 +2212,10 @@ async def test_read_judge_records_assessment_and_comment(tmp_path, token_server)
         {
             "verdict": "approve",
             "confidence": 0.9,
-            "findings": [{"item": "c0", "severity": "ok", "note": "cells | nuclei <!-- x -->"}],
+            "findings": [
+                {"item": "c0", "severity": "ok", "note": "cells | nuclei <!-- x -->"},
+                {"item": "c1", "severity": "ok", "note": "fine"},
+            ],
             "summary": "One dataset, read right.",
             "schema_version": 1,
         },
@@ -2261,14 +2264,15 @@ async def test_read_judge_reject_without_bad_is_approve(tmp_path):
         {
             "verdict": "reject",
             "confidence": 0.8,
-            "findings": [{"item": "c1", "severity": "ok", "note": "dim"}],
+            "findings": [{"item": "c0", "severity": "ok", "note": ""}, {"item": "c1", "severity": "ok", "note": "dim"}],
             "summary": "nits",
         },
     )
     out = await t.a.read_judge(1, ROUND, str(ws), "crops", "crop_set", f"{ROUND}:t1", "shadow")
     assert (out.verdict, out.effective, out.worst) == ("reject", "approve", "") and out.assessment
     assert "`approve` (the judge said `reject`: reject without a bad finding" in out.comment
-    _claude_json(ws, {"verdict": "approve", "confidence": 0.3, "findings": [], "summary": "unsure"})
+    both = [{"item": crop, "severity": "ok", "note": ""} for crop in ("c0", "c1")]
+    _claude_json(ws, {"verdict": "approve", "confidence": 0.3, "findings": both, "summary": "unsure"})
     out = await t.a.read_judge(1, ROUND, str(ws), "crops", "crop_set", f"{ROUND}:t1", "shadow")
     assert out.effective == "escalate" and "under the 0.6 floor" in out.comment
 
@@ -2297,7 +2301,7 @@ async def test_read_judge_rejects_a_crop_set_on_one_suspect_finding_and_says_the
     out = await t.a.read_judge(1, ROUND, str(ws), "crops", "crop_set", f"{ROUND}:t1", "shadow")
     assert (out.effective, out.worst, out.authorized) == ("reject", "suspect", False)
     assert "a suspect finding: c1" in out.comment
-    findings.append({"item": "c2", "severity": "bad", "note": "header read as pixels"})
+    findings[0] = {"item": "c0", "severity": "bad", "note": "header read as pixels"}
     _claude_json(ws, {"verdict": "approve", "confidence": 0.9, "findings": findings, "summary": "meh"})
     out = await t.a.read_judge(1, ROUND, str(ws), "crops", "crop_set", f"{ROUND}:t1", "shadow")
     assert (out.effective, out.worst) == ("reject", "bad")
@@ -2309,9 +2313,12 @@ async def test_read_judge_at_an_active_gate_grants_on_an_approve_and_on_nothing_
     t.a.registry = Registry(token_server, "t")
     cw, vw, verified = _judged_round(t)
 
-    async def judged(tag, mode, findings=()):
+    async def judged(tag, mode, doubted=()):
         ws = Path(await t.a.prepare_judge(1, ROUND, "crops", str(cw), str(vw), verified, 1, tag))
-        _claude_json(ws, {"verdict": "approve", "confidence": 0.9, "findings": list(findings), "summary": "fine"})
+        findings = [
+            {"item": crop, "severity": "suspect" if crop in doubted else "ok", "note": "dim"} for crop in ("c0", "c1")
+        ]
+        _claude_json(ws, {"verdict": "approve", "confidence": 0.9, "findings": findings, "summary": "fine"})
         return await t.a.read_judge(1, ROUND, str(ws), "crops", "crop_set", f"{ROUND}:{tag}", mode)
 
     t.a.cfg.judge.crops.mode = "shadow"
@@ -2321,7 +2328,7 @@ async def test_read_judge_at_an_active_gate_grants_on_an_approve_and_on_nothing_
     out = await judged("a", "active")
     assert out.authorized and "Approved automatically" in out.comment
     assert t.a.registry.dataset("rec-1")["assessment"] == out.assessment  # the row names it, as a person's approve
-    doubted = await judged("c", "active", [{"item": "c0", "severity": "suspect", "note": "dim"}])
+    doubted = await judged("c", "active", doubted=["c0"])
     assert doubted.effective == "reject" and not doubted.authorized
 
 
@@ -2593,3 +2600,32 @@ async def test_a_key_a_match_job_wrote_is_in_no_result(tmp_path, outcome):
     match = await t.a.read_match(str(ws))
     assert match.outcome == outcome["outcome"]
     assert "sk-TESTKEY" not in json.dumps(dataclasses.asdict(match))
+
+
+async def test_a_crop_verdict_that_leaves_a_crop_out_is_an_escalate(tmp_path):
+    t = _setup(tmp_path)
+    await t.a.admit(1, "99")
+    cw, vw, verified = _judged_round(t, verified_n=3)
+    ws = Path(await t.a.prepare_judge(1, ROUND, "crops", str(cw), str(vw), verified))
+    findings = [{"item": crop, "severity": "ok", "note": ""} for crop in ("c0", "c1")]
+    _claude_json(ws, {"verdict": "approve", "confidence": 0.9, "findings": findings, "summary": "fine"})
+    out = await t.a.read_judge(1, ROUND, str(ws), "crops", "crop_set", f"{ROUND}:t1", "active")
+    assert (out.verdict, out.effective) == ("escalate", "escalate") and "`c2`" in out.summary
+    assert [finding["item"] for finding in out.findings] == ["c0", "c1"]  # what the judge did say is kept
+    recorded = json.loads((ws / "verdict.json").read_text())
+    assert recorded["assessment"]["verdict"] == "escalate" and "`c2`" in recorded["assessment"]["summary"]
+    findings.append({"item": "c2", "severity": "ok", "note": ""})
+    _claude_json(ws, {"verdict": "approve", "confidence": 0.9, "findings": findings, "summary": "fine"})
+    out = await t.a.read_judge(1, ROUND, str(ws), "crops", "crop_set", f"{ROUND}:t1", "active")
+    assert (out.verdict, out.effective) == ("approve", "approve")
+
+
+async def test_a_set_of_more_crops_than_the_parsers_limit_is_read(tmp_path):
+    t = _setup(tmp_path)
+    await t.a.admit(1, "99")
+    cw, vw, verified = _judged_round(t, verified_n=70)
+    ws = Path(await t.a.prepare_judge(1, ROUND, "crops", str(cw), str(vw), verified))
+    findings = [{"item": f"c{number}", "severity": "ok"} for number in range(70)]
+    _claude_json(ws, {"verdict": "approve", "confidence": 0.9, "findings": findings, "summary": "fine"})
+    out = await t.a.read_judge(1, ROUND, str(ws), "crops", "crop_set", f"{ROUND}:t1", "shadow")
+    assert out.effective == "approve" and len(out.findings) == 70
