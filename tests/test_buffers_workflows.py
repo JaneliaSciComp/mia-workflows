@@ -253,7 +253,7 @@ class Mocks(Held):
             mine = (info.workflow_run_id, info.activity_id)
             if mine in self.asking:
                 self.asking.discard(mine)
-                self.held -= 1
+                self.runs.remove(info.workflow_run_id)
             else:
                 self.calls.append(("await_turn", (name, generation, dict(outside or {}), list(known or []))))
             if name in self.closed_lists or generation < self.generations.get(name, 0):
@@ -263,7 +263,7 @@ class Mocks(Held):
             if turns.open or turns.closed or turns.refused or news or not self.lists.get(name):
                 return turns
             self.asking.add(mine)
-            self.held += 1
+            self.keep()
             raise ApplicationError("no turn yet")
 
         return [await_turn]
@@ -3801,3 +3801,250 @@ async def test_a_run_that_carries_the_old_stage_word_reads_it_as_stopped(env):
     # what the request held for each dataset is carried too (spec overview §3.4)
     carried = PrepState(8, stage="needs-human", settled={"a": "needs-human", "b": "shelved"})
     assert workflows.MiaPrep(carried).state.settled == {"a": "needs human", "b": "shelved"}
+
+
+# --- a round goes on in a new run, and every round begins in one (spec buffer-round-history §5.5, §5.6) ---
+
+
+def hands_over(monkeypatch) -> dict:
+    """Let a test say which run hands its round over: the run named under `run` in the answer is due. The
+    workflow has to run unsandboxed to see it."""
+    from temporalio import workflow
+
+    due = {"run": ""}
+    monkeypatch.setattr(
+        MiaBuffer,
+        "_hand_due",
+        lambda self: bool(self.state.steps and not self.cancelling and workflow.info().run_id == due["run"]),
+    )
+    return due
+
+
+async def run_of(h) -> str:
+    return (await h.describe()).run_id
+
+
+async def next_run(h, run: str) -> str:
+    """Wait until a run other than `run` works the workflow; its id."""
+    for _ in range(500):
+        if (now := await run_of(h)) != run:
+            return now
+        await asyncio.sleep(0.02)
+    raise AssertionError("the run never handed over")
+
+
+async def hand(h, due: dict) -> str:
+    """Make the run that works now due to hand over, and wake it; the id of that run."""
+    run = due["run"] = await run_of(h)
+    await h.signal(MiaBuffer.slot_freed)  # any signal: the run looks at its history when it wakes
+    return run
+
+
+def scheduled_in(events, name: str) -> int:
+    """How many `name` activities the history schedules."""
+    return sum(
+        event.event_type == EventType.EVENT_TYPE_ACTIVITY_TASK_SCHEDULED
+        and event.activity_task_scheduled_event_attributes.activity_type.name == name
+        for event in events
+    )
+
+
+async def test_a_round_is_taken_over_with_its_jobs_running(env, monkeypatch):
+    """A run whose history is long hands its round to a new run and waits for no job. The new run writes no
+    stage and creates no version: it waits for each running job again, by the job's id, and finishes each
+    once. No job is killed, submitted twice or left without its registration."""
+    due = hands_over(monkeypatch)
+    m = Mocks(plan=weights(a=0.5, b=0.5), gates={"a": asyncio.Event(), "b": asyncio.Event()})
+    async with started(env, m, runner=UnsandboxedWorkflowRunner(), signal="go") as h:
+        await until(lambda: len(m.of("await")) == 2, m=m)
+        await settled(h, m)
+        first = await next_run(h, await hand(h, due))
+        await until(lambda: len(m.of("await")) == 4, m=m)
+        await settled(h, m)
+        assert m.stages == ["planning", "sourcing"] and len(m.of("create_buffer")) == 1
+        assert len(m.of("submit")) == 2 and not m.of("kill_job") and not m.of("release_lock")
+        events = (await h.fetch_history()).events
+        assert scheduled_in(events, "await_job") == 2 and not scheduled_in(events, "set_stage")
+        for gate in m.gates.values():
+            gate.set()
+        await idle(h, m, "staged")
+        state = await h.query(MiaBuffer.status)
+        assert await run_of(h) == first
+    assert {d.record: (d.status, d.step, d.job_id) for d in state.datasets} == {
+        "a": ("servable", "", ""),
+        "b": ("servable", "", ""),
+    }
+    jobs = sorted(args[0] for args in m.of("await"))
+    assert jobs == sorted([f"job-{key}" for key, _ in m.of("submit")] * 2)  # each run waited for both, by id
+    assert len(m.of("finish_stage")) == len(m.of("register_dataset")) == len(m.of("settle")) == 2
+    assert m.stages == ["planning", "sourcing", "staged"]
+
+
+async def test_a_round_taken_over_while_a_dataset_waits_goes_on_waiting_under_the_next_generation(env, monkeypatch):
+    """The waiting list is the round's, in whichever run: the run that takes the round over writes the whole
+    list under the next generation, which ends the wait of the run before, and the dataset is started at its
+    turn."""
+    due = hands_over(monkeypatch)
+    m = Mocks(plan=ONLY_U937, reservations={"stage": ZENODO_FULL})
+    async with started(env, m, runner=UnsandboxedWorkflowRunner(), signal="go") as h:
+        await waits_on_lock(h, "u937", "waiting-slot")
+        await settled(h, m)
+        name, before = m.of("open_turns")[-1][:2]
+        await next_run(h, await hand(h, due))
+        await until(lambda: m.of("open_turns")[-1][1] > before, m=m)
+        await settled(h, m)
+        assert m.of("open_turns")[-1] == (name, before + 1, ["u937"], [], True, False)
+        assert m.of("await_turn")[-1][:2] == (name, before + 1) and m.stages == ["planning", "sourcing"]
+        m.reservations["stage"] = Reservation(True)
+        await env.sleep(timedelta(minutes=1))
+        await ready(h, m)
+    assert len(m.of("submit")) == 1 and m.of("start_stage") == [("u937", 0)]
+    assert m.of("open_turns")[-1][0] == name and m.of("open_turns")[-1][5]  # the pass closed the list it had
+
+
+async def test_the_day_limit_is_the_rounds_and_not_the_runs(env, monkeypatch):
+    """A round that was handed over drops what still waits when its own days are over, counted from when it
+    began to source: the new run's timer is the rest of them."""
+    due = hands_over(monkeypatch)
+    m = Mocks(plan=replace(PLAN, timeout_days=SHORT_DAYS))  # u937 is staged, bcss waits for its files
+    async with started(env, m, runner=UnsandboxedWorkflowRunner(), signal="go") as h:
+        await idle(h, m, "staged")
+        await asyncio.sleep(1)
+        await next_run(h, await hand(h, due))
+        for _ in range(400):  # until the day limit fired, in the run that took the round over
+            events = (await h.fetch_history()).events
+            if any(event.event_type == EventType.EVENT_TYPE_TIMER_FIRED for event in events):
+                break
+            await asyncio.sleep(0.05)
+        await waits_on_lock(h, "bcss", "dropped")
+        await settled(h, m)
+        state = await h.query(MiaBuffer.status)
+    (timer,) = [
+        event.timer_started_event_attributes.start_to_fire_timeout.ToTimedelta().total_seconds()
+        for event in events
+        if event.event_type == EventType.EVENT_TYPE_TIMER_STARTED
+    ]
+    assert 0 < timer < SHORT_DAYS * 86400 - 0.9
+    assert dataset(state, "bcss").reason == "still waiting-drop after 6e-05 days" and state.timed_out
+    assert m.stages == ["planning", "sourcing", "staged"]  # the gate is where the round stood: not written again
+
+
+async def test_an_approve_and_a_go_that_arrive_while_a_run_hands_over_are_answered_once_by_the_next(env, monkeypatch):
+    """A run that hands over issues no step and waits for the short activity in flight, here a job's start.
+    What arrives meanwhile is in the queues the next run reads: it refuses the approve (no gate yet) and the
+    go (jobs run) once each, and waits for the job the first run started."""
+    due = hands_over(monkeypatch)
+    m = Mocks(plan=ONLY_U937, submit_gate=asyncio.Event(), gate=asyncio.Event(), gate_on="stage-u937")
+    async with started(env, m, runner=UnsandboxedWorkflowRunner(), signal="go") as h:
+        await until(lambda: m.of("submit"), m=m)
+        run = await hand(h, due)
+        await h.signal(MiaBuffer.approve, ev("approve", "21"))
+        await h.signal(MiaBuffer.go, ev("go", "22"))
+        await settled(h, m)
+        assert await run_of(h) == run and not m.of("refuse_label")  # it waits for the start to answer
+        m.submit_gate.set()
+        await next_run(h, run)
+        await until(lambda: len(m.of("refuse_label")) == 2, m=m)
+        await settled(h, m)
+        assert len(m.of("await")) == 1  # the run that handed over began no wait for the job it had started
+        m.gate.set()
+        await idle(h, m, "staged")
+    assert sorted(args[-1] for args in m.of("refuse_label")) == ["21", "22"]
+    assert len(m.of("submit")) == 1 and m.stages == ["planning", "sourcing", "staged"]
+
+
+@pytest.mark.parametrize(("action", "rests"), [("cancel", "cancelled"), ("retire", "retired")])
+async def test_a_cancel_or_a_retire_that_arrives_while_a_run_hands_over_ends_the_round_there(
+    env, monkeypatch, action, rests
+):
+    """A cancel or a person's retire ends the handover: the round is ended in the run that has it, and the
+    job it had started is killed."""
+    due = hands_over(monkeypatch)
+    m = Mocks(plan=ONLY_U937, submit_gate=asyncio.Event(), gate=asyncio.Event(), gate_on="stage-u937")
+    async with started(env, m, runner=UnsandboxedWorkflowRunner(), signal="go") as h:
+        await until(lambda: m.of("submit"), m=m)
+        run = await hand(h, due)
+        await h.signal(getattr(MiaBuffer, action), ev(action, "21"))
+        await settled(h, m)
+        m.submit_gate.set()
+        await idle(h, m, rests)
+        assert await run_of(h) == run
+    key = m.of("submit")[0][0]
+    assert m.of("kill_job") == [(f"job-{key}",)] and not m.of("await")
+    assert m.stages == ["planning", "sourcing", rests]
+
+
+async def test_a_rebuild_is_taken_over_like_a_pass(env, monkeypatch):
+    """A serving buffer that stages a missing pyramid again hands the rebuild to a new run, which takes it up
+    from the rows: the dataset waits on, is rebuilt at its turn, and the buffer serves throughout."""
+    due = hands_over(monkeypatch)
+    m = Mocks(plan=ONLY_U937)
+    async with started(env, m, runner=UnsandboxedWorkflowRunner()) as h:
+        await approve(h, m)
+        await ready(h, m)
+        m.locks["u937"] = HELD
+        await h.signal(MiaBuffer.degraded, DegradedSignal(["u937"], "pyramid missing: u937/v0.zarr", "i7-e11"))
+        await waits_on_lock(h, "u937")
+        await settled(h, m)
+        await next_run(h, await hand(h, due))
+        await until(lambda: m.of("open_turns")[-1][4], m=m)  # the whole list, from the run that took it over
+        await settled(h, m)
+        assert (await h.query(MiaBuffer.status)).stage == "serving"
+        m.locks["u937"] = LockTaken(True)
+        await env.sleep(timedelta(minutes=1))
+        await until(lambda: any(c[0] == "rebuilt 1 dataset" for c in m.of("comment")), m=m)
+        await settled(h, m)
+        state = await h.query(MiaBuffer.status)
+    assert len(m.of("submit")) == 2 and dataset(state, "u937").status == "servable" and state.rebuilding == []
+    assert m.stages == ["planning", "plan-review", "sourcing", "staged", "serving"]
+
+
+async def test_a_large_round_runs_over_several_runs_and_settles_every_dataset_once(env, monkeypatch):
+    """With a history limit a round of forty datasets passes several times, the round goes from run to run
+    and ends with every dataset servable: no job submitted twice, no registration lost, no reservation left
+    open, one version, each stage written once."""
+    monkeypatch.setattr(workflows, "HAND_EVENTS", 150)
+    forty = {f"d{number:02d}": 1 / 40 for number in range(40)}
+    m = Mocks(plan=weights(**forty))
+    async with started(env, m, runner=UnsandboxedWorkflowRunner(), signal="go") as h:
+        await idle(h, m, "staged")
+        state = await h.query(MiaBuffer.status)
+        runs = await run_of(h) != h.first_run_id
+    assert runs and {d.status for d in state.datasets} == {"servable"}
+    assert sorted(args[1].record for args in m.of("submit")) == sorted(forty)
+    assert len(m.of("register_dataset")) == len(m.of("settle")) == 40 and not m.of("release")
+    assert set(m.reserved.values()) == {"ended"} and len(m.reserved) == 40
+    assert m.stages == ["planning", "sourcing", "staged"] and len(m.of("create_buffer")) == 1
+
+
+async def test_every_round_begins_in_a_run_of_its_own(env):
+    """A go starts its round in a new run wherever the buffer rests and however short the run's history is:
+    at plan-review, at the staged gate, while it serves and after a cancel. Only the workflow's first round
+    runs where it was started, and no run's history holds a round before its own."""
+    m = Mocks(plan=ONLY_U937)
+    runs = []
+    async with started(env, m) as h:
+        await idle(h, m, "plan-review")
+        runs.append(await run_of(h))
+        assert runs == [h.first_run_id]
+        await h.signal(MiaBuffer.plan, ev("plan", "15"))  # at plan-review
+        runs.append(await next_run(h, runs[-1]))
+        await approve(h, m, eid="16")
+        await idle(h, m, "staged")
+        await h.signal(MiaBuffer.go, ev("go", "17"))  # at the staged gate
+        runs.append(await next_run(h, runs[-1]))
+        await ready(h, m)
+        await h.signal(MiaBuffer.go, ev("go", "18"))  # while it serves
+        runs.append(await next_run(h, runs[-1]))
+        await idle(h, m, "staged")
+        await h.signal(MiaBuffer.cancel, ev("cancel", "19"))
+        await idle(h, m, "cancelled")
+        await h.signal(MiaBuffer.go, ev("go", "20"))  # after a cancel
+        runs.append(await next_run(h, runs[-1]))
+        await idle(h, m, "staged")
+        events = (await h.fetch_history()).events
+        state = await h.query(MiaBuffer.status)
+    assert len(set(runs)) == 5 and state.round_id == "i7-e20" and state.own_go == ""
+    assert scheduled_in(events, "admit") == 1 and scheduled_in(events, "plan") == 1
+    assert [args[0] for args in m.of("admit")] == ["11", "15", "17", "18", "20"]
+    assert not m.of("refuse_label")

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 
+from temporalio import activity
 from temporalio.api.enums.v1 import EventType
 from temporalio.client import WorkflowHandle
 
@@ -17,17 +18,35 @@ ACTIVITY_ENDED = (
 
 
 class Held:
-    """Counts the mock activities a test holds at a gate, so `settled` tells them from work in flight."""
+    """Counts the mock activities a test holds at a gate, so `settled` tells them from work in flight. Each is
+    counted for the run that started it: a run that continued as new leaves its held activities behind."""
 
-    held = 0
+    @property
+    def runs(self) -> list[str]:
+        """The run of each held activity ("" for one held outside an activity)."""
+        return self.__dict__.setdefault("_runs", [])
+
+    @property
+    def held(self) -> int:
+        return len(self.runs)
+
+    def held_in(self, run: str) -> int:
+        """How many activities of the run `run` are held."""
+        return self.runs.count(run) + self.runs.count("")
+
+    def keep(self) -> str:
+        """Count the calling activity as held; `self.runs.remove` of the answer ends that."""
+        run = activity.info().workflow_run_id if activity.in_activity() else ""
+        self.runs.append(run or "")
+        return run or ""
 
     async def hold(self, gate: asyncio.Event) -> None:
         """Wait at `gate`, counted as held until it opens."""
-        self.held += 1
+        run = self.keep()
         try:
             await gate.wait()
         finally:
-            self.held -= 1
+            self.runs.remove(run)
 
 
 async def settled(handle: WorkflowHandle, mocks: Held, timeout: float = 10.0) -> None:
@@ -37,7 +56,9 @@ async def settled(handle: WorkflowHandle, mocks: Held, timeout: float = 10.0) ->
     the run started is not work in flight: it fires only when the test skips time."""
     for _ in range(int(timeout / 0.02)):
         due, running = False, 0
-        for event in (await handle.fetch_history()).events:
+        events = (await handle.fetch_history()).events
+        run = events[0].workflow_execution_started_event_attributes.original_execution_run_id
+        for event in events:
             if event.event_type in TASK_DUE:
                 due = True
             elif event.event_type == EventType.EVENT_TYPE_WORKFLOW_TASK_COMPLETED:
@@ -46,7 +67,7 @@ async def settled(handle: WorkflowHandle, mocks: Held, timeout: float = 10.0) ->
                 running += 1
             elif event.event_type in ACTIVITY_ENDED:
                 running -= 1
-        if not due and running == mocks.held:  # read after the history: a gate opened before the call is counted
+        if not due and running == mocks.held_in(run):  # read after the history: a gate opened before the call counts
             return
         await asyncio.sleep(0.02)
-    raise AssertionError(f"the workflow never settled: {running} activities open, {mocks.held} held at a gate")
+    raise AssertionError(f"the workflow never settled: {running} activities open, {mocks.held_in(run)} held at a gate")

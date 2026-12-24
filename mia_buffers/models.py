@@ -10,7 +10,7 @@ import hashlib
 import re
 from dataclasses import dataclass, field
 
-from mia_data.models import dataset_prefix
+from mia_data.models import LabelEvent, dataset_prefix
 
 MAX_POLL_MINUTES = 30  # a lock or quota wait polls after poll_minutes, doubling each try up to this
 # What a dataset's row and entry say; a round's workflow and its activities both write them.
@@ -258,6 +258,18 @@ class DatasetStatus:
 
 
 @dataclass
+class Queued:
+    """A lifecycle signal a run had not acted on when it handed its state to the next: its kind, the buffer
+    the sender meant ("" for the one that serves), and what it carried."""
+
+    kind: str
+    buffer: str = ""
+    event: LabelEvent | None = None
+    degraded: DegradedSignal | None = None
+    revoked: RevokedSignal | None = None
+
+
+@dataclass
 class BufferState:
     """The durable state of one buffer's workflow, carried across continue_as_new."""
 
@@ -304,6 +316,19 @@ class BufferState:
     lists: int = 0
     generation: int = 0
     sourcing_since: str | None = None
+    timed_out: bool = False  # the round's day limit fired and dropped what waited
+    rebuilding: list[str] = field(default_factory=list)  # the records a rebuild in progress stages again
+    rebuild_reason: str = ""  # what the keeper said of them
+    # What a run holds beside its round when it hands its state to the next run: the actions and signals it
+    # has not acted on, the records whose files a person said are in place, and the `go` the next run was
+    # started for (every round begins in a run of its own). Each is empty while a run works.
+    queued_gos: list[LabelEvent] = field(default_factory=list)
+    queued_approves: list[LabelEvent] = field(default_factory=list)
+    queued_cancels: list[LabelEvent] = field(default_factory=list)
+    queued_retires: list[LabelEvent] = field(default_factory=list)
+    queued_lifecycle: list[Queued] = field(default_factory=list)
+    queued_drops: list[str] = field(default_factory=list)
+    own_go: str = ""
 
 
 @dataclass

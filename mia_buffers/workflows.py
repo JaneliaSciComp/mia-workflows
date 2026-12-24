@@ -11,7 +11,10 @@ with no approved binding fails: `MiaPrep` follows a preparation request, which s
 is deprecated and kept so that a history carrying it replays.
 
 Workflow code does no I/O: every registry, GitHub, filesystem, cluster and service interaction is an activity
-called by name (see activities.py). The durable state is a `BufferState`, handed to continue_as_new at quiet points.
+called by name (see activities.py). The durable state is a `BufferState`. A run hands it to a new run with what
+it has not acted on (`_hand_on`): when it rests and its history is long, when a `go` is to start a round (every
+round begins in a run of its own), and while a round works once its history is long (`_hand_over`): the new run
+goes on from the stage and the rows of the state, and the jobs run on meanwhile.
 
 A round is a series of stage passes, and a pass writes a start entry and a result entry (spec job-records §3.6).
 The state keeps the open pass (its stage, its jobs, what it found); the stage write that ends it carries its
@@ -24,7 +27,7 @@ import asyncio
 import contextlib
 from collections.abc import AsyncIterator, Callable, Coroutine
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal
+from typing import Any, Literal, NoReturn
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy
@@ -58,6 +61,7 @@ with workflow.unsafe.imports_passed_through():
         PrepOutcome,
         PrepPins,
         PrepState,
+        Queued,
         QuotaCheck,
         RegisterResult,
         Reused,
@@ -148,6 +152,12 @@ REBUILD_STEPS = "rebuild-steps"  # the same for the rebuild of a round that was 
 READ_AT_ONCE, REUSED_AT_ONCE = 200, 50  # the datasets one `read_bindings` and one `reuse_stages` take
 TURN_WAIT = timedelta(days=7)  # how long one `await_turn` may run: the round then asks again
 BEAT_SLACK = timedelta(minutes=3)  # the heartbeat timeout of a wait that says it is alive at each poll
+# A run hands its round to a new run once its history is this long, or Temporal suggests it: far below the
+# 51,200 events and 50 MB at which Temporal ends a run.
+HAND_EVENTS, HAND_BYTES = 10_000, 10_000_000
+OWN_RUN = "own-run"  # with a go's event id: the patch under which that go's round begins in a run of its own
+# the activities that begin or end a step of a dataset: a run that hands its round over issues none of them
+STEP_ACTIVITIES = ("read_bindings", "reuse_stages", "open_turns", "start_stage", "finish_stage")
 TURN_AGAIN = timedelta(seconds=30)  # a wait for a turn that failed (buffer-api did not answer) asks again this soon
 NAMED_DROPS = 50  # the datasets an entry about several names: the rest are counted
 
@@ -291,13 +301,17 @@ class MiaBuffer:
     def __init__(self, state: BufferState) -> None:
         self.state = state
         state.stage = stage_word(state.stage)  # a run that began before the rename carries the old word
-        self.go_events: list[LabelEvent] = []
-        self.approve_events: list[LabelEvent] = []
-        self.drops: set[str] = set()  # records whose files a human dropped since we last looked
+        # the queues begin with what the run before had not acted on (`_hand_on`)
+        self.go_events: list[LabelEvent] = state.queued_gos
+        self.approve_events: list[LabelEvent] = state.queued_approves
+        self.drops: set[str] = set(state.queued_drops)  # records whose files a human dropped since we last looked
         self.limits: SourcingLimits | None = None
-        self.timed_out = False  # the round's day limit fired: a dataset that turns blocked now is dropped (c-cache)
         self.held: set[str] = set()  # owners of the raw-cache locks this run holds (c-cache)
-        self.lifecycle: list[tuple[str, Any, str]] = []  # (retire|degraded|revoke…, event or signal, buffer)
+        # (retire|degraded|revoke…, event or signal, buffer)
+        self.lifecycle: list[tuple[str, Any, str]] = [
+            (queued.kind, queued.event or queued.degraded or queued.revoked, queued.buffer)
+            for queued in state.queued_lifecycle
+        ]
         self.lifecycle_on = False  # this run takes the d-lifecycle path, decided once at its start
         self.gate_on = False  # this run stages before it asks (staged-gate, spec §15), decided once at its start
         self.slots_in_play = False  # a dataset that waits for a slot is unfinished at this run's gate (`_outside`)
@@ -320,13 +334,19 @@ class MiaBuffer:
         self.noted: dict[str, list[str]] = {}
         self.rebuild: list[tuple[asyncio.Task, DatasetStatus]] = []  # degraded datasets staging again (d-lifecycle)
         self.rebuild_slots: StageSlots | None = None  # their stage slots
-        self.degraded_records: set[str] = set()  # records of the degraded signals the running rebuild answers
-        self.degraded_reason = ""
+        # records of the degraded signals the running rebuild answers
+        self.degraded_records: set[str] = set(state.rebuilding)
+        self.degraded_reason = state.rebuild_reason
         self.paused_round = False  # a job of this round met autonomy.pause: the round stops once nothing runs
-        self.cancel_events: list[LabelEvent] = []
+        self.cancel_events: list[LabelEvent] = state.queued_cancels
         # a person's retire (spec retire-anywhere): acted on wherever the buffer is, so it waits in a queue of
         # its own and no lifecycle step of a round refuses it
-        self.retire_events: list[LabelEvent] = []
+        self.retire_events: list[LabelEvent] = state.queued_retires
+        state.queued_gos, state.queued_approves, state.queued_cancels, state.queued_retires = [], [], [], []
+        state.queued_lifecycle, state.queued_drops, state.rebuilding, state.rebuild_reason = [], [], [], ""
+        # a run that hands its round over (`_hand_over`): it issues no further step, and ends once the short
+        # activities in flight have answered
+        self.handing = False
         self.sourcing_tasks: list[asyncio.Task] = []  # the dataset tasks of the sourcing pass in progress
         # a cancel in progress (see _cancel_round): no task starts a new activity, those in flight answer
         self.cancelling = False
@@ -423,20 +443,35 @@ class MiaBuffer:
     def status(self) -> BufferState:
         return self.state
 
+    @property
+    def timed_out(self) -> bool:
+        """The round's day limit fired: a dataset that comes to wait for the quota or a slot now is dropped.
+        It is the round's, in whichever run."""
+        return self.state.timed_out
+
+    @timed_out.setter
+    def timed_out(self, fired: bool) -> None:
+        self.state.timed_out = fired
+
     @workflow.run
     async def run(self, state: BufferState) -> None:
         rounds = 0
         self.lifecycle_on = workflow.patched("d-lifecycle")
         self.gate_on = workflow.patched("staged-gate")
         self.slots_in_play = workflow.patched("slots-in-play")
-        if state.stage == "plan-review":  # rolled over while waiting for an approve
+        own, state.own_go = state.own_go, ""  # the go this run was started for: its round is the first thing it does
+        if own:
+            pass
+        elif state.stage == "plan-review":  # rolled over while waiting for an approve
             await self._guard(self._from_review())
+        elif self._handed_a_round():  # sourcing, at the staged gate, or serving while late datasets stage
+            await self._guard(self._serve(True), handed=True)
         elif self.lifecycle_on and state.stage == "serving" and state.buffer_id:  # rolled over serving
             await self._guard(self._steady())
         while True:
             await workflow.wait_condition(lambda: self._queued() or self._roll_due())
             if not self._queued():
-                workflow.continue_as_new(self.state)  # idle, nothing queued
+                self._hand_on()  # idle, nothing queued
             await self._refuse_cancels()  # idle: no round to cancel
             await self._refuse_queued(gos=False)  # idle: an approve has no plan under review to apply to
             if retire := self._retire_asked():  # at rest: whatever is still registered is released
@@ -447,14 +482,22 @@ class MiaBuffer:
             await self._refuse_lifecycle()  # nor a lifecycle signal a buffer to act on
             if not self.go_events:
                 continue
-            event = self.go_events.pop(0)
-            if self._seen(event):  # redelivery
+            event = self.go_events[0]
+            if event.event_id in state.handled:  # redelivery
+                self.go_events.pop(0)
                 continue
+            if state.round_id and event.event_id != own and workflow.patched(f"{OWN_RUN} {event.event_id}"):
+                # Every round begins in a run of its own, however short this run's history is: no round begins
+                # in the history of the round before it. Only a workflow's first round runs where it was started.
+                state.own_go = event.event_id
+                self._hand_on()
+            self.go_events.pop(0)
+            self._seen(event)
             rounds += 1
             await self._guard(self._round(event))
             queued = self.go_events or self.approve_events or self.cancel_events or self.retire_events
             if (rounds >= MAX_ROUNDS_PER_EXECUTION or self._roll_due()) and not queued:
-                workflow.continue_as_new(self.state)
+                self._hand_on()
 
     # --- helpers ---------------------------------------------------------------------------
 
@@ -475,6 +518,8 @@ class MiaBuffer:
         (clean-up, `cleanup` or anything a task runs after it was told to stop, goes through). An activity
         already in flight is left to answer, so what it did (a job submitted, a lock taken, a reservation
         opened) is known and undone; `_cancel_round` waits for that."""
+        if name in STEP_ACTIVITIES and not cleanup:
+            await self._unless_handing()
         task = asyncio.current_task()
         of_round = not cleanup and task not in self.unwinding
         if of_round and self.cancelling:
@@ -502,23 +547,91 @@ class MiaBuffer:
             self.in_flight -= of_round
 
     def _roll_due(self) -> bool:
-        """Whether to continue as new now: never with a cancel or a person's retire queued, which a new run
-        would not hear."""
+        """Whether a run that rests continues as new now: never with a cancel or a person's retire queued,
+        which is acted on first."""
         return _rollover_due() and not self.cancel_events and not self.retire_events
+
+    def _hand_on(self) -> NoReturn:
+        """Continue as new with the state and what this run holds beside it: the actions and signals it has
+        not acted on, the drops it heard of, and what it knows of the round's day limit and rebuild. A signal
+        that arrives while the run ends is in these queues or fails the task that ends it, which then runs
+        again with the signal queued."""
+        state = self.state
+        state.queued_gos, state.queued_approves = list(self.go_events), list(self.approve_events)
+        state.queued_cancels, state.queued_retires = list(self.cancel_events), list(self.retire_events)
+        state.queued_lifecycle = [
+            Queued(
+                kind,
+                buffer,
+                payload if isinstance(payload, LabelEvent) else None,
+                payload if isinstance(payload, DegradedSignal) else None,
+                payload if isinstance(payload, RevokedSignal) else None,
+            )
+            for kind, payload, buffer in self.lifecycle
+        ]
+        state.queued_drops = sorted(self.drops)
+        state.rebuilding, state.rebuild_reason = sorted(self.degraded_records), self.degraded_reason
+        workflow.continue_as_new(state)
+
+    def _hand_due(self) -> bool:
+        """Whether a round in steps goes on in a new run now (spec buffer-round-history §5.5): Temporal
+        suggests it, or the run's history is long. Never while a cancel ends the round."""
+        if not self.state.steps or self.cancelling:
+            return False
+        info = workflow.info()
+        return (
+            info.is_continue_as_new_suggested()
+            or info.get_current_history_length() >= HAND_EVENTS
+            or info.get_current_history_size() >= HAND_BYTES
+        )
+
+    async def _hand_over(self) -> None:
+        """Hand the round to a new run. From here on this run begins no step of a dataset (`_act`, `_watch`,
+        the wait for a turn); the short activities in flight answer and their rows are written, and what the
+        round has to say is said. It waits for no job: each job's wait and the wait for a turn are left as they
+        are, and the new run takes both up from the rows. A cancel or a retire that arrives meanwhile ends the
+        handover, and the round is ended here."""
+        self.handing = True
+        try:
+            while True:
+                await workflow.wait_condition(lambda: not self.in_flight)
+                if not self.board:
+                    break
+                await self._flush_board()
+        except asyncio.CancelledError:
+            self.handing = False
+            raise
+        self._hand_on()
+
+    async def _unless_handing(self) -> None:
+        """Wait while the run hands its round over: the run ends there, unless a cancel ended the handover."""
+        if self.handing:
+            await workflow.wait_condition(lambda: not self.handing)
+
+    def _handed_a_round(self) -> bool:
+        """Whether the run before handed over a round in steps that still works its datasets: one that
+        sources or stands at the staged gate, or one that serves while late datasets of the round stage. A
+        rebuild is not the round's pass: the loop of a buffer that serves takes it up."""
+        state = self.state
+        if not (state.steps and state.buffer_id):
+            return False
+        late = any(dataset.status not in SETTLED for dataset in state.datasets) and not self.degraded_records
+        return state.stage in ("sourcing", "staged") or (state.stage == "serving" and late)
 
     async def _limits(self) -> SourcingLimits:
         if self.limits is None:
             self.limits = await self._act("limits", result_type=SourcingLimits)
         return self.limits
 
-    async def _guard(self, step: Coroutine[Any, Any, None]) -> None:
+    async def _guard(self, step: Coroutine[Any, Any, None], handed: bool = False) -> None:
         """Run a step of the round; any failure ends the round in `stopped` instead of failing the workflow.
 
         The step runs as a task so a `cancel` can end it wherever it waits (spec webapp-actions §5). A cancel
         counts only while a round is in progress or at a gate (`CANCELLABLE`): a buffer that serves is
         being served, so there the cancel is refused and the step goes on. A person's retire ends a round the
         same way, and where there is none the step that serves or rests acts on it."""
-        await self._refuse_cancels()  # sent before this step began: not aimed at it
+        if not handed:  # a cancel the run before handed over with its round is aimed at that round
+            await self._refuse_cancels()  # sent before this step began: not aimed at it
         round_task = asyncio.ensure_future(step)
         try:
             while True:
@@ -890,9 +1003,10 @@ class MiaBuffer:
         if await self._review():
             await self._serve()  # else a new go came during review: the next round plans again
 
-    async def _serve(self) -> None:
-        """Source the buffer; once it is ready and every dataset settled, serve it (d-lifecycle)."""
-        if await self._sourcing() and self.lifecycle_on:
+    async def _serve(self, handed: bool = False) -> None:
+        """Source the buffer; once it is ready and every dataset settled, serve it (d-lifecycle). `handed`: the
+        run before handed the round over while it did so."""
+        if await self._sourcing(handed) and self.lifecycle_on:
             await self._steady()
 
     async def _review(self) -> bool:
@@ -906,7 +1020,7 @@ class MiaBuffer:
             if not (self.approve_events or self.go_events):
                 if not self._roll_due():
                     continue
-                workflow.continue_as_new(self.state)  # stage plan-review: the next run resumes here
+                self._hand_on()  # stage plan-review: the next run resumes here
             while self.approve_events:
                 event = self.approve_events.pop(0)
                 if self._seen(event):
@@ -946,24 +1060,28 @@ class MiaBuffer:
         groups = self._groups()
         return sorted(group for group, (servable, total) in groups.items() if servable / total < self._floor(group))
 
-    async def _sourcing(self) -> bool:
+    async def _sourcing(self, handed: bool = False) -> bool:
         """Create the buffer and source every dataset in parallel: through the staged gate, or in a run without
         `staged-gate` until the groups allow the buffer to be announced ready. True when the buffer is ready and
-        every dataset settled."""
+        every dataset settled. A run that was `handed` the round writes no stage and creates no version: it
+        goes on at the stage the state names, each dataset at the step its row calls for."""
         state = self.state
         assert state.round_id
-        self.timed_out = False
-        await self._stage("sourcing")
-        state.buffer_id = state.round_id
-        limits = await self._limits()
-        await self._act("create_buffer", state.round_id, state.buffer_id, seconds=300)
-        state.steps = self.gate_on and workflow.patched(f"{STEPS} {state.round_id}")
-        if state.steps:  # every row is on the board from the start: in one write
-            state.sourcing_since = workflow.now().isoformat()
-            await self._mark_all(state.buffer_id)
+        if handed:
+            limits = await self._limits()
         else:
-            for dataset in state.datasets:
-                self._post(dataset)
+            self.timed_out = False
+            await self._stage("sourcing")
+            state.buffer_id = state.round_id
+            limits = await self._limits()
+            await self._act("create_buffer", state.round_id, state.buffer_id, seconds=300)
+            state.steps = self.gate_on and workflow.patched(f"{STEPS} {state.round_id}")
+            if state.steps:  # every row is on the board from the start: in one write
+                state.sourcing_since = workflow.now().isoformat()
+                await self._mark_all(state.buffer_id)
+            else:
+                for dataset in state.datasets:
+                    self._post(dataset)
         self._start_ticker(limits)
         try:
             return await (self._source_all_gated(limits) if self.gate_on else self._source_all(limits))
@@ -1088,32 +1206,10 @@ class MiaBuffer:
         # one timer for the round's day limit: the waits below start none of their own (a timer per wake would
         # litter the history and never let it look idle)
         deadline = asyncio.create_task(asyncio.sleep(self._until_day_limit()))
-        try:
-            while True:
-                await workflow.wait_condition(
-                    lambda: (
-                        self._gate_open(tasks)
-                        or all(task.done() for task in tasks)
-                        or bool(self.approve_events or self.go_events)
-                        or self._lifecycle()
-                        or (deadline.done() and not self.timed_out)
-                    )
-                )
-                await self._day_limit(tasks, deadline)
-                if self._gate_open(tasks) or all(task.done() for task in tasks):
-                    break
-                await self._refuse_queued()  # while jobs run: an approve has no gate, a go is busy
-                await self._refuse_lifecycle(SOURCING, sum(not task.done() for task in tasks))
-            self._found(self._sourced())  # the gate opens: what the stage write that follows says of this pass
-            if self.paused_round:  # the operator's pause: the round stops here, nothing is marked failed
-                await asyncio.gather(*tasks, return_exceptions=True)
-                raise RoundFailed(PAUSED)
-            if not any(dataset.status == "servable" for dataset in datasets):
-                await asyncio.gather(*tasks, return_exceptions=True)
-                reasons = "; ".join(f"{d.record}: {d.reason or d.status}" for d in datasets if d.status != "servable")
-                await self._finish("stopped", f"nothing to serve: {reasons}")
+        try:  # a run that was handed the round goes on where the state says it stands
+            if state.stage == "sourcing" and not await self._until_gate(tasks, deadline):
                 return False
-            if not await self._staged_gate(tasks, limits, deadline):
+            if state.stage != "serving" and not await self._staged_gate(tasks, limits, deadline):
                 return False  # retired at the gate, or a new go: the main loop plans again
         finally:
             deadline.cancel()
@@ -1121,6 +1217,39 @@ class MiaBuffer:
             return False
         await asyncio.gather(*tasks, return_exceptions=True)
         await self._refuse_queued()
+        return True
+
+    async def _until_gate(self, tasks: list[asyncio.Task], deadline: asyncio.Task) -> bool:
+        """Wait at `sourcing` until the staged gate opens or every dataset is done. False: nothing is servable,
+        and the round stopped."""
+        datasets = self.state.datasets
+        while True:
+            await workflow.wait_condition(
+                lambda: (
+                    self._gate_open(tasks)
+                    or all(task.done() for task in tasks)
+                    or bool(self.approve_events or self.go_events)
+                    or self._lifecycle()
+                    or (deadline.done() and not self.timed_out)
+                    or self._hand_due()
+                )
+            )
+            if self._hand_due():
+                await self._hand_over()
+            await self._day_limit(tasks, deadline)
+            if self._gate_open(tasks) or all(task.done() for task in tasks):
+                break
+            await self._refuse_queued()  # while jobs run: an approve has no gate, a go is busy
+            await self._refuse_lifecycle(SOURCING, sum(not task.done() for task in tasks))
+        self._found(self._sourced())  # the gate opens: what the stage write that follows says of this pass
+        if self.paused_round:  # the operator's pause: the round stops here, nothing is marked failed
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise RoundFailed(PAUSED)
+        if not any(dataset.status == "servable" for dataset in datasets):
+            await asyncio.gather(*tasks, return_exceptions=True)
+            reasons = "; ".join(f"{d.record}: {d.reason or d.status}" for d in datasets if d.status != "servable")
+            await self._finish("stopped", f"nothing to serve: {reasons}")
+            return False
         return True
 
     async def _day_limit(self, tasks: list[asyncio.Task], deadline: asyncio.Task) -> None:
@@ -1152,11 +1281,12 @@ class MiaBuffer:
         one does."""
         state = self.state
         assert state.round_id and state.buffer_id
-        state.staged_at = workflow.now().isoformat()
-        await self._stage("staged", STAGED_NEXT, extra=await self._staged_board(tasks))
-        if state.auto_approve and self._ready_now():
-            await self._approve_at_gate(limits)
-            return True
+        if state.stage != "staged":  # else the run before handed the round over at the gate: it stands there
+            state.staged_at = workflow.now().isoformat()
+            await self._stage("staged", STAGED_NEXT, extra=await self._staged_board(tasks))
+            if state.auto_approve and self._ready_now():
+                await self._approve_at_gate(limits)
+                return True
         staged_at = _parse_time(state.staged_at) or workflow.now()
         self.gate_mark = self.progress  # the progress the board last showed
         finished = sum(dataset.status in SETTLED for dataset in state.datasets)  # as the board last showed them
@@ -1166,8 +1296,11 @@ class MiaBuffer:
                     bool(self.approve_events or self.go_events or self.lifecycle)
                     or self.progress != self.gate_mark
                     or (deadline.done() and not self.timed_out)
+                    or self._hand_due()
                 )
             )
+            if self._hand_due():
+                await self._hand_over()
             await self._day_limit(tasks, deadline)
             moved, self.gate_mark = self.progress != self.gate_mark, self.progress  # always taken, or the wait spins
             landed, finished = finished, sum(dataset.status in SETTLED for dataset in state.datasets)
@@ -1268,20 +1401,33 @@ class MiaBuffer:
             self.state.idle_since = None
             self._found(STAYS_SERVING)
             await self._flush()
+        if self.degraded_records and not self.rebuild and self.state.steps:
+            # the run before handed over a rebuild: its datasets go on from their rows
+            limits = await self._limits()
+            self.rebuild_slots = self._slots(limits)
+            self._start_ticker(limits)
+            self.rebuild = [
+                (asyncio.create_task(self._sourced_by(dataset, self.rebuild_slots)), dataset)
+                for dataset in self.state.datasets
+                if dataset.record in self.degraded_records
+            ]
         while True:
             await workflow.wait_condition(
                 lambda: (
                     bool(self.lifecycle or self.go_events or self.approve_events or self.retire_events)
                     or self._rebuilt()
                     or (self._roll_due() and not self.rebuild)
+                    or (bool(self.rebuild) and self._hand_due())
                 )
             )
             if self._rebuilt():
                 if not await self._end_rebuild():
                     return
                 continue
+            if self.rebuild and self._hand_due():
+                await self._hand_over()
             if not (self.lifecycle or self.go_events or self.approve_events or self.retire_events):
-                workflow.continue_as_new(self.state)  # stage serving: run() comes back here
+                self._hand_on()  # stage serving: run() comes back here
             if retire := self._retire_asked():  # a person's: this version and every other one still registered
                 await self._cancel_rebuild(RETIRED_WHILE)
                 return await self._retire_all(retire)
@@ -1550,6 +1696,8 @@ class MiaBuffer:
         The jobs of the pass that the ledger may hold as waiting are named to it as waiting no longer (a pass
         that was cancelled or abandoned leaves some): their root keeps no turn at a host, and buffer-api tells
         the round that comes next there."""
+        if self.handing:  # the run ends: the next one keeps the waiting list and takes up the waits
+            return
         if self.state.steps:
             await self._stop_steps()
         ticker, self._ticker = self._ticker, None
@@ -1689,8 +1837,11 @@ class MiaBuffer:
                     or bool(self.approve_events)
                     or bool(self.go_events and (at_once or abandonable()))
                     or self._lifecycle()
+                    or self._hand_due()
                 )
             )
+            if self._hand_due():
+                await self._hand_over()
             await self._refuse_queued(gos=False)
             # the buffer is ready, but its datasets are still sourcing
             await self._refuse_lifecycle(SOURCING, sum(not task.done() for task in tasks))
@@ -2523,6 +2674,7 @@ class MiaBuffer:
             # what the round was told is the upgrade.
             outside = {d.record: d.status for d in waiting if d.step == "wait" and d.status != "waiting-slot"}
             known = [dataset.record for dataset in waiting if dataset.step == "start"]
+            await self._unless_handing()
             asked = (root, state.turns, state.generation, state.round_id, state.buffer_id, outside, known)
             wait = asyncio.ensure_future(
                 workflow.execute_activity(
@@ -2642,6 +2794,7 @@ class MiaBuffer:
                 dataset.step = "reuse" if bound.kind == "reuse" else "wait"
         elif dataset.step == "drop":
             await workflow.wait_condition(lambda: record in self.drops)
+            await self._unless_handing()  # the drop stays in the queue the next run reads
             self.drops.discard(record)
             drop = await self._act("verify_drop", state.round_id, record, seconds=1800, result_type=DropResult)
             if drop.ok:
@@ -2741,6 +2894,7 @@ class MiaBuffer:
         state = self.state
         assert state.round_id
         walltime = timedelta(minutes=(await self._limits()).walltime_min)
+        await self._unless_handing()
         return await workflow.execute_activity(
             "await_job",
             args=[
