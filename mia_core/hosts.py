@@ -226,7 +226,8 @@ def _publish(text: str, policy_dir: Path) -> None:
 def _render(base_policy: Path, approved: list[str], gateway: str | None = None) -> str:
     """The policy text: the base with each approved host it lacks added to allowed_hosts, checked to read back.
     An approved pattern adds itself and its domain, each unless the base already matches it. With a `gateway`
-    (its host), that host is added last, an approved host that opens it or a vendor's is left out, and a base
+    (its host), that host is added last, an approved host that opens it or a vendor's, by itself or by the
+    domain its pattern adds, is left out, and a base
     that opens one to every job is refused: the worker gives the gateway's host to agent jobs alone. So is a
     base with an agent mode, which binds the account's Claude login into a job, or with a queue of multi-node
     jobs, which run outside the sandbox's proxy."""
@@ -251,8 +252,14 @@ def _render(base_policy: Path, approved: list[str], gateway: str | None = None) 
         wide := sorted(name for name, queue in queues.items() if isinstance(queue, dict) and "node_slots" in queue)
     ):
         raise PolicyError(f"base policy {base_policy}: with a gateway no queue has node_slots ({', '.join(wide)})")
-    approved = [host for host in approved if not any(opens(host, shut) for shut in closed)]
-    wanted = [entry for host in approved for entry in (host, pattern_domain(host)) if entry]
+    # a pattern also adds its bare domain, so an approval is judged by every entry it adds
+    added_by = {host: [entry for entry in (host, pattern_domain(host)) if entry] for host in approved}
+    wanted = [
+        entry
+        for entries in added_by.values()
+        if not any(opens(entry, shut) for entry in entries for shut in closed)
+        for entry in entries
+    ]
     wanted += [gateway] if gateway else []
     if added := [entry for entry in dict.fromkeys(wanted) if not _matched(entry, allowed)]:
         merged.setdefault("broker", {})["allowed_hosts"] = allowed + added

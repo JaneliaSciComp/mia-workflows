@@ -414,3 +414,11 @@ def test_with_a_gateway_no_policy_is_written_from_a_base_with_an_agent_mode_or_a
     assert not (policy_dir / POLICY_NAME).exists()
     generate_policy(base, policy_dir, approved=lambda: [])  # with no gateway both are the operator's to have
     assert (policy_dir / POLICY_NAME).exists()
+
+
+def test_an_approved_pattern_whose_bare_domain_is_a_model_host_is_left_out(tmp_path, policy_dir):
+    """A row approved before the installation had a gateway: a pattern adds its bare domain to the policy, and
+    that domain is the vendor's host, or the gateway's."""
+    approved = ["*.api.openai.com", f"*.{GATEWAY_HOST}", "*.data.example.net"]
+    generate_policy(base_allowing(tmp_path, ["pypi.org"]), policy_dir, approved=lambda: approved, gateway=GATEWAY_HOST)
+    assert allowed_patterns(policy_dir) == ["pypi.org", "*.data.example.net", "data.example.net", GATEWAY_HOST]
