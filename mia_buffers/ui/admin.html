@@ -73,6 +73,7 @@ Keep the ledger's service directory outside every writable sandbox mount.</td></
 <tr><td>paths.records_root, inputs_root, evidence_root</td><td>Optional. Left out, each lies in the work root. Set, <code>inputs_root</code> and <code>evidence_root</code> lie inside the csub policy's <code>allowed_roots</code>, because jobs mount them, and mia-data and mia-buffers must name the same one (Reference, Directories).</td></tr>
 <tr><td>paths.state_root</td><td>Prefer backed-up storage separate from the ledger disk. Check the service-specific state directory for backups and archives.</td></tr>
 <tr><td>csub.policy_dir</td><td>Under home, accessible to the broker but outside writable worker mounts.</td></tr>
+<tr><td>gateway.key_file, gateway.claude_code</td><td>Only with a <a href="#docs/admin/gateway">gateway</a>. Each alone in a directory on the shared disk: outside home, inside the csub policy's <code>allowed_roots</code>, apart from every <code>paths</code> directory and every checkout.</td></tr>
 </tbody></table>
 <h3 id="admin-the-settings">The settings</h3>
 <p>One file configures an installation: <code>mia.yaml</code>. It holds the settings that all
@@ -126,6 +127,38 @@ own.</p>
 request in work). It then leaves slots reserved and idle. A worker with few places for activities lets a slow
 activity (a job submit) hold up every round's next step.</p></li>
 </ul>
+<h3 id="admin-gateway">Run agents on a gateway's key</h3>
+<p>A gateway is a server that holds the vendors' keys and answers model requests for a key of its own (LiteLLM,
+or another that speaks Anthropic's API). An installation with a <code>gateway</code> block runs every agent job on
+such a key, and no job holds anything of the account's Claude Code login. An installation with no block runs its
+agent jobs on the login.</p>
+<ol>
+<li><p><b>Write the key file.</b> Make a directory for it alone, with mode 700, and write the key from a shell
+that keeps it out of its history:</p>
+<pre><code>umask 077; cat &gt; &lt;directory&gt;/key</code></pre>
+<p>Paste the key, press Enter, then Ctrl-D.</p></li>
+<li><p><b>Install Claude Code's program.</b> Copy the program file of one version into a directory of its own, as
+an executable file named <code>claude</code>. Jobs run this copy, so a newer version is a new copy.</p></li>
+<li><p><b>Change the base policy.</b> Its <code>[agents]</code> table is empty: an agent mode binds the login into
+a job. No queue has <code>node_slots</code>: a multi-node job runs outside the sandbox's proxy. Its
+<code>broker.allowed_hosts</code> opens neither the gateway's host nor a model vendor's.</p></li>
+<li><p><b>Add the block</b> to <code>mia.yaml</code>: <code>url</code>, <code>key_file</code> and
+<code>claude_code</code> (<code>mia.yaml.example</code>). Set each service's <code>agent.model</code> and
+<code>judge.model</code> to a name the gateway lists, and each autodev's <code>agent.max_budget_usd</code>.</p></li>
+<li><p><b>Restart</b> with <code>mia restart</code>.</p></li>
+</ol>
+<p><code>mia up</code> checks each of these before it starts anything, and names what is wrong. It also asks the
+gateway for its models with the key. A key the gateway refuses, or a model it does not list, stops the start. A
+gateway that does not answer is a warning.</p>
+<p>The two directories lie on the shared disk, where csub can mount them: outside the home directory, inside the
+policy's <code>allowed_roots</code>, apart from every <code>paths</code> directory and outside every checkout. An
+agent job is given both read-only and reads the key when it starts. Of the workers, only the buffers worker is
+given the key's directory: its repair agent asks the gateway for its models.</p>
+<p><b>To replace the key</b>, write the new one beside the old and rename it over:
+<code>umask 077; cat &gt; &lt;directory&gt;/key.new; mv &lt;directory&gt;/key.new &lt;directory&gt;/key</code>. A job
+that starts after the rename reads the new key. Nothing is restarted.</p>
+<p><b>To go back to the login</b>, remove the block, restore the policy's <code>[agents]</code> table, set the
+model names the login knows, and restart.</p>
 <h3 id="admin-connect">Connect workers and clients</h3>
 <p>The workers, the page and the training clients all reach buffer-api by an address.</p>
 <p>Set <code>service.url</code> to the host and port where the API listens. Test reachability from the worker

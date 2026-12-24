@@ -13,9 +13,11 @@ import shlex
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import time
+import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,8 +25,9 @@ from typing import Any
 from urllib.parse import urlparse
 
 from autodev.config import PROJECT_DIR
-from mia_core.config import CsubCfg, layouts_disagree, read_manifest
+from mia_core.config import CsubCfg, GatewayCfg, layouts_disagree, read_manifest
 from mia_core.fs import require_local_dir, require_secret_file
+from mia_core.gateway import GatewayDown, GatewayRefused, models
 from mia_core.hosts import PolicyError, approved_hosts, generate_policy, ledger_hosts, placement_problem
 from mia_core.layout import mounts as layout_mounts
 
@@ -434,6 +437,133 @@ def _generate(stack: Stack, writable: list[Path], approved: Callable[[], list[st
         sys.exit(f"mia: csub.base_policy: {error}")
 
 
+# ---- the model gateway
+
+
+def _key_problems(key: Path) -> list[str]:
+    """What is wrong with the gateway's key file: it is this account's regular file of mode 600 and no link, alone
+    in a directory of mode 700."""
+    try:
+        held, folder = os.lstat(key), os.lstat(key.parent)
+        beside = sorted(set(os.listdir(key.parent)) - {key.name})
+    except OSError as error:
+        return [f"gateway.key_file: {key} cannot be read ({error.strerror}); write it with `umask 077; cat > {key}`"]
+    found = []
+    if not stat.S_ISREG(held.st_mode):
+        found.append(f"gateway.key_file: {key} is not a regular file (a link is refused)")
+    elif held.st_uid != os.getuid():
+        found.append(f"gateway.key_file: {key} is not this account's file")
+    elif stat.S_IMODE(held.st_mode) != 0o600:
+        found.append(f"gateway.key_file: {key} has mode {stat.S_IMODE(held.st_mode):o}; it must be 600")
+    if not stat.S_ISDIR(folder.st_mode):
+        found.append(f"gateway.key_file: {key.parent} is not a directory (a link is refused)")
+    elif stat.S_IMODE(folder.st_mode) != 0o700:
+        found.append(
+            f"gateway.key_file: its directory {key.parent} has mode {stat.S_IMODE(folder.st_mode):o}; it must be 700"
+        )
+    if beside:
+        found.append(
+            f"gateway.key_file: its directory {key.parent} must hold nothing but the key: an agent job is given "
+            f"the directory; it also holds {', '.join(beside)}"
+        )
+    return found
+
+
+def _program_problems(program: Path) -> list[str]:
+    """What is wrong with Claude Code's program: an executable regular file, alone in its directory."""
+    try:
+        held = os.lstat(program)
+        beside = sorted(set(os.listdir(program.parent)) - {program.name})
+    except OSError as error:
+        return [f"gateway.claude_code: {program} cannot be read ({error.strerror})"]
+    found = []
+    if not stat.S_ISREG(held.st_mode):
+        found.append(f"gateway.claude_code: {program} is not a regular file (a job is given its directory alone)")
+    elif not os.access(program, os.X_OK):
+        found.append(f"gateway.claude_code: {program} is not executable")
+    if beside:
+        found.append(
+            f"gateway.claude_code: its directory {program.parent} must hold nothing but the program: an agent job "
+            f"is given the directory; it also holds {', '.join(beside)}"
+        )
+    return found
+
+
+def _place_problems(stack: Stack, setting: str, folder: Path, allowed_roots: list[str]) -> list[str]:
+    """What is wrong with where a directory an agent job is given lies: csub can mount it (outside home, under one
+    of the policy's allowed roots), and it is apart from every directory of the layout and from every checkout."""
+    real, found = folder.resolve(), []
+    if real.is_relative_to(Path.home().resolve()):
+        found.append(f"{setting}: {folder} is under the home directory, of which csub mounts nothing")
+    if not any(real.is_relative_to(Path(root).expanduser().resolve()) for root in allowed_roots):
+        found.append(f"{setting}: {folder} is under no allowed_roots of csub.base_policy, so no job can mount it")
+    layout = {(name, path) for svc in stack.services.values() for name, path in svc.cfg.paths.directories().items()}
+    for name, path in sorted(layout):
+        if real.is_relative_to(path.resolve()) or path.resolve().is_relative_to(real):
+            found.append(f"{setting}: {folder} overlaps paths.{name} ({path}), which workers and jobs are given")
+    # a checkout's `.git` is a directory with a HEAD, or in a worktree a file
+    if any((parent / ".git" / "HEAD").exists() or (parent / ".git").is_file() for parent in (real, *real.parents)):
+        found.append(f"{setting}: {folder} is inside a git checkout")
+    return found
+
+
+def _model_problems(stack: Stack, listed: list[str]) -> list[str]:
+    """Each model a service runs a job on that the gateway does not list. The buffers worker runs its diagnosing
+    agent on the judge's model and no job on `agent.model`."""
+    found = []
+    for svc in stack.services.values():
+        for block in ("judge",) if svc.app.package == "mia_buffers" else ("agent", "judge"):
+            name = getattr(getattr(svc.cfg, block, None), "model", None)
+            if name is not None and name not in listed:
+                found.append(f"{svc.name}: {block}.model {name!r} is not a model the gateway lists")
+    return found
+
+
+def gateway_problems(stack: Stack, listed: Callable[[GatewayCfg], list[str]] | None = None) -> list[str]:
+    """What stops `mia up` about the model gateway, a sentence each; none with no `gateway` block. The key file
+    and Claude Code's program, where their directories lie, the two things the base policy may not hold (an
+    agent mode, which binds the account's Claude login into a job, and a queue of multi-node jobs, which run
+    outside the sandbox's proxy), and what the gateway answers when it is asked for its models with the key
+    (`listed`, by default `mia_core.gateway.models`). A gateway that does not answer is a warning: the repair
+    agent finds it."""
+    gateway = stack.manifest.gateway
+    if gateway is None:
+        return []
+    base_policy = stack.manifest.csub.base_policy
+    try:
+        base = tomllib.loads(base_policy.read_text())
+    except (OSError, tomllib.TOMLDecodeError) as error:
+        return [f"csub.base_policy: {base_policy} cannot be read ({error})"]
+    found = key_problems = _key_problems(gateway.key_file)
+    found = found + _program_problems(gateway.claude_code)
+    roots = [root for root in (base.get("broker") or {}).get("allowed_roots") or [] if isinstance(root, str)]
+    for setting, folder in (
+        ("gateway.key_file", gateway.key_file.parent),
+        ("gateway.claude_code", gateway.claude_code.parent),
+    ):
+        found += _place_problems(stack, setting, folder, roots)
+    if agents := sorted(base.get("agents") or {}):
+        found.append(
+            f"csub.base_policy: its [agents] table holds {', '.join(agents)}; with a gateway it is empty: an agent "
+            "mode binds the account's Claude login into a job"
+        )
+    for name, queue in sorted((base.get("queues") or {}).items()):
+        if isinstance(queue, dict) and "node_slots" in queue:
+            found.append(
+                f"csub.base_policy: queue {name} takes multi-node jobs (node_slots), which run outside the "
+                "sandbox's proxy; with a gateway no queue takes them"
+            )
+    if key_problems:
+        return found  # a key that anyone could have read or replaced is not sent
+    try:
+        found += _model_problems(stack, (listed or models)(gateway))
+    except GatewayRefused as error:
+        found.append(f"gateway.key_file: the gateway does not take the key ({error})")
+    except GatewayDown as error:
+        print(f"mia: warning: the model gateway does not answer ({error}); no agent job can run", file=sys.stderr)
+    return found
+
+
 def broker_command(svc: Service, csub: CsubCfg, policy: Path, sock: Path) -> str:
     """The broker window's command line: `csub-broker --serve` on this host, or with `csub.broker: relay` a
     `csub relay` on the same socket that forwards each request over ssh to this checkout's csub-broker on the
@@ -553,6 +683,8 @@ def service_up(svc: Service, stack: Stack, temporal: Temporal) -> int:
             require_secret_file(token_file)
         except RuntimeError as error:
             sys.exit(f"{svc.name}: {error}")
+    if problems := gateway_problems(stack):
+        sys.exit("mia: " + "\nmia: ".join(problems))
     policy = ensure_policy(stack)
     try:
         require_local_dir(svc.run)  # the socket dir: host-local, like local_root
@@ -604,6 +736,10 @@ def service_up(svc: Service, stack: Stack, temporal: Temporal) -> int:
     for flag, path in svc.app.extra_mounts(cfg):
         if flag == "--ro":
             mounts += [flag, path]
+    gateway = stack.manifest.gateway
+    if gateway is not None and svc.app.package == "mia_buffers":  # its repair agent asks the gateway for its models
+        mounts += ["--ro", gateway.key_file.parent]
+        allow.append(gateway.host)
     for path in _rw_binds(svc):
         mounts += ["--rw", path]
     worker = shell(
