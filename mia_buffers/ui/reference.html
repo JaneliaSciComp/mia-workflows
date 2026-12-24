@@ -226,7 +226,7 @@ it has no pass open. It writes plain stage entries until its next pass starts.</
 directory by its name or by the id that names it, and no other module joins a name onto a root. A setting that is
 left out has the default of this table.</p>
 <table><thead><tr><th>Setting (<code>paths.</code>)</th><th>Holds</th><th>Default</th></tr></thead><tbody>
-<tr><td><code>work_root</code></td><td>job workspaces: <code>issue-&lt;n&gt;/&lt;round&gt;/&lt;job&gt;/</code>, <code>repair/case-&lt;id&gt;/&lt;job&gt;/</code>, <code>test-pr/&lt;pr&gt;/&lt;commit&gt;/</code>, and autodev's <code>&lt;owner&gt;__&lt;repo&gt;/issue-&lt;n&gt;/&lt;key&gt;/round-&lt;n&gt;/</code></td><td>required</td></tr>
+<tr><td><code>work_root</code></td><td>job workspaces: <code>issue-&lt;n&gt;/&lt;round&gt;/&lt;job&gt;/</code>, <code>repair/case-&lt;id&gt;/&lt;job&gt;/</code>, <code>test-pr/&lt;pr&gt;/&lt;commit&gt;/</code>, the crop judge's evaluation sets <code>judge-sets/&lt;set&gt;/&lt;item&gt;/</code> and their runs <code>judge-runs/&lt;set&gt;/&lt;item&gt;/&lt;judge&gt;/</code>, and autodev's <code>&lt;owner&gt;__&lt;repo&gt;/issue-&lt;n&gt;/&lt;key&gt;/round-&lt;n&gt;/</code></td><td>required</td></tr>
 <tr><td><code>records_root</code></td><td>job records, <code>&lt;address&gt;.json.gz</code></td><td><code>&lt;work_root&gt;/_jobs</code></td></tr>
 <tr><td><code>raw_root</code></td><td>the raw cache, <code>&lt;record&gt;/</code></td><td><code>&lt;work_root&gt;/_cache</code></td></tr>
 <tr><td><code>staged_root</code></td><td>the staged pyramids</td><td>required by mia-buffers</td></tr>
@@ -3836,8 +3836,13 @@ operator's switches, the pause and the root budget, outrank it.</p>
 (<code>Ledger.agreement</code>).</p>
 <ul>
 <li><code>mia judge eval &lt;gate&gt; &lt;dir&gt;</code> scores a judge over an evaluation set.</li>
-<li><code>mia exec mia-data collect-judge-set &lt;dir&gt;</code> builds the crops set from human-reviewed rounds on
-disk.</li>
+<li><code>mia exec mia-data collect-judge-set &lt;set&gt;</code> builds an evaluation set of the crop judge from
+rounds whose workspaces are on disk: the crop sets a person gave a verdict on, or with <code>--judged &lt;n&gt;</code>
+the newest n the live judge judged, with a person's verdict or none. An item holds the evidence, built by the
+function a round uses, and <code>expected.json</code>: the person's verdict or none, the category, the dataset,
+the evidence's digest, the presented digest, and under <code>judged_then</code> what the live judge said of
+exactly that evidence, where an assessment has its digest. The command says how many items a person rejected
+and how many datasets the items are of.</li>
 </ul>
 <h3 id="reference-revocation-deletes-nothing-and-stops-everything">Dataset revocation and quarantine</h3>
 <p>A revocation withdraws the approval of a dataset's saved crops. It deletes nothing. It marks the dataset's row and

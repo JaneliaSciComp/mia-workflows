@@ -82,6 +82,18 @@ def test_the_other_workspaces_are_under_the_work_root():
     assert p.snippet_round("o__r", 5, "k1", 2) == Path("/w/o__r/issue-5/k1/round-2")
 
 
+def test_an_evaluation_set_and_its_runs_are_apart_under_the_work_root():
+    p = paths()
+    assert p.judge_set("first") == Path("/w/judge-sets/first")
+    assert p.judge_run("first", "i7-e11_i7-e11-abc", "astra") == Path("/w/judge-runs/first/i7-e11_i7-e11-abc/astra")
+    assert p.address(p.judge_run("first", "item", "astra")) == "judge-runs/first/item/astra"  # a run leaves a record
+    for bad in ("", "..", "a/b", "/abs", ".hidden"):
+        with pytest.raises(ValueError, match="one name"):
+            p.judge_set(bad)
+        with pytest.raises(ValueError, match="one name"):
+            p.judge_run("first", bad, "astra")
+
+
 def test_what_lies_under_the_state_and_the_host_local_root_is_named_too():
     p = paths(local_root="/l")
     assert (p.state("rounds"), p.locks, p.ledger_file) == (

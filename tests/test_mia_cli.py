@@ -1,6 +1,7 @@
 import json
 from types import SimpleNamespace
 
+import pytest
 from mia_helpers import make_cfg
 
 from mia_data import cli
@@ -214,19 +215,14 @@ def test_check_adds_local_root_and_token_rows_when_configured(monkeypatch, tmp_p
     assert len(out) == 8 and out[6].startswith("ok   local root") and out[7].startswith("ok   service token")
 
 
-def test_collect_judge_set(monkeypatch, tmp_path, capsys):
+def _kept_round(cfg, issue: int, round_id: str, sha: str, attempt: int = 1, plane: int = 4) -> bytes:
+    """A round's crop and verify workspaces and its record, as a round leaves them; returns its crop.json."""
     import hashlib
 
     import yaml
 
-    from mia_core.judge import policy
-
-    cfg = make_cfg(tmp_path, service={"url": "http://svc:8765", "token_file": None})
-    monkeypatch.setattr(cli, "load_config", lambda _: cfg)
-    monkeypatch.setattr(cli, "_setup_logging", lambda *a: None)
-    sha = "a" * 40
-    round_ws = cfg.paths.work_root / "issue-7" / "i7-e11"
-    crop_ws, verify_ws = round_ws / f"crop-{sha}-1", round_ws / f"verify-{sha}-1"
+    round_ws = cfg.paths.work_root / f"issue-{issue}" / round_id
+    crop_ws, verify_ws = round_ws / f"crop-{sha}-{attempt}", round_ws / f"verify-{sha}-{attempt}"
     raw = b"rawpng"
     (crop_ws / "crops" / "c1").mkdir(parents=True)
     (crop_ws / "crops" / "c1" / "raw.png").write_bytes(raw)
@@ -235,61 +231,55 @@ def test_collect_judge_set(monkeypatch, tmp_path, capsys):
     (verify_ws / "binding.yaml").write_text(
         yaml.safe_dump({"record": "rec-1", "labels": [{"segmentation_type": "instance"}], "reasons": ["guessed"]})
     )
-    said = json.dumps({"crop_id": "c1", "plane": {"z": 4, "c": 0}}).encode()
+    said = json.dumps({"crop_id": "c1", "plane": {"z": plane, "c": 0}}).encode()
     (crop_ws / "crops" / "c1" / "crop.json").write_bytes(said)
     digests = {"raw.png": hashlib.sha256(raw).hexdigest(), "crop.json": hashlib.sha256(said).hexdigest()}
     (verify_ws / "verify.json").write_text(json.dumps({"crops": [{"crop_id": "c1", "ok": True, "files": digests}]}))
-    (cfg.paths.state_dir / "rounds" / "i7-e11").mkdir(parents=True)
-    (cfg.paths.state_dir / "rounds" / "i7-e11" / "record.yaml").write_text(
+    (cfg.paths.state_dir / "rounds" / round_id).mkdir(parents=True, exist_ok=True)
+    (cfg.paths.state_dir / "rounds" / round_id / "record.yaml").write_text(
         yaml.safe_dump({"imaging": {"modality": ["fluorescence"]}})
     )
+    return said
+
+
+def _verdict(ref: str, verdict: str, by: str, at: float, **more) -> dict:
+    from mia_core.judge import policy
+
+    return policy.new_assessment(
+        gate="crops", subject_kind="crop_set", subject_ref=ref, verdict=verdict, by=by, at=at, **more
+    )
+
+
+def _collecting(monkeypatch, tmp_path, rows):
+    """The collector's configuration, with a registry that answers `rows`, the newest first."""
+    cfg = make_cfg(tmp_path, service={"url": "http://svc:8765", "token_file": None})
+    monkeypatch.setattr(cli, "load_config", lambda _: cfg)
+    monkeypatch.setattr(cli, "_setup_logging", lambda *a: None)
+    fake = SimpleNamespace(assessments=lambda **kw: sorted(rows, key=lambda row: row["at"], reverse=True))
+    monkeypatch.setattr("mia_core.registry.Registry.from_config", classmethod(lambda cls, service: fake))
+    return cfg
+
+
+def test_collect_judge_set(monkeypatch, tmp_path, capsys):
+    import yaml
+
+    sha = "a" * 40
+    ref = f"i7-e11:i7-e11-{sha[:12]}"
     rows = [
-        policy.new_assessment(
-            gate="crops",
-            subject_kind="crop_set",
-            subject_ref=f"i7-e11:i7-e11-{sha[:12]}",
-            verdict="reject",
-            by="human:a",
-            at=10.0,
-        ),
-        policy.new_assessment(
-            gate="crops",
-            subject_kind="crop_set",
-            subject_ref=f"i7-e11:i7-e11-{sha[:12]}",
-            verdict="approve",
-            by="human:b",
-            at=20.0,
-        ),
-        policy.new_assessment(
-            gate="crops",
-            subject_kind="crop_set",
-            subject_ref=f"i7-e11:i7-e11-{sha[:12]}",
-            verdict="approve",
-            by="judge",
-            at=21.0,
-        ),
-        policy.new_assessment(
-            gate="crops",
-            subject_kind="crop_set",
-            subject_ref="i8-e12:i8-e12-bbbbbbbbbbbb",
-            verdict="approve",
-            by="human:a",
-            at=30.0,
-        ),
+        _verdict(ref, "reject", "human:a", 10.0),
+        _verdict(ref, "approve", "human:b", 20.0),
+        _verdict(ref, "approve", "judge", 21.0),
+        _verdict("i8-e12:i8-e12-bbbbbbbbbbbb", "approve", "human:a", 30.0),
     ]
-
-    class FakeRegistry:
-        def assessments(self, **kw):
-            return sorted(rows, key=lambda r: r["id"], reverse=True)
-
-    monkeypatch.setattr("mia_core.registry.Registry.from_config", classmethod(lambda cls, s: FakeRegistry()))
-    assert main(["collect-judge-set", str(tmp_path / "set")]) == 0
+    cfg = _collecting(monkeypatch, tmp_path, rows)
+    said = _kept_round(cfg, 7, "i7-e11", sha)
+    assert main(["collect-judge-set", "first"]) == 0
     out = capsys.readouterr().out
-    item = tmp_path / "set" / f"i7-e11_i7-e11-{sha[:12]}"
+    item = cfg.paths.judge_set("first") / f"i7-e11_i7-e11-{sha[:12]}"
     expected = json.loads((item / "expected.json").read_text())
     assert expected["verdict"] == "approve" and expected["by"] == "human:b"  # the newest human verdict
-    assert expected["category"] == "fluorescence/instance"
-    assert (item / "evidence" / "c1" / "raw.png").read_bytes() == raw and (
+    assert expected["category"] == "fluorescence/instance" and expected["dataset"] == 7
+    assert (item / "evidence" / "c1" / "raw.png").read_bytes() == b"rawpng" and (
         item / "evidence" / "c1" / "overlay.png"
     ).exists()
     assert "reasons" not in yaml.safe_load((item / "evidence" / "binding.yaml").read_text())
@@ -298,19 +288,57 @@ def test_collect_judge_set(monkeypatch, tmp_path, capsys):
         (item / "evidence" / "question.md").read_text().endswith("# The crops in this set\n\n- `c1`: plane z=4 c=0\n")
     )
     assert str(tmp_path) not in (item / "evidence" / "verify.json").read_text()
-    assert "skipped i8-e12:i8-e12-bbbbbbbbbbbb" in out and "1 items in" in out
+    assert "skipped i8-e12:i8-e12-bbbbbbbbbbbb" in out
+    assert "1 items in" in out and "0 rejected by a person, 1 with a person's verdict, of 1 datasets" in out
 
     # the set a resumed round made at the same commit: its id ends -a<attempt>, its workspaces with the attempt
-    crop_ws.rename(round_ws / f"crop-{sha}-2")
-    verify_ws.rename(round_ws / f"verify-{sha}-2")
+    round_ws = cfg.paths.work_root / "issue-7" / "i7-e11"
+    (round_ws / f"crop-{sha}-1").rename(round_ws / f"crop-{sha}-2")
+    (round_ws / f"verify-{sha}-1").rename(round_ws / f"verify-{sha}-2")
     again = f"i7-e11:i7-e11-{sha[:12]}-a2"
-    rows.append(
-        policy.new_assessment(
-            gate="crops", subject_kind="crop_set", subject_ref=again, verdict="reject", by="human:a", at=40.0
-        )
-    )
-    assert main(["collect-judge-set", str(tmp_path / "again")]) == 0
-    assert json.loads((tmp_path / "again" / again.replace(":", "_") / "expected.json").read_text())["by"] == "human:a"
+    rows.append(_verdict(again, "reject", "human:a", 40.0))
+    assert main(["collect-judge-set", "again"]) == 0
+    kept = cfg.paths.judge_set("again") / again.replace(":", "_") / "expected.json"
+    assert json.loads(kept.read_text())["by"] == "human:a"
+    with pytest.raises(SystemExit):  # a set is a name the layout places, never a path
+        main(["collect-judge-set", str(tmp_path / "elsewhere")])
+
+
+def test_a_set_of_the_newest_judged_sets_says_what_the_live_judge_said_then(monkeypatch, tmp_path, capsys):
+    from mia_core.judge.evidence import evidence_digest
+    from mia_core.judge.request import presented_digest
+
+    refs = {n: f"i{n}-e1{n}:i{n}-e1{n}-{str(n) * 12}" for n in (5, 6, 7)}
+    rows = [_verdict(refs[n], "approve", "judge", 10.0 * n, confidence=0.8, model="vendor/m") for n in (5, 6, 7)]
+    rows.append(_verdict(refs[7], "reject", "human:a", 99.0))
+    rows.append(_verdict(refs[5], "approve", "human:a", 98.0))
+    cfg = _collecting(monkeypatch, tmp_path, rows)
+    for n in (5, 6, 7):
+        _kept_round(cfg, n, f"i{n}-e1{n}", str(n) * 40, plane=n)
+    assert main(["collect-judge-set", "probe", "--judged", "3"]) == 0
+    capsys.readouterr()
+    digest = evidence_digest(cfg.paths.judge_set("probe") / refs[6].replace(":", "_"))
+    rows[1]["evidence_digest"], rows[2]["evidence_digest"] = digest, "0" * 64  # 6: this evidence; 7: another
+
+    assert main(["collect-judge-set", "newest", "--judged", "2"]) == 0
+    out = capsys.readouterr().out
+    made = cfg.paths.judge_set("newest")
+    assert sorted(item.name for item in made.iterdir()) == sorted(refs[n].replace(":", "_") for n in (6, 7))
+    six, seven = (json.loads((made / refs[n].replace(":", "_") / "expected.json").read_text()) for n in (6, 7))
+    assert six["verdict"] is None and six["by"] is None and seven["verdict"] == "reject"
+    assert six["judged_then"] == {"verdict": "approve", "confidence": 0.8, "model": "vendor/m", "at": rows[1]["at"]}
+    assert "judged_then" not in seven  # the live judge saw other evidence of that set
+    assert six["evidence_digest"] == digest and len(seven["evidence_digest"]) == 64
+    assert six["presented_digest"] == presented_digest(made / refs[6].replace(":", "_") / "evidence")
+    assert "2 items in" in out and "1 rejected by a person, 1 with a person's verdict, of 2 datasets" in out
+
+    # a verdict a person gave the item is not lost when the set is collected again
+    kept = made / refs[6].replace(":", "_") / "expected.json"
+    kept.write_text(json.dumps({**six, "verdict": "approve", "by": "human:expect", "at": 123.0}))
+    assert main(["collect-judge-set", "newest", "--judged", "2"]) == 0
+    again = json.loads(kept.read_text())
+    assert (again["verdict"], again["by"], again["at"]) == ("approve", "human:expect", 123.0)
+    assert again["judged_then"]["verdict"] == "approve"
 
 
 def test_only_the_catalogs_writer_gets_tokens_of_the_catalogs_installation(tmp_path, monkeypatch):

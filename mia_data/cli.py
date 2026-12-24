@@ -431,12 +431,17 @@ async def cmd_schedule(cfg: Config, args: argparse.Namespace) -> int:
 
 
 async def cmd_collect_judge_set(cfg: Config, args: argparse.Namespace) -> int:
-    """Build a crop-judge evaluation set (spec autonomous-gates §9) from the rounds a human already labelled: for
-    the newest human verdict on each crop set in the registry, the round's crop and verify workspaces still on disk
-    become `<dir>/<item>/evidence/` through the worker's own builder, and expected.json carries the human verdict and
-    the category `<modality family>/<label kind>`. Rounds whose workspaces are gone are listed as skipped."""
+    """Build a crop-judge evaluation set, `Layout.judge_set(<set>)`, from rounds whose crop and verify workspaces
+    are still on disk: the crop sets a person gave a verdict on, or with `--judged <n>` the newest n the live crop
+    judge judged, with a person's verdict or none. An item is `<set>/<item>/evidence/`, built by the function a
+    round builds its judge's evidence with, and `expected.json`: the person's newest verdict (`verdict`, null
+    where there is none), the category `<modality family>/<label kind>`, the dataset, the evidence's digest, the
+    presented one (what a judge program sends of it) and, where an assessment of the live judge has that
+    evidence's digest, what it said then (`judged_then`). A set that is collected again keeps a verdict a person
+    gave an item. Rounds whose workspaces are gone are listed as skipped."""
     from mia_core.judge.evidence import build as build_evidence
     from mia_core.judge.policy import set_commit
+    from mia_core.judge.request import presented_digest
     from mia_core.judge.schema import prompt_text
     from mia_core.registry import Registry
     from mia_core.untrusted import read_untrusted
@@ -445,24 +450,30 @@ async def cmd_collect_judge_set(cfg: Config, args: argparse.Namespace) -> int:
     from .gallery import crop_evidence
 
     if cfg.service is None:
-        print("service.url is not set: no registry to read the human verdicts from", file=sys.stderr)
+        print("service.url is not set: no registry to read the verdicts from", file=sys.stderr)
         return 1
-    out = Path(args.dir)
+    out = cfg.paths.judge_set(args.set)
     out.mkdir(parents=True, exist_ok=True)
     rows = Registry.from_config(cfg.service).assessments(subject_kind="crop_set", gate="crops", limit=1000)
-    newest: dict[str, dict] = {}
+    person: dict[str, dict] = {}  # the newest verdict a person gave each set
+    judged: dict[str, list[dict]] = {}  # what the live judge said of each set, the newest first
     for row in rows:  # newest first
         if str(row.get("by", "")).startswith("human:") and row.get("verdict") in ("approve", "reject"):
-            newest.setdefault(row["subject"]["ref"], row)
-    made = 0
-    for ref, row in list(newest.items())[: args.limit]:
+            person.setdefault(row["subject"]["ref"], row)
+        elif row.get("by") == "judge":
+            judged.setdefault(row["subject"]["ref"], []).append(row)
+    chosen = list(judged)[: args.judged] if args.judged is not None else list(person)[: args.limit]
+    made, rejected, verdicts = 0, 0, 0
+    datasets: set[int] = set()
+    for ref in chosen:
         round_id, _, test_id = ref.partition(":")
         issue_match, commit = re.match(r"i(\d+)-", round_id), set_commit(test_id)
         if not issue_match or not commit:
             print(f"skipped {ref}: not a round's crop set")
             continue
         sha12, attempt = commit  # a job's workspace is <kind>-<attempt>, and the kind ends with the whole commit
-        round_ws = cfg.paths.round(int(issue_match.group(1)), round_id)
+        dataset = int(issue_match.group(1))
+        round_ws = cfg.paths.round(dataset, round_id)
         crop_ws = next(iter(sorted(round_ws.glob(f"crop-{sha12}*-{attempt}"))), None)
         verify_ws = next(iter(sorted(round_ws.glob(f"verify-{sha12}*-{attempt}"))), None)
         record_file = cfg.paths.state("rounds") / round_id / "record.yaml"
@@ -486,16 +497,41 @@ async def cmd_collect_judge_set(cfg: Config, args: argparse.Namespace) -> int:
         kinds = sorted({str(label.get("segmentation_type") or "unknown") for label in binding.get("labels") or []})
         category = f"{family}/{'+'.join(kinds) or 'none'}"
         item = out / ref.replace(":", "_").replace("/", "_")
-        build_evidence(item, f"{prompt_text('crops')}\n{crops}", items, author_workspace=round_ws / "match-1")
-        (item / "expected.json").write_text(
-            json.dumps(
-                {"verdict": row["verdict"], "category": category, "by": row["by"], "subject": ref, "at": row["at"]}
-            )
-        )
-        print(f"{item.name}\t{category}\t{row['verdict']}\t{len(verified)} crops")
-        made += 1
-    print(f"{made} items in {out}")
+        try:
+            before = json.loads((item / "expected.json").read_text())
+        except (OSError, ValueError):
+            before = {}
+        built = build_evidence(item, f"{prompt_text('crops')}\n{crops}", items, author_workspace=round_ws / "match-1")
+        said = person.get(ref) or (before if before.get("verdict") else {})  # a verdict given here stays
+        expected = {
+            "verdict": said.get("verdict"),
+            "category": category,
+            "by": said.get("by"),
+            "subject": ref,
+            "at": said.get("at"),
+            "dataset": dataset,
+            "evidence_digest": built.digest,
+            "presented_digest": presented_digest(built.dir),
+        }
+        then = next((row for row in judged.get(ref, []) if row.get("evidence_digest") == built.digest), None)
+        if then is not None:  # the live judge's answer on exactly this evidence
+            expected["judged_then"] = {key: then.get(key) for key in ("verdict", "confidence", "model", "at")}
+        (item / "expected.json").write_text(json.dumps(expected))
+        print(f"{item.name}\t{category}\t{expected['verdict'] or 'no verdict'}\t{len(verified)} crops")
+        made, datasets = made + 1, datasets | {dataset}
+        rejected, verdicts = rejected + (expected["verdict"] == "reject"), verdicts + bool(expected["verdict"])
+    print(
+        f"{made} items in {out}: {rejected} rejected by a person, {verdicts} with a person's verdict, "
+        f"of {len(datasets)} datasets"
+    )
     return 0
+
+
+def _set_name(name: str) -> str:
+    """An evaluation set's name as an argument: one name, which the layout places."""
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name):
+        raise argparse.ArgumentTypeError(f"{name!r} is no set's name: letters, digits, . _ - (a set is no path)")
+    return name
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -515,10 +551,11 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("schedule", help="manage the poll Schedule").add_argument("action", choices=["apply"])
     collect = sub.add_parser(
         "collect-judge-set",
-        help="build a crop-judge evaluation set from the rounds a human labelled (`mia judge eval`)",
+        help="build a crop-judge evaluation set from the crop sets a person or the live judge gave a verdict on",
     )
-    collect.add_argument("dir")
-    collect.add_argument("--limit", type=int, help="at most N crop sets")
+    collect.add_argument("set", type=_set_name, help="the set's name: it lies under the work root")
+    collect.add_argument("--limit", type=int, help="at most N crop sets with a person's verdict")
+    collect.add_argument("--judged", type=int, help="the newest N crop sets the live judge judged, in their place")
     args = parser.parse_args(argv)
     cfg = load_config(args.config)
     _setup_logging(cfg, args.cmd if args.cmd == "worker" else None)

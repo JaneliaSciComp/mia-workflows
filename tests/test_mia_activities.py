@@ -2130,8 +2130,8 @@ async def test_the_set_collector_builds_the_evidence_a_round_gave_its_judge(tmp_
     )
     fake = SimpleNamespace(assessments=lambda **kw: [row])
     monkeypatch.setattr("mia_core.registry.Registry.from_config", classmethod(lambda cls, service: fake))
-    assert await cmd_collect_judge_set(t.a.cfg, SimpleNamespace(dir=str(tmp_path / "set"), limit=10)) == 0
-    item = tmp_path / "set" / ref.replace(":", "_")
+    assert await cmd_collect_judge_set(t.a.cfg, SimpleNamespace(set="first", limit=10, judged=None)) == 0
+    item = t.a.cfg.paths.judge_set("first") / ref.replace(":", "_")
     assert item.is_dir(), capsys.readouterr().out
     assert evidence_digest(item) == evidence_digest(ws) != ""
 

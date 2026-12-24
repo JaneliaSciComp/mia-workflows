@@ -5,6 +5,7 @@ it. No other module joins a name onto a root. A setting left out has its default
 so one `mia.yaml` describes one layout whichever settings it names."""
 
 import os
+import re
 from pathlib import Path
 from typing import ClassVar
 from urllib.parse import quote
@@ -21,6 +22,13 @@ INPUTS = {
     "catalog": ("catalog", "_catalog"),
 }
 STATE_DIRS = ("jobs", "rounds", "mirror", "backups", "logs", "keeper", "archive")  # what lies under `state_dir`
+
+
+def _one_name(name: str) -> str:
+    """`name` as one directory's name: letters, digits, `.`, `_` and `-`, beginning with a letter or a digit."""
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name):
+        raise ValueError(f"{name!r} is not one name of a directory")
+    return name
 
 
 class Layout(BaseModel):
@@ -88,6 +96,15 @@ class Layout(BaseModel):
     def snippet_round(self, repo_slug: str, issue: int, key: str, round_number: int) -> Path:
         """Where autodev's agent works on round `round_number` of an issue's run `key`."""
         return self.work_root / repo_slug / f"issue-{issue}" / key / f"round-{round_number}"
+
+    def judge_set(self, name: str) -> Path:
+        """An evaluation set of the crop judge: an item per crop set, with its evidence and what is known of it."""
+        return self.work_root / "judge-sets" / _one_name(name)
+
+    def judge_run(self, name: str, item: str, judge: str) -> Path:
+        """Where `judge` is run on `item` of the set `name`: a job's workspace, apart from the set, which holds
+        the person's verdict and the other judges' answers."""
+        return self.work_root / "judge-runs" / _one_name(name) / _one_name(item) / _one_name(judge)
 
     # ---- what has a root of its own
 
