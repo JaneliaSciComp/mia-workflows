@@ -227,7 +227,9 @@ def _render(base_policy: Path, approved: list[str], gateway: str | None = None) 
     """The policy text: the base with each approved host it lacks added to allowed_hosts, checked to read back.
     An approved pattern adds itself and its domain, each unless the base already matches it. With a `gateway`
     (its host), that host is added last, an approved host that opens it or a vendor's is left out, and a base
-    that opens one to every job is refused: the worker gives the gateway's host to agent jobs alone."""
+    that opens one to every job is refused: the worker gives the gateway's host to agent jobs alone. So is a
+    base with an agent mode, which binds the account's Claude login into a job, or with a queue of multi-node
+    jobs, which run outside the sandbox's proxy."""
     merged = _read_base(base_policy)
     if not isinstance(merged.get("broker", {}), dict):
         raise PolicyError(f"base policy {base_policy}: broker is not a table")
@@ -241,6 +243,14 @@ def _render(base_policy: Path, approved: list[str], gateway: str | None = None) 
                 f"base policy {base_policy}: broker.allowed_hosts holds {entry!r}, which opens {host} to every job;"
                 " with a gateway, only an agent job reaches a model, and only through the gateway"
             )
+    queues = merged.get("queues")
+    queues = queues if isinstance(queues, dict) else {}
+    if gateway and merged.get("agents"):
+        raise PolicyError(f"base policy {base_policy}: with a gateway its [agents] table is empty")
+    if gateway and (
+        wide := sorted(name for name, queue in queues.items() if isinstance(queue, dict) and "node_slots" in queue)
+    ):
+        raise PolicyError(f"base policy {base_policy}: with a gateway no queue has node_slots ({', '.join(wide)})")
     approved = [host for host in approved if not any(opens(host, shut) for shut in closed)]
     wanted = [entry for host in approved for entry in (host, pattern_domain(host)) if entry]
     wanted += [gateway] if gateway else []

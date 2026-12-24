@@ -1288,7 +1288,9 @@ alone.</p>
 <p>A pattern adds itself and its domain. The domain is what a job names to csub.</p>
 <p>In an installation with a gateway, an approved host that would open the gateway's host or a vendor's is left out
 of the file. A base policy whose <code>broker.allowed_hosts</code> opens one of them is refused, and the message
-names the entry: the base policy's hosts are every job's.</p>
+names the entry: the base policy's hosts are every job's. So is a base policy with an entry in its
+<code>[agents]</code> table, which binds the account's Claude login into a job, or with a queue that has
+<code>node_slots</code>, whose jobs run outside the sandbox's proxy.</p>
 <p>buffer-api generates the file when it starts and after every change to the table. If buffer-api cannot write the
 policy for a change, it keeps no row and answers 503.</p>
 <p><code>mia up</code> generates the file before buffer-api starts. It reads the ledger file without writing it

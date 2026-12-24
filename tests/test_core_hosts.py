@@ -396,3 +396,21 @@ def test_a_base_policy_that_opens_a_model_host_to_every_job_is_refused(tmp_path,
     with pytest.raises(PolicyError, match=re.escape(repr(entry))):
         generate_policy(base, policy_dir, approved=lambda: [], gateway=GATEWAY_HOST)
     assert not (policy_dir / POLICY_NAME).exists()
+
+
+@pytest.mark.parametrize(
+    "more, named",
+    [('[agents]\nclaude = ["api.anthropic.com"]\n', "agents"), ("[queues.mpi]\nnode_slots = 48\n", "node_slots")],
+)
+def test_with_a_gateway_no_policy_is_written_from_a_base_with_an_agent_mode_or_a_multi_node_queue(
+    tmp_path, policy_dir, more, named
+):
+    """An agent mode binds the account's Claude login into a job, and a multi-node job runs outside the sandbox's
+    proxy: buffer-api writes the policy again after every approval, long after `mia up` looked at the base."""
+    base = base_allowing(tmp_path, ["pypi.org"])
+    base.write_text(base.read_text() + more)
+    with pytest.raises(PolicyError, match=named):
+        generate_policy(base, policy_dir, approved=lambda: [], gateway=GATEWAY_HOST)
+    assert not (policy_dir / POLICY_NAME).exists()
+    generate_policy(base, policy_dir, approved=lambda: [])  # with no gateway both are the operator's to have
+    assert (policy_dir / POLICY_NAME).exists()
