@@ -379,7 +379,9 @@ def test_a_set_of_the_newest_judged_sets_says_what_the_live_judge_said_then(monk
 FINDING = "the overlay is shifted by a row"
 
 
-def test_judge_compare_runs_what_is_due_as_jobs_and_keeps_the_answers(monkeypatch, tmp_path, capsys):
+def _judge_set(monkeypatch, tmp_path):
+    """A set `first` of two kept rounds, one with a person's reject, and a cluster to run judges on it. Returns
+    the configuration, each item's name, the set's directory and the cluster."""
     import subprocess
 
     from test_autodev_agent import FakeCsub
@@ -401,7 +403,6 @@ def test_judge_compare_runs_what_is_due_as_jobs_and_keeps_the_answers(monkeypatc
     for n in (5, 6):
         _kept_round(cfg, n, f"i{n}-e1{n}", str(n) * 40, plane=n)
     assert main(["collect-judge-set", "first", "--judged", "2"]) == 0
-    set_dir = cfg.paths.judge_set("first")
 
     class Judging(FakeCsub):
         """A cluster whose judge jobs end at once: the program's judge rejects, Claude Code's approves."""
@@ -414,11 +415,43 @@ def test_judge_compare_runs_what_is_due_as_jobs_and_keeps_the_answers(monkeypatc
             crop = {"item": "c1", "severity": "bad" if named else "ok", "note": FINDING if named else ""}
             answer = {"verdict": "reject" if named else "approve", "confidence": 0.9, "findings": [crop]}
             said = {"type": "result", "result": json.dumps(answer), "total_cost_usd": 0.5, "modelUsage": {"m-1": {}}}
-            (workspace / "claude.json").write_text(json.dumps(said))
+            if self.states[0] == "DONE":  # a job that failed wrote no answer
+                (workspace / "claude.json").write_text(json.dumps(said))
             return super().submit(spec)
 
     fake = Judging()
     monkeypatch.setattr("autodev.jobs.csub_client", lambda session: fake)
+    return cfg, names, cfg.paths.judge_set("first"), fake
+
+
+def test_a_run_whose_job_failed_is_no_answer_of_the_judge_and_is_made_again(monkeypatch, tmp_path, capsys):
+    """A gateway that is down ends a judge's job with an error. That is no abstention of the judge."""
+    _cfg, _names, set_dir, fake = _judge_set(monkeypatch, tmp_path)
+    fake.states = ["EXIT"]
+    capsys.readouterr()
+    assert main(["judge-compare", "first", "--judge", "astra"]) == 1
+    out = capsys.readouterr().out
+    assert out.count("\tastra\tnot run: its job ended EXIT (judge-runs/first/") == 2
+    assert not list(set_dir.glob("*/run-astra.json")) and "| astra |" not in (set_dir / "report.md").read_text()
+    fake.states = ["DONE"]
+    assert main(["judge-compare", "first", "--judge", "astra"]) == 0  # as other jobs than the two that failed
+    assert "2 runs due of 2" in capsys.readouterr().out and len(fake.submitted) == 4
+    assert len(list(set_dir.glob("*/run-astra.json"))) == 2 and not list(set_dir.glob("*/failed-*.json"))
+    assert len({spec["cwd"] for spec in fake.submitted}) == 4
+
+
+def test_a_judges_answer_is_said_only_of_an_item_a_person_gave_a_verdict(monkeypatch, tmp_path, capsys):
+    """Whoever gives the next verdict with `--expect` has read no judge's answer on that item."""
+    _cfg, names, _set_dir, _fake = _judge_set(monkeypatch, tmp_path)
+    capsys.readouterr()
+    assert main(["judge-compare", "first", "--judge", "astra"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert f"{names[5]}\tastra\treject\t$0.50\t" in "\n".join(lines)
+    assert [line.split("\t")[2] for line in lines if line.startswith(f"{names[6]}\t")] == ["kept"]
+
+
+def test_judge_compare_runs_what_is_due_as_jobs_and_keeps_the_answers(monkeypatch, tmp_path, capsys):
+    cfg, names, set_dir, fake = _judge_set(monkeypatch, tmp_path)
     capsys.readouterr()
     assert main(["judge-compare", "first", "--judge", "current", "--judge", "astra"]) == 0
     out = capsys.readouterr().out

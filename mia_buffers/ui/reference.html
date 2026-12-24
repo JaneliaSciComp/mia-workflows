@@ -3866,6 +3866,11 @@ cost, the seconds the job ran, and the run's fingerprint. The fingerprint names 
 question's sha256, what the judge was presented with (the presented digest of a named judge, the evidence's digest
 for <code>current</code>) and the program's version. A second call runs the pairs with no kept run and those whose
 fingerprint is another now. <code>--again</code> runs the named judges anew.</p>
+<p><b>A job that did not end cleanly gave no answer.</b> Nothing is kept as its run, so the report counts no
+abstention for it. The command says <code>not run</code> with the job's record, ends with an error, and the next
+call runs the pair as another job.</p>
+<p><b>The command says a judge's verdict only beside a person's.</b> For an item no person gave a verdict it
+prints <code>kept</code>, so whoever gives that verdict has read no judge's.</p>
 <p><b>The report</b> is printed and written to <code>report.md</code> in the set. It holds, in this order:</p>
 <ul>
 <li>the set: its items, the datasets they are of, how many have a person's verdict and how many of those a person

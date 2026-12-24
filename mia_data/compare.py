@@ -59,6 +59,11 @@ def run_file(item: Path, judge: str) -> Path:
     return item / f"run-{judge}.json"
 
 
+def failed_file(item: Path, judge: str) -> Path:
+    """Where the item keeps how often a run of `judge` ended with no answer: the next one is another job."""
+    return item / f"failed-{judge}.json"
+
+
 def _read(path: Path) -> dict:
     """A JSON object this module or the collector wrote; {} for none."""
     try:
@@ -108,9 +113,14 @@ async def run_pair(
     run's fingerprint and holds a copy of the item's evidence, for a named judge its program, and nothing else:
     no job mounts the set. A run that was submitted and never read is found again by its key. The job is charged
     to the budget root `judge-set:<set>` like a round's judge; a refused reservation runs nothing and is
-    returned as {"refused": why}."""
+    returned as {"refused": why}. A job that did not end cleanly gave no answer of the judge: nothing is kept
+    as its run, the item counts it (`failed_file`), so that the next run is another job, and it is returned as
+    {"failed": why}."""
     target = wanted(item, judge, model)
-    run_id = hashlib.sha256(json.dumps([name, item.name, judge, target, nonce], sort_keys=True).encode()).hexdigest()
+    before = _read(failed_file(item, judge))
+    failures = before.get("failures", 0) if before.get("fingerprint") == target else 0
+    named = [name, item.name, judge, target, nonce, *([failures] if failures else [])]
+    run_id = hashlib.sha256(json.dumps(named, sort_keys=True).encode()).hexdigest()
     workspace = cfg.paths.judge_run(name, item.name, f"{judge}-{run_id[:12]}")
     key, root = f"judge-set-{run_id[:32]}", f"judge-set:{name}"
     if not workspace.is_dir():
@@ -133,6 +143,10 @@ async def run_pair(
     outcome = await jobs.wait(job_id, str(workspace), lambda state: None)
     verdict, cost, answered = await asyncio.to_thread(read_verdict, workspace, True)
     await asyncio.to_thread(registry.settle, root, key, usd=cfg.autonomy.booked(cost))
+    if outcome.state != "DONE":
+        failed_file(item, judge).write_text(json.dumps({"fingerprint": target, "failures": failures + 1}))
+        return {"failed": f"its job ended {outcome.state} ({address})"}
+    failed_file(item, judge).unlink(missing_ok=True)
     effective, why = effective_verdict(verdict, cfg.judge.min_confidence, suspect_rejects=True)
     kept = {
         "judge": judge,
@@ -147,7 +161,6 @@ async def run_pair(
         "seconds": _seconds(read_record(cfg.paths, address), time.monotonic() - started),
         "model": answered or model,
         "job": address,
-        "ended": outcome.state,
         "at": datetime.now(UTC).isoformat(timespec="seconds"),
     }
     run_file(item, judge).write_text(json.dumps(kept, indent=1))
@@ -164,7 +177,9 @@ async def run_due(
     nonce: str = "",
     say: Callable[[str], Any] = print,
 ) -> int:
-    """Run each (item, judge) pair, `PARALLEL` at a time, and say how each ended. Returns how many did not run."""
+    """Run each (item, judge) pair, `PARALLEL` at a time, and say how each ended: the judge's verdict where a
+    person gave one on the item, and `kept` where none did, so that whoever gives it has read no judge's.
+    Returns how many did not run."""
     set_dir, gate = cfg.paths.judge_set(name), asyncio.Semaphore(PARALLEL)
 
     async def one(item: str, judge: str) -> bool:
@@ -174,11 +189,12 @@ async def run_due(
             except Exception as error:  # one run that fails leaves the others their answers
                 say(f"{item}\t{judge}\tnot run: {type(error).__name__}: {str(error)[:300]}")
                 return False
-        if "refused" in kept:
-            say(f"{item}\t{judge}\tnot run: {kept['refused']}")
+        if why := kept.get("refused") or kept.get("failed"):
+            say(f"{item}\t{judge}\tnot run: {why}")
             return False
         cost = f"${kept['cost_usd']:.2f}" if kept["cost_usd"] is not None else "-"
-        say(f"{item}\t{judge}\t{kept['verdict']}\t{cost}\t{kept['seconds']:g} s")
+        judged = _read(set_dir / item / EXPECTED_FILE).get("verdict") in ("approve", "reject")
+        say(f"{item}\t{judge}\t{kept['verdict'] if judged else 'kept'}\t{cost}\t{kept['seconds']:g} s")
         return True
 
     ran = await asyncio.gather(*(one(item, judge) for item, judge in pairs))
