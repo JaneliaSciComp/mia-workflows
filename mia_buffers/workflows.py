@@ -38,6 +38,12 @@ with workflow.unsafe.imports_passed_through():
     from .config import CANCELLABLE, PREP_STAGE_ACTIONS, stage_pass, stage_word
     from .models import (
         MAX_POLL_MINUTES,
+        NO_HOST_SLOT,
+        NO_JOB_SLOT,
+        NOT_PREPARED,
+        PAUSED,
+        RAW_GONE,
+        REFUSED_ARTIFACT,
         BindingInfo,
         BoardAssessed,
         BufferPins,
@@ -75,8 +81,6 @@ MAX_ROUNDS_PER_EXECUTION = 20  # roll the history over between rounds at the lat
 # dataset statuses that wait on a human, on mia-data, on quota or on a slot that other rounds' jobs hold: dropped
 # at the timeout, abandoned by a new go
 WAITING = ("waiting-dataset", "waiting-drop", "blocked", "waiting-slot")
-NO_HOST_SLOT = "{host}: no slot was free at the round's last look"
-NO_JOB_SLOT = "the round's budget ran as many jobs as it may at the round's last look"
 GATE_WAITING = WAITING + ("waiting-lock",)  # no job of its own: a go at the gate abandons these (spec §15)
 SETTLED = ("servable", "failed", "dropped")
 ABANDONED = "abandoned: a new buffer:go started another round"
@@ -105,13 +109,9 @@ KEEPER_RETIRES = "keeper-retires-serving"
 RETIRED = "Retired: refs released; draws archived to {path}"
 RETIRED_BY = "Retired by {actor}: {what}."
 ALREADY_RETIRED = "the buffer is already retired"
-RAW_GONE = "pyramid missing and raw cache gone"
-NOT_PREPARED = "not prepared: prepare it first (Prepare these datasets, on the page)"
 PREP_GO = "prep:go"
-REFUSED_ARTIFACT = "staged artifact {artifact} is refused: {why}"
 REVOKE_LABEL = "buffer:revoke"
 NO_REVOKE_LINES = "name the records to revoke: check them on the spec's page"
-PAUSED = "paused by the operator (autonomy.pause); `mia resume`, then run it again"
 # what a preparation request stops following a dataset at (`prep_status`; spec overview §3.4): its row says
 # `prepared` or `shelved`, its status says `needs human`, or its row says `stopped` under a status that asks for
 # nobody (a person ended its round). A request is done when each record is one of PREP_DONE.

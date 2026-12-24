@@ -33,17 +33,31 @@ from mia_buffers.hosts import HostCheck
 from mia_buffers.jobspec import artifact_id, plane_round
 from mia_buffers.ledger import Ledger
 from mia_buffers.models import (
+    NO_HOST_SLOT,
+    NOT_PREPARED,
+    PAUSED,
+    REUSED,
+    Bound,
     BufferPins,
     BufferState,
     DegradedSignal,
+    Finished,
     KeeperReport,
     PrepOutcome,
     PrepPins,
     PrepState,
     QuotaCheck,
+    Reused,
     RevokedSignal,
     StagedSummary,
+    StageOf,
+    Started,
+    TurnList,
+    Turns,
+    Waiter,
     job_key,
+    lock_owner,
+    turn_key,
 )
 from mia_buffers.plan import load_records, plan_hash
 from mia_buffers.register import volume_bodies
@@ -2829,3 +2843,265 @@ async def test_register_dataset_says_what_came_up_short(acts, server):
     result = await acts.register_dataset(ROUND, U937, ROUND)
     assert result.registered == [f"{U937}/v0.zarr"]
     assert result.short == " Short of its plan: v0.zarr train 2 of 8 (labelled 2000)."
+
+
+# -- a round's steps: one activity per step of a dataset (spec buffer-round-history §5.2)
+
+TURNS = ROUND  # the fixture round's waiting list
+
+
+def step_of(record: str = U937, **how) -> StageOf:
+    return StageOf(7, ROUND, ROUND, TURNS, record, **how)
+
+
+async def stepping(acts, monkeypatch, tmp_path, urls=("https://zenodo.org/a.tif",)):
+    """The fixture round with its buffer, U937 bound and read, and a job runner over a fake csub; returns the
+    fake and the round's root."""
+    from test_autodev_agent import FakeCsub
+
+    from autodev.jobs import CsubJobs, JobSpec
+
+    await acts.plan(7, ROUND, await admitted(acts))
+    write_binding(acts, U937, list(urls))
+    await acts.create_buffer(ROUND, ROUND)
+    fake = FakeCsub()
+    acts.jobs = CsubJobs("dep", tmp_path / "ids", client_factory=lambda: fake, poll_s=0, paths=acts.cfg.paths)
+    monkeypatch.setattr(acts_module, "snapshot", lambda cfg_, sha, tokens: tmp_path / "snap")
+    monkeypatch.setattr(
+        acts_module,
+        "stage_job",
+        lambda cfg_, args, snap: JobSpec("job", "true", args.workspace, 1, allow_hosts=args.hosts),
+    )
+    monkeypatch.setattr(acts_module, "TURN_POLL_S", 0.01)
+    acts.probe = lambda: ["zenodo.org", *acts.cfg.network.package_hosts]  # what the brokers allow a job
+    return fake, acts._pins(ROUND).root
+
+
+async def given(acts, root: str, record: str = U937, tries: int = 0, generation: int = 1) -> Turns:
+    """The dataset joins the round's waiting list and is given its reservation."""
+    await acts.open_turns(root, TURNS, generation, 7, ROUND, [Waiter(record, 1.0, tries)])
+    return await acts.await_turn(root, TURNS, generation, ROUND, ROUND)
+
+
+def board(acts) -> dict[str, tuple[str, str]]:
+    return {row["record"]: (row["status"], row["reason"]) for row in acts.registry.buffer_datasets(ROUND)}
+
+
+async def test_read_bindings_says_what_each_dataset_needs_next(acts, server, monkeypatch, tmp_path):
+    await stepping(acts, monkeypatch, tmp_path)
+    found = await acts.read_bindings(7, ROUND, ROUND, [U937, BCSS])
+    assert found == [Bound(U937, "stage", acts._artifact(ROUND, U937)), Bound(BCSS, "failed", reason=NOT_PREPARED)]
+    assert board(acts) == {BCSS: ("failed", NOT_PREPARED)}  # the failure is on the board and the timeline
+    assert f"`{BCSS}` failed: {NOT_PREPARED}" in posted(acts)[-1]
+    write_binding(acts, BCSS, ["https://drive.google.com/uc?export=download&id=1"], snippet="png-pairs")
+    write_stage_json(staged_dir(acts, U937))
+    assert (await acts.read_stage(ROUND, U937)).ok  # the registry holds the binding's pyramid
+    found = await acts.read_bindings(7, ROUND, ROUND, [U937, BCSS])
+    assert [(bound.record, bound.kind) for bound in found] == [(U937, "reuse"), (BCSS, "drop")]
+    assert board(acts)[BCSS] == ("waiting-drop", "") and "incoming" in posted(acts)[-1]  # asked for, once
+    assert acts.registry.asset("raw", BCSS)["state"] == "waiting-drop"
+    # a pyramid that went missing is staged again whatever the registry holds
+    assert [bound.kind for bound in await acts.read_bindings(7, ROUND, ROUND, [U937], True)] == ["stage"]
+
+
+async def test_reuse_stages_registers_the_pyramid_on_disk_under_the_records_lock(acts, server, monkeypatch, tmp_path):
+    await stepping(acts, monkeypatch, tmp_path)
+    await acts.read_bindings(7, ROUND, ROUND, [U937])
+    write_stage_json(staged_dir(acts, U937))
+    assert (await acts.read_stage(ROUND, U937)).ok
+    locks = lock_dir(acts.cfg)
+    assert locks.take("raw", U937, "the keeper", 900)
+    held = await acts.reuse_stages(7, ROUND, ROUND, [U937])
+    assert held == [Reused(U937, "held", "raw cache held by the keeper")]
+    assert board(acts)[U937] == ("waiting-lock", "raw cache held by the keeper")
+    locks.release("raw", U937, "the keeper")
+    assert await acts.reuse_stages(7, ROUND, ROUND, [U937]) == [Reused(U937, "servable", volumes=1)]
+    assert board(acts)[U937] == ("servable", "") and locks.holder("raw", U937) is None
+    assert f"`{U937}` is servable: 1 volume(s) registered with buffer `{ROUND}`.{REUSED}" in posted(acts)[-1]
+    shutil.rmtree(staged_dir(acts, U937))  # the keeper evicted it since the round read the binding
+    assert await acts.reuse_stages(7, ROUND, ROUND, [U937]) == [Reused(U937, "gone")]
+    assert locks.holder("raw", U937) is None
+
+
+async def test_open_turns_lists_each_dataset_with_its_hosts_and_its_records_address(
+    acts, server, monkeypatch, tmp_path
+):
+    _, root = await stepping(acts, monkeypatch, tmp_path)
+    with pytest.raises(ApplicationError, match="its binding was not read"):
+        await acts.open_turns(root, TURNS, 1, 7, ROUND, [Waiter(U937, 2.0)])
+    await acts.read_bindings(7, ROUND, ROUND, [U937])
+    assert await acts.open_turns(root, TURNS, 1, 7, ROUND, [Waiter(U937, 2.0, tries=1)]) == TurnList()
+    key = turn_key(7, ROUND, U937, 0, 1)
+    assert (
+        key != job_key(7, ROUND, U937)
+        and key.startswith(f"buf-7-{ROUND}-")
+        and key.endswith(job_key(7, ROUND, U937)[-9:])
+    )
+    look = acts.registry.turn(root, TURNS, 1, {}, give=False)
+    assert look["jobs"] == {key: {"state": "waiting", "reason": "", "host": "", "dataset": U937, "online": True}}
+    assert Ledger(acts.ledger_path).turn_hosts(root, TURNS) == ["zenodo.org"]  # the package hosts count for none
+    assert (await acts.open_turns(root, TURNS, 0, 7, ROUND, [])).stale  # a run that was taken over writes nothing
+
+
+async def test_await_turn_gives_a_dataset_its_reservation_and_ends_on_a_stale_list(acts, server, monkeypatch, tmp_path):
+    _, root = await stepping(acts, monkeypatch, tmp_path)
+    await acts.read_bindings(7, ROUND, ROUND, [U937])
+    assert await given(acts, root) == Turns(open=[U937])
+    assert acts.registry.reservation(root, job_key(7, ROUND, U937)) == "open"
+    # the round knows of it now: with nothing else in the list the ask goes on, and a newer generation ends it
+    asking = asyncio.create_task(acts.await_turn(root, TURNS, 1, ROUND, ROUND, {}, [U937]))
+    await asyncio.sleep(0.1)
+    assert not asking.done()
+    await acts.open_turns(root, TURNS, 2, 7, ROUND, [])
+    assert await asyncio.wait_for(asking, 5) == Turns(stale=True)
+    acts.registry.settle(root, job_key(7, ROUND, U937))  # the repair agent closed it: no record, no job
+    assert await acts.await_turn(root, TURNS, 2, ROUND, ROUND) == Turns(closed=[U937])
+
+
+async def test_await_turn_asks_for_no_dataset_whose_lock_is_held_or_whose_stage_the_quota_keeps(
+    acts, server, monkeypatch, tmp_path
+):
+    _, root = await stepping(acts, monkeypatch, tmp_path)
+    await acts.read_bindings(7, ROUND, ROUND, [U937])
+    locks = lock_dir(acts.cfg)
+    assert locks.take("raw", U937, "another round", 900)
+    held = "raw cache held by another round"
+    assert await given(acts, root) == Turns(waits={U937: ["waiting-lock", held]})  # told at the first ask
+    assert (
+        board(acts)[U937] == ("waiting-lock", held)
+        and acts.registry.reservation(root, job_key(7, ROUND, U937)) == "unknown"
+    )
+    asking = asyncio.create_task(acts.await_turn(root, TURNS, 1, ROUND, ROUND, {U937: "waiting-lock"}))
+    await asyncio.sleep(0.1)
+    assert not asking.done()  # what the round holds it to be: the ask goes on, and gives nothing
+    locks.release("raw", U937, "another round")
+    assert await asyncio.wait_for(asking, 5) == Turns(open=[U937])
+    acts.registry.release(root, job_key(7, ROUND, U937))
+    acts.cfg.quota.raw_bytes = 100
+    acts.registry.put_asset("raw", "other-record", {"bytes": 110, "state": "ready"})
+    blocked = "raw cache over its quota by 10 bytes"
+    assert await given(acts, root, tries=1, generation=2) == Turns(waits={U937: ["blocked", blocked]})
+    assert board(acts)[U937] == ("blocked", blocked)
+
+
+async def test_await_turn_says_which_host_a_dataset_waits_for(acts, server, monkeypatch, tmp_path):
+    _, root = await stepping(acts, monkeypatch, tmp_path)
+    await acts.read_bindings(7, ROUND, ROUND, [U937])
+    server.service.ledger.reserve("other#1", "job-x", "stage", 0.0, {}, hosts=["zenodo.org"], limits={"zenodo.org": 1})
+    monkeypatch.setattr(type(server.service), "_slot_limit", lambda self, host: 1)
+    waits = NO_HOST_SLOT.format(host="zenodo.org")
+    await acts.open_turns(root, TURNS, 1, 7, ROUND, [Waiter(U937, 1.0)])
+    asking = asyncio.create_task(acts.await_turn(root, TURNS, 1, ROUND, ROUND))
+    await asyncio.sleep(0.1)
+    assert not asking.done() and board(acts)[U937] == ("waiting-slot", waits)  # a wait for a slot is no news
+    assert server.service.ledger.host_waits("zenodo.org") != []  # and the repair agent reads it
+    server.service.ledger.settle("other#1", "job-x")
+    assert await asyncio.wait_for(asking, 5) == Turns(open=[U937])
+
+
+async def test_start_stage_submits_once_under_the_lock_and_answers_its_job_again(acts, server, monkeypatch, tmp_path):
+    fake, root = await stepping(acts, monkeypatch, tmp_path)
+    await acts.read_bindings(7, ROUND, ROUND, [U937])
+    await given(acts, root)
+    workspace = str(acts.cfg.paths.work_root / "issue-7" / ROUND / f"stage-{U937}")
+    assert await acts.start_stage(step_of()) == Started("777", workspace)
+    assert len(fake.submitted) == 1 and "zenodo.org" in fake.submitted[0]["allow_hosts"]
+    assert lock_dir(acts.cfg).holder("raw", U937).owner == lock_owner(ROUND, U937)
+    assert board(acts)[U937] == ("staging", "")
+    assert acts.registry.turn(root, TURNS, 1, {}, give=False)["jobs"] == {}  # the list holds it no longer
+    # 2026-12-24, the review of the spec: a start that submitted and lost its answer runs again, with the quota
+    # full and the pause switch on by then. It answers the job and keeps the reservation.
+    acts.cfg.quota.raw_bytes = 1
+    acts.registry.put_asset("raw", "other-record", {"bytes": 110, "state": "ready"})
+    monkeypatch.setattr(acts_module.autonomy, "paused", lambda path: True)
+    assert await acts.start_stage(step_of()) == Started("777", workspace)
+    assert len(fake.submitted) == 1 and acts.registry.reservation(root, job_key(7, ROUND, U937)) == "open"
+
+
+async def test_start_stage_submits_nothing_for_a_reservation_that_is_not_open(acts, server, monkeypatch, tmp_path):
+    fake, root = await stepping(acts, monkeypatch, tmp_path)
+    await acts.read_bindings(7, ROUND, ROUND, [U937])
+    assert await acts.start_stage(step_of()) == Started(kept="gone")  # never given
+    await given(acts, root)
+    acts.registry.settle(root, job_key(7, ROUND, U937))  # the repair agent closed it: no record after 30 minutes
+    assert await acts.start_stage(step_of()) == Started(kept="gone")
+    assert fake.submitted == [] and lock_dir(acts.cfg).holder("raw", U937) is None
+
+
+async def test_a_dataset_kept_by_a_lock_ten_times_has_launched_no_job(acts, server, monkeypatch, tmp_path):
+    fake, root = await stepping(acts, monkeypatch, tmp_path)
+    await acts.read_bindings(7, ROUND, ROUND, [U937])
+    for tries in range(10):
+        await given(acts, root, tries=tries, generation=tries + 1)
+        assert lock_dir(acts.cfg).take("raw", U937, "another round", 900)  # taken between the turn and the start
+        kept = await acts.start_stage(step_of(tries=tries))
+        assert kept == Started(kept="lock", reason="raw cache held by another round")
+        assert acts.registry.reservation(root, turn_key(7, ROUND, U937, 0, tries)) == "unknown"
+        lock_dir(acts.cfg).release("raw", U937, "another round")
+    budget = acts.registry.budget(root)
+    assert (budget["jobs"], budget["running"], budget["open"]) == (0, 0, {}) and fake.submitted == []
+    assert server.service.ledger.slots_held() == {}
+
+
+async def test_start_stage_is_kept_by_the_pause_the_quota_and_a_pyramid_on_disk(acts, server, monkeypatch, tmp_path):
+    fake, root = await stepping(acts, monkeypatch, tmp_path)
+    await acts.read_bindings(7, ROUND, ROUND, [U937])
+    locks, paused = lock_dir(acts.cfg), [True]
+    monkeypatch.setattr(acts_module.autonomy, "paused", lambda path: paused[0])
+    await given(acts, root)
+    assert await acts.start_stage(step_of()) == Started(kept="paused", reason=PAUSED)
+    paused[0] = False
+    acts.cfg.quota.raw_bytes = 100
+    acts.registry.put_asset("raw", "other-record", {"bytes": 110, "state": "ready"})
+    acts.registry.open_turns(root, TURNS, 2, [{"reservation": turn_key(7, ROUND, U937, 0, 1), "dataset": U937}])
+    assert acts.registry.turn(root, TURNS, 2, {})["jobs"] == {  # the try that was given back is in no list
+        turn_key(7, ROUND, U937, 0, 1): {"state": "open", "reason": "", "host": "", "dataset": U937, "online": False}
+    }
+    kept = await acts.start_stage(step_of(tries=1))
+    assert kept == Started(kept="quota", reason="raw cache over its quota by 10 bytes")
+    acts.cfg.quota.raw_bytes = 0
+    write_stage_json(staged_dir(acts, U937))
+    assert (await acts.read_stage(ROUND, U937)).ok  # another owner staged the binding meanwhile
+    acts.registry.open_turns(root, TURNS, 3, [{"reservation": turn_key(7, ROUND, U937, 0, 2), "dataset": U937}])
+    acts.registry.turn(root, TURNS, 3, {})
+    assert await acts.start_stage(step_of(tries=2)) == Started(kept="reuse")
+    assert fake.submitted == [] and locks.holder("raw", U937) is None  # kept, it holds nothing
+    assert acts.registry.budget(root)["open"] == {} and acts.registry.budget(root)["jobs"] == 0
+
+
+async def test_finish_stage_registers_settles_and_releases(acts, server, monkeypatch, tmp_path):
+    _, root = await stepping(acts, monkeypatch, tmp_path)
+    await acts.read_bindings(7, ROUND, ROUND, [U937])
+    await given(acts, root)
+    started = await acts.start_stage(step_of())
+    building = acts._building_dir(ROUND, U937)
+    building.rmdir()
+    write_stage_json(building, artifact_id=acts._artifact(ROUND, U937))
+    report = json.loads((building / "stage.json").read_text())
+    (building / "stage.json").write_text(json.dumps({**report, "bytes_fetched": 4096}))
+    done = await acts.finish_stage(step_of(), started.job_id, "DONE", 0)
+    assert done == Finished("servable", volumes=1) and board(acts)[U937] == ("servable", "")
+    assert lock_dir(acts.cfg).holder("raw", U937) is None
+    budget = acts.registry.budget(root)
+    assert budget["open"] == {} and budget["jobs"] == 1 and budget["fetched_bytes"] == 4096
+    assert f"`{U937}` is servable: 1 volume(s) registered with buffer `{ROUND}`." in posted(acts)[-1]
+
+
+async def test_finish_stage_fails_a_dataset_whose_job_or_start_failed(acts, server, monkeypatch, tmp_path):
+    fake, root = await stepping(acts, monkeypatch, tmp_path)
+    await acts.read_bindings(7, ROUND, ROUND, [U937])
+    await given(acts, root)
+    started = await acts.start_stage(step_of())
+    why = f"stage job {started.job_id} ended in state UNKNOWN"
+    assert await acts.finish_stage(step_of(), started.job_id, "UNKNOWN") == Finished("failed", why)
+    assert board(acts)[U937] == ("failed", why) and lock_dir(acts.cfg).holder("raw", U937) is None
+    assert acts.registry.budget(root)["open"] == {} and acts.registry.budget(root)["jobs"] == 1
+    # a start that failed for good before it submitted: the reservation was never a job
+    write_binding(acts, BCSS, ["https://zenodo.org/b.tif"], snippet="png-pairs")
+    await acts.read_bindings(7, ROUND, ROUND, [BCSS])
+    await given(acts, root, BCSS, generation=2)
+    assert lock_dir(acts.cfg).take("raw", BCSS, lock_owner(ROUND, BCSS), 900)  # as the start that failed left it
+    done = await acts.finish_stage(step_of(BCSS), error="no snippets commit")
+    assert done == Finished("failed", "no snippets commit") and board(acts)[BCSS] == ("failed", "no snippets commit")
+    assert acts.registry.budget(root)["jobs"] == 1 and lock_dir(acts.cfg).holder("raw", BCSS) is None
+    assert fake.killed == []

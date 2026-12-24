@@ -13,6 +13,18 @@ from dataclasses import dataclass, field
 from mia_data.models import dataset_prefix
 
 MAX_POLL_MINUTES = 30  # a lock or quota wait polls after poll_minutes, doubling each try up to this
+# What a dataset's row and entry say; a round's workflow and its activities both write them.
+NO_HOST_SLOT = "{host}: no slot was free at the round's last look"
+NO_JOB_SLOT = "the round's budget ran as many jobs as it may at the round's last look"
+RAW_GONE = "pyramid missing and raw cache gone"
+NOT_PREPARED = "not prepared: prepare it first (Prepare these datasets, on the page)"
+REFUSED_ARTIFACT = "staged artifact {artifact} is refused: {why}"
+PAUSED = "paused by the operator (autonomy.pause); `mia resume`, then run it again"
+LOCK_HELD = "raw cache held by {holder}"
+OVER_QUOTA_BY = "raw cache over its quota by {over_by} bytes"
+LOCK_LAPSED = "the record's lock lapsed before the volumes were registered"
+REUSED = " The pyramid was staged earlier for this binding and reused."
+BACK_ON_DISK = " The pyramid is back on disk and reused."
 
 
 @dataclass
@@ -345,6 +357,105 @@ class PrepState:
     result: str = ""  # what the open pass found
 
 
+@dataclass
+class Bound:
+    """What `read_bindings` found for one dataset. `kind`: `stage` (it is to be staged), `reuse` (its pyramid is
+    on disk), `drop` (a person drops its files first: asked for), or `failed` (not prepared, its artifact
+    refused, or a binding nothing can read: `reason`; its board row and its entry are written)."""
+
+    record: str
+    kind: str
+    artifact: str = ""
+    reason: str = ""
+
+
+@dataclass
+class Reused:
+    """What `reuse_stages` did with one dataset whose pyramid is on disk. `status`: `servable` (`volumes`
+    registered), `gone` (the pyramid is no longer there: the dataset is staged), `held` (another owner holds the
+    record's lock, or it lapsed: asked again later) or `failed`; `reason` is the row's."""
+
+    record: str
+    status: str
+    reason: str = ""
+    volumes: int = 0
+
+
+@dataclass
+class Waiter:
+    """A dataset that joins its round's waiting list. Its try and its rebuild name its reservation
+    (`turn_key`)."""
+
+    record: str
+    weight: float = 0.0
+    tries: int = 0
+    rebuild: int = 0
+
+
+@dataclass
+class TurnList:
+    """What the ledger answered to a write of a round's waiting list. `stale`: the list holds a higher
+    generation or is closed, and nothing was written."""
+
+    stale: bool = False
+    released: int = 0  # reservations a close gave back: given, and never started
+
+
+@dataclass
+class Turns:
+    """What `await_turn` came back with, by dataset. `open`: these hold their reservation now, and are started.
+    `closed`: their reservation was given and has ended with no job of the round's: they take their next try.
+    `refused`: a cap that ends work forbids their job, with the reason. `waits`: the datasets whose wait is of
+    another kind than the round held it to be, each as [status, reason]. `stale`: the list has a newer
+    generation or is closed, and the activity did nothing."""
+
+    open: list[str] = field(default_factory=list)
+    closed: list[str] = field(default_factory=list)
+    refused: dict[str, str] = field(default_factory=dict)
+    waits: dict[str, list[str]] = field(default_factory=dict)
+    stale: bool = False
+
+
+@dataclass
+class StageOf:
+    """Which dataset's stage `start_stage` and `finish_stage` are about: the round, its buffer, its waiting
+    list (`turns`), the dataset, and the rebuild and the try that name its job and its reservation."""
+
+    issue: int
+    round_id: str
+    buffer_id: str
+    turns: str
+    record: str
+    rebuild: int = 0
+    tries: int = 0
+
+
+@dataclass
+class Started:
+    """What `start_stage` did for a dataset that holds its reservation: its job (`job_id`, in `workspace`) runs
+    under the record's lock, or something `kept` it from starting, and it holds nothing. `kept`: `gone` (the
+    reservation is closed or unknown), `paused` (the operator's switch), `lock` (another owner holds the
+    record's), `quota` (the raw cache is over its quota), `hosts` (its binding names a host the reservation
+    holds no slot on), `reuse` (its pyramid is on disk now) or `failed` (its row and entry are written);
+    `reason` is what its row says."""
+
+    job_id: str = ""
+    workspace: str = ""
+    kept: str = ""
+    reason: str = ""
+
+
+@dataclass
+class Finished:
+    """How a dataset's stage ended. `status`: `servable` (`volumes` registered), `failed`, or `lost` (the
+    record's lock was not the round's when the volumes were registered: what is on disk is looked at again);
+    `reason` is the row's. The reservation is settled and the lock released."""
+
+    status: str = "failed"
+    reason: str = ""
+    volumes: int = 0
+
+
 def round_prefix(issue: int, round_id: str) -> str:
     """What the key of every stage job of the buffer round starts with, and no other round's."""
     return f"buf-{issue}-{round_id}-"
@@ -359,6 +470,18 @@ def job_key(issue: int, round_id: str, record: str, rebuild: int = 0) -> str:
     """csub job key of a dataset's stage job: unique per round, record and rebuild, within csub's 120 characters."""
     stage = f"stage{rebuild}" if rebuild else "stage"
     return f"{round_prefix(issue, round_id)}{stage}{_key_end(record)}"
+
+
+def turn_key(issue: int, round_id: str, record: str, rebuild: int = 0, tries: int = 0) -> str:
+    """The reservation of a dataset's stage job in a round whose jobs wait for their turn: the job's key, and
+    from the second try on one that names the try. It begins and ends as the job's key does."""
+    stage = (f"stage{rebuild}" if rebuild else "stage") + (f"t{tries}" if tries else "")
+    return f"{round_prefix(issue, round_id)}{stage}{_key_end(record)}"
+
+
+def lock_owner(round_id: str, record: str) -> str:
+    """Who a buffer round is when it holds a record's lock."""
+    return f"mia-buffers {round_id} {record}"
 
 
 def job_of(key: str, record: str, number: int | None) -> bool:
