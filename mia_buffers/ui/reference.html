@@ -3872,6 +3872,9 @@ fingerprint is another now. <code>--again</code> runs the named judges anew.</p>
 <p><b>A job that did not end cleanly gave no answer.</b> Nothing is kept as its run, so the report counts no
 abstention for it. The command says <code>not run</code> with the job's record, ends with an error, and the next
 call runs the pair as another job.</p>
+<p><b>A kept run counts while its fingerprint is the one a run would have now.</b> A run of another model,
+question, evidence or program is in no figure of the report, which says how many of a judge's kept runs it left
+out.</p>
 <p><b>The command says a judge's verdict only beside a person's.</b> For an item no person gave a verdict it
 prints <code>kept</code>, so whoever gives that verdict has read no judge's.</p>
 <p><b>The report</b> is printed and written to <code>report.md</code> in the set. It holds, in this order:</p>
@@ -3892,8 +3895,9 @@ without one shows its evidence directory alone.</li>
 <p><b>A judge is measured against a person's verdict</b>, never against another judge.
 <code>judge-compare &lt;set&gt; --expect &lt;item&gt; approve|reject</code> writes a person's verdict into an item,
 names the item's evidence and no judge's answer, and makes the report again from the kept runs.</p>
-<p><b>The line</b> (<code>promotable</code>) is about the sets with a person's verdict. A candidate passes
-when:</p>
+<p><b>The line</b> (<code>promotable</code>) is about the sets with a person's verdict. It is read only where
+the candidate and <code>current</code> each have a run that counts on every one of those sets: totals over
+different sets compare nothing. A candidate passes when:</p>
 <ul>
 <li>at least 30 of the sets it ran were rejected by a person (<code>MIN_REJECTED</code>);</li>
 <li>it approves at most a tenth of those (<code>FLOOR</code>), however <code>current</code> does;</li>

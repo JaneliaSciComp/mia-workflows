@@ -121,6 +121,41 @@ def test_a_candidate_is_measured_against_current(set_dir):
     assert "no kept run of `current` to compare with" in promotable(summarize(set_dir), "astra")
 
 
+def test_the_line_is_read_only_where_both_judges_ran_every_set_a_person_judged(tmp_path):
+    """A candidate with thirty rejected sets, and `current` on one of them: two totals over different sets
+    compare nothing."""
+    set_dir = tmp_path / "set"
+    for at in range(40):
+        said = "reject" if at < 30 else "approve"
+        item = add_item(set_dir, f"item-{at:03d}", said, dataset=at)
+        add_run(item, "astra", said)
+        add_run(item, "current", said, model="vendor/c")
+    assert promotable(summarize(set_dir), "astra") == []
+    for at in range(1, 40):
+        run_file(set_dir / f"item-{at:03d}", "current").unlink()
+    run_file(set_dir / "item-039", "astra").unlink()
+    assert promotable(summarize(set_dir), "astra") == [
+        "`astra` has a run on 39 of the 40 sets a person gave a verdict, and the line is read where it and "
+        "`current` ran every one of them",
+        "`current` has a run on 1 of the 40 sets a person gave a verdict, and the line is read where it and "
+        "`astra` ran every one of them",
+    ]
+
+
+def test_a_kept_run_of_other_evidence_or_another_model_is_not_counted(set_dir):
+    """A run that was due and could not be made again leaves the one before it in the item."""
+    assert summarize(set_dir)["stale"] == {}
+    (set_dir / ITEMS[0] / "evidence" / "c1" / "crop.json").write_text('{"moved": true}')
+    summary = summarize(set_dir, {"astra": "vendor/a", "current": "vendor/c"})  # what a program sends moved
+    assert summary["stale"] == {"astra": 1}
+    assert [summary["judges"][judge]["all"]["sets"] for judge in ("astra", "current")] == [1, 2]
+    text = render(summary)
+    assert "1 kept run of `astra` is not counted" in text and FINDING_OF_LABELLED not in text
+    other = summarize(set_dir, {"astra": "vendor/b"})  # the judge is set to another model now
+    assert other["stale"] == {"astra": 2} and "astra" not in other["judges"]
+    assert promotable(other, "astra") == ["no kept run of `astra`"]
+
+
 def test_findings_are_shown_only_beside_a_persons_verdict(set_dir):
     text = render(summarize(set_dir))
     assert FINDING_OF_LABELLED in text and FINDING_OF_UNLABELLED not in text

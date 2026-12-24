@@ -380,6 +380,10 @@ report. Proposed line for it, on the sets with a person's verdict:
 - its false rejections and abstentions together are no more than `current`'s;
 - on the sets where the two differ, the candidate is right at least as often.
 
+The line is read only where the candidate and `current` each have a run on every set with a person's verdict,
+made with the model, question, evidence and program as they are now. A kept run of anything else is in no
+figure, and the report says how many it left out.
+
 If the kept rounds hold fewer than 30 rejected sets, the report says so and nothing is promoted on it. More
 are then made by a person looking at the listed items, or, not built here, by cutting crops through a
 binding broken on purpose.

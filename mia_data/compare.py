@@ -73,15 +73,18 @@ def _read(path: Path) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def wanted(item: Path, judge: str, model: str) -> dict:
+def wanted(item: Path, judge: str, model: str, digests: dict | None = None) -> dict:
     """The fingerprint a run of `judge` on the item has now. A judge program is presented with the parts it
-    sends; the Claude Code judge reads the evidence's files, so what it is presented with is the evidence."""
+    sends; the Claude Code judge reads the evidence's files, so what it is presented with is the evidence.
+    `digests` keeps what an item's evidence digests to, for a caller that asks about several judges."""
     try:
         question = (item / EVIDENCE_DIR / QUESTION_FILE).read_text()
     except OSError:
         question = ""
-    presented = evidence_digest(item) if judge == CURRENT else presented_digest(item / EVIDENCE_DIR)
-    return fingerprint(model, question, presented)
+    kept, which = ({} if digests is None else digests), (item, judge == CURRENT)
+    if which not in kept:
+        kept[which] = evidence_digest(item) if judge == CURRENT else presented_digest(item / EVIDENCE_DIR)
+    return fingerprint(model, question, kept[which])
 
 
 def due(set_dir: Path, judges: Mapping[str, str], again: bool) -> list[tuple[str, str]]:
@@ -238,13 +241,25 @@ def _bucket(rows: list[tuple[dict, dict]]) -> dict:
     }
 
 
-def summarize(set_dir: Path) -> dict:
-    """The figures of the report, from the set's items and the runs kept in them."""
+def summarize(set_dir: Path, models: Mapping[str, str] | None = None) -> dict:
+    """The figures of the report, from the set's items and the runs kept in them. A kept run counts only while
+    its fingerprint is the one a run would have now: `models` gives each judge's model as it is configured (a
+    judge it does not name is taken at its run's model), and a run of another model, question, evidence or
+    program is counted as stale and in no figure."""
     found = [(item, _read(item / EXPECTED_FILE)) for item in items(set_dir)]
-    runs = {
-        item.name: {file.stem[len("run-") :]: _read(file) for file in sorted(item.glob("run-*.json"))}
-        for item, _ in found
-    }
+    runs: dict[str, dict[str, dict]] = {item.name: {} for item, _ in found}
+    stale: dict[str, int] = {}
+    digests: dict = {}
+    for item, _ in found:
+        for file in sorted(item.glob("run-*.json")):
+            judge, run = file.stem[len("run-") :], _read(file)
+            ran = run.get("fingerprint")
+            ran = ran if isinstance(ran, dict) else {}
+            model = (models or {}).get(judge) or str(ran.get("model") or "")
+            if ran == wanted(item, judge, model, digests):
+                runs[item.name][judge] = run
+            else:
+                stale[judge] = stale.get(judge, 0) + 1
     with_verdict = [expected for _, expected in found if expected.get("verdict") in ("approve", "reject")]
     judges: dict[str, dict] = {}
     for judge in sorted({judge for kept in runs.values() for judge in kept}):
@@ -296,6 +311,7 @@ def summarize(set_dir: Path) -> dict:
             "rejected": sum(expected["verdict"] == "reject" for expected in with_verdict),
         },
         "judges": judges,
+        "stale": dict(sorted(stale.items())),
         "pairs": pairs,
         "then": {"both": len(then), "differ": sum(before != now for before, now in then)} if then else None,
         "differ": differing,
@@ -307,10 +323,21 @@ def promotable(summary: dict, candidate: str) -> list[str]:
     passes the line. The line is about the sets with a person's verdict: at least `MIN_REJECTED` of them
     rejected; the candidate approves at most a tenth of those (`FLOOR`), however `current` does; it approves no
     more of them than `current`, and in no category more by over one; its false rejections and abstentions
-    together are no more than `current`'s; where the two differ, it is right at least as often."""
+    together are no more than `current`'s; where the two differ, it is right at least as often. The candidate
+    and `current` are compared only where each has a run that counts on every set with a person's verdict:
+    totals over different sets compare nothing."""
     judges = summary["judges"]
     if candidate not in judges:
         return [f"no kept run of `{candidate}`"]
+    verdicts = summary["set"]["verdicts"]
+    partly = [
+        f"`{judge}` has a run on {judges[judge]['all']['judged']} of the {verdicts} sets a person gave a verdict, "
+        f"and the line is read where it and `{other}` ran every one of them"
+        for judge, other in ((candidate, CURRENT), (CURRENT, candidate))
+        if judge in judges and judges[judge]["all"]["judged"] < verdicts
+    ]
+    if partly:
+        return partly
     mine, reasons = judges[candidate]["all"], []
     if mine["rejected"] < MIN_REJECTED:
         reasons.append(
@@ -387,6 +414,11 @@ def render(summary: dict) -> str:
             f"| {judge} | {category} | {_figures(bucket)} |" for category, bucket in figures["categories"].items()
         ]
     lines += ["", *(f"- `{judge}`: {figures['model']}" for judge, figures in judges.items())]
+    lines += [
+        f"- {count} kept run{'s' if count > 1 else ''} of `{judge}` {'are' if count > 1 else 'is'} not counted: "
+        "the model, the question, the evidence or the program is another now. Run the judge again."
+        for judge, count in summary["stale"].items()
+    ]
     lines += ["", "## Pairs of judges", "", "Over the sets with a person's verdict that both ran."]
     lines += ["", "| judge | judge | differ | the first right | the second right |", "|---|---|---|---|---|"]
     lines += [

@@ -539,6 +539,8 @@ async def cmd_judge_compare(cfg: Config, args: argparse.Namespace) -> int:
 
     set_dir = cfg.paths.judge_set(args.set)
     report = set_dir / "report.md"
+    # each judge's model as it is set now: a kept run of another model is in no figure of the report
+    configured = {compare.CURRENT: cfg.judge.model, **{name: judge.model for name, judge in cfg.judge.judges.items()}}
     if not compare.items(set_dir):
         print(f"{set_dir} holds no item: `collect-judge-set {args.set}` makes the set", file=sys.stderr)
         return 1
@@ -551,7 +553,7 @@ async def cmd_judge_compare(cfg: Config, args: argparse.Namespace) -> int:
         except ValueError as error:
             print(error, file=sys.stderr)
             return 1
-        report.write_text(compare.render(compare.summarize(set_dir)))
+        report.write_text(compare.render(compare.summarize(set_dir, configured)))
         print(f"{item}: a person's {verdict}\nits evidence: {evidence}\nthe report was made again: {report}")
         return 0
     unknown = [name for name in args.judge if name != compare.CURRENT and name not in cfg.judge.judges]
@@ -565,13 +567,13 @@ async def cmd_judge_compare(cfg: Config, args: argparse.Namespace) -> int:
         )
         print(said, file=sys.stderr)
         return 1
-    judges = {name: cfg.judge.model if name == compare.CURRENT else cfg.judge.judges[name].model for name in args.judge}
+    judges = {name: configured[name] for name in args.judge}
     pairs = compare.due(set_dir, judges, args.again)
     print(f"{len(pairs)} runs due of {len(compare.items(set_dir)) * len(judges)}")
     jobs = CsubJobs(cfg.deployment, cfg.paths.state("jobs"), paths=cfg.paths, gateway=cfg.gateway)
     nonce = str(time.time()) if args.again else ""  # a run made anew is another job than the one kept
     missed = await compare.run_due(cfg, jobs, Registry.from_config(cfg.service), args.set, pairs, judges, nonce)
-    text = compare.render(compare.summarize(set_dir))
+    text = compare.render(compare.summarize(set_dir, configured))
     report.write_text(text)
     print(text, end="")
     return 1 if missed else 0
