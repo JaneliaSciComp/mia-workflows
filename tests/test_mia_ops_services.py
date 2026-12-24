@@ -19,9 +19,18 @@ API_URL = "http://buffer-host.example.org:8765"
 
 
 def write_mia_yaml(
-    tmp_path, address="localhost:7233", managed=True, token_mode=0o600, local_root=None, csub=None, url=API_URL
+    tmp_path,
+    address="localhost:7233",
+    managed=True,
+    token_mode=0o600,
+    local_root=None,
+    csub=None,
+    url=API_URL,
+    gateway=None,
 ):
-    """A mia.yaml; `local_root=""` leaves the key out; `csub` is the text of a csub block."""
+    """A mia.yaml; `local_root=""` leaves the key out; `csub` is the text of a csub block, `gateway` that of a
+    gateway block, with which each autodev has the budget a gateway requires."""
+    budget = ", agent: {max_budget_usd: 5}" if gateway else ""
     (tmp_path / "token").write_text("t" * 64)
     (tmp_path / "token").chmod(token_mode)
     (tmp_path / "harness").mkdir(exist_ok=True)
@@ -36,11 +45,13 @@ def write_mia_yaml(
         f"paths: {{{paths}}}\nharness: {{dir: {tmp_path}/harness}}\n"
         f"service: {{url: {url}, token_file: {tmp_path}/token}}\n"
         "services:\n"
-        "  autodev: {app: autodev, github: {repo: o/r}, temporal: {namespace: autodev}}\n"
-        "  snippets: {app: autodev, github: {repo: o/s2}}\n"
+        f"  autodev: {{app: autodev, github: {{repo: o/r}}, temporal: {{namespace: autodev}}{budget}}}\n"
+        f"  snippets: {{app: autodev, github: {{repo: o/s2}}{budget}}}\n"
         "  mia-data: {app: mia-data, github: {data_repo: o/d}, temporal: {namespace: mia-data}}\n"
         "  mia-buffers: {app: mia-buffers, github: {buffers_repo: o/b, datasets_repo: o/d}, "
-        "temporal: {namespace: mia-buffers}}\n" + (f"csub: {csub}\n" if csub else "")
+        "temporal: {namespace: mia-buffers}}\n"
+        + (f"csub: {csub}\n" if csub else "")
+        + (f"gateway: {gateway}\n" if gateway else "")
     )
     return tmp_path / "mia.yaml"
 
@@ -758,3 +769,18 @@ def test_run_dir_is_host_local(tmp_path, fake, monkeypatch):
     s = make_stack(tmp_path, csub=f"{{run_dir: {tmp_path}/run}}")
     with pytest.raises(SystemExit, match="csub.run_dir"):
         services.service_up(s.services["autodev"], s, Temporal(s))
+
+
+GATEWAY = "{url: 'https://gateway.example.org', key_file: /keys/mia/key, claude_code: /programs/cc/claude}"
+
+
+def test_up_puts_the_gateways_host_into_the_policy(tmp_path, fake):
+    stack = make_stack(tmp_path, gateway=GATEWAY)
+    assert all(svc.cfg.gateway.host == "gateway.example.org" for svc in stack.services.values())
+    assert allowed_patterns(services.ensure_policy(stack).parent)[-1] == "gateway.example.org"
+
+
+def test_up_refuses_a_base_policy_that_opens_a_model_host(tmp_path, fake):
+    (tmp_path / ".config/csub/broker.toml").write_text('[broker]\nallowed_hosts = ["api.anthropic.com"]\n')
+    with pytest.raises(SystemExit, match=r"csub\.base_policy.*api\.anthropic\.com"):
+        services.ensure_policy(make_stack(tmp_path, gateway=GATEWAY))

@@ -2502,7 +2502,8 @@ class BufferService:
         return pools
 
     def _generate_policy(self) -> None:
-        """Write the csub policy: the base policy, every host with an approved row, and the package hosts."""
+        """Write the csub policy: the base policy, every host with an approved row, the package hosts, and the
+        model gateway's host if there is one."""
         check = self.hosts
         assert check is not None
         generate_policy(
@@ -2510,6 +2511,7 @@ class BufferService:
             check.policy_dir,
             check.writable,
             approved=lambda: [*self.ledger.approved_hosts(), *check.network.package_hosts],
+            gateway=check.gateway,
         )
 
     def _act_on(

@@ -1242,25 +1242,36 @@ address is refused.</li>
 </ul>
 <p>With a gateway, autodev's <code>agent.max_budget_usd</code> is required.</p>
 <h3 id="reference-hosts-that-are-never-approved">Hosts that are never approved</h3>
-<p>Two kinds of host stay closed to every job. Neither a person, an agent nor automatic approval opens such a host.
+<p>Some hosts stay closed to every dataset. Neither a person, an agent nor automatic approval opens such a host.
 Nothing approves any of these hosts (<code>HostCheck.never_approved</code>):</p>
 <ul>
 <li>an IP address;</li>
-<li>the deployment's own host, a domain above it or a pattern over it.</li>
+<li>the deployment's own host, a domain above it or a pattern over it;</li>
+<li>in an installation with a <a href="#reference-the-gateway">gateway</a>: the gateway's host and the hosts of the
+model vendors (<code>VENDOR_HOSTS</code> in <code>mia_core/hosts.py</code>), a domain above one or a pattern over
+one.</li>
 </ul>
 <p>The deployment's own hosts are the hosts of <code>service.url</code>, <code>service.public_url</code>, Temporal's
 addresses and the machine's full name.</p>
 <p>csub lets a job that gets a name reach every name under that name. Approving a domain above buffer-api's host would
 therefore open buffer-api's action routes, which take no token.</p>
+<p>The gateway's host is the worker's to give: the job runner adds it to an agent job as the job is submitted, and
+to no other job. A dataset's job is given neither that host nor a pattern over it, whatever rows the table holds
+(<code>HostCheck.usable</code>). The vendors' hosts are given to no job: a model is reached through the gateway
+alone.</p>
 <h3 id="reference-the-policy-file">The policy file</h3>
 <p>The policy file is the list of hosts that the brokers check every job against.
-<code>mia_core.hosts.generate_policy</code> generates the file from three sources:</p>
+<code>mia_core.hosts.generate_policy</code> generates the file from these sources:</p>
 <ul>
 <li>the operator's <code>csub.base_policy</code>;</li>
 <li>every host the table holds as <code>approved</code>, for a dataset or for all;</li>
-<li>the package hosts.</li>
+<li>the package hosts;</li>
+<li>the gateway's host, in an installation with a gateway.</li>
 </ul>
 <p>A pattern adds itself and its domain. The domain is what a job names to csub.</p>
+<p>In an installation with a gateway, an approved host that would open the gateway's host or a vendor's is left out
+of the file. A base policy whose <code>broker.allowed_hosts</code> opens one of them is refused, and the message
+names the entry: the base policy's hosts are every job's.</p>
 <p>buffer-api generates the file when it starts and after every change to the table. If buffer-api cannot write the
 policy for a change, it keeps no row and answers 503.</p>
 <p><code>mia up</code> generates the file before buffer-api starts. It reads the ledger file without writing it

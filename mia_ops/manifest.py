@@ -14,7 +14,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 
 from autodev.config import PROJECT_DIR
-from mia_core.config import CsubCfg, csub_config, manifest_path, read_manifest
+from mia_core.config import CsubCfg, GatewayCfg, csub_config, manifest_path, read_manifest
 
 NAME_RE = re.compile(r"[a-z][a-z0-9-]{1,30}")
 
@@ -38,6 +38,7 @@ class Manifest(BaseModel):
     temporal: TemporalCfg = TemporalCfg()
     services: dict[str, ServiceCfg]
     csub: CsubCfg = CsubCfg()
+    gateway: GatewayCfg | None = None  # the model gateway of every service, when agent jobs go through one
     path: Path  # the file this was loaded from (set by load_manifest)
 
     @model_validator(mode="after")

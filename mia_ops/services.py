@@ -405,7 +405,7 @@ def ensure_policy(stack: Stack) -> Path:
     buffers = next((svc for svc in stack.services.values() if svc.app.package == "mia_buffers"), None)
     ledger_file = buffers.cfg.paths.ledger_file if buffers else None
     if buffers is None or ledger_file is None:
-        return _generate(csub, writable, None)
+        return _generate(stack, writable, None)
     ledger_dir = ledger_file.parent
     for mount in writable:
         if ledger_dir.resolve().is_relative_to(mount.resolve()) or mount.resolve().is_relative_to(ledger_dir.resolve()):
@@ -420,13 +420,16 @@ def ensure_policy(stack: Stack) -> Path:
             sys.exit(f"mia: paths.local_root: {error}")
         return [*(approved_hosts(csub.policy_dir) if hosts is None else hosts), *package_hosts]
 
-    return _generate(csub, writable, approved)
+    return _generate(stack, writable, approved)
 
 
-def _generate(csub: CsubCfg, writable: list[Path], approved: Callable[[], list[str]] | None) -> Path:
+def _generate(stack: Stack, writable: list[Path], approved: Callable[[], list[str]] | None) -> Path:
     """Generate the policy, exiting naming `csub.base_policy` when it is refused."""
+    csub, gateway = stack.manifest.csub, stack.manifest.gateway
     try:
-        return generate_policy(csub.base_policy, csub.policy_dir, writable, approved)
+        return generate_policy(
+            csub.base_policy, csub.policy_dir, writable, approved, gateway=gateway.host if gateway else None
+        )
     except PolicyError as error:
         sys.exit(f"mia: csub.base_policy: {error}")
 

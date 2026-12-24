@@ -4824,6 +4824,17 @@ def test_what_is_never_approved_is_refused(tmp_path, _home, hosts, scope):
     assert _approvals(s) == []
 
 
+def test_the_gateways_host_is_refused_with_the_reason_and_stays_in_the_policy(tmp_path, _home):
+    s, _ = _sharing(tmp_path)
+    s.hosts = dataclasses.replace(s.hosts, gateway="gateway.example.org")
+    refused = _hosts_action(s, {"action": "approve", "hosts": ["gateway.example.org"], "all": True})
+    assert refused[0] == 422 and "is the model gateway's host" in json.dumps(refused[1])
+    assert _hosts_action(s, {"action": "approve", "hosts": ["api.anthropic.com"], "records": ["rec-a"]})[0] == 422
+    assert _approvals(s) == []
+    assert _hosts_action(s, {"action": "approve", "hosts": ["data.example.org"], "all": True})[0] == 200
+    assert allowed_patterns(s.hosts.policy_dir)[-2:] == ["data.example.org", "gateway.example.org"]
+
+
 @pytest.mark.parametrize("host", ["Zenodo.ORG", "a.org.", "a.org:443"])
 def test_a_host_written_differently_is_refused(tmp_path, _home, host):
     s, _ = _sharing(tmp_path)
