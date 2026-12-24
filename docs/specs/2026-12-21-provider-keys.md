@@ -1,6 +1,6 @@
 # MIA: models through the institution's gateway, and judges on other models — Spec
 
-**Status:** v0.5 · 2026-12-23 · draft, not approved. The request is the user's (2026-12-21): agent jobs stop
+**Status:** v0.5 · 2026-12-23 · approved by the user 2026-12-23 and built. The request is the user's (2026-12-21): agent jobs stop
 using the operator's Claude Code login; a crop judge can be set to another vendor's model and compared with
 the judge of today. v0.1 and v0.2 designed a key gateway of our own; they are in this file's history. v0.3
 is the way the user chose (2026-12-22): every model is reached through the institution's LiteLLM, with one
@@ -197,6 +197,11 @@ and posted texts it cleans today, it is applied where a job's words leave the jo
 - to a job record's keys as to its values;
 - to a commit an agent made, before autodev publishes it: one whose changes hold a secret's shape is not
   pushed, and the round fails saying so.
+
+Two things a job writes are acted on as written, so nothing in them is replaced; one that holds such a shape
+is refused. A match's binding fails the match, which names the line: a file whose name has a key's shape is
+never bound under another name. A record fix, which goes to the public catalog as the debugger wrote it, is
+not filed.
 
 A job that prints its environment into its transcript leaves no key in the record. A key that a job encoded
 passes all three (§5.8).
