@@ -121,7 +121,9 @@ is <code>MIA workflows (+https://github.com/JaneliaSciComp/mia-workflows)</code>
 <code>MIA_HARNESS_USER_AGENT</code>.</p></li>
 <li><p><b>A worker's own limits are in <code>temporal</code>.</b></p>
 <p>The number of activities a worker runs at once on its main queue is <code>max_activities</code>. The number of
-cluster jobs it waits for at once on its await queue is <code>max_awaits</code>. A service's block may set its
+cluster jobs it waits for at once on its await queue is <code>max_awaits</code>. The number of buffer rounds the
+buffers worker waits with for their turn, on its turns queue, is <code>max_turns</code>: a round that sources
+holds one place there, and a wait never takes the place of a job's watcher. A service's block may set its
 own.</p>
 <p>A worker may wait for fewer jobs than its requests may run together (<code>max_concurrent_jobs</code> for each
 request in work). It then leaves slots reserved and idle. A worker with few places for activities lets a slow

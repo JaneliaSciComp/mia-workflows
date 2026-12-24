@@ -62,6 +62,20 @@ def job_workers(
     return main, awaits
 
 
+def turn_worker(client: Client, settings: TemporalCfg, turn_queue: str, *, turns: Callable) -> Worker:
+    """The worker of `turns`, the activity in which a round waits for its turn, on a queue of its own with
+    `max_turns` places: however many rounds wait, none takes the place of an activity that watches a job."""
+    from temporalio.worker import Worker
+
+    return Worker(
+        client,
+        task_queue=turn_queue,
+        activities=[turns],
+        max_concurrent_activities=settings.max_turns,
+        graceful_shutdown_timeout=DRAIN,
+    )
+
+
 async def until_stopped(*workers: Any) -> None:
     """Wait until this task is cancelled (the worker process's SIGTERM), then stop the workers together: all
     take no new task from that moment and share one DRAIN. Left to `async with`, each would drain after the

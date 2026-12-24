@@ -31,6 +31,7 @@ temporal:
   poll_minutes: 2
   # max_activities: 32   # activities a worker runs at once; one that publishes or submits holds a place meanwhile
   # max_awaits: 100      # cluster jobs a worker waits for at once: at least the jobs its requests may run together
+  # max_turns: 100       # buffer rounds the buffers worker waits with for their turn: at least the rounds that source
   # ui_url: https://host.example.org:8443   # the Temporal web UI; the buffers page links each dataset's workflow
 
 # GitHub: who the services act as, and the repos every service reads. `auth: token` runs as you with

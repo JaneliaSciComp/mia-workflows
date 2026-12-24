@@ -25,7 +25,7 @@ from autodev.cli import _client, _setup_logging, apply_schedule, run_checks
 from mia_core.fs import require_local_dir, require_secret_file
 from mia_core.layout import mounts
 from mia_core.registry import Registry, RegistryError, read_token, report_worker
-from mia_core.temporal import job_workers, until_stopped
+from mia_core.temporal import job_workers, turn_worker, until_stopped
 from mia_data.cli import _gh, _github_clients
 from mia_data.jobspec import harness_env, harness_pin
 
@@ -138,7 +138,8 @@ def _register(args: argparse.Namespace) -> int:
 
 
 async def cmd_worker(cfg: Config, args: argparse.Namespace | None = None) -> int:
-    """Run the Temporal workers until SIGTERM: one for the workflows and short activities, one for the job waits."""
+    """Run the Temporal workers until SIGTERM: one for the workflows and short activities, one for the job waits,
+    one for the rounds that wait for their turn."""
 
     from autodev.jobs import CsubJobs
 
@@ -164,17 +165,19 @@ async def cmd_worker(cfg: Config, args: argparse.Namespace | None = None) -> int
         activities=activities.all(),
         watch=activities.await_job,
     )
+    turns = turn_worker(client, cfg.temporal, cfg.task_queue + "-turns", turns=activities.await_turn)
     task = asyncio.current_task()
     assert task is not None  # we are inside the worker coroutine
     asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, task.cancel)
     print(
-        f"worker up as {bot}: {cfg.temporal.address} ns={cfg.temporal.namespace} queues {cfg.task_queue}, {cfg.await_queue}"
+        f"worker up as {bot}: {cfg.temporal.address} ns={cfg.temporal.namespace} "
+        f"queues {cfg.task_queue}, {cfg.await_queue}, {turns.task_queue}"
     )
     # the code this worker's activities were loaded from: the repair agent says when a restart is owed
     report = asyncio.create_task(report_worker(activities.registry, cfg.task_queue, log, paths=cfg.paths))
     try:
-        async with main_worker, await_worker:
-            await until_stopped(main_worker, await_worker)
+        async with main_worker, await_worker, turns:
+            await until_stopped(main_worker, await_worker, turns)
     except asyncio.CancelledError:
         print("worker shutting down")
     finally:
