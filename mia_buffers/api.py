@@ -3830,7 +3830,7 @@ def page_meta(cfg: Config) -> dict:
         "snippet_address_pattern": paths.SNIPPET_ADDRESS_RE,
         "quota": cfg.quota.model_dump(),
         "keeper": cfg.keeper.model_dump(),
-        "sourcing": {"parallel": cfg.sourcing.parallel},
+        "sourcing": {"parallel": cfg.autonomy.root.max_concurrent_jobs},  # the jobs a round runs at once
         "host_slots": cfg.network.host_slots.model_dump(),
         "auto_approve": cfg.network.auto_approve,
         "lines": LINES,

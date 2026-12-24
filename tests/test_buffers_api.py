@@ -1043,7 +1043,7 @@ def test_meta_route(tmp_path):
     assert set(meta) | {"disk"} == set(empty) and meta["buffers_repo"] == cfg.github.buffers_repo
     assert (meta["datasets_repo"], meta["catalog_repo"]) == (cfg.github.datasets_repo, cfg.github.catalog_repo)
     assert meta["service_url"] == cfg.service.url
-    assert meta["sourcing"] == {"parallel": cfg.sourcing.parallel}
+    assert meta["sourcing"] == {"parallel": cfg.autonomy.root.max_concurrent_jobs}
     assert meta["host_slots"] == {"start": 3, "max": 12, "adaptive": False}
     assert meta["datasets_workflow_url"] is None
     cfg.temporal.ui_url = "https://temporal.example.org:8443/"
