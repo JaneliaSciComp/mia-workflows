@@ -33,6 +33,7 @@ from mia_buffers.hosts import HostCheck
 from mia_buffers.jobspec import artifact_id, plane_round
 from mia_buffers.ledger import Ledger
 from mia_buffers.models import (
+    LOCK_LAPSED,
     NO_HOST_SLOT,
     NOT_PREPARED,
     PAUSED,
@@ -3091,6 +3092,30 @@ async def test_finish_stage_registers_settles_and_releases(acts, server, monkeyp
     budget = acts.registry.budget(root)
     assert budget["open"] == {} and budget["jobs"] == 1 and budget["fetched_bytes"] == 4096
     assert f"`{U937}` is servable: 1 volume(s) registered with buffer `{ROUND}`." in posted(acts)[-1]
+
+
+async def test_finish_stage_that_runs_again_settles_and_registers_nothing_twice(acts, server, monkeypatch, tmp_path):
+    """A worker stopped after `finish_stage` did its work and before Temporal had its answer: the activity runs
+    again, without the record's lock, which the first run released. It settles and registers nothing and says
+    that the lock is not the round's; the round then registers the pyramid as one that is on disk, under the
+    lock. The job is settled once and the volume registered once."""
+    _, root = await stepping(acts, monkeypatch, tmp_path)
+    await acts.read_bindings(7, ROUND, ROUND, [U937])
+    await given(acts, root)
+    started = await acts.start_stage(step_of())
+    building = acts._building_dir(ROUND, U937)
+    building.rmdir()
+    write_stage_json(building, artifact_id=acts._artifact(ROUND, U937))
+    assert await acts.finish_stage(step_of(), started.job_id, "DONE", 0) == Finished("servable", volumes=1)
+    entries, volumes = len(posted(acts)), acts.registry.volumes(ROUND)
+    assert await acts.finish_stage(step_of(), started.job_id, "DONE", 0) == Finished("lost", LOCK_LAPSED)
+    budget = acts.registry.budget(root)
+    assert budget["open"] == {} and budget["jobs"] == 1 and len(posted(acts)) == entries
+    assert acts.registry.volumes(ROUND) == volumes and board(acts)[U937] == ("servable", "")
+    assert await acts.reuse_stages(7, ROUND, ROUND, [U937]) == [Reused(U937, "servable", volumes=1)]
+    assert await acts.reuse_stages(7, ROUND, ROUND, [U937]) == [Reused(U937, "servable", volumes=1)]  # and again
+    assert acts.registry.volumes(ROUND) == volumes and lock_dir(acts.cfg).holder("raw", U937) is None
+    assert acts.registry.budget(root)["jobs"] == 1
 
 
 async def test_finish_stage_fails_a_dataset_whose_job_or_start_failed(acts, server, monkeypatch, tmp_path):
