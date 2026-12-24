@@ -431,7 +431,8 @@ async def cmd_schedule(cfg: Config, args: argparse.Namespace) -> int:
 async def cmd_collect_judge_set(cfg: Config, args: argparse.Namespace) -> int:
     """Build a crop-judge evaluation set, `Layout.judge_set(<set>)`, from rounds whose crop and verify workspaces
     are still on disk: the crop sets a person gave a verdict on, or with `--judged <n>` the newest n the live crop
-    judge judged, with a person's verdict or none. An item is `<set>/<item>/evidence/`, built by the function a
+    judge judged, with a person's verdict or none. A person's verdict on a snippet PR head is the verdict on the
+    crop set made from that head. An item is `<set>/<item>/evidence/`, built by the function a
     round builds its judge's evidence with, and `expected.json`: the person's newest verdict (`verdict`, null
     where there is none), the category `<modality family>/<label kind>`, the dataset, the evidence's digest, the
     presented one (what a judge program sends of it) and, where an assessment of the live judge has that
@@ -452,15 +453,34 @@ async def cmd_collect_judge_set(cfg: Config, args: argparse.Namespace) -> int:
         return 1
     out = cfg.paths.judge_set(args.set)
     out.mkdir(parents=True, exist_ok=True)
-    rows = Registry.from_config(cfg.service).assessments(subject_kind="crop_set", gate="crops", limit=1000)
-    person: dict[str, dict] = {}  # the newest verdict a person gave each set
+    registry = Registry.from_config(cfg.service)
+    rows: list[dict] = []
+    while True:  # the newest first, a thousand at a time, which is the most the route gives
+        page = registry.assessments(gate="crops", limit=1000, before=rows[-1]["id"] if rows else None)
+        rows += page
+        if len(page) < 1000 or len(rows) >= 50_000:
+            break
+    person: dict[str, dict] = {}  # the newest verdict a person gave each crop set
+    on_head: dict[str, dict] = {}  # snippets commit (12 hex digits) -> the newest a person gave that PR head
     judged: dict[str, list[dict]] = {}  # what the live judge said of each set, the newest first
-    for row in rows:  # newest first
-        if str(row.get("by", "")).startswith("human:") and row.get("verdict") in ("approve", "reject"):
-            person.setdefault(row["subject"]["ref"], row)
-        elif row.get("by") == "judge":
-            judged.setdefault(row["subject"]["ref"], []).append(row)
-    chosen = list(judged)[: args.judged] if args.judged is not None else list(person)[: args.limit]
+    for row in rows:
+        subject = row.get("subject") or {}
+        kind, ref, by = subject.get("kind"), str(subject.get("ref") or ""), str(row.get("by", ""))
+        human = by.startswith("human:") and row.get("verdict") in ("approve", "reject")
+        if kind == "crop_set" and human:
+            person.setdefault(ref, row)
+        elif kind == "crop_set" and by == "judge":
+            judged.setdefault(ref, []).append(row)
+        elif kind == "pr_head" and human:
+            on_head.setdefault(ref[:12], row)
+
+    def said_by_a_person(ref: str) -> dict | None:
+        """A person's verdict on the set: one given the set, else one given the snippet PR head it was made
+        from, where the verdict on a new snippet's crops is recorded."""
+        return person.get(ref) or on_head.get((set_commit(ref) or ("",))[0])
+
+    with_verdict = [ref for ref in dict.fromkeys([*person, *judged]) if said_by_a_person(ref)]
+    chosen = list(judged)[: args.judged] if args.judged is not None else with_verdict[: args.limit]
     made, rejected, verdicts = 0, 0, 0
     datasets: set[int] = set()
     for ref in chosen:
@@ -500,7 +520,7 @@ async def cmd_collect_judge_set(cfg: Config, args: argparse.Namespace) -> int:
         except (OSError, ValueError):
             before = {}
         built = build_evidence(item, f"{prompt_text('crops')}\n{crops}", items, author_workspace=round_ws / "match-1")
-        said = person.get(ref) or (before if before.get("verdict") else {})  # a verdict given here stays
+        said = said_by_a_person(ref) or (before if before.get("verdict") else {})  # a verdict given here stays
         expected = {
             "verdict": said.get("verdict"),
             "category": category,

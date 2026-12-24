@@ -3846,7 +3846,8 @@ operator's switches, the pause and the root budget, outrank it.</p>
 <ul>
 <li><code>mia exec mia-data collect-judge-set &lt;set&gt;</code> builds an evaluation set of the crop judge from
 rounds whose workspaces are on disk: the crop sets a person gave a verdict on, or with <code>--judged &lt;n&gt;</code>
-the newest n the live judge judged, with a person's verdict or none. An item holds the evidence, built by the
+the newest n the live judge judged, with a person's verdict or none. A person's verdict on a snippet PR head is
+the verdict on the crop set made from that head. An item holds the evidence, built by the
 function a round uses, and <code>expected.json</code>: the person's verdict or none, the category, the dataset,
 the evidence's digest, the presented digest, and under <code>judged_then</code> what the live judge said of
 exactly that evidence, where an assessment has its digest. The command says how many items a person rejected

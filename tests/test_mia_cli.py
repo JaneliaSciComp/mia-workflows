@@ -267,11 +267,11 @@ def _kept_round(cfg, issue: int, round_id: str, sha: str, attempt: int = 1, plan
     return said
 
 
-def _verdict(ref: str, verdict: str, by: str, at: float, **more) -> dict:
+def _verdict(ref: str, verdict: str, by: str, at: float, kind: str = "crop_set", **more) -> dict:
     from mia_core.judge import policy
 
     return policy.new_assessment(
-        gate="crops", subject_kind="crop_set", subject_ref=ref, verdict=verdict, by=by, at=at, **more
+        gate="crops", subject_kind=kind, subject_ref=ref, verdict=verdict, by=by, at=at, **more
     )
 
 
@@ -377,6 +377,21 @@ def test_a_set_of_the_newest_judged_sets_says_what_the_live_judge_said_then(monk
 
 
 FINDING = "the overlay is shifted by a row"
+
+
+def test_a_persons_verdict_on_a_snippet_pr_head_is_the_verdict_on_its_crop_set(monkeypatch, tmp_path, capsys):
+    """The crops of a new snippet are judged on its pull request's head: the person's verdict is recorded on the
+    head, the crop judge's on the crop set made from it."""
+    ref = "i5-e15:i5-e15-" + "5" * 12
+    rows = [_verdict(ref, "approve", "judge", 10.0), _verdict("5" * 40, "reject", "human:a", 20.0, kind="pr_head")]
+    cfg = _collecting(monkeypatch, tmp_path, rows)
+    _kept_round(cfg, 5, "i5-e15", "5" * 40, plane=5)
+    assert main(["collect-judge-set", "heads"]) == 0
+    assert "1 items" in capsys.readouterr().out
+    expected = json.loads((cfg.paths.judge_set("heads") / ref.replace(":", "_") / "expected.json").read_text())
+    assert (expected["verdict"], expected["by"], expected["subject"]) == ("reject", "human:a", ref)
+    assert main(["collect-judge-set", "newest", "--judged", "1"]) == 0
+    assert "1 rejected by a person" in capsys.readouterr().out
 
 
 def _judge_set(monkeypatch, tmp_path):
