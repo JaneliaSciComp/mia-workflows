@@ -13,13 +13,15 @@ import inspect
 import logging
 import os
 import re
+import shlex
 import shutil
 import threading
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from mia_core.config import GatewayCfg
 from mia_core.hosts import csub_hosts
 from mia_core.jobrecord import usage_of, write_finished, write_submitted
 from mia_core.layout import Layout
@@ -85,6 +87,32 @@ class JobSpec:
     transcript_file: str | None = None
 
 
+def through_gateway(spec: JobSpec, gateway: GatewayCfg | None) -> JobSpec:
+    """An agent job as it runs on the gateway's key and not on the account's Claude login: no agent mode, so
+    nothing of the login is bound into it; the directories of the key and of Claude Code's program read-only;
+    the gateway's host as the last it may reach; and a command that reads the key from its file before
+    anything else. The key is in no request, no environment a job is submitted with and no command line. Any
+    other job, and every job of an installation with no gateway, is returned as it is."""
+    if gateway is None or spec.agent != "claude":
+        return spec
+    key_file, program_dir = shlex.quote(str(gateway.key_file)), shlex.quote(str(gateway.claude_code.parent))
+    reads_key = (
+        f'export PATH={program_dir}:"$PATH"\n'
+        f"export ANTHROPIC_BASE_URL={shlex.quote(gateway.url)} CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1\n"
+        f'ANTHROPIC_AUTH_TOKEN="$(tr -d \'[:space:]\' < {key_file})" && [ -n "$ANTHROPIC_AUTH_TOKEN" ] \\\n'
+        '  || { echo "the gateway\'s key cannot be read" >&2; exit 1; }\n'
+        "export ANTHROPIC_AUTH_TOKEN\n"
+    )
+    mounts = [str(gateway.key_file.parent), str(gateway.claude_code.parent)]
+    return replace(
+        spec,
+        agent=None,
+        command=reads_key + spec.command,
+        ro_mounts=[*spec.ro_mounts, *(mount for mount in mounts if mount not in spec.ro_mounts)],
+        allow_hosts=[*(host for host in spec.allow_hosts if host != gateway.host), gateway.host],
+    )
+
+
 def csub_client(session: str) -> csub.Client:
     """A csub client bound to `session`, which groups a deployment's jobs on the broker."""
     import csub
@@ -124,8 +152,9 @@ class CsubJobs:
         sleep: Callable[[float], Any] = asyncio.sleep,
         poll_s: float = 60.0,
         paths: Layout | None = None,
+        gateway: GatewayCfg | None = None,
     ):
-        self.session, self.id_dir, self.paths = session, Path(id_dir), paths
+        self.session, self.id_dir, self.paths, self.gateway = session, Path(id_dir), paths, gateway
         self._factory = client_factory or (lambda: csub_client(session))
         self._client: Gated | None = None
         self._asked: dict[str, list[asyncio.Future]] = {}  # per job id, the waits that asked for its status
@@ -158,6 +187,7 @@ class CsubJobs:
         if callable(spec):
             built = spec()
             spec = await built if inspect.isawaitable(built) else built
+        spec = through_gateway(spec, self.gateway)
         self._keep_records_apart(key, spec)
         request = {
             "command": spec.command,

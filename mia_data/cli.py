@@ -343,7 +343,7 @@ async def cmd_test_pr(cfg: Config, args: argparse.Namespace) -> int:
         activities = Activities(
             cfg,
             *clients,
-            jobs=CsubJobs(cfg.deployment, cfg.paths.state("jobs"), paths=cfg.paths),
+            jobs=CsubJobs(cfg.deployment, cfg.paths.state("jobs"), paths=cfg.paths, gateway=cfg.gateway),
             bot=await bot_login(cfg),
         )
         return await run_test_pr(activities, args.pr, Path(args.binding), args.record)
@@ -367,7 +367,7 @@ async def cmd_worker(cfg: Config, args: argparse.Namespace) -> int:
     activities = Activities(
         cfg,
         *clients,
-        jobs=CsubJobs(cfg.deployment, cfg.paths.state("jobs"), paths=cfg.paths),
+        jobs=CsubJobs(cfg.deployment, cfg.paths.state("jobs"), paths=cfg.paths, gateway=cfg.gateway),
         bot=bot,
         client=client,
         catalog_writer=writer,

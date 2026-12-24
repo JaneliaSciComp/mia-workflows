@@ -302,6 +302,7 @@ class AgentJobs:
             sleep,
             poll_s,
             paths=cfg.paths,
+            gateway=cfg.gateway,
         )
 
     async def submit(
