@@ -356,6 +356,16 @@ def test_gateway_block_refused(bad):
         GatewayCfg(**{**GATEWAY, **bad})
 
 
+def test_a_service_cannot_set_a_gateway_of_its_own():
+    """`mia up` checks the installation's gateway: its key file, its program, the models it lists. A worker
+    with another one would run on what nobody checked."""
+    manifest = {"gateway": GATEWAY, "services": {"mia-data": {"app": "mia-data", "gateway": {"url": "https://x.org"}}}}
+    with pytest.raises(ValueError, match=r"services\.mia-data\.gateway"):
+        service_config(manifest, "mia-data")
+    del manifest["services"]["mia-data"]["gateway"]
+    assert service_config(manifest, "mia-data")["gateway"] == GATEWAY
+
+
 def test_booked():
     from mia_core.config import AutonomyCfg
 

@@ -336,6 +336,10 @@ def service_config(manifest: dict, name: str) -> dict:
     for key, value in block.items():
         if key == "app":
             continue
+        if key == "gateway":  # `mia up` checks one gateway: its key, its program, the models it lists
+            raise ValueError(
+                f"services.{name}.gateway: the gateway is the installation's; set `gateway` at the top of mia.yaml"
+            )
         if not isinstance(value, dict):
             raise ValueError(f"services.{name}.{key}: a service block holds sections; {key!r} is not a mapping")
         shared = result.get(key) or {}
