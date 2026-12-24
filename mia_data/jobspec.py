@@ -612,20 +612,26 @@ def verify_job(cfg: Config, args: JobArgs, crops_dir: Path, existing: Path | Non
 
 
 def judge_job(cfg: Config, args: JobArgs) -> JobSpec:
-    """The judge (spec autonomous-gates §4) over `<workspace>/evidence/`, which prepare_judge wrote: Claude Code
-    with read-only tools, or the program of the named judge the crops gate is given to (`judge.crops.by`) where
-    prepare_judge left it in the workspace. No hosts of its own (the model's come with the agent mode: the
-    gateway's from the job runner, else Anthropic's from the csub policy's [agents] table), no dataset cache, no
-    snippet snapshot: it looks at evidence and writes one JSON verdict."""
+    """A round's judge over `<workspace>/evidence/`, which prepare_judge wrote: the named judge the crops gate is
+    given to (`judge.crops.by`) where prepare_judge left its program in the workspace, else the Claude Code
+    judge."""
     by = cfg.judge.crops.by
     named = by is not None and (Path(args.workspace) / PROGRAM_FILE).is_file()
+    return judge_spec(cfg, Path(args.workspace), args.pins, by if named else None)
+
+
+def judge_spec(cfg: Config, workspace: Path, pins: HarnessPinned, by: str | None) -> JobSpec:
+    """The judge (spec autonomous-gates §4) over `<workspace>/evidence/`: Claude Code with read-only tools, or
+    with `by` the program of that named judge, which the workspace holds. No hosts of its own (the model's come
+    with the agent mode: the gateway's from the job runner, else Anthropic's from the csub policy's [agents]
+    table), no dataset cache, no snippet snapshot: it looks at evidence and writes one JSON verdict."""
     return _spec(
         cfg,
         "judge",
-        Path(args.workspace),
-        args.pins,
+        workspace,
+        pins,
         program_command(by, cfg.judge.judges[by].model)
-        if by is not None and named
+        if by is not None
         else judge_command(cfg.judge.model, cfg.judge.max_budget_usd),
         [],
         [],

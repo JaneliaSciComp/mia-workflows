@@ -162,6 +162,29 @@ given the key's directory: its repair agent asks the gateway for its models.</p>
 that starts after the rename reads the new key. Nothing is restarted.</p>
 <p><b>To go back to the login</b>, remove the block, restore the policy's <code>[agents]</code> table, set the
 model names the login knows, and restart.</p>
+<h3 id="admin-compare-judges">Compare crop judges before changing one</h3>
+<p>A crop judge is changed on a report, never on a guess. The report runs each judge over the same crop sets and
+counts it against a person's verdict. Both commands run on the service host, as
+<code>mia exec mia-data &lt;command&gt;</code>.</p>
+<ol>
+<li><p><b>Name the candidates</b> under <code>judge.judges</code>, each with a model of the gateway, and
+restart.</p></li>
+<li><p><b>Collect a set.</b> <code>collect-judge-set &lt;set&gt; --judged 60</code> takes the newest 60 crop sets
+the live judge judged whose workspaces are still on disk. It says how many of them a person rejected.</p></li>
+<li><p><b>Run the judges.</b>
+<code>judge-compare &lt;set&gt; --judge current --judge &lt;name&gt; …</code> runs each judge on each item as a
+job and prints the report, which is also <code>report.md</code> in the set. <code>current</code> is the judge of
+the <code>judge</code> block. A second call runs only what is missing or out of date.</p></li>
+<li><p><b>Give the missing verdicts.</b> The report lists the items on which judges differ. Where no person gave
+a verdict it names the item's evidence and no judge's answer. Look at the evidence, then write the verdict:
+<code>judge-compare &lt;set&gt; --expect &lt;item&gt; approve</code> or <code>reject</code>.</p></li>
+<li><p><b>Read the line.</b> For each candidate the report says whether it passes, and why not. A set with
+fewer than 30 crop sets that a person rejected decides nothing.</p></li>
+<li><p><b>Change the judge</b> by setting <code>judge.crops.by</code> to the candidate's name, and
+restart.</p></li>
+</ol>
+<p>The runs are charged to the budget root <code>judge-set:&lt;set&gt;</code>. What the report counts and what the
+line asks: <a href="#docs/reference/comparing-judges">Comparing judges</a>.</p>
 <h3 id="admin-connect">Connect workers and clients</h3>
 <p>The workers, the page and the training clients all reach buffer-api by an address.</p>
 <p>Set <code>service.url</code> to the host and port where the API listens. Test reachability from the worker

@@ -111,11 +111,11 @@ over the gate's evidence. It earns authority in three steps, per gate, and nothi
    pushed head (a PR comment headed "Review judge", no `/approve` line), mia-data's crop judge after each passing set
    (a comment under the crop table). Both write an assessment `by: judge`; the person's verdict still decides. Watch the
    **Decisions** tab of the buffers page: per gate, how many subjects were judged and whether the newest human verdict
-   agrees. Build an evaluation set from the human-reviewed rounds on disk and score the judge offline:
+   agrees. Build an evaluation set from the judged rounds on disk and run the judge over it, as jobs:
 
    ```
-   pixi run mia exec mia-data collect-judge-set /path/to/eval-crops
-   pixi run mia judge eval crops /path/to/eval-crops            # per category: agree, false approve, false reject, abstain
+   pixi run mia exec mia-data collect-judge-set eval-crops --judged 60
+   pixi run mia exec mia-data judge-compare eval-crops --judge current   # per category: agrees, false approvals, false rejections, abstains
    ```
 
    Twenty live rounds without a false approval, and none on the evaluation set, is the bar the spec sets; no

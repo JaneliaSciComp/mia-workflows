@@ -3835,7 +3835,6 @@ operator's switches, the pause and the root budget, outrank it.</p>
 <p>The Decisions tab pairs each judge verdict with the newest human verdict on the same subject
 (<code>Ledger.agreement</code>).</p>
 <ul>
-<li><code>mia judge eval &lt;gate&gt; &lt;dir&gt;</code> scores a judge over an evaluation set.</li>
 <li><code>mia exec mia-data collect-judge-set &lt;set&gt;</code> builds an evaluation set of the crop judge from
 rounds whose workspaces are on disk: the crop sets a person gave a verdict on, or with <code>--judged &lt;n&gt;</code>
 the newest n the live judge judged, with a person's verdict or none. An item holds the evidence, built by the
@@ -3843,7 +3842,53 @@ function a round uses, and <code>expected.json</code>: the person's verdict or n
 the evidence's digest, the presented digest, and under <code>judged_then</code> what the live judge said of
 exactly that evidence, where an assessment has its digest. The command says how many items a person rejected
 and how many datasets the items are of.</li>
+<li><code>mia exec mia-data judge-compare &lt;set&gt; --judge &lt;name&gt; …</code> runs judges over the set and
+reports them against a person's verdict (<a href="#docs/reference/comparing-judges">Comparing judges</a>).</li>
 </ul>
+<h3 id="reference-comparing-judges">Comparing judges</h3>
+<p><code>judge-compare</code> (<code>mia_data/compare.py</code>) runs each named judge over each item of an
+evaluation set. <code>current</code> is the Claude Code judge of the <code>judge</code> block. Any other name is
+one of <code>judge.judges</code>.</p>
+<p><b>A run is a job</b> of the mia-data service, in a workspace of its own under
+<code>judge-runs/&lt;set&gt;/&lt;item&gt;/</code>. The workspace holds a copy of the item's evidence and, for a
+named judge, the judge program. No job mounts the set, where the person's verdict and the other judges' answers
+are. A run is reserved and settled under the budget root <code>judge-set:&lt;set&gt;</code> like a round's judge,
+and eight runs of a set run at a time.</p>
+<p><b>The command keeps the answer in the item</b>, as <code>run-&lt;judge&gt;.json</code>: the verdict as policy
+reads it (<code>read_verdict</code>, <code>effective_verdict</code>, with the coverage rule), the findings, the
+cost, the seconds the job ran, and the run's fingerprint. The fingerprint names four things: the model, the
+question's sha256, what the judge was presented with (the presented digest of a named judge, the evidence's digest
+for <code>current</code>) and the program's version. A second call runs the pairs with no kept run and those whose
+fingerprint is another now. <code>--again</code> runs the named judges anew.</p>
+<p><b>The report</b> is printed and written to <code>report.md</code> in the set. It holds, in this order:</p>
+<ul>
+<li>the set: its items, the datasets they are of, how many have a person's verdict and how many of those a person
+rejected;</li>
+<li>each judge, in all and for each category (modality and label kind): its sets and their datasets, agreement
+with the person, false approvals (of the sets a person rejected), false rejections (of those a person approved),
+abstentions, mean cost and mean time;</li>
+<li>each pair of judges, over the sets with a person's verdict: on how many the two differ, and on how many of
+those each was right;</li>
+<li>the live judge then against <code>current</code> now, over the items whose <code>judged_then</code> is there:
+how often the same judge differs from itself;</li>
+<li>the line for each candidate;</li>
+<li>the sets on which judges differ. An item with a person's verdict shows each judge's findings. An item
+without one shows its evidence directory alone.</li>
+</ul>
+<p><b>A judge is measured against a person's verdict</b>, never against another judge.
+<code>judge-compare &lt;set&gt; --expect &lt;item&gt; approve|reject</code> writes a person's verdict into an item,
+names the item's evidence and no judge's answer, and makes the report again from the kept runs.</p>
+<p><b>The line</b> (<code>promotable</code>) is about the sets with a person's verdict. A candidate passes
+when:</p>
+<ul>
+<li>at least 30 of the sets it ran were rejected by a person (<code>MIN_REJECTED</code>);</li>
+<li>it approves at most a tenth of those (<code>FLOOR</code>), however <code>current</code> does;</li>
+<li>it approves no more of them than <code>current</code>, and in no category more by over one;</li>
+<li>its false rejections and abstentions together are no more than <code>current</code>'s;</li>
+<li>on the sets where the two differ, it is right at least as often.</li>
+</ul>
+<p>The report says each reason a candidate does not pass. A person changes the judge, by
+<code>judge.crops.by</code>.</p>
 <h3 id="reference-revocation-deletes-nothing-and-stops-everything">Dataset revocation and quarantine</h3>
 <p>A revocation withdraws the approval of a dataset's saved crops. It deletes nothing. It marks the dataset's row and
 quarantines the artifacts staged from the record, and no buffer draws from them afterwards.</p>

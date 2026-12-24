@@ -179,40 +179,13 @@ def test_pause_and_resume_edit_the_manifest(tmp_path, monkeypatch):
     assert cli.main(["resume"]) == 0 and "pause: false" in manifest.read_text()
 
 
-def test_judge_eval_cli(tmp_path, monkeypatch, capsys):
-    from mia_core.judge.eval import EvalRow
-    from mia_ops import cli as ops_cli
-
+def test_mia_judge_is_no_command(tmp_path, monkeypatch):
+    """A judge is run in one way: `mia exec mia-data judge-compare`, as jobs."""
     manifest = tmp_path / "mia.yaml"
-    manifest.write_text("judge: {model: opus, min_confidence: 0.5}\nservices: {}\n")
+    manifest.write_text("services: {}\n")
     monkeypatch.setenv("MIA_CONFIG", str(manifest))
-    seen = {}
-
-    def evaluate(eval_dir, cfg, *, limit=None, run=None, suspect_rejects=False):
-        seen.update(
-            dir=eval_dir,
-            model=cfg.model,
-            min_confidence=cfg.min_confidence,
-            limit=limit,
-            suspect_rejects=suspect_rejects,
-        )
-        return [
-            EvalRow("a", "confocal/none", "approve", "approve", 0.9, 0.2),
-            EvalRow("b", "confocal/none", "reject", "approve", 0.8, None),
-        ]
-
-    monkeypatch.setattr(ops_cli.judge_eval, "evaluate", evaluate)
-    assert ops_cli.main(["judge", "eval", "crops", str(tmp_path / "set"), "--limit", "2", "--model", "haiku"]) == 0
-    assert seen == {
-        "dir": tmp_path / "set",
-        "model": "haiku",
-        "min_confidence": 0.5,
-        "limit": 2,
-        "suspect_rejects": True,  # the crops gate sends a suspect set back
-    }
-    out = capsys.readouterr().out
-    assert "a\tconfocal/none\texpected approve\tgot approve\t0.9\t$0.20" in out and "\tgot approve\t0.8\t-" in out
-    assert "| confocal/none | 2 | 1 | 1 | 0 | 0 |" in out and "| all | 2 | 1 | 1 | 0 | 0 |" in out
+    with pytest.raises(SystemExit):
+        cli.main(["judge", "eval", "crops", str(tmp_path / "set")])
 
 
 def test_release_is_parsed_without_a_manifest(monkeypatch):

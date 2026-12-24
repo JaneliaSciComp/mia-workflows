@@ -20,12 +20,14 @@ from mia_core.jobrecord import STREAM_FLAGS, TRANSCRIPT_FILE, keep_result
 from mia_core.untrusted import read_untrusted
 
 from .request import fenced_text as fenced_text  # one definition, in the file a judge's job runs by itself
+from .schema import MAX_FINDINGS, Verdict, parse_verdict, uncovered
 
 EVIDENCE_DIR = "evidence"
 QUESTION_FILE = "question.md"
 LIST_FILE = "evidence.json"
 MAX_FILE_BYTES = 64 << 20
-PROGRAM_FILE = "judge_request.py"  # a named judge's program in its workspace: a copy of `request.py`
+PROGRAM_FILE = "judge_request.py"  # a named judge's program in its workspace: a copy of `PROGRAM_SOURCE`
+PROGRAM_SOURCE = Path(__file__).with_name("request.py")
 JUDGE_NAME_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")  # a named judge, as the configuration names one
 JUDGE_TOOLS = "Read,Glob,Grep"  # what a judge may do: look. No Bash, no Write, no network of its own.
 
@@ -171,3 +173,19 @@ def read_claude_json(workspace: Path) -> tuple[str, float | None, str]:
     usage = data.get("modelUsage")
     model = next((key for key in usage if isinstance(key, str)), "") if isinstance(usage, dict) else ""
     return data["result"], float(cost) if isinstance(cost, (int, float)) and not isinstance(cost, bool) else None, model
+
+
+def read_verdict(workspace: Path, crops: bool) -> tuple[Verdict, float | None, str]:
+    """(the verdict a judge left in its workspace, what the job cost, the model that answered). A missing or
+    unreadable verdict is an `escalate` that says so, never an error. So is a verdict of the crops gate (`crops`)
+    whose findings are not exactly the set's crops, one each (`uncovered`): what the judge did say is kept as its
+    findings."""
+    text, cost, model = read_claude_json(workspace)
+    listed = crop_ids(workspace) if crops else []
+    try:
+        verdict = parse_verdict(text, max(MAX_FINDINGS, len(listed)))
+    except ValueError as error:
+        verdict = Verdict("escalate", 0.0, (), f"unreadable verdict: {str(error)[:400]}")
+    if crops and verdict.verdict != "escalate" and (gap := uncovered(verdict, listed)):
+        verdict = Verdict("escalate", 0.0, verdict.findings, gap)
+    return verdict, cost, model

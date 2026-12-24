@@ -38,18 +38,20 @@ from mia_core.assets import raw_asset
 from mia_core.config import manifest_path
 from mia_core.hosts import covered, csub_hosts, is_host_or_pattern, missing_hosts
 from mia_core.jobrecord import job_link, transferred_bytes
-from mia_core.judge import request as judge_request
-from mia_core.judge.evidence import PROGRAM_FILE, crop_ids, evidence_digest, named_judge, read_claude_json
+from mia_core.judge.evidence import (
+    PROGRAM_FILE,
+    PROGRAM_SOURCE,
+    evidence_digest,
+    named_judge,
+    read_claude_json,
+    read_verdict,
+)
 from mia_core.judge.evidence import build as build_evidence
 from mia_core.judge.policy import POLICY_VERSION, authorized, new_assessment
 from mia_core.judge.schema import (
-    MAX_FINDINGS,
-    Verdict,
     effective_verdict,
-    parse_verdict,
     prompt_text,
     prompt_version,
-    uncovered,
     worst_finding,
 )
 from mia_core.layout import Layout
@@ -228,9 +230,6 @@ def mia_permanent_errors[Fn: Callable[..., Awaitable]](fn: Fn) -> Fn:
             raise ApplicationError(str(error), *details, type=type(error).__name__, non_retryable=True) from error
 
     return cast(Fn, wrapper)
-
-
-JUDGE_PROGRAM = Path(judge_request.__file__)  # the file a named judge's job runs: copied into its workspace
 
 
 def installation_words(cfg: Config) -> list[str]:
@@ -725,7 +724,7 @@ class Activities:
         author = self._round_workspace(issue, round_id) / "match-1"
         await asyncio.to_thread(build_evidence, workspace, question, items, author_workspace=author)
         if self.cfg.judge.crops.by is not None:  # a named judge: its program runs in the workspace, beside the evidence
-            await asyncio.to_thread(shutil.copyfile, JUDGE_PROGRAM, workspace / PROGRAM_FILE)
+            await asyncio.to_thread(shutil.copyfile, PROGRAM_SOURCE, workspace / PROGRAM_FILE)
         return str(workspace)
 
     @activity.defn(name="read_judge")
@@ -740,14 +739,7 @@ class Activities:
         judge did say is kept as its findings. At an active gate an approve the policy takes is `authorized`
         (see _granted)."""
         path = self._job_workspace(issue, round_id, workspace)
-        text, cost, model = read_claude_json(path)
-        crops = crop_ids(path) if gate == "crops" else []
-        try:
-            verdict = parse_verdict(text, max(MAX_FINDINGS, len(crops)))
-        except ValueError as error:
-            verdict = Verdict("escalate", 0.0, (), f"unreadable verdict: {_text(str(error), 400)}")
-        if gate == "crops" and verdict.verdict != "escalate" and (gap := uncovered(verdict, crops)):
-            verdict = Verdict("escalate", 0.0, verdict.findings, gap)
+        verdict, cost, model = await asyncio.to_thread(read_verdict, path, gate == "crops")
         effective, why = effective_verdict(verdict, self.cfg.judge.min_confidence, suspect_rejects=gate == "crops")
         findings = [
             {"item": self._clean(f.item), "severity": f.severity, "note": self._clean(f.note)} for f in verdict.findings

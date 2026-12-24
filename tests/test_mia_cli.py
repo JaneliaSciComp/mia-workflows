@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -250,13 +251,23 @@ def _verdict(ref: str, verdict: str, by: str, at: float, **more) -> dict:
     )
 
 
-def _collecting(monkeypatch, tmp_path, rows):
-    """The collector's configuration, with a registry that answers `rows`, the newest first."""
-    cfg = make_cfg(tmp_path, service={"url": "http://svc:8765", "token_file": None})
+def _collecting(monkeypatch, tmp_path, rows, **more):
+    """The collector's configuration, with a registry that answers `rows`, the newest first, and takes every
+    reservation (`cfg.booked`: what was reserved and settled)."""
+    cfg = make_cfg(tmp_path, service={"url": "http://svc:8765", "token_file": None}, **more)
     monkeypatch.setattr(cli, "load_config", lambda _: cfg)
     monkeypatch.setattr(cli, "_setup_logging", lambda *a: None)
-    fake = SimpleNamespace(assessments=lambda **kw: sorted(rows, key=lambda row: row["at"], reverse=True))
+    booked = []
+    fake = SimpleNamespace(
+        assessments=lambda **kw: sorted(rows, key=lambda row: row["at"], reverse=True),
+        reserve=lambda root, key, kind, usd, caps, hosts, record, waiter: (
+            booked.append(("reserve", root, key, kind, usd, record)) or {"ok": True}
+        ),
+        settle=lambda root, key, usd=None, fetched_bytes=0: booked.append(("settle", root, key, usd)) or {},
+    )
     monkeypatch.setattr("mia_core.registry.Registry.from_config", classmethod(lambda cls, service: fake))
+    object.__setattr__(cfg, "booked", booked)
+    object.__setattr__(cfg, "registry", fake)
     return cfg
 
 
@@ -339,6 +350,95 @@ def test_a_set_of_the_newest_judged_sets_says_what_the_live_judge_said_then(monk
     again = json.loads(kept.read_text())
     assert (again["verdict"], again["by"], again["at"]) == ("approve", "human:expect", 123.0)
     assert again["judged_then"]["verdict"] == "approve"
+
+
+FINDING = "the overlay is shifted by a row"
+
+
+def test_judge_compare_runs_what_is_due_as_jobs_and_keeps_the_answers(monkeypatch, tmp_path, capsys):
+    import subprocess
+
+    from test_autodev_agent import FakeCsub
+
+    refs = {n: f"i{n}-e1{n}:i{n}-e1{n}-{str(n) * 12}" for n in (5, 6)}
+    names = {n: ref.replace(":", "_") for n, ref in refs.items()}
+    rows = [_verdict(refs[n], "approve", "judge", 10.0 * n) for n in (5, 6)]
+    rows.append(_verdict(refs[5], "reject", "human:a", 99.0))
+    gateway = {"url": "https://gateway.example.org", "key_file": "/k/key", "claude_code": "/c/claude"}
+    cfg = _collecting(monkeypatch, tmp_path, rows, gateway=gateway, judge={"judges": {"astra": {"model": "vendor/a"}}})
+    harness = cfg.harness.dir
+    (harness / "harness").mkdir()
+    (harness / "harness" / "pixi.lock").write_text("lock v1\n")
+    (harness / "harness" / "src" / "mia_harness").mkdir(parents=True)
+    (harness / "harness" / "src" / "mia_harness" / "cli.py").write_text("def main(): return 0\n")
+    for command in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-qm", "harness"]):
+        identity = ["-c", "user.name=t", "-c", "user.email=t@example.org"]
+        subprocess.run(["git", *identity, *command], cwd=harness, check=True)
+    for n in (5, 6):
+        _kept_round(cfg, n, f"i{n}-e1{n}", str(n) * 40, plane=n)
+    assert main(["collect-judge-set", "first", "--judged", "2"]) == 0
+    set_dir = cfg.paths.judge_set("first")
+
+    class Judging(FakeCsub):
+        """A cluster whose judge jobs end at once: the program's judge rejects, Claude Code's approves."""
+
+        held: list = []
+
+        def submit(self, spec):
+            workspace, named = Path(spec["cwd"]), "judge_request.py" in spec["command"]
+            self.held.append(sorted(path.name for path in workspace.iterdir()))
+            crop = {"item": "c1", "severity": "bad" if named else "ok", "note": FINDING if named else ""}
+            answer = {"verdict": "reject" if named else "approve", "confidence": 0.9, "findings": [crop]}
+            said = {"type": "result", "result": json.dumps(answer), "total_cost_usd": 0.5, "modelUsage": {"m-1": {}}}
+            (workspace / "claude.json").write_text(json.dumps(said))
+            return super().submit(spec)
+
+    fake = Judging()
+    monkeypatch.setattr("autodev.jobs.csub_client", lambda session: fake)
+    capsys.readouterr()
+    assert main(["judge-compare", "first", "--judge", "current", "--judge", "astra"]) == 0
+    out = capsys.readouterr().out
+    assert len(fake.submitted) == 4 and "4 runs due of 4" in out
+    assert sorted(fake.held) == [["evidence"]] * 2 + [["evidence", "judge_request.py"]] * 2
+    for spec in fake.submitted:  # a run's job is given its own workspace and nothing of the set
+        assert str(cfg.paths.work_root / "judge-runs" / "first") in spec["cwd"]
+        assert not any(str(set_dir) in mount["path"] for mount in spec["mounts"])
+        assert spec["allow_hosts"] == ["gateway.example.org"] and spec["agent"] is None  # through the gateway
+    kept = {judge: json.loads((set_dir / names[5] / f"run-{judge}.json").read_text()) for judge in ("current", "astra")}
+    assert (kept["current"]["verdict"], kept["astra"]["verdict"]) == ("approve", "reject")
+    assert kept["astra"]["fingerprint"]["model"] == "vendor/a" and kept["astra"]["model"] == "m-1"
+    assert kept["astra"]["cost_usd"] == 0.5 and kept["astra"]["job"].startswith("judge-runs/first/")
+    reserved = [entry for entry in cfg.booked if entry[0] == "reserve"]
+    settled = [entry for entry in cfg.booked if entry[0] == "settle"]
+    assert len(reserved) == len(settled) == 4 and {entry[1] for entry in cfg.booked} == {"judge-set:first"}
+    assert all(entry[3] == "judge" and entry[4] == cfg.autonomy.booked(cfg.judge.max_budget_usd) for entry in reserved)
+    assert all(entry[3] == cfg.autonomy.booked(0.5) for entry in settled)
+    report = (set_dir / "report.md").read_text()
+    assert report in out and "## Each judge" in report and "| astra | all | 2 of 2 datasets | 1 of 1 |" in report
+    assert FINDING in report  # on the item a person gave a verdict, and on no other
+    assert report.count(FINDING) == 1 and f"{set_dir / names[6]}/evidence" in report
+
+    assert main(["judge-compare", "first", "--judge", "current", "--judge", "astra"]) == 0  # nothing is due
+    assert len(fake.submitted) == 4 and "0 runs due of 4" in capsys.readouterr().out
+    assert main(["judge-compare", "first", "--judge", "astra", "--again"]) == 0
+    assert len(fake.submitted) == 6
+    capsys.readouterr()
+
+    # a person's verdict on the item nobody looked at: its evidence is named, and no judge's answer
+    assert main(["judge-compare", "first", "--expect", names[6], "approve"]) == 0
+    out = capsys.readouterr().out
+    expected = json.loads((set_dir / names[6] / "expected.json").read_text())
+    assert expected["verdict"] == "approve" and expected["by"] == "human:judge-compare"
+    assert f"{set_dir / names[6]}/evidence" in out and FINDING not in out and "reject" not in out
+    assert (set_dir / "report.md").read_text().count(FINDING) == 2  # the report was made again
+
+    assert main(["judge-compare", "first", "--judge", "nobody"]) == 1
+    assert "nobody" in capsys.readouterr().err and len(fake.submitted) == 6
+    assert main(["judge-compare", "first", "--expect", "no-such-item", "approve"]) == 1
+    assert main(["judge-compare", "empty", "--judge", "current"]) == 1
+    cfg.registry.reserve = lambda *asked: {"ok": False, "reason": "the root's cap is spent"}
+    assert main(["judge-compare", "first", "--judge", "astra", "--again"]) == 1
+    assert "not run: the root's cap is spent" in capsys.readouterr().out and len(fake.submitted) == 6
 
 
 def test_only_the_catalogs_writer_gets_tokens_of_the_catalogs_installation(tmp_path, monkeypatch):

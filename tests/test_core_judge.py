@@ -252,65 +252,6 @@ def _fake_run(answers, seen=None):
     return run
 
 
-def test_evaluate_and_summarize(tmp_path):
-    from mia_core.config import JudgeCfg
-    from mia_core.judge.eval import EvalRow, evaluate, render, summarize
-
-    _item(tmp_path, "a", "approve")
-    _item(tmp_path, "b", "reject")
-    _item(tmp_path, "c", "approve", "em/semantic")
-    _item(tmp_path, "d", "reject", "em/semantic")
-    (tmp_path / "not-an-item").mkdir()
-    answers = {
-        "a": {"verdict": "approve", "confidence": 0.9, "findings": [], "summary": "ok"},
-        "b": {"verdict": "approve", "confidence": 0.8, "findings": [], "summary": "looked fine"},  # false approve
-        "c": None,  # the run wrote nothing: abstain
-        "d": {"verdict": "reject", "confidence": 0.9, "findings": [{"item": "x", "severity": "bad"}], "summary": ""},
-    }
-    seen = []
-    rows = evaluate(tmp_path, JudgeCfg(), run=_fake_run(answers, seen))
-    assert rows[0] == EvalRow("a", "confocal/instance", "approve", "approve", 0.9, 0.2)
-    assert [name for name, _, _ in seen] == ["a", "b", "c", "d"]
-    for _, cwd, listing in seen:  # the judge ran in a copy: no answer key, no other item in reach
-        assert listing == ["evidence"] and not cwd.is_relative_to(tmp_path) and not cwd.exists()
-    assert not (tmp_path / "a" / "claude.json").exists()
-    assert [(r.item, r.got) for r in rows] == [("a", "approve"), ("b", "approve"), ("c", "escalate"), ("d", "reject")]
-    assert rows[2].cost_usd is None
-    summary = summarize(rows)
-    assert summary["confocal/instance"] == {"n": 2, "agree": 1, "false_approve": 1, "false_reject": 0, "abstain": 0}
-    assert summary["em/semantic"] == {"n": 2, "agree": 1, "false_approve": 0, "false_reject": 0, "abstain": 1}
-    assert summary["all"]["n"] == 4 and summary["all"]["agree"] == 2
-    text = render(summary)
-    assert text.splitlines()[0].startswith("| category | n | agree |") and text.splitlines()[-1].startswith(
-        "| all | 4 | 2 |"
-    )
-    assert [r.item for r in evaluate(tmp_path, JudgeCfg(), limit=1, run=_fake_run(answers))] == ["a"]
-
-
-def test_a_hung_run_is_an_escalate_not_a_crash(tmp_path):
-    from mia_core.config import JudgeCfg
-    from mia_core.judge.eval import evaluate
-
-    _item(tmp_path, "a", "approve")
-    _item(tmp_path, "b", "reject")
-    rows = evaluate(
-        tmp_path,
-        JudgeCfg(),
-        run=_fake_run(
-            {
-                "a": "hang",
-                "b": {
-                    "verdict": "reject",
-                    "confidence": 0.9,
-                    "findings": [{"item": "x", "severity": "bad"}],
-                    "summary": "",
-                },
-            }
-        ),
-    )
-    assert [(r.item, r.got, r.cost_usd) for r in rows] == [("a", "escalate", None), ("b", "reject", 0.2)]
-
-
 # --- every crop is covered ---------------------------------------------------------------------------
 
 

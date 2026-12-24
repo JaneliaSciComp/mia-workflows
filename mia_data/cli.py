@@ -16,6 +16,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from fnmatch import fnmatchcase
@@ -527,6 +528,58 @@ async def cmd_collect_judge_set(cfg: Config, args: argparse.Namespace) -> int:
     return 0
 
 
+async def cmd_judge_compare(cfg: Config, args: argparse.Namespace) -> int:
+    """Run each named judge over each item of an evaluation set and report them against a person's verdict
+    (`mia_data.compare`). `current` is the judge of the `judge` block, any other name one of `judge.judges`.
+    Every run is a job of this service, charged to the budget root `judge-set:<set>`; a run that is kept and
+    whose model, question, presented evidence and program are the same is not made again, unless `--again`.
+    `--expect <item> approve|reject` writes a person's verdict on an item instead, names the item's evidence and
+    no judge's answer, and makes the report again. The report is `report.md` in the set."""
+    from autodev.jobs import CsubJobs
+    from mia_core.registry import Registry
+
+    from . import compare
+
+    set_dir = cfg.paths.judge_set(args.set)
+    report = set_dir / "report.md"
+    if not compare.items(set_dir):
+        print(f"{set_dir} holds no item: `collect-judge-set {args.set}` makes the set", file=sys.stderr)
+        return 1
+    if args.expect:
+        item, verdict = args.expect
+        try:
+            if verdict not in ("approve", "reject"):
+                raise ValueError(f"a person's verdict is approve or reject, not {verdict!r}")
+            evidence = compare.expect(set_dir, item, verdict)
+        except ValueError as error:
+            print(error, file=sys.stderr)
+            return 1
+        report.write_text(compare.render(compare.summarize(set_dir)))
+        print(f"{item}: a person's {verdict}\nits evidence: {evidence}\nthe report was made again: {report}")
+        return 0
+    unknown = [name for name in args.judge if name != compare.CURRENT and name not in cfg.judge.judges]
+    if unknown or not args.judge or cfg.service is None:
+        said = (
+            f"no judge of judge.judges is named {', '.join(unknown)}"
+            if unknown
+            else "name the judges to run: --judge current, --judge <a name of judge.judges>"
+            if not args.judge
+            else "service.url is not set: no budget to charge the runs to"
+        )
+        print(said, file=sys.stderr)
+        return 1
+    judges = {name: cfg.judge.model if name == compare.CURRENT else cfg.judge.judges[name].model for name in args.judge}
+    pairs = compare.due(set_dir, judges, args.again)
+    print(f"{len(pairs)} runs due of {len(compare.items(set_dir)) * len(judges)}")
+    jobs = CsubJobs(cfg.deployment, cfg.paths.state("jobs"), paths=cfg.paths, gateway=cfg.gateway)
+    nonce = str(time.time()) if args.again else ""  # a run made anew is another job than the one kept
+    missed = await compare.run_due(cfg, jobs, Registry.from_config(cfg.service), args.set, pairs, judges, nonce)
+    text = compare.render(compare.summarize(set_dir))
+    report.write_text(text)
+    print(text, end="")
+    return 1 if missed else 0
+
+
 def _set_name(name: str) -> str:
     """An evaluation set's name as an argument: one name, which the layout places."""
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name):
@@ -556,6 +609,15 @@ def main(argv: list[str] | None = None) -> int:
     collect.add_argument("set", type=_set_name, help="the set's name: it lies under the work root")
     collect.add_argument("--limit", type=int, help="at most N crop sets with a person's verdict")
     collect.add_argument("--judged", type=int, help="the newest N crop sets the live judge judged, in their place")
+    compare = sub.add_parser(
+        "judge-compare", help="run named judges over an evaluation set, as jobs, and report them against a person"
+    )
+    compare.add_argument("set", type=_set_name, help="the set's name, as `collect-judge-set` was given it")
+    compare.add_argument("--judge", action="append", default=[], help="`current` or a name of judge.judges; repeat")
+    compare.add_argument("--again", action="store_true", help="run the named judges anew, whatever is kept")
+    compare.add_argument(
+        "--expect", nargs=2, metavar=("ITEM", "VERDICT"), help="write a person's verdict (approve or reject) on an item"
+    )
     args = parser.parse_args(argv)
     cfg = load_config(args.config)
     _setup_logging(cfg, args.cmd if args.cmd == "worker" else None)
@@ -567,6 +629,7 @@ def main(argv: list[str] | None = None) -> int:
         "test-pr": cmd_test_pr,
         "schedule": cmd_schedule,
         "collect-judge-set": cmd_collect_judge_set,
+        "judge-compare": cmd_judge_compare,
     }
     return asyncio.run(commands[args.cmd](cfg, args))
 
