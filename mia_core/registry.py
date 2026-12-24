@@ -415,18 +415,21 @@ class Registry:
         closed: bool = False,
     ) -> dict:
         """Write, change or close the waiting list `name` of a round: {stale, generation, released, hosts}.
-        `joined` are the jobs that wait from now on, each {reservation, kind, hosts, weight, record}; `left` the
+        `joined` are the jobs that wait from now on, each {reservation, kind, hosts, weight, record, dataset}; `left` the
         reservations that wait no longer; `whole` says `joined` is the list; `closed` ends it for good and
         releases what it gave and nobody started. A generation below the list's is `stale`."""
         body = {"name": name, "generation": generation, "joined": [dict(job) for job in joined], "left": list(left)}
         body |= {"whole": whole, "closed": closed}
         return self.request("POST", f"/budgets/{quote(root, safe='')}/turns", json=body)
 
-    def turn(self, root: str, name: str, generation: int, caps: dict[str, float], skip: Sequence[str] = ()) -> dict:
+    def turn(
+        self, root: str, name: str, generation: int, caps: dict[str, float], skip: Sequence[str] = (), give: bool = True
+    ) -> dict:
         """Ask for the turn of the waiting list's jobs: {stale, jobs, hosts}. `jobs` says of each its `state`
-        (`open`, `waiting`, `closed`, `refused`) with the `reason` and the `host` of a wait. `skip` are the jobs
-        that could not start now whatever is free."""
-        body = {"name": name, "generation": generation, "caps": caps, "skip": list(skip)}
+        (`open`, `waiting`, `closed`, `refused`) with the `reason` and the `host` of a wait and its `dataset`.
+        `skip` are the jobs that could not start now whatever is free; an ask that does not `give` only says
+        what the list holds."""
+        body = {"name": name, "generation": generation, "caps": caps, "skip": list(skip), "give": give}
         return self.request("POST", f"/budgets/{quote(root, safe='')}/turn", json=body)
 
     def turn_started(self, root: str, name: str, reservation_id: str) -> None:

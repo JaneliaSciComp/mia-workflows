@@ -1336,7 +1336,8 @@ HOSTS = {"files.example.org": 1, "mirror.example.org": 1}
 
 def _entry(name, hosts, weight=1.0):
     """One job of a waiting list: its reservation, its hosts, its dataset's weight and its record's address."""
-    return {"reservation": name, "kind": "stage", "hosts": hosts, "weight": weight, "record": f"{name}/stage"}
+    record = f"{name}/stage"
+    return {"reservation": name, "kind": "stage", "hosts": hosts, "weight": weight, "record": record, "dataset": name}
 
 
 def _listed(led, entries, generation=1, at=1.0, **how):
@@ -1457,6 +1458,21 @@ def test_a_dataset_that_could_not_start_is_not_asked_for_and_holds_no_turn_at_a_
     assert states == {"job-locked": "waiting", "job-free": "open"} and answer["jobs"]["job-locked"]["reason"] == ""
     assert led.host_waits(files, now=131.0) == []
     assert led.budget("r#1")["waiting"] == {"job-locked": 130.0}  # it waits, and the repair agent reads that
+
+
+def test_an_ask_that_gives_nothing_says_what_the_list_holds(tmp_path):
+    led = Ledger(tmp_path / "l.sqlite")
+    files = "files.example.org"
+    _listed(led, [_entry("job-a", [files], 5.0), _entry("job-b", [files], 1.0)])
+    look = led.turn("r#1", "round-1", 1, {}, HOSTS, 100.0, give=False)
+    assert {name: (job["state"], job["dataset"]) for name, job in look["jobs"].items()} == {
+        "job-a": ("waiting", "job-a"),
+        "job-b": ("waiting", "job-b"),
+    }
+    assert led.slots_held() == {} and led.host_waits(files, now=101.0) == []
+    assert _turn(led, 130.0)[1] == {"job-a": "open", "job-b": "waiting"}  # the host holds one slot
+    look = led.turn("r#1", "round-1", 1, {}, HOSTS, 140.0, give=False)  # what was given is open to a look too
+    assert {name: job["state"] for name, job in look["jobs"].items()} == {"job-a": "open", "job-b": "waiting"}
 
 
 def test_a_cap_that_ends_work_refuses_a_job_for_good(tmp_path):

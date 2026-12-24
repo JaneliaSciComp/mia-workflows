@@ -585,6 +585,7 @@ class TurnJob(_Strict):
     hosts: list[str] = []  # the hosts the job is given for its dataset: it takes a slot on each
     weight: float = 0.0  # its dataset's weight: the heaviest is given its reservation first
     record: str = ""  # the address the job's record will have
+    dataset: str = ""  # the dataset it stages
 
 
 class TurnsBody(_Strict):
@@ -601,6 +602,7 @@ class TurnBody(_Strict):
     generation: int
     caps: dict[str, float] = {}
     skip: list[str] = []  # reservations whose job could not start now whatever is free (a lock, the quota)
+    give: bool = True  # false: say what the list holds and give nothing
 
 
 class ReservationBody(_Strict):
@@ -3057,12 +3059,19 @@ class BufferService:
     def _turn(self, root: str, *, query: dict[str, str], body: bytes) -> Response:
         """Give the jobs of a round's waiting list their reservations, the heaviest dataset's first, each within
         the root's caps and its hosts' limits (`Ledger.turn`). The answer says of every job of the list whether
-        its reservation is open, waits, is closed or is refused. While the share is short of room every job
+        its reservation is open, waits, is closed or is refused, and which dataset it stages. While the share is short of room every job
         the caps allow waits."""
         parsed = _parse(TurnBody, body)
         limits = {host: self._slot_limit(host) for host in self.ledger.turn_hosts(root, parsed.name)}
         answer = self.ledger.turn(
-            root, parsed.name, parsed.generation, parsed.caps, limits, skip=parsed.skip, short=self._short("stage")
+            root,
+            parsed.name,
+            parsed.generation,
+            parsed.caps,
+            limits,
+            skip=parsed.skip,
+            give=parsed.give,
+            short=self._short("stage"),
         )
         self._wake(answer["hosts"])
         return 200, answer, {}

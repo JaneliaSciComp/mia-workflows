@@ -119,7 +119,7 @@ CREATE TABLE IF NOT EXISTS host_waits (host TEXT, reservation TEXT, root TEXT, a
 CREATE TABLE IF NOT EXISTS turn_lists (root TEXT, name TEXT, generation INTEGER, closed INTEGER NOT NULL DEFAULT 0,
     updated REAL, PRIMARY KEY (root, name));
 CREATE TABLE IF NOT EXISTS turn_jobs (root TEXT, name TEXT, reservation TEXT, kind TEXT, hosts TEXT NOT NULL,
-    weight REAL, record TEXT, given REAL, PRIMARY KEY (root, name, reservation));
+    weight REAL, record TEXT, dataset TEXT, given REAL, PRIMARY KEY (root, name, reservation));
 CREATE TABLE IF NOT EXISTS host_approvals (host TEXT, record TEXT, state TEXT, at TEXT, by TEXT, kind TEXT,
     number INTEGER, round TEXT, PRIMARY KEY (host, record));
 """
@@ -1463,7 +1463,7 @@ class Ledger:
     ) -> dict:
         """Write or change the waiting list `name` of `root`, the jobs of one sourcing pass that wait for their
         turn: {stale, generation, released, hosts}. `joined` are jobs that wait from now on, each {reservation,
-        kind, hosts, weight, record}; `left` the reservations that wait no longer; `whole` says that `joined` is
+        kind, hosts, weight, record, dataset}; `left` the reservations that wait no longer; `whole` says that `joined` is
         the list, as a run that takes a round over sends it (a job that was given its reservation keeps it).
         `closed` ends the list for good: every reservation of it that was given and never started
         (`turn_started`) is released. A list holds the highest generation it was written with: a call with a
@@ -1484,7 +1484,7 @@ class Ledger:
             )
             entries = [] if closed else joined
             db.executemany(
-                "INSERT OR REPLACE INTO turn_jobs VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT OR REPLACE INTO turn_jobs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 [(*mine, *self._listed(job), was.get(str(job["reservation"]))) for job in entries],
             )
             still = {
@@ -1511,9 +1511,9 @@ class Ledger:
         return {"stale": False, "generation": generation, "released": released, "hosts": sorted(hosts)}
 
     @staticmethod
-    def _listed(job: Mapping[str, object]) -> tuple[str, str, str, float, str]:
+    def _listed(job: Mapping[str, object]) -> tuple[str, str, str, float, str, str]:
         """A job of a waiting list as its row's values: reservation, kind, hosts (lowercase, sorted, as JSON),
-        weight and record address."""
+        weight, record address and the dataset it stages."""
         hosts = job.get("hosts") or ()
         assert isinstance(hosts, Sequence)
         weight = job.get("weight") or 0.0
@@ -1525,6 +1525,7 @@ class Ledger:
             named,
             float(weight),
             str(job.get("record") or ""),
+            str(job.get("dataset") or ""),
         )
 
     def turn_hosts(self, root: str, name: str) -> list[str]:
@@ -1551,16 +1552,19 @@ class Ledger:
         now: float | None = None,
         *,
         skip: Sequence[str] = (),
+        give: bool = True,
         short: str = "",
     ) -> dict:
         """Give the jobs of the waiting list `name` their reservations, the heaviest dataset's first, each as
         `reserve` would: its place in the root's budget and a slot on each of its hosts, or nothing, all in one
         transaction. {stale, jobs, hosts}: `jobs` says of each job of the list its `state` (`open`: it holds
         its reservation, given now or before; `waiting`; `closed`: its reservation was given and has ended;
-        `refused`: a cap that ends work forbids it), with the `reason` and the `host` of a wait; `hosts` are
+        `refused`: a cap that ends work forbids it), with the `reason` and the `host` of a wait and the `dataset`
+        it stages; `hosts` are
         those a slot was taken on now. A job that waits is noted at the time of the ask, as a look notes it,
         and names no round to tell. `skip` are the jobs that could not start now whatever is free (a lock, the
-        quota): they are asked for nothing and hold their root no turn at a host. An ask of a generation below
+        quota): they are asked for nothing and hold their root no turn at a host; an ask that does not `give` asks for
+        none, and says what the list holds. An ask of a generation below
         the list's, or of a closed list, is `stale`: nothing is given and nothing noted."""
         now = time.time() if now is None else now
         skipped = set(skip)
@@ -1569,7 +1573,7 @@ class Ledger:
             held = db.execute("SELECT generation, closed FROM turn_lists WHERE root = ? AND name = ?", mine).fetchone()
             if held is None or held[1] or generation < held[0]:
                 return {"stale": True, "jobs": {}, "hosts": []}
-            query = "SELECT reservation, kind, hosts, record FROM turn_jobs WHERE root = ? AND name = ?"
+            query = "SELECT reservation, kind, hosts, record, dataset FROM turn_jobs WHERE root = ? AND name = ?"
             entries = db.execute(f"{query} ORDER BY weight DESC, reservation", mine).fetchall()
             stored = db.execute("SELECT data FROM budgets WHERE root = ?", (root,)).fetchone()
             row = self._epoch(json.loads(stored[0]) if stored else self._fresh_budget(root, now), root, caps, now)
@@ -1580,10 +1584,11 @@ class Ledger:
             # root's jobs at once (or a share short of room) all of them. Nothing frees within the ask.
             all_wait: tuple[str, str] | None = None
             full_hosts: dict[str, str] = {}
-            for reservation_id, kind, hosts, record in entries:
+            for reservation_id, kind, hosts, record, dataset in entries:
                 named = json.loads(hosts)
+                about = {"dataset": dataset or ""}
                 if reservation_id in row["open"]:
-                    jobs[reservation_id] = {"state": "open", "reason": "", "host": ""}
+                    jobs[reservation_id] = {"state": "open", "reason": "", "host": "", **about}
                     given = (now, root, name, reservation_id)
                     db.execute(
                         "UPDATE turn_jobs SET given = ? WHERE root = ? AND name = ? AND reservation = ? "
@@ -1592,12 +1597,12 @@ class Ledger:
                     )
                     continue
                 if reservation_id in row["closed"]:
-                    jobs[reservation_id] = {"state": "closed", "reason": "", "host": ""}
+                    jobs[reservation_id] = {"state": "closed", "reason": "", "host": "", **about}
                     continue
-                if reservation_id in skipped:
+                if reservation_id in skipped or not give:
                     notes[reservation_id] = now
                     db.execute("DELETE FROM host_waits WHERE root = ? AND reservation = ?", (root, reservation_id))
-                    jobs[reservation_id] = {"state": "waiting", "reason": "", "host": ""}
+                    jobs[reservation_id] = {"state": "waiting", "reason": "", "host": "", **about}
                     continue
                 known = all_wait or next(((host, full_hosts[host]) for host in named if host in full_hosts), None)
                 if known is not None:
@@ -1606,7 +1611,7 @@ class Ledger:
                     if full:
                         note = (full, reservation_id, root, now, "", "")
                         db.execute(f"INSERT OR REPLACE INTO host_waits {WAIT_VALUES}", note)
-                    jobs[reservation_id] = {"state": "waiting", "reason": reason, "host": full}
+                    jobs[reservation_id] = {"state": "waiting", "reason": reason, "host": full, **about}
                     continue
                 job = (reservation_id, kind, 0.0, record, named)
                 reason, wait, full = self._take(db, row, root, job, caps, limits, now, short, ("", ""))
@@ -1621,7 +1626,7 @@ class Ledger:
                 elif wait:
                     all_wait = ("", reason)
                 state = "open" if not reason else "waiting" if wait else "refused"
-                jobs[reservation_id] = {"state": state, "reason": reason, "host": full}
+                jobs[reservation_id] = {"state": state, "reason": reason, "host": full, **about}
             if stored or row["open"] or notes:
                 db.execute("INSERT OR REPLACE INTO budgets VALUES (?, ?, ?)", (root, json.dumps(row), now))
         return {"stale": False, "jobs": jobs, "hosts": sorted(took)}

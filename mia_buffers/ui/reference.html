@@ -372,19 +372,21 @@ are removed. While the share is short of room, every count above zero is answere
 <li><code>POST /budgets/&lt;root&gt;/turns</code> is a worker route. It writes, changes or closes a
 <b>waiting list</b>: the jobs of one sourcing pass that wait for their turn. It takes
 <code>{name, generation, joined, left, whole, closed}</code>. Each job of <code>joined</code> is
-<code>{reservation, kind, hosts, weight, record}</code>; <code>left</code> names reservations that wait no longer;
+<code>{reservation, kind, hosts, weight, record, dataset}</code>; <code>left</code> names reservations that wait
+no longer;
 <code>whole</code> says that <code>joined</code> is the whole list. A list keeps the highest
 <code>generation</code> it was written with: a call with a lower one answers <code>stale</code> and changes
 nothing. <code>closed</code> ends the list for good, releases every reservation it gave whose job was never
 started, and makes every later call <code>stale</code>.</li>
 <li><code>POST /budgets/&lt;root&gt;/turn</code> is a worker route. It takes
-<code>{name, generation, caps, skip}</code> and gives the list's jobs their reservations in one transaction, the
+<code>{name, generation, caps, skip, give}</code> and gives the list's jobs their reservations in one transaction, the
 heaviest dataset's first, each as <code>reserve</code> would. It answers <code>{stale, jobs, hosts}</code>:
 each job's <code>state</code> is <code>open</code> (it holds its reservation), <code>waiting</code>,
 <code>closed</code> (its reservation was given and has ended) or <code>refused</code> (a cap that ends work
-forbids it), with the <code>reason</code> and <code>host</code> of a wait. A job that waits is noted at the time
-of the ask and names no round to tell. The jobs of <code>skip</code> are asked for nothing and are not noted on
-a host. A stale generation is given nothing and notes nothing.</li>
+forbids it), with the <code>reason</code> and <code>host</code> of a wait and the <code>dataset</code> it stages.
+A job that waits is noted at the time of the ask and names no round to tell. The jobs of <code>skip</code> are
+asked for nothing and are not noted on a host; with <code>give</code> false no job is asked for, and the answer
+says what the list holds. A stale generation is given nothing and notes nothing.</li>
 <li><code>POST /budgets/&lt;root&gt;/started</code> is a worker route. It takes
 <code>{name, reservation_id}</code>: the job was submitted, and the list holds it no longer.</li>
 <li><code>POST /budgets/&lt;root&gt;/release</code> is a worker route. It takes <code>{reservation_id}</code> and
@@ -3592,7 +3594,7 @@ last report and the budget of each root request.</p>
 <tr><td><code>POST /budgets/{root}/settle</code></td><td>worker</td><td>reservation_id; usd, fetched_bytes, staged_bytes</td><td>updated budget</td></tr>
 <tr><td><code>POST /budgets/{root}/room</code></td><td>worker</td><td>caps, hosts, waiting, renew, gone, namespace, workflow</td><td>jobs and host slots free now</td></tr>
 <tr><td><code>POST /budgets/{root}/turns</code></td><td>worker</td><td>name, generation; joined, left, whole, closed</td><td>the waiting list as written, or stale</td></tr>
-<tr><td><code>POST /budgets/{root}/turn</code></td><td>worker</td><td>name, generation; caps, skip</td><td>each waiting job's reservation: open, waiting, closed or refused</td></tr>
+<tr><td><code>POST /budgets/{root}/turn</code></td><td>worker</td><td>name, generation; caps, skip, give</td><td>each waiting job's reservation: open, waiting, closed or refused</td></tr>
 <tr><td><code>POST /budgets/{root}/started</code></td><td>worker</td><td>name, reservation_id</td><td>-</td></tr>
 <tr><td><code>POST /budgets/{root}/release</code></td><td>worker</td><td>reservation_id</td><td>the hosts whose slots were given back</td></tr>
 <tr><td><code>POST /budgets/{root}/reservation</code></td><td>worker</td><td>reservation_id</td><td>open, closed or unknown</td></tr>
