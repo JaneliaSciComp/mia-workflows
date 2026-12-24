@@ -2292,8 +2292,14 @@ through the steps the case has left.</p>
 <li><code>GET /health</code>: Temporal, and a worker per task queue;</li>
 <li><code>GET /workers</code>: what each worker said it started on, against the checkout's now;</li>
 <li><code>GET /schedules</code>;</li>
-<li><code>autonomy.pause</code>.</li>
+<li><code>autonomy.pause</code>;</li>
+<li>in an installation with a <a href="#docs/reference/the-gateway">gateway</a>: the gateway's answer when it is
+asked for its models with the installation's key (<code>mia_core.gateway.models</code>).</li>
 </ul>
+<p>A gateway that refuses the key, or gives no answer, is the finding <code>gateway</code>. It holds every kind of
+subject: no agent job can run, and neither can a diagnosis. The key is read from its file at every pass, so the
+finding ends at the pass after the key was replaced or the gateway came back. What a job says about its key is
+never the finding: a job's output is untrusted.</p>
 <p>What a worker started on is <code>mia_core.checkout.code_digest</code>, a digest of the packages as committed.
 A commit that touches only docs, tests or the page's files changes nothing.</p>
 <p>Every worker reports when it starts (<code>mia_core.registry.report_worker</code>): the mia-data and mia-buffers

@@ -21,6 +21,8 @@ from mia_buffers.diagnose import case_dir
 from mia_buffers.ledger import Ledger
 from mia_buffers.models import job_key as stage_key
 from mia_buffers.sweep import run_sweep
+from mia_core.config import GatewayCfg
+from mia_core.gateway import GatewayDown, GatewayRefused
 from mia_core.jobrecord import write_finished, write_submitted
 from mia_core.registry import Registry
 from mia_data.models import job_key
@@ -1984,3 +1986,41 @@ def test_a_diagnosis_that_keeps_failing_drops_its_case_and_the_dataset_stays_don
         case["state"] == "dropped" and "kept failing for 2 h: the round's plan cannot be read" in case["data"]["note"]
     )
     assert dataset_status(world) == "done"
+
+
+GATEWAY = GatewayCfg(url="https://gateway.example.org", key_file="/keys/mia/key", claude_code="/programs/cc/claude")
+
+
+def _answers(monkeypatch, error=None):
+    """What the gateway says when the repair agent asks for its models: a list, or `error`."""
+
+    def models(gateway):
+        if error is not None:
+            raise error
+        return ["vendor/model"]
+
+    monkeypatch.setattr(sweep_module, "models", models)
+
+
+@pytest.mark.parametrize(
+    ("error", "said"),
+    [
+        (GatewayRefused("gateway.example.org answered 401"), "the model gateway refuses the installation's key"),
+        (GatewayDown("gateway.example.org gave no model list (URLError)"), "the model gateway does not answer"),
+    ],
+)
+def test_a_gateway_that_gives_no_model_list_keeps_the_repair_agent_off_every_subject(world, monkeypatch, error, said):
+    world.dataset(run=False)
+    world.cfg.gateway = GATEWAY
+    _answers(monkeypatch, error)
+    report = world.sweep()
+    assert [(finding["id"], finding["text"]) for finding in report["findings"]] == [("gateway", said)]
+    assert world.cases() == []
+    _answers(monkeypatch)  # the key was replaced, or the gateway is back: nothing is restarted
+    report = world.sweep()
+    assert report["findings"] == [] and world.cases() != []
+
+
+def test_an_installation_with_no_gateway_asks_nobody(world, monkeypatch):
+    monkeypatch.setattr(sweep_module, "models", lambda gateway: pytest.fail("asked"))
+    assert world.sweep()["findings"] == []

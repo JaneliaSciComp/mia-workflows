@@ -892,3 +892,10 @@ def test_a_record_stop_with_a_pull_request_waits_for_the_catalog_then_runs_again
     )
     assert stopped("no class is named", waits_for="record")[1][0]["do"] == "needs"
     assert stopped("no class is named", waits_for="record", fix_pr="12")[1][0]["do"] == "needs"  # no number
+
+
+def test_a_gateway_that_does_not_take_the_key_is_a_finding_that_holds_every_subject():
+    text = "the model gateway refuses the installation's key"
+    found = service_findings(HEALTHY, {}, [], "b" * 40, False, QUEUES, NOW, gateway=text)
+    assert found == [{"id": "gateway", "text": text, "kinds": [*ALL_KINDS, SNIPPETS]}]
+    assert service_findings(HEALTHY, {}, [], "b" * 40, False, QUEUES, NOW, gateway=None) == []

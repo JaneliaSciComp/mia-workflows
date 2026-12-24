@@ -261,6 +261,12 @@ dataset, and the next attempt gets past the download.</td></tr>
 <tr><td>Page slow</td><td>Look for <code>slow</code> lines in the API log. If there are none, check the listener
 queue and the proxy with the
 <a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/docs/deployment.md#when-the-page-is-slow">latency procedure</a>.</td><td>The same view loads quickly under a comparable load.</td></tr>
+<tr><td>Finding <code>gateway</code></td><td>The repair agent asked the <a href="#docs/admin/gateway">gateway</a>
+for its models and got a refusal of the key or no answer; the buffers worker's log has the detail. For a refused
+key, replace the key file. The repair agent leaves every subject alone meanwhile. The gateway still lists its models
+while a vendor is down, after a model was taken off the key and when a vendor's spend limit is reached: the finding
+shows none of these, and the agent jobs then fail one by one.</td><td>The next pass reports no finding. Nothing is
+restarted.</td></tr>
 <tr><td>No automatic repair</td><td>Read <code>GET /repair</code>: the mode, the schedule, the installation findings
 and the latest case about the subject. The repair agent holds back while a job of the round is alive, while a fix
 waits at the catalog, and after a person acted on the subject.</td><td>The next pass reports a remedy, or says why it
