@@ -825,14 +825,14 @@ class Activities:
         self, root: str, reservation_id: str, kind: str, usd: float, args: JobArgs | None = None
     ) -> Reservation:
         """Charge a job to its root before it launches; a refusal names the cap. `usd` is the most Claude Code
-        may count for the job, booked as what that costs here (`autonomy.price_factor`). With the job's `args`
+        may count for the job, booked as what that costs here (`autonomy.booked`). With the job's `args`
         the reservation also takes the job's slot on each host it is given (`_slot_hosts`) and names the address
         its record will have; a host with no slot free refuses with `wait` and is named. The answer names the
         hosts the reservation holds a slot on, which `submit` keeps the job to. Without a root there is no budget
         to check."""
         if not root:
             return Reservation(True, "no budget")
-        caps, paid = self.cfg.autonomy.caps(), usd * self.cfg.autonomy.price_factor
+        caps, paid = self.cfg.autonomy.caps(), self.cfg.autonomy.booked(usd)
         given = await self._slot_hosts(kind, args) if args else []
         record = (self.cfg.paths.address(args.workspace) or "") if args else ""
         asked = (root, reservation_id, kind, paid, caps, given, record, this_round())
@@ -854,11 +854,11 @@ class Activities:
     @activity.defn(name="settle")
     async def settle(self, root: str, reservation_id: str, usd: float | None = None, fetched_bytes: int = 0) -> None:
         """Close the job's reservation with what it cost and moved: `usd` is Claude Code's count, booked as what
-        that costs here (`autonomy.price_factor`); with None the reservation stands as the cost. An accounting
+        that costs here (`autonomy.booked`); with None the reservation stands as the cost. An accounting
         write never fails a round."""
         if not root:
             return
-        registry, paid = self.registry, None if usd is None else usd * self.cfg.autonomy.price_factor
+        registry, paid = self.registry, self.cfg.autonomy.booked(usd)
         await asyncio.to_thread(
             best_effort,
             lambda: registry.settle(root, reservation_id, usd=paid, fetched_bytes=fetched_bytes),

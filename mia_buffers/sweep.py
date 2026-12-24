@@ -326,7 +326,7 @@ class Sweep:
                 if not record and not (held.get("record") and self.now - held["at"] >= SLOT_NEVER_S):
                     continue
                 cost = (record.get("agent") or {}).get("cost_usd") if ended else None if record else 0.0
-                paid = None if cost is None else cost * self.cfg.autonomy.price_factor
+                paid = self.cfg.autonomy.booked(cost)
                 await self._ask(self.registry.settle, budget["root"], key, usd=paid)
                 why = "has ended" if ended else "the cluster no longer knows" if record else "was never submitted"
                 self.report["did"].append(f"{budget['root']}: closed the job slot of `{key}`, whose job {why}")
@@ -1014,7 +1014,7 @@ class Sweep:
             attempt = len(data["steps"])
             root = f"repair-{datetime.fromtimestamp(self.now, UTC).date().isoformat()}"
             reservation = f"case-{case['id']}-{attempt}"
-            usd = self.cfg.judge.max_budget_usd * self.cfg.autonomy.price_factor  # what its cap costs here
+            usd = self.cfg.autonomy.booked(self.cfg.judge.max_budget_usd)  # what its cap costs here
             caps = {"max_usd": self.rules.max_usd_per_day}
             held = await self._ask(self.registry.reserve, root, reservation, "diagnose", usd, caps)
             if not held.get("ok"):
@@ -1043,7 +1043,7 @@ class Sweep:
             return None
         await jobs.wait(job["id"], job["workspace"], lambda state: None)  # it is over: this writes its record
         answer, cost, _ = read_claude_json(Path(job["workspace"]))
-        paid = None if cost is None else cost * self.cfg.autonomy.price_factor
+        paid = self.cfg.autonomy.booked(cost)
         await self._ask(self.registry.settle, job["root"], job["reservation"], usd=paid)
         del data["diagnosis_job"]
         outcome = parse_outcome(answer)

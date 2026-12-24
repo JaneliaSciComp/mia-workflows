@@ -10,7 +10,7 @@ import copy
 import os
 import sys
 from pathlib import Path
-from typing import Literal
+from typing import Literal, overload
 from urllib.parse import urlparse
 
 import yaml
@@ -158,6 +158,15 @@ class AutonomyCfg(BaseModel):
     # What this installation pays for a dollar Claude Code counts (it counts list price): a budget books an
     # agent job's reservation and its cost times this, so `max_usd` is money paid.
     price_factor: float = Field(default=1.0, gt=0)
+
+    @overload
+    def booked(self, usd: float) -> float: ...
+    @overload
+    def booked(self, usd: None) -> None: ...
+    def booked(self, usd: float | None) -> float | None:
+        """What a budget books for `usd` dollars as Claude Code or the gateway counts them: that times
+        `price_factor`, the one place it is applied. None, a cost nobody read, stays None."""
+        return None if usd is None else usd * self.price_factor
 
     def caps(self) -> dict[str, float]:
         """The root caps as the `caps` dict buffer-api's reserve route takes."""

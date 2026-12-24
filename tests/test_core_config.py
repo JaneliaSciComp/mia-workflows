@@ -354,3 +354,17 @@ def test_gateway_block_refused(bad):
 
     with pytest.raises(ValueError):
         GatewayCfg(**{**GATEWAY, **bad})
+
+
+def test_booked():
+    from mia_core.config import AutonomyCfg
+
+    autonomy = AutonomyCfg(price_factor=0.5)
+    assert autonomy.booked(None) is None and autonomy.booked(2.0) == 1.0
+
+
+def test_only_the_config_multiplies_by_the_price_factor():
+    from mia_core.config import PROJECT_DIR
+
+    for module in ("mia_data/activities.py", "mia_buffers/sweep.py", "autodev/activities.py"):
+        assert ".price_factor" not in (PROJECT_DIR / module).read_text(), module
