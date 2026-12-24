@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from collections.abc import AsyncIterator, Coroutine
+from collections.abc import AsyncIterator, Callable, Coroutine
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
@@ -46,11 +46,13 @@ with workflow.unsafe.imports_passed_through():
         REFUSED_ARTIFACT,
         BindingInfo,
         BoardAssessed,
+        Bound,
         BufferPins,
         BufferState,
         DatasetStatus,
         DegradedSignal,
         DropResult,
+        Finished,
         KeeperReport,
         PlanResult,
         PrepOutcome,
@@ -58,14 +60,22 @@ with workflow.unsafe.imports_passed_through():
         PrepState,
         QuotaCheck,
         RegisterResult,
+        Reused,
         RevokedArtifacts,
         RevokedSignal,
         SourcingLimits,
         StagedSummary,
         StageJobArgs,
+        StageOf,
         StageResult,
+        Started,
+        TurnList,
+        Turns,
+        Waiter,
         job_key,
+        lock_owner,
         round_prefix,
+        turn_key,
     )
     from .status import counted, render_ready, render_staged
 
@@ -129,6 +139,17 @@ def settled_word(word: str) -> str:
 
 
 NEW_ROUND = "Ended: a new round was started."  # the result of a pass a new round found still open
+# The patch under which a round sources in steps (spec buffer-round-history): where each dataset stands is in
+# the state, a dataset is a few activities, and its wait for a slot, a lock or the quota is one activity that
+# asks. It is asked once per round, under the round's id: a run that sourced a round the old way takes its next
+# one in steps.
+STEPS = "round-steps"
+REBUILD_STEPS = "rebuild-steps"  # the same for the rebuild of a round that was sourced the old way
+READ_AT_ONCE, REUSED_AT_ONCE = 200, 50  # the datasets one `read_bindings` and one `reuse_stages` take
+TURN_WAIT = timedelta(days=7)  # how long one `await_turn` may run: the round then asks again
+BEAT_SLACK = timedelta(minutes=3)  # the heartbeat timeout of a wait that says it is alive at each poll
+TURN_AGAIN = timedelta(seconds=30)  # a wait for a turn that failed (buffer-api did not answer) asks again this soon
+NAMED_DROPS = 50  # the datasets an entry about several names: the rest are counted
 
 
 class StageSlots:
@@ -164,6 +185,22 @@ class StageSlots:
                 yield
         finally:
             self.taken.remove(sources)
+
+
+class Batches:
+    """The datasets that wait for an activity which takes many of them at once: `queue` holds those it is still
+    to be asked for, `answers` what it said of each by record (an ActivityError: it gave up)."""
+
+    def __init__(self, size: int) -> None:
+        self.size = size
+        self.queue: list[DatasetStatus] = []
+        self.answers: dict[str, Any] = {}
+
+    async def next(self) -> list[DatasetStatus]:
+        """The next datasets to ask for, at most `size`, once there are any."""
+        await workflow.wait_condition(lambda: bool(self.queue))
+        some, self.queue[:] = self.queue[: self.size], self.queue[self.size :]
+        return some
 
 
 class RoundFailed(Exception):
@@ -296,6 +333,15 @@ class MiaBuffer:
         self.unwinding: set[Any] = set()  # the tasks told to stop: what they run from here on is clean-up
         self.in_flight = 0  # the round's activities in flight (clean-up not counted)
         self.unkilled: list[str] = []  # jobs a cancel could not kill, each with the reason
+        # a pass that works in steps (`STEPS`): the datasets whose bindings are to be read and whose pyramids on
+        # disk are to be registered, the waiting list as the ledger is told of it, and the tasks that work them
+        self.reading, self.reusing = Batches(READ_AT_ONCE), Batches(REUSED_AT_ONCE)
+        self.listed: dict[str, int] = {}  # record → the try under which the ledger's waiting list may hold it
+        self.joining: list[Waiter] = []  # the datasets the next `open_turns` names as joined
+        self.leaving: list[str] = []  # the reservations it names as left
+        self.refusals: dict[str, str] = {}  # record → why a cap of the root forbids its job, for its task to say
+        self.pumps: list[asyncio.Task] = []
+        self.unposted: dict[str, DatasetStatus] = {}  # rows the workflow decided, until one board write takes them
 
     @workflow.signal
     def go(self, event: LabelEvent) -> None:
@@ -783,6 +829,7 @@ class MiaBuffer:
         state.accepted, state.staged_at = {}, None
         state.approved_by = ""
         state.passes, state.pass_stage, state.pass_jobs, state.result = {}, "", [], ""
+        state.steps, state.turns, state.lists, state.sourcing_since = False, "", 0, None
         self.paused_round = False
         if failed and workflow.patched("retire-failed-round"):
             await self._retire_failed(failed)
@@ -910,8 +957,13 @@ class MiaBuffer:
         state.buffer_id = state.round_id
         limits = await self._limits()
         await self._act("create_buffer", state.round_id, state.buffer_id, seconds=300)
-        for dataset in state.datasets:  # every row is on the board from the start
-            self._post(dataset)
+        state.steps = self.gate_on and workflow.patched(f"{STEPS} {state.round_id}")
+        if state.steps:  # every row is on the board from the start: in one write
+            state.sourcing_since = workflow.now().isoformat()
+            await self._mark_all(state.buffer_id)
+        else:
+            for dataset in state.datasets:
+                self._post(dataset)
         self._start_ticker(limits)
         try:
             return await (self._source_all_gated(limits) if self.gate_on else self._source_all(limits))
@@ -1030,12 +1082,12 @@ class MiaBuffer:
         slots = self._slots(limits)
         datasets = state.datasets
         starts = sorted(range(len(datasets)), key=lambda index: (-datasets[index].weight, datasets[index].record))
-        created = {index: asyncio.create_task(self._source(datasets[index], slots)) for index in starts}
+        created = {index: asyncio.create_task(self._sourced_by(datasets[index], slots)) for index in starts}
         tasks = [created[index] for index in range(len(datasets))]
         self.sourcing_tasks = tasks
         # one timer for the round's day limit: the waits below start none of their own (a timer per wake would
         # litter the history and never let it look idle)
-        deadline = asyncio.create_task(asyncio.sleep(state.timeout_days * 86400))
+        deadline = asyncio.create_task(asyncio.sleep(self._until_day_limit()))
         try:
             while True:
                 await workflow.wait_condition(
@@ -1358,15 +1410,21 @@ class MiaBuffer:
             return True
         limits = await self._limits()
         self.degraded_reason = signal.reason
+        if not self.rebuild and not state.steps:  # a round that was sourced the old way: this rebuild is in steps
+            state.steps = workflow.patched(REBUILD_STEPS)
         for dataset in hit:
             self.degraded_records.add(dataset.record)
             dataset.rebuilds += 1
+            dataset.step, dataset.tries, dataset.job_id = "", 0, ""
             self._set(dataset, "pending")
             if self.rebuild_slots is None:  # the first of this rebuild: its slots and its ticker
-                self.timed_out = False  # the round's day limit is long past; a quota block waits, not drops
+                # the round's day limit is long past, and so is a pause it met: a quota block waits, not drops
+                self.timed_out = False
+                if state.steps:
+                    self.paused_round = False
                 self.rebuild_slots = self._slots(limits)
                 self._start_ticker(limits)
-            self.rebuild.append((asyncio.create_task(self._source(dataset, self.rebuild_slots)), dataset))
+            self.rebuild.append((asyncio.create_task(self._sourced_by(dataset, self.rebuild_slots)), dataset))
         return True if self.rebuild else await self._end_rebuild()
 
     def _rebuilt(self) -> bool:
@@ -1414,8 +1472,9 @@ class MiaBuffer:
 
     # --- the status board and the shared ticker ------------------------------------------------
 
-    def _set(self, dataset: DatasetStatus, status: str, reason: str = "") -> None:
-        """Set a dataset's status; a change bumps `progress` and goes to the status board (d-lifecycle)."""
+    def _set(self, dataset: DatasetStatus, status: str, reason: str = "", told: bool = False) -> None:
+        """Set a dataset's status; a change bumps `progress` and goes to the status board (d-lifecycle). `told`:
+        an activity said so and wrote the row itself."""
         if status != "waiting-slot" and (waited := self.slot_waits.pop(dataset.record, None)):
             # the look renews its wait note no more, and the ledger may hold one: the next look, or the end of
             # the pass, names it as waiting no longer
@@ -1424,7 +1483,8 @@ class MiaBuffer:
         dataset.status, dataset.reason = status, reason
         if changed:
             self.progress += 1
-            self._post(dataset)
+            if not told:
+                self._post(dataset)
 
     @staticmethod
     def _row(dataset: DatasetStatus) -> tuple[str, str, str, str | None]:
@@ -1433,9 +1493,21 @@ class MiaBuffer:
         return dataset.record, dataset.status, dataset.reason, job
 
     def _post(self, dataset: DatasetStatus) -> None:
-        """Write the dataset's row on the buffer's status board without waiting: the board is best effort."""
-        if self.lifecycle_on and self.state.buffer_id:
+        """Write the dataset's row on the buffer's status board without waiting: the board is best effort. In a
+        round that works in steps the rows that change together are one write."""
+        if not (self.lifecycle_on and self.state.buffer_id):
+            return
+        if not self.state.steps:
             self.board.append(asyncio.create_task(self._mark(self.state.buffer_id, *self._row(dataset))))
+            return
+        if not self.unposted:  # the write begins once this task waits: it takes every row set until then
+            self.board.append(asyncio.create_task(self._mark_unposted(self.state.buffer_id)))
+        self.unposted[dataset.record] = dataset
+
+    async def _mark_unposted(self, buffer_id: str) -> None:
+        """Write the rows the workflow decided since the last such write, in one activity."""
+        datasets, self.unposted = list(self.unposted.values()), {}
+        await self._mark_rows(buffer_id, datasets)
 
     async def _mark(self, buffer_id: str, record: str, status: str, reason: str, job: str | None) -> None:
         try:
@@ -1448,8 +1520,14 @@ class MiaBuffer:
             )
 
     async def _mark_all(self, buffer_id: str) -> None:
-        """Write every dataset's row on the status board in one activity, best effort as a single row is."""
-        rows = [list(self._row(dataset)) for dataset in self.state.datasets]
+        """Write every dataset's row on the status board in one activity. The row of a dataset in the round's
+        waiting list is left out: the wait for a turn writes it, with what the dataset waits for."""
+        listed = [dataset for dataset in self.state.datasets if not (self.state.steps and dataset.step == "wait")]
+        await self._mark_rows(buffer_id, listed)
+
+    async def _mark_rows(self, buffer_id: str, datasets: list[DatasetStatus]) -> None:
+        """Write these datasets' rows on the status board in one activity, best effort as a single row is."""
+        rows = [list(self._row(dataset)) for dataset in datasets]
         try:
             await self._act("mark_board", buffer_id, rows, seconds=300, budget=timedelta(minutes=10), cleanup=True)
         except ActivityError as error:
@@ -1464,12 +1542,16 @@ class MiaBuffer:
         """d-tick: one ticker for the sourcing pass, which every lock and quota waiter shares."""
         if workflow.patched("d-tick"):
             self._ticker = asyncio.create_task(self._tick_forever(limits))
+        if self.state.steps:
+            self._start_steps()
 
     async def _stop_ticker(self) -> None:
         """End the sourcing pass's ticker and its look for room; what a look found is of no use to the next pass.
         The jobs of the pass that the ledger may hold as waiting are named to it as waiting no longer (a pass
         that was cancelled or abandoned leaves some): their root keeps no turn at a host, and buffer-api tells
         the round that comes next there."""
+        if self.state.steps:
+            await self._stop_steps()
         ticker, self._ticker = self._ticker, None
         looker, self._looker = self._looker, None
         waited = sorted({*self.noted, *(key for key, _ in self.slot_waits.values())})
@@ -2090,16 +2172,30 @@ class MiaBuffer:
                 dropped[dataset.record] = dataset.reason
         if not dropped:
             return
-        for record, why in dropped.items():
-            await self._comment(
-                f"`{record}` dropped from the plan: {why}", f"dataset {state.round_id} {record} dropped"
-            )
+        await self._say_dropped(dropped)
         await self._act(
             "comment_plan",
             state.issue,
             state.round_id,
             {d.record: d.reason for d in state.datasets if d.status == "dropped"},
             seconds=300,
+        )
+
+    async def _say_dropped(self, dropped: dict[str, str]) -> None:
+        """Say which datasets were dropped from the plan, each with its reason: an entry each, or in a round
+        that works in steps one entry for those dropped together."""
+        state = self.state
+        if len(dropped) == 1 or not state.steps:
+            for record, why in dropped.items():
+                await self._comment(
+                    f"`{record}` dropped from the plan: {why}", f"dataset {state.round_id} {record} dropped"
+                )
+            return
+        named = "; ".join(f"`{record}`: {why}" for record, why in list(dropped.items())[:NAMED_DROPS])
+        more = f"; and {len(dropped) - NAMED_DROPS} more" if len(dropped) > NAMED_DROPS else ""
+        count = sum(dataset.status == "dropped" for dataset in state.datasets)
+        await self._comment(
+            f"{len(dropped)} datasets dropped from the plan: {named}{more}", f"dropped {state.round_id} {count}"
         )
 
     async def _await_drop(self, dataset: DatasetStatus, mark: bool = False) -> None:
@@ -2264,6 +2360,447 @@ class MiaBuffer:
             self.unwinding.add(asyncio.current_task())
             await self._kill(job_id)
             raise asyncio.CancelledError from error
+
+    # --- a round's steps (`STEPS`; spec buffer-round-history §5) ---------------------------------------
+
+    def _sourced_by(self, dataset: DatasetStatus, slots: StageSlots) -> Coroutine[Any, Any, None]:
+        """What works a dataset of the pass: its steps from where its row says it stands, or in a round from
+        before `STEPS` the one coroutine that holds where it stands."""
+        return self._work(dataset) if self.state.steps else self._source(dataset, slots)
+
+    def _until_day_limit(self) -> float:
+        """The seconds until the round's day limit. A round in steps counts it from when it began to source,
+        whichever run asks."""
+        days = self.state.timeout_days * 86400
+        since = _parse_time(self.state.sourcing_since) if self.state.steps else None
+        return max(0.0, days - (workflow.now() - since).total_seconds()) if since else days
+
+    def _stage_of(self, dataset: DatasetStatus) -> StageOf:
+        """The dataset's stage as the activities that start and finish it name it."""
+        state = self.state
+        assert state.round_id and state.buffer_id
+        return StageOf(
+            state.issue, state.round_id, state.buffer_id, state.turns, dataset.record, dataset.rebuilds, dataset.tries
+        )
+
+    def _start_steps(self) -> None:
+        """Start what a pass in steps runs beside its datasets' tasks: the two activities that take many
+        datasets at once, and the round's wait for a turn."""
+        self.pumps = [
+            asyncio.create_task(self._pump(self.reading, self._read)),
+            asyncio.create_task(self._pump(self.reusing, self._reuse_all)),
+            asyncio.create_task(self._turn_forever()),
+        ]
+
+    async def _stop_steps(self) -> None:
+        """End them, and close the pass's waiting list: the ledger drops the round's wait notes, gives back
+        every reservation it gave whose job was never started, and refuses whatever still asks for the list."""
+        state = self.state
+        pumps, self.pumps = self.pumps, []
+        for task in pumps:
+            task.cancel()
+        await asyncio.gather(*pumps, return_exceptions=True)
+        self.reading, self.reusing = Batches(READ_AT_ONCE), Batches(REUSED_AT_ONCE)
+        self.listed, self.joining, self.leaving, self.refusals = {}, [], [], {}
+        turns, state.turns = state.turns, ""
+        if not turns or not state.pins:
+            return
+        state.generation += 1
+        closed = (state.pins.root, turns, state.generation, state.issue, state.round_id)
+        try:
+            await self._act("open_turns", *closed, [], [], False, True, seconds=300, result_type=TurnList, cleanup=True)
+        except ActivityError as error:  # the notes lapse, and the repair agent closes a reservation with no job
+            workflow.logger.warning("issue #%d: waiting list not closed: %s", state.issue, error_message(error))
+
+    async def _pump(
+        self, batches: Batches, ask: Callable[[list[DatasetStatus]], Coroutine[Any, Any, list[Any]]]
+    ) -> None:
+        """Work the datasets that wait for an activity which takes many at once, one activity after the other."""
+        while True:
+            await self._batch(batches, await batches.next(), ask)
+
+    async def _batch(
+        self,
+        batches: Batches,
+        datasets: list[DatasetStatus],
+        ask: Callable[[list[DatasetStatus]], Coroutine[Any, Any, list[Any]]],
+    ) -> None:
+        """Ask for `datasets` in one activity and keep what it said of each. One that gave up over several is
+        asked again for each by itself, so that it fails the dataset it cannot do and not the others."""
+        try:
+            answers = await ask(datasets)
+        except ActivityError as error:
+            if isinstance(error.cause, CancelledError):
+                raise
+            if len(datasets) == 1:
+                batches.answers[datasets[0].record] = error
+            else:
+                await asyncio.gather(*(self._batch(batches, [dataset], ask) for dataset in datasets))
+            return
+        for answer in answers:
+            batches.answers[answer.record] = answer
+
+    async def _asked(self, batches: Batches, dataset: DatasetStatus) -> Any:
+        """What the activity that takes many datasets at once said of this one, once it was asked."""
+        batches.queue.append(dataset)
+        try:
+            await workflow.wait_condition(lambda: dataset.record in batches.answers)
+        finally:
+            batches.queue[:] = [queued for queued in batches.queue if queued is not dataset]
+        answer = batches.answers.pop(dataset.record)
+        if isinstance(answer, ActivityError):
+            raise answer
+        return answer
+
+    async def _read(self, datasets: list[DatasetStatus]) -> list[Bound]:
+        state, records = self.state, [dataset.record for dataset in datasets]
+        asked = (state.issue, state.round_id, state.buffer_id, records, bool(datasets[0].rebuilds))
+        return await self._act("read_bindings", *asked, seconds=1800, result_type=list[Bound], beats=True)
+
+    async def _reuse_all(self, datasets: list[DatasetStatus]) -> list[Reused]:
+        # ponytail: one activity at a time registers REUSED_AT_ONCE pyramids, a few seconds each; a pool of
+        # thousands that is all on disk takes an hour. Several such activities at once are the upgrade.
+        state, records = self.state, [dataset.record for dataset in datasets]
+        rebuilds = {dataset.record: dataset.rebuilds for dataset in datasets if dataset.rebuilds}
+        asked = (state.issue, state.round_id, state.buffer_id, records, rebuilds)
+        return await self._act("reuse_stages", *asked, seconds=1800, result_type=list[Reused], beats=True)
+
+    def _join(self, dataset: DatasetStatus) -> None:
+        """The dataset waits for its turn from now on, under its try."""
+        if self.listed.get(dataset.record) != dataset.tries:
+            self.listed[dataset.record] = dataset.tries
+            self.joining.append(Waiter(dataset.record, dataset.weight, dataset.tries, dataset.rebuilds))
+
+    def _leave(self, dataset: DatasetStatus) -> None:
+        """The dataset waits for its turn no longer: the ledger is told, unless it never heard of the wait."""
+        tries = self.listed.pop(dataset.record, None)
+        if tries is None:
+            return
+        unsent = [waiter for waiter in self.joining if waiter.record == dataset.record and waiter.tries == tries]
+        if unsent:
+            self.joining.remove(unsent[0])
+        else:
+            assert self.state.round_id
+            self.leaving.append(
+                turn_key(self.state.issue, self.state.round_id, dataset.record, dataset.rebuilds, tries)
+            )
+
+    async def _turn_forever(self) -> None:
+        """Keep the pass's waiting list in the ledger and wait for the turn of its datasets: one activity that
+        asks, whatever the number of datasets and however long they wait. A change of the list is written
+        under the next generation, and the wait begins again under it: the ledger then refuses whatever still
+        asks under the one before."""
+        state = self.state
+        assert state.pins and state.round_id and state.buffer_id
+        root, queue = state.pins.root, workflow.info().task_queue + "-turns"
+        whole = True  # the first write of a run names every dataset that waits
+        while True:
+            await workflow.wait_condition(lambda: bool(self.joining or self.leaving or self.listed))
+            if self.joining or self.leaving:
+                if not state.turns:
+                    state.lists += 1
+                    state.turns = f"{state.round_id}-{state.lists}"
+                joined, self.joining = self.joining, []
+                left, self.leaving = self.leaving, []
+                state.generation += 1
+                # every parameter is given: the SDK converts by type hint only then
+                written = (root, state.turns, state.generation, state.issue, state.round_id, joined, left, whole)
+                # a loop that is told to stop meanwhile stops once the list is written: the round closes it then
+                answer: TurnList = await self._to_its_answer(
+                    self._act("open_turns", *written, False, seconds=300, result_type=TurnList)
+                )
+                whole = False
+                if answer.stale:  # never by this round's doing: the datasets wait in a list of a new name
+                    whole = self._relist()
+                    continue
+            if not self.listed:
+                continue
+            waiting = [dataset for dataset in state.datasets if self.listed.get(dataset.record) == dataset.tries]
+            # What the round holds each dataset to be that it does not hold to wait for a slot: the wait says
+            # where that is wrong, so a status follows what its dataset waits for.
+            # ponytail: this grows with the datasets a lock or the quota keeps, and is sent with every wait;
+            # fine while such waits are few, or few turns are given while the quota blocks. The ledger keeping
+            # what the round was told is the upgrade.
+            outside = {d.record: d.status for d in waiting if d.step == "wait" and d.status != "waiting-slot"}
+            known = [dataset.record for dataset in waiting if dataset.step == "start"]
+            asked = (root, state.turns, state.generation, state.round_id, state.buffer_id, outside, known)
+            wait = asyncio.ensure_future(
+                workflow.execute_activity(
+                    "await_turn",
+                    args=list(asked),
+                    result_type=Turns,
+                    task_queue=queue,
+                    start_to_close_timeout=TURN_WAIT,
+                    heartbeat_timeout=BEAT_SLACK,
+                    retry_policy=RetryPolicy(initial_interval=TURN_AGAIN, backoff_coefficient=1.0),
+                )
+            )
+            changed = asyncio.ensure_future(workflow.wait_condition(lambda: bool(self.joining or self.leaving)))
+            # A wait the round no longer listens to is never cancelled: the ledger refuses its next ask, under
+            # the generation that follows or once the list is closed, and it ends by itself. A cancel could
+            # meet an answer that is already on its way.
+            wait.add_done_callback(lambda over: over.cancelled() or over.exception())  # read, never raised
+            try:
+                await workflow.wait([wait, changed], return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                changed.cancel()
+            if not wait.done():  # the list changed: written, and waited for under its next generation
+                continue
+            try:
+                turns = wait.result()
+            except ActivityError as error:  # it ran its week, or buffer-api did not answer for long: asked again
+                workflow.logger.info("issue #%d: the wait for a turn ended: %s", state.issue, error_message(error))
+                continue
+            if turns.stale:
+                whole = self._relist()
+                continue
+            self._turns_said(turns)
+
+    def _relist(self) -> bool:
+        """The ledger called the round's own list stale: every dataset that waits joins a list of a new name.
+        True, for the write that follows is the whole list."""
+        workflow.logger.warning("issue #%d: waiting list %s was stale", self.state.issue, self.state.turns)
+        self.state.turns, self.listed, self.joining, self.leaving = "", {}, [], []
+        for dataset in self.state.datasets:
+            if dataset.step == "wait" and dataset.status not in SETTLED:
+                self._join(dataset)
+        return True
+
+    def _turns_said(self, turns: Turns) -> None:
+        """What the wait for a turn came back with: a dataset whose reservation is open is started, one whose
+        reservation ended with no job takes its next try, one a cap forbids is refused, and a wait that
+        changed kind is the dataset's status (the staged gate opens over a wait for a lock or the quota, never
+        over one for a slot). Each dataset's own task does what follows and says it: this loop ends with the
+        pass, whatever it is in the middle of."""
+        state = self.state
+        waiting = {
+            dataset.record: dataset
+            for dataset in state.datasets
+            if dataset.step == "wait" and self.listed.get(dataset.record) == dataset.tries
+        }
+        for record in turns.open:
+            if dataset := waiting.get(record):
+                dataset.step = "start"
+                self._set(dataset, "staging", told=True)
+        for record in turns.closed:
+            if dataset := waiting.get(record):
+                self._leave(dataset)
+                dataset.tries += 1
+                self._join(dataset)
+        for record, reason in turns.refused.items():
+            if record in waiting:
+                self.refusals[record] = reason
+        for record, (status, reason) in turns.waits.items():
+            dataset = waiting.get(record)
+            if dataset is not None and dataset.step == "wait" and dataset.status not in SETTLED:
+                self._set(dataset, status, reason, told=True)
+
+    async def _work(self, dataset: DatasetStatus) -> None:
+        """Work a dataset from where its row says it stands until it is settled: binding → (drop) → its turn →
+        stage job → register, or its pyramid on disk registered. Each step is an activity that can run again
+        as a whole, and the row is written when it answers. An activity that gives up fails this dataset
+        alone. A task that is told to stop while the dataset holds a reservation or a job ends both first."""
+        try:
+            while dataset.status not in SETTLED and await self._step(dataset):
+                pass
+        except asyncio.CancelledError:
+            await self._stopped(dataset)
+            raise
+        except ActivityError as error:
+            if isinstance(error.cause, CancelledError):  # the stop landed inside an activity
+                await self._stopped(dataset)
+            elif dataset.status in SETTLED:
+                workflow.logger.warning("issue #%d: %s: %s", self.state.issue, dataset.record, error_message(error))
+            else:
+                if dataset.step in ("start", "job"):  # the step that gave up left a reservation, a lock or a job
+                    await self._give_up(dataset, error_message(error))
+                await self._fail(dataset, error_message(error))
+        finally:
+            self._leave(dataset)
+
+    async def _stopped(self, dataset: DatasetStatus) -> None:
+        """The dataset's task was told to stop: by a cancel of the round, or by whoever dropped or abandoned
+        the dataset and said so in its row first. What it holds is given up. A task that ends with its run
+        (the run hands the round over, or the worker lets go of it) holds what it held."""
+        if dataset.step in ("start", "job") and (self.cancelling or dataset.status in SETTLED):
+            await self._give_up(dataset, dataset.reason if _abandoned(dataset) else CANCELLED)
+
+    async def _step(self, dataset: DatasetStatus) -> bool:
+        """Do what the dataset's row calls for next. False: the round was paused, and the dataset ends as it
+        is."""
+        state, record = self.state, dataset.record
+        assert state.round_id
+        if dataset.step == "":
+            bound: Bound = await self._asked(self.reading, dataset)
+            dataset.artifact = bound.artifact
+            if bound.kind == "failed":
+                self._set(dataset, "failed", bound.reason, told=True)
+            elif bound.kind == "drop":
+                dataset.step = "drop"
+                self._set(dataset, "waiting-drop", told=True)
+            else:
+                dataset.step = "reuse" if bound.kind == "reuse" else "wait"
+        elif dataset.step == "drop":
+            await workflow.wait_condition(lambda: record in self.drops)
+            self.drops.discard(record)
+            drop = await self._act("verify_drop", state.round_id, record, seconds=1800, result_type=DropResult)
+            if drop.ok:
+                dataset.step = "wait"
+                self._set(dataset, "pending", told=True)
+            else:
+                await self._act("comment_drop", state.issue, state.round_id, record, drop.missing, seconds=300)
+        elif dataset.step == "reuse":
+            self._set(dataset, "staging", told=True)
+            reused: Reused = await self._asked(self.reusing, dataset)
+            if reused.status == "servable":
+                dataset.volumes = reused.volumes
+                self._set(dataset, "servable", told=True)
+            elif reused.status == "failed":
+                self._set(dataset, "failed", reused.reason, told=True)
+            elif reused.status == "gone":  # the keeper evicted it since the binding was read: it is staged
+                dataset.step = "wait"
+                self._set(dataset, "pending", told=True)
+            else:  # another owner holds the record's lock: asked again at the pass's next tick
+                self._set(dataset, "waiting-lock", reused.reason, told=True)
+                await self._poll_wait(await self._limits(), 0)
+        elif dataset.step == "wait":
+            if self.paused_round:
+                self._set(dataset, "pending", PAUSED)
+                return False
+            if self.timed_out:  # the day limit has dropped the datasets that waited: nothing would drop this one
+                waited = dataset.status if dataset.status in GATE_WAITING else "waiting-slot"
+                await self._drop(dataset, f"still {waited} after {state.timeout_days:g} days")
+                return True
+            self._join(dataset)  # its status is what it last waited for, until the wait for its turn says more
+            await workflow.wait_condition(
+                lambda: (
+                    dataset.step != "wait"
+                    or dataset.status in SETTLED
+                    or self.paused_round
+                    or record in self.refusals
+                    or (self.timed_out and dataset.status in WAITING)  # told what it waits for after the day limit
+                )
+            )
+            if (refused := self.refusals.pop(record, None)) is not None:
+                self._leave(dataset)
+                await self._fail(dataset, f"root budget: {refused}")
+        elif dataset.step == "start":
+            await self._to_its_answer(self._start(dataset))
+        else:
+            try:
+                done: JobDone | None = await self._watch(dataset)
+                error = ""
+            except ActivityError as failed:  # the wait gave up, or the record's lock was lost: the dataset fails
+                if isinstance(failed.cause, CancelledError):
+                    raise
+                done, error = None, error_message(failed)
+            await self._to_its_answer(self._end_stage(dataset, done, error))
+        return True
+
+    async def _to_its_answer(self, call: Coroutine[Any, Any, Any]) -> Any:
+        """Run a step whose answer says what the round holds. A task that is told to stop meanwhile stops
+        once the step has answered, so that what it holds is known."""
+        step = asyncio.ensure_future(call)
+        try:
+            return await asyncio.shield(step)
+        except asyncio.CancelledError:
+            await workflow.wait([step])
+            raise
+
+    async def _start(self, dataset: DatasetStatus) -> None:
+        """Start the stage job of a dataset that holds its reservation. Its row then says that the job runs,
+        or what kept it, with nothing in hand: it waits again under its next try, has its pyramid on disk
+        registered, or has failed."""
+        self._set(dataset, "staging", told=True)
+        try:
+            started = await self._act(
+                "start_stage", self._stage_of(dataset), seconds=600, result_type=Started, beats=True
+            )
+        except ActivityError as error:  # no job of it may run on, and its reservation is given back
+            return await self._end_stage(dataset, None, error_message(error))
+        if started.job_id:
+            self.listed.pop(dataset.record, None)  # its reservation is its job's from here on
+            dataset.step, dataset.job_id = "job", started.job_id
+            return self._ran(started.workspace, dataset.record)
+        if started.kept == "gone":  # the ledger may hold it still, closed
+            self._leave(dataset)
+        else:
+            self.listed.pop(dataset.record, None)  # it was given back, and no list holds it
+        dataset.tries += 1
+        if started.kept == "failed":
+            return self._set(dataset, "failed", started.reason, told=True)
+        if started.kept == "paused":  # the round stops once nothing runs, and no dataset is at fault
+            self.paused_round = True
+        dataset.step = "reuse" if started.kept == "reuse" else "wait"
+        status = {"lock": "waiting-lock", "quota": "blocked", "reuse": "staging"}.get(started.kept, "pending")
+        self._set(dataset, status, started.reason, told=True)
+
+    async def _watch(self, dataset: DatasetStatus) -> JobDone:
+        """Wait for the dataset's job on the await queue; the wait renews the record's lock. A run that takes
+        the round over waits for the same job by its id."""
+        state = self.state
+        assert state.round_id
+        walltime = timedelta(minutes=(await self._limits()).walltime_min)
+        return await workflow.execute_activity(
+            "await_job",
+            args=[
+                dataset.job_id,
+                dataset.jobs[-1],
+                ["raw", dataset.record, lock_owner(state.round_id, dataset.record)],
+            ],
+            result_type=JobDone,
+            task_queue=workflow.info().task_queue + "-await",
+            start_to_close_timeout=walltime + QUEUE_SLACK,
+            schedule_to_close_timeout=walltime + timedelta(hours=24),
+            heartbeat_timeout=BEAT_SLACK,
+            retry_policy=RetryPolicy(maximum_interval=RETRY_MAX_INTERVAL),
+        )
+
+    async def _end_stage(self, dataset: DatasetStatus, done: JobDone | None, error: str = "") -> None:
+        """End the dataset's stage: its job ended (`done`), or its start or the wait for its job failed with
+        `error`. The activity settles the reservation, registers the volumes under the record's lock and
+        releases it; the row then says what the dataset is."""
+        ended = (done.state, done.exit_code) if done else ("", None)
+        finished: Finished = await self._act(
+            "finish_stage",
+            self._stage_of(dataset),
+            dataset.job_id,
+            *ended,
+            error,
+            False,
+            seconds=900,
+            result_type=Finished,
+            beats=True,
+        )
+        dataset.job_id = ""
+        if finished.status == "lost":  # the lock lapsed before the volumes were registered: what is on disk is
+            dataset.step = "reuse"  # registered as a pyramid that is there
+            return
+        dataset.step = ""
+        if finished.status == "servable":
+            dataset.volumes = finished.volumes
+        self._set(dataset, finished.status, finished.reason, told=True)
+
+    async def _give_up(self, dataset: DatasetStatus, why: str) -> None:
+        """A dataset that holds a reservation or a job gives both up: the job is killed, the reservation closed
+        and the record's lock released. Nothing is said: whoever stopped it has."""
+        ending = (self._stage_of(dataset), dataset.job_id, "", None, why, True)
+        try:
+            await self._act(
+                "finish_stage",
+                *ending,
+                seconds=900,
+                budget=timedelta(minutes=30),
+                result_type=Finished,
+                cleanup=True,
+                beats=True,
+            )
+        except ActivityError as error:  # the round's last word names it; the lock lapses by itself
+            self.unkilled.append(f"{dataset.job_id or dataset.record}: {error_message(error)}")
+            workflow.logger.warning(
+                "issue #%d: %s not ended: %s", self.state.issue, dataset.record, error_message(error)
+            )
+        dataset.step, dataset.job_id = "", ""
 
 
 @workflow.defn(name="MiaPrep")

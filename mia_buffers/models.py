@@ -247,6 +247,14 @@ class DatasetStatus:
     rebuilds: int = 0  # times a degraded (missing) pyramid was staged again
     artifact: str = ""  # the staged artifact the dataset's volumes live in, from the binding
     jobs: list[str] = field(default_factory=list)  # workspaces of the jobs this dataset ran: its entries link them
+    # In a round that works in steps (`BufferState.steps`), what the dataset holds and so what is done next:
+    # "" (its binding is to be read), `drop` (a person drops its files), `reuse` (its pyramid on disk is to be
+    # registered), `wait` (it is in the round's waiting list, and holds nothing), `start` (it holds its
+    # reservation: its job is to be started) or `job` (its job `job_id` runs in `jobs[-1]`, under the record's
+    # lock). A dataset that is settled holds nothing.
+    step: str = ""
+    tries: int = 0  # how many reservations of this stage came to nothing: the next one's id names the try
+    job_id: str = ""
 
 
 @dataclass
@@ -287,6 +295,15 @@ class BufferState:
     # datasets a sourcing pass is good for); the upgrade is paths relative to the work root
     pass_jobs: list[str] = field(default_factory=list)  # workspaces of the jobs the open pass submitted
     result: str = ""  # what the open pass found
+    # A round that sources in steps (spec buffer-round-history): each dataset's row says what it holds, so a
+    # run can take the round over. `turns` is its waiting list in the ledger ("" before the first dataset
+    # waits, and after the pass), `lists` how many lists the round has named, `generation` the number its
+    # last write of a list carried, `sourcing_since` when it began to source: its day limit counts from then.
+    steps: bool = False
+    turns: str = ""
+    lists: int = 0
+    generation: int = 0
+    sourcing_since: str | None = None
 
 
 @dataclass

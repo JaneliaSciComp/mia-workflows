@@ -21,8 +21,20 @@ from temporalio.worker import Replayer, UnsandboxedWorkflowRunner, Worker
 
 from mia_buffers import workflows
 from mia_buffers.models import (
+    BACK_ON_DISK,
+    LOCK_HELD,
+    LOCK_LAPSED,
+    NO_HOST_SLOT,
+    NO_JOB_SLOT,
+    NOT_PREPARED,
+    OVER_QUOTA_BY,
+    PAUSED,
+    RAW_GONE,
+    REFUSED_ARTIFACT,
+    REUSED,
     BindingInfo,
     BoardAssessed,
+    Bound,
     BufferPins,
     BufferState,
     DatasetIssue,
@@ -30,19 +42,28 @@ from mia_buffers.models import (
     DatasetStatus,
     DegradedSignal,
     DropResult,
+    Finished,
     PlanResult,
     PrepOutcome,
     PrepPins,
     PrepState,
     QuotaCheck,
     RegisterResult,
+    Reused,
     RevokedArtifacts,
     RevokedSignal,
     SourcingLimits,
     StagedSummary,
     StageJobArgs,
+    StageOf,
     StageResult,
+    Started,
+    TurnList,
+    Turns,
+    Waiter,
     job_key,
+    lock_owner,
+    turn_key,
 )
 from mia_buffers.workflows import BUSY, NO_KEEP, MiaBuffer
 from mia_data.models import JobDone, LabelEvent, LockTaken, Reservation
@@ -117,10 +138,7 @@ class Mocks(Held):
         locks=None,
         quotas=None,
         limits=None,
-        release_gates=None,
         raw_ready=None,
-        quota_after=None,
-        lock_first=None,
         missing=None,
         paused=False,
         reservations=None,
@@ -133,12 +151,8 @@ class Mocks(Held):
         live=None,
         kill_error=None,
         lost=None,
-        rooms=None,
     ):
-        self.rooms = rooms  # slot_room's answers in turn (the last repeats); default: one free under every name
-        self.looked: list[dict[str, list[str]]] = []  # each slot_room's reservations, with the hosts each waits for
-        self.left: list[tuple[str, list[str]]] = []  # each slot_room's (renew, gone)
-        self.asked: list[tuple[str, list[str] | None, str]] = []  # (key, hosts, workspace) of each reserve
+        self.asked: list[tuple[str, None, str]] = []  # (reservation, None, `stage-<record>`) of each ask for one
         self.lost = lost or {}  # record → whether register_dataset finds its lock lost, in turn (the last repeats)
         self.register_locks: list[list[str] | None] = []  # the lock each register_dataset was given
         self.live = live or []  # the buffers the registry still holds for the issue, beside the round's own
@@ -156,17 +170,357 @@ class Mocks(Held):
         # record -> answers in turn (the last one repeats): take_lock, check_quota
         self.locks, self.quotas = locks or {}, quotas or {}
         self.limits = limits or SourcingLimits(2, 120, "http://svc:8765")
-        self.release_gates = release_gates or {}  # record -> asyncio.Event its release_lock waits for
         self.raw_ready = raw_ready or {}  # record -> raw_ready's answer; default True
         self.board: list[tuple[str, str]] = []  # (record, status) as mark_dataset received them
-        self.quota_after = quota_after or {}  # record -> the record whose stage must be submitted before its quota
-        self.lock_first = lock_first or {}  # record -> the record whose lock must be tried before its quota
         self.missing = missing  # missing_records' answers in turn (the last repeats); default: every pool record
         # job kind, or a job's workspace name (`stage-<record>`) -> Reservation (default ok)
         self.paused, self.reservations = paused, reservations or {}
         self.assess_refused = assess_refused or {}  # record -> the policy's reason at the gate approve
         self.revoke_targets_answer = revoke_targets_answer or []  # the records a buffer:revoke names
         self.submit_error = submit_error  # a message: every stage submit raises it, non-retryable
+        # what the ledger holds for a round that works in steps
+        self.lists: dict[str, dict[str, Waiter]] = {}  # waiting list → reservation → the dataset that waits
+        self.generations: dict[str, int] = {}  # waiting list → the highest generation it was written with
+        self.closed_lists: set[str] = set()
+        self.reserved: dict[str, str] = {}  # reservation → `given` (no job yet) | `started` | `ended`
+        self.jobs: dict[str, str] = {}  # job key → the id of the job submitted under it
+        self.said: dict[str, tuple[str, str]] = {}  # record → the wait its board row was last written with
+        self.asking: set[tuple[str, str]] = set()  # the waits for a turn that found nothing and ask again
+        self.hosts: dict[str, list[str]] = {}  # record → the hosts its binding named when the round read it
+
+    def row(self, buffer, record, status, reason="", job=None):
+        """A board row an activity of a round's steps writes, recorded as the row `mark_dataset` writes."""
+        self.calls.append(("mark_dataset", (buffer, record, status, reason, job)))
+        self.board.append((record, status))
+
+    def give_turns(self, name, buffer, outside, known):
+        """One ask for the turn of the waiting list `name`, as the ledger and `await_turn` answer it together: a
+        dataset whose lock is held or whose quota is full is left out, the others are given their reservations
+        heaviest first (`reservations`, by `stage-<record>` or for every `stage`)."""
+        turns = Turns()
+        manual = {d.record for d in self.plan.pool if d.manual}
+        for key, waiter in sorted(self.lists.get(name, {}).items(), key=lambda item: (-item[1].weight, item[0])):
+            record = waiter.record
+            if self.reserved.get(key) == "given":
+                if record not in known:
+                    turns.open.append(record)
+                continue
+            if self.reserved.get(key) == "ended":
+                if record not in known:
+                    turns.closed.append(record)
+                continue
+            lock = turn(self.locks, record, LockTaken(True))
+            if not lock.ok:
+                kind = ("waiting-lock", LOCK_HELD.format(holder=lock.holder), lock.holder)
+            elif record not in manual and not (quota := turn(self.quotas, record, QuotaCheck(True))).ok:
+                kind = ("blocked", OVER_QUOTA_BY.format(over_by=quota.over_by), "")
+            else:
+                answer = turn(self.reservations, f"stage-{record}", None) or turn(
+                    self.reservations, "stage", Reservation(True)
+                )
+                self.asked.append((key, None, f"stage-{record}"))
+                if answer.ok:
+                    self.reserved[key] = "given"
+                    turns.open.append(record)
+                    continue
+                if not answer.wait:
+                    turns.refused[record] = answer.reason
+                    continue
+                reason = NO_HOST_SLOT.format(host=answer.host) if answer.host else answer.reason or NO_JOB_SLOT
+                kind = ("waiting-slot", reason, answer.host)
+            if self.said.get(record) != (kind[0], kind[2]):
+                self.row(buffer, record, kind[0], kind[1])
+                self.said[record] = (kind[0], kind[2])
+            if outside.get(record, "waiting-slot") != kind[0]:
+                turns.waits[record] = [kind[0], kind[1]]
+        return turns
+
+    def turn_act(self):
+        @activity.defn(name="await_turn")
+        async def await_turn(
+            root: str,
+            name: str,
+            generation: int,
+            round_id: str,
+            buffer_id: str,
+            outside: dict[str, str] | None = None,
+            known: list[str] | None = None,
+        ) -> Turns:
+            """One ask per attempt. A wait that has nothing to say fails, and Temporal runs it again thirty
+            seconds later by the server's clock: no activity is open while a test skips time (the test server
+            skips none while one runs), and nothing happens until it does. `held` counts such a wait."""
+            info = activity.info()
+            mine = (info.workflow_run_id, info.activity_id)
+            if mine in self.asking:
+                self.asking.discard(mine)
+                self.held -= 1
+            else:
+                self.calls.append(("await_turn", (name, generation, dict(outside or {}), list(known or []))))
+            if name in self.closed_lists or generation < self.generations.get(name, 0):
+                return Turns(stale=True)
+            turns = self.give_turns(name, buffer_id, outside or {}, set(known or []))
+            news = turns.waits and (info.attempt == 1 or info.attempt > 20)  # at once, then after ten minutes
+            if turns.open or turns.closed or turns.refused or news or not self.lists.get(name):
+                return turns
+            self.asking.add(mine)
+            self.held += 1
+            raise ApplicationError("no turn yet")
+
+        return [await_turn]
+
+    def step_acts(self, inner):
+        """The activities of a round's steps, composed as the worker composes them (`mia_buffers/activities.py`)
+        from the mocks of what they call: each inner call is recorded under its own name, so a test reads what
+        a round did whichever shape the round has."""
+        rec = lambda name, *a: self.calls.append((name, a))  # noqa: E731
+
+        def workspace_of(stage):
+            return f"/w/{stage.round_id}/stage-{stage.record}" + (f"-r{stage.rebuild}" if stage.rebuild else "")
+
+        def keys(stage):
+            key = job_key(stage.issue, stage.round_id, stage.record, stage.rebuild)
+            reservation = turn_key(stage.issue, stage.round_id, stage.record, stage.rebuild, stage.tries)
+            return key, reservation, ["raw", stage.record, lock_owner(stage.round_id, stage.record)]
+
+        def release(stage):
+            _, reservation, _ = keys(stage)
+            if self.reserved.pop(reservation, None) == "given":
+                rec("release", reservation)
+            self.lists.get(stage.turns, {}).pop(reservation, None)
+
+        async def failed(stage, reason, workspace=""):
+            self.row(stage.buffer_id, stage.record, "failed", reason, workspace or None)
+            marker = f"dataset {stage.round_id} {stage.record} failed"
+            await inner["comment"](
+                stage.issue, f"`{stage.record}` failed: {reason}", marker, [workspace] if workspace else None
+            )
+            return reason
+
+        async def on_disk(stage, binding):
+            if not stage.rebuild:
+                return binding.staged
+            return stage.record not in await inner["missing_records"](stage.buffer_id)
+
+        async def register(stage, staged, note, workspace, lock):
+            if not staged.ok:
+                why = "; ".join(staged.errors) or "no errors reported"
+                if staged.host_not_allowed:
+                    why += f" (host not allowed: {staged.host_not_allowed})"
+                return Finished("failed", await failed(stage, f"stage failed: {why}", workspace))
+            registered = await inner["register_dataset"](stage.round_id, stage.record, stage.buffer_id, lock)
+            if registered.lost:
+                return Finished("lost", LOCK_LAPSED)
+            if not registered.registered:
+                refused = "; ".join(f"{volume}: {why}" for volume, why in registered.refused.items())
+                why = f"buffer-api refused every volume: {refused or 'none staged'}"
+                return Finished("failed", await failed(stage, why, workspace))
+            volumes = len(registered.registered)
+            self.row(stage.buffer_id, stage.record, "servable", "", workspace or None)
+            await inner["comment"](
+                stage.issue,
+                f"`{stage.record}` is servable: {volumes} volume(s) registered with buffer `{stage.buffer_id}`."
+                f"{note}{registered.short}",
+                f"dataset {stage.round_id} {stage.record} servable",
+                [workspace] if workspace else None,
+            )
+            return Finished("servable", volumes=volumes)
+
+        async def unbound(stage, binding):
+            """What a binding that cannot be staged fails its dataset with, or None."""
+            if not binding.found:
+                return await failed(stage, NOT_PREPARED)
+            if binding.refused:
+                return await failed(stage, REFUSED_ARTIFACT.format(artifact=binding.artifact, why=binding.refused))
+            return None
+
+        @activity.defn(name="read_bindings")
+        async def read_bindings(
+            issue: int, round_id: str, buffer_id: str, records: list[str], rebuild: bool = False
+        ) -> list[Bound]:
+            rec("read_bindings", list(records), rebuild)
+            found = []
+            for record in records:
+                stage = StageOf(issue, round_id, buffer_id, "", record)
+                binding = await inner["read_binding"](round_id, record)
+                self.hosts[record] = list(binding.hosts)
+                if why := await unbound(stage, binding):
+                    found.append(Bound(record, "failed", binding.artifact, why))
+                elif rebuild:
+                    found.append(Bound(record, "stage", binding.artifact))
+                elif binding.staged:
+                    found.append(Bound(record, "reuse", binding.artifact))
+                elif binding.manual:
+                    await inner["mark_asset"]("raw", record, {"state": "waiting-drop"})
+                    await inner["comment_drop"](issue, round_id, record, [])
+                    self.row(buffer_id, record, "waiting-drop")
+                    found.append(Bound(record, "drop", binding.artifact))
+                else:
+                    found.append(Bound(record, "stage", binding.artifact))
+            return found
+
+        @activity.defn(name="reuse_stages")
+        async def reuse_stages(
+            issue: int, round_id: str, buffer_id: str, records: list[str], rebuilds: dict[str, int] | None = None
+        ) -> list[Reused]:
+            rec("reuse_stages", list(records), dict(rebuilds or {}))
+            out = []
+            for record in records:
+                stage = StageOf(issue, round_id, buffer_id, "", record, (rebuilds or {}).get(record, 0))
+                lock = ["raw", record, lock_owner(round_id, record)]
+                taken = await inner["take_lock"](*lock, 900)
+                if not taken.ok:
+                    reason = LOCK_HELD.format(holder=taken.holder)
+                    self.row(buffer_id, record, "waiting-lock", reason)
+                    out.append(Reused(record, "held", reason))
+                    continue
+                try:
+                    binding = await inner["read_binding"](round_id, record)
+                    if why := await unbound(stage, binding):
+                        out.append(Reused(record, "failed", why))
+                    elif not await on_disk(stage, binding):
+                        out.append(Reused(record, "gone"))
+                    else:
+                        staged = await inner["read_stage"](round_id, record, stage.rebuild)
+                        done = await register(stage, staged, BACK_ON_DISK if stage.rebuild else REUSED, "", lock)
+                        if done.status == "lost":
+                            self.row(buffer_id, record, "waiting-lock", done.reason)
+                            out.append(Reused(record, "held", done.reason))
+                        else:
+                            out.append(Reused(record, done.status, done.reason, done.volumes))
+                finally:
+                    await inner["release_lock"](*lock)
+            return out
+
+        @activity.defn(name="open_turns")
+        async def open_turns(
+            root: str,
+            name: str,
+            generation: int,
+            issue: int,
+            round_id: str,
+            joined: list[Waiter],
+            left: list[str] | None = None,
+            whole: bool = False,
+            closed: bool = False,
+        ) -> TurnList:
+            rec("open_turns", name, generation, [waiter.record for waiter in joined], list(left or []), whole, closed)
+            if name in self.closed_lists or generation < self.generations.get(name, 0):
+                return TurnList(stale=True)
+            self.generations[name] = generation
+            entries = self.lists.setdefault(name, {})
+            was = set(entries)
+            if whole or closed:
+                entries.clear()
+            for key in left or []:
+                entries.pop(key, None)
+            for waiter in [] if closed else joined:
+                entries[turn_key(issue, round_id, waiter.record, waiter.rebuild, waiter.tries)] = waiter
+            given = [key for key in was - set(entries) if closed or key in (left or [])]
+            released = [key for key in given if self.reserved.get(key) == "given"]
+            for key in released:
+                del self.reserved[key]
+                rec("release", key)
+            if closed:
+                self.closed_lists.add(name)
+            return TurnList(False, len(released))
+
+        async def may_start(stage):
+            """The dataset's binding, with the record's lock taken, or what keeps its job, with the lock released."""
+            record, round_id = stage.record, stage.round_id
+            lock = keys(stage)[2]
+            if await inner["paused"]():
+                return Started(kept="paused", reason=PAUSED)
+            taken = await inner["take_lock"](*lock, 900)
+            if not taken.ok:
+                return Started(kept="lock", reason=LOCK_HELD.format(holder=taken.holder))
+            binding = await inner["read_binding"](round_id, record)
+            online = not binding.manual
+            if why := await unbound(stage, binding):
+                kept = Started(kept="failed", reason=why)
+            elif await on_disk(stage, binding):
+                kept = Started(kept="reuse")
+            elif not online and stage.rebuild and not await inner["raw_ready"](round_id, record):
+                kept = Started(kept="failed", reason=await failed(stage, RAW_GONE))
+            elif online and set(binding.hosts) - set(self.hosts.get(record, binding.hosts)):
+                self.hosts[record] = list(binding.hosts)
+                kept = Started(kept="hosts")
+            elif online and not (quota := await inner["check_quota"](round_id, record)).ok:
+                kept = Started(kept="quota", reason=OVER_QUOTA_BY.format(over_by=quota.over_by))
+            else:
+                return binding
+            await inner["release_lock"](*lock)
+            return kept
+
+        @activity.defn(name="start_stage")
+        async def start_stage(stage: StageOf) -> Started:
+            rec("start_stage", stage.record, stage.tries)
+            key, reservation, _ = keys(stage)
+            if key not in self.jobs:
+                if self.reserved.get(reservation) != "given":
+                    return Started(kept="gone")
+                kept = await may_start(stage)
+                if isinstance(kept, Started):
+                    release(stage)
+                    return kept
+                workspace = await inner["prepare_stage"](stage.issue, stage.round_id, stage.record, stage.rebuild)
+                online = not kept.manual
+                hosts = list(kept.hosts) if online else []
+                args = StageJobArgs(
+                    workspace,
+                    stage.round_id,
+                    PINS,
+                    stage.record,
+                    hosts,
+                    [],
+                    0,
+                    cache_writable=online,
+                    rebuild=stage.rebuild,
+                )
+                self.jobs[key] = await inner["submit"](key, args)
+            self.reserved[reservation] = "started"
+            self.lists.get(stage.turns, {}).pop(reservation, None)
+            self.row(stage.buffer_id, stage.record, "staging")
+            return Started(self.jobs[key], workspace_of(stage))
+
+        @activity.defn(name="finish_stage")
+        async def finish_stage(
+            stage: StageOf,
+            job_id: str = "",
+            state: str = "",
+            exit_code: int | None = None,
+            error: str = "",
+            silent: bool = False,
+        ) -> Finished:
+            rec("finish_stage", stage.record, job_id, state, error, silent)
+            key, reservation, lock = keys(stage)
+            round_id, record, workspace = stage.round_id, stage.record, workspace_of(stage)
+            if error:
+                job_id = job_id or self.jobs.get(key, "")
+                if job_id:
+                    await inner["kill_job"](job_id)
+            if not job_id:
+                release(stage)
+                await inner["release_lock"](*lock)
+                why = error or "no job was started"
+                return Finished("failed", why if silent else await failed(stage, why))
+            ended = state in ("DONE", "EXIT") and not error
+            staged = await inner["read_stage"](round_id, record, stage.rebuild) if ended else None
+            await inner["settle"](PINS.root, reservation, None, staged.bytes_fetched if staged else 0)
+            self.reserved[reservation] = "ended"
+            if error:
+                done = Finished("failed", error if silent else await failed(stage, error, workspace))
+            elif staged is None:
+                done = Finished("failed", await failed(stage, f"stage job {job_id} ended in state {state}", workspace))
+            elif state == "EXIT" and exit_code not in (0, None):
+                errors = "; ".join(staged.errors) or "no errors in stage.json"
+                why = f"stage job {job_id} exited with code {exit_code}: {errors}"
+                done = Finished("failed", await failed(stage, why, workspace))
+            else:
+                done = await register(stage, staged, "", workspace, lock)
+            await inner["release_lock"](*lock)
+            return done
+
+        return [read_bindings, reuse_stages, open_turns, start_stage, finish_stage]
 
     def acts(self):
         rec = lambda name, *a: self.calls.append((name, a))  # noqa: E731
@@ -298,7 +652,7 @@ class Mocks(Held):
             rec("revoke_artifacts", buffer_id, list(records), by)
             return RevokedArtifacts(["as-r"], [f"{record}/v0.zarr" for record in records], list(records))
 
-        return [
+        own = [
             admit,
             plan,
             limits,
@@ -322,6 +676,7 @@ class Mocks(Held):
             revoke_artifacts,
             *self.cache_acts(),
         ]
+        return [*own, *self.step_acts({mock.__name__: mock for mock in own})]
 
     def cache_acts(self):
         rec = lambda name, *a: self.calls.append((name, a))  # noqa: E731
@@ -334,17 +689,9 @@ class Mocks(Held):
         @activity.defn(name="release_lock")
         async def release_lock(kind: str, key: str, owner: str) -> None:
             rec("release_lock", kind, key, owner)
-            if gate := self.release_gates.get(key):
-                await self.hold(gate)
 
         @activity.defn(name="check_quota")
         async def check_quota(round_id: str, record: str) -> QuotaCheck:
-            if other := self.quota_after.get(record):  # the activities of two datasets race: fix their order
-                while not any(args[1].record == other for args in self.of("submit")):
-                    await asyncio.sleep(0.01)
-            if other := self.lock_first.get(record):  # the same race, where the other record submits no stage
-                while not any(args[1] == other for args in self.of("take_lock")):
-                    await asyncio.sleep(0.01)
             rec("check_quota", record)
             return turn(self.quotas, record, QuotaCheck(True))
 
@@ -360,6 +707,7 @@ class Mocks(Held):
         @activity.defn(name="mark_board")
         async def mark_board(buffer: str, rows: list[list[str | None]]) -> None:
             rec("mark_board", buffer, [tuple(row) for row in rows])
+            self.board.extend((row[0], row[1]) for row in rows)
 
         @activity.defn(name="buffer_event")
         async def buffer_event(buffer_id: str, kind: str, detail: str = "") -> None:
@@ -388,28 +736,6 @@ class Mocks(Held):
         async def paused() -> bool:
             rec("paused")
             return turn({"p": self.paused}, "p", False)  # a list: answers in turn, the last repeats
-
-        @activity.defn(name="reserve")
-        async def reserve(
-            root: str, reservation_id: str, kind: str, usd: float, hosts: list[str] | None = None, workspace: str = ""
-        ) -> Reservation:
-            rec("reserve", root, reservation_id, kind, usd)
-            self.asked.append((reservation_id, hosts, workspace))
-            named = turn(self.reservations, Path(workspace).name, None)  # a job's own answers, before its kind's
-            return named or turn(self.reservations, kind, Reservation(True))
-
-        @activity.defn(name="slot_room")
-        async def slot_room(
-            root: str,
-            names: list[str],
-            waiting: dict[str, list[str]] | None = None,
-            renew: str = "",
-            gone: list[str] | None = None,
-        ) -> dict[str, int]:
-            rec("slot_room", names)
-            self.looked.append(waiting or {})
-            self.left.append((renew, gone or []))
-            return turn({"rooms": self.rooms}, "rooms", None) or dict.fromkeys(names, 1)
 
         @activity.defn(name="settle")
         async def settle(root: str, reservation_id: str, usd: float | None = None, fetched_bytes: int = 0) -> None:
@@ -445,8 +771,6 @@ class Mocks(Held):
             raw_ready,
             missing_records,
             paused,
-            reserve,
-            slot_room,
             settle,
             kill_job,
         ]
@@ -492,13 +816,9 @@ async def until(cond, timeout=10.0, m=None):
 
 
 async def idle(h, m, stage):
-    """Wait until set_stage(stage) ran and the workflow is blocked again."""
-    await until(lambda: m.stages[-1:] == [stage])
-    for _ in range(500):
-        if (await h.fetch_history()).events[-1].event_type in IDLE_EVENTS:
-            return
-        await asyncio.sleep(0.02)
-    raise AssertionError("workflow never went idle")
+    """Wait until set_stage(stage) ran and the workflow can do nothing more by itself."""
+    await until(lambda: m.stages[-1:] == [stage], m=m)
+    await settled(h, m)
 
 
 # a completed workflow task ends the history, or a command of it that needs no answer: the search attribute upsert
@@ -519,6 +839,7 @@ async def started(env, m, first=None, runner=None, signal="plan", state=None):
     async with (
         Worker(env.client, task_queue=tq, workflows=[MiaBuffer], activities=m.acts(), **kw),
         Worker(env.client, task_queue=tq + "-await", activities=m.await_act()),
+        Worker(env.client, task_queue=tq + "-turns", activities=m.turn_act()),
     ):
         h0 = await env.client.start_workflow(
             MiaBuffer.run,
@@ -588,11 +909,7 @@ async def test_go_plan_approve_sourcing_ready(env):
     keys = sorted(a[0] for a in m.of("submit"))
     assert len(keys) == 2 and all(k.startswith("buf-7-i7-e11-stage-") for k in keys)
     args = m.of("submit")[0][1]
-    assert (args.levels, args.patch, args.pins) == ([1, 2, 4], 256, PINS) and args.out == ""
-    assert {a[1].record: a[1].voxel_size_nm for a in m.of("submit")} == {
-        "u937": {"z": 1.0, "y": 45.0718, "x": 45.0718},
-        "bcss": None,
-    }
+    assert args.pins == PINS and args.out == ""  # the levels, the patch and the voxel size are the plan's
     assert {d.record: d.status for d in state.datasets} == {"u937": "servable", "bcss": "servable"}
     announced = m.of("set_stage")[-1]
     assert "BufferDataset(" in announced[2] and "i7-e11" in announced[2] and "http://svc:8765" in announced[2]
@@ -900,11 +1217,14 @@ async def test_buffer_api_starting_has_the_whole_board_written_again(env):
     m = Mocks()
     async with started(env, m, signal="go") as h:
         await idle(h, m, "staged")
+        last = dict(m.board)  # each row as its own last write left it
+        writes = len(m.of("mark_board"))
         await h.signal(MiaBuffer.write_board)
-        await until(lambda: m.of("mark_board"), m=m)
+        await until(lambda: len(m.of("mark_board")) > writes, m=m)
+        await settled(h, m)
         state = await h.query(MiaBuffer.status)
-    [(buffer, rows)] = m.of("mark_board")
-    last = {record: status for record, status in m.board}  # each row as its own last write left it
+    assert len(m.of("mark_board")) == writes + 1
+    buffer, rows = m.of("mark_board")[-1]
     assert buffer == "i7-e11" and {row[0]: row[1] for row in rows} == last
     assert last == {"u937": "servable", "bcss": "waiting-drop"}
     assert {row[0]: row[2] for row in rows} == {d.record: d.reason for d in state.datasets}
@@ -1036,28 +1356,6 @@ async def test_a_cancel_at_an_open_gate_kills_the_job_that_still_runs(env):
     assert m.of("kill_job") == [(job,)] and m.of("retire_buffer") == [("i7-e11",)]
     assert dataset(state, "a").status == "servable"
     assert (dataset(state, "b").status, dataset(state, "b").reason) == ("failed", "abandoned: the round was cancelled")
-
-
-async def test_go_at_the_gate_spares_a_dataset_still_releasing_its_lock(env):
-    """Review fix: the gate opens as soon as every dataset is settled or waiting, even while a servable one is still
-    releasing its lock; a go then abandons only the waiting ones, the servable dataset keeps its status."""
-    release = asyncio.Event()
-    m = Mocks(release_gates={"u937": release})  # PLAN: u937 servable (its release blocked), bcss waiting for a drop
-    async with started(env, m, signal="go") as h:
-        await idle(h, m, "staged")
-        await h.signal(MiaBuffer.go, ev("go", "15"))
-        await settled(h, m)
-        assert m.stages.count("planning") == 1  # the new round waits for u937's release to finish
-        release.set()
-        await until(lambda: m.stages.count("staged") == 2, m=m)
-        state = await h.query(MiaBuffer.status)
-    first = (
-        next(c for c in m.of("mark_dataset") if c[1] == "u937" and c[2] == "failed")
-        if any(c[1] == "u937" and c[2] == "failed" for c in m.of("mark_dataset"))
-        else None
-    )
-    assert first is None, first  # u937 was never marked failed
-    assert state.round_id == "i7-e15" and m.of("retire_buffer") == [("i7-e11",)]
 
 
 async def test_approve_while_sourcing_is_refused_and_not_reused(env):
@@ -1476,9 +1774,9 @@ HELD = LockTaken(False, "mia-buffers i9-e9 rec")
 async def waits_on_lock(h, record, status="waiting-lock"):
     """Poll the status query until `record` shows `status`; returns that dataset."""
     for _ in range(400):
-        found = dataset(await h.query(MiaBuffer.status), record)
-        if found.status == status:
-            return found
+        found = [row for row in (await h.query(MiaBuffer.status)).datasets if row.record == record]
+        if found and found[0].status == status:
+            return found[0]
         await asyncio.sleep(0.05)
     raise AssertionError(f"{record} never showed {status}")
 
@@ -1510,38 +1808,40 @@ async def scheduled(h, name) -> list[list]:
 
 
 async def test_two_buffers_one_record_second_waits_then_reuses(env):
-    """Another buffer holds u937's raw lock and stages it meanwhile: this one waits, then registers that pyramid."""
+    """Another buffer holds u937's raw lock and stages it meanwhile: this one waits with nothing in hand, and
+    registers that pyramid once the lock is free. The reservation it was given for a job goes back unused."""
     staged_after = BindingInfo(True, "/s/u937.yaml", "bh", ["zenodo.org"], staged=True)
     m = Mocks(
         plan=ONLY_U937,
-        locks={"u937": [HELD, HELD, LockTaken(True)]},
+        locks={"u937": HELD},
         bindings={"u937": [BindingInfo(True, "/s/u937.yaml", "bh", ["zenodo.org"]), staged_after]},
     )
     async with started(env, m) as h:
         await approve(h, m)
         waiting = await waits_on_lock(h, "u937")
+        await settled(h, m)
         assert "raw cache held by mia-buffers i9-e9 rec" in waiting.reason
-        await env.sleep(timedelta(minutes=3))
-        await until(lambda: len(m.of("take_lock")) == 2, m=m)
-        await env.sleep(timedelta(minutes=5))
+        assert not m.of("take_lock") and not m.asked  # the wait looks at the lock's holder and asks for no slot
+        m.locks["u937"] = LockTaken(True)
+        await env.sleep(timedelta(minutes=1))
         await ready(h, m)
         state = await h.query(MiaBuffer.status)
-        assert await poll_timers(h) == [2, 4]  # poll_minutes, doubling
-    assert m.of("take_lock") == [("raw", "u937", OWNER, 900)] * 3
     assert not m.of("submit") and not m.of("prepare_stage")
+    assert m.of("release") == [(turn_key(7, "i7-e11", "u937", 0, 0),)]
     assert order(m, "take_lock", "read_binding", "read_stage", "register_dataset", "release_lock") == [
         "read_binding",
-        "take_lock",
-        "take_lock",
-        "take_lock",
-        "read_binding",  # re-read once the lock is ours: the holder staged it
-        "read_stage",  # the reuse
+        "take_lock",  # its turn: the start takes the lock
+        "read_binding",  # read again under it: the holder staged the record
+        "release_lock",
+        "take_lock",  # the reuse
+        "read_binding",
+        "read_stage",
         "register_dataset",
         "release_lock",
     ]
-    assert m.of("release_lock") == [("raw", "u937", OWNER)] and dataset(state, "u937").status == "servable"
+    assert dataset(state, "u937").status == "servable"
     (servable,) = [c[0] for c in m.of("comment") if c[1].endswith("u937 servable")]
-    assert "staged by mia-buffers i9-e9 rec while this buffer waited and reused" in servable
+    assert REUSED.strip() in servable
 
 
 async def test_a_round_stages_online_with_no_fetch(env):
@@ -1555,12 +1855,14 @@ async def test_a_round_stages_online_with_no_fetch(env):
     assert [a[2] for a in m.of("await")] == [["raw", "u937", OWNER]]  # the stage job's wait keeps the lock alive
     assert m.board == [("u937", "pending"), ("u937", "staging"), ("u937", "servable")]
     # the board's row names the job once the dataset is settled: no row of a running stage links an older job
-    assert [a[4] for a in m.of("mark_dataset")] == [None, None, "/w/i7-e11/stage-u937"]
+    assert [a[4] for a in m.of("mark_dataset")] == [None, "/w/i7-e11/stage-u937"]
     (servable,) = [c for c in m.of("comment") if c[1].endswith("u937 servable")]
     assert servable[2] == ["/w/i7-e11/stage-u937"]  # the dataset's entry links its job
+    # the reservation is the first thing the dataset holds: the lock and the quota are asked for under it
+    assert [key for key, _, _ in m.asked] == [turn_key(7, "i7-e11", "u937", 0, 0)]
     assert order(m, "take_lock", "check_quota", "submit", "register_dataset", "release_lock") == [
-        "check_quota",  # room: on to the stage slot
-        "take_lock",  # once the slot is ours
+        "take_lock",
+        "check_quota",
         "submit",
         "register_dataset",
         "release_lock",
@@ -1581,215 +1883,137 @@ async def test_a_stage_over_its_byte_cap_fails_the_dataset_with_the_harness_mess
 
 
 async def test_blocked_waits_for_quota_then_stages(env):
-    m = Mocks(plan=ONLY_U937, quotas={"u937": [QuotaCheck(False, over_by=5)] * 3 + [QuotaCheck(True)]})
+    """A dataset whose raw cache is over its quota waits with nothing in hand: its row says so, no entry of the
+    timeline does, and no slot is asked for it until the cache has room."""
+    m = Mocks(plan=ONLY_U937, quotas={"u937": QuotaCheck(False, over_by=5)})
     async with started(env, m) as h:
         await approve(h, m)
         blocked = await waits_on_lock(h, "u937", "blocked")
-        assert blocked.reason == "raw cache over its quota by 5 bytes" and not m.of("submit")
-        await env.sleep(timedelta(minutes=15))  # the polls back off: 2, 4, 8 minutes
+        await settled(h, m)
+        assert blocked.reason == "raw cache over its quota by 5 bytes"
+        assert not m.asked and not m.of("take_lock") and not m.of("submit")
+        m.quotas["u937"] = QuotaCheck(True)
+        await env.sleep(timedelta(minutes=1))
         await ready(h, m)
-        assert await poll_timers(h) == [2, 4, 8]
-    (said,) = [c[0] for c in m.of("comment") if c[1] == "dataset i7-e11 u937 blocked"]
-    assert said.endswith("It is staged once the keeper frees space or the quota is raised.")
-    assert len(m.of("check_quota")) == 4 and len(m.of("submit")) == 1
-    assert order(m, "check_quota", "take_lock", "submit", "release_lock") == [
-        "check_quota",  # before the stage slot and the lock: a blocked dataset holds neither
-        "check_quota",
-        "check_quota",
-        "check_quota",
-        "take_lock",  # once the stage slot is ours (it was free: the quota is not asked again)
-        "submit",
-        "release_lock",
-    ]
+    assert ("u937", "blocked") in m.board and not [c for c in m.of("comment") if c[1].endswith("blocked")]
+    assert len(m.asked) == 1 and len(m.of("submit")) == 1
 
 
-async def test_a_dataset_that_waited_for_a_stage_slot_is_checked_again_and_waits_again(env):
-    """Jobs that passed the check together can fill the cache: with one stage slot `second` waits behind `first`'s
-    job, the quota asked again in the slot is over, so it gives the slot back and waits, and stages once the
-    cache has room."""
-    two = [DatasetPlan("first", "TEM", 0.6, False), DatasetPlan("second", "TEM", 0.4, False)]
+async def test_a_cache_that_filled_before_the_start_gives_the_reservation_back_and_the_dataset_waits_again(env):
+    """Jobs that were given their turn together can fill the cache. The start asks the quota again under the
+    record's lock: over, the dataset gives back its lock and its reservation, waits under its next try, and
+    is staged once the cache has room."""
     over = QuotaCheck(False, over_by=5)
-    m = Mocks(
-        plan=PlanResult(True, [], two, 1, levels=[1], patch=64),
-        quotas={"second": [QuotaCheck(True), over, over, QuotaCheck(True)]},  # room, until first's stage filled it
-        limits=SourcingLimits(1, 120, "http://svc:8765"),
-        gate=asyncio.Event(),
-        gate_on="stage-first",
-        quota_after={"second": "first"},
-    )
+    m = Mocks(plan=ONLY_U937, quotas={"u937": [QuotaCheck(True), over]})  # room at its turn, none at its start
+    first, second = turn_key(7, "i7-e11", "u937", 0, 0), turn_key(7, "i7-e11", "u937", 0, 1)
     async with started(env, m) as h:
         await approve(h, m)
-        await until(lambda: m.of("await") and len(m.of("check_quota")) == 2, m=m)  # second waits for the slot
-        m.gate.set()
-        blocked = await waits_on_lock(h, "second", "blocked")
-        assert blocked.reason == "raw cache over its quota by 5 bytes"
-        await env.sleep(timedelta(minutes=3))
+        await until(lambda: m.of("release"), m=m)
+        blocked = await waits_on_lock(h, "u937", "blocked")
+        await settled(h, m)
+        assert (blocked.reason, blocked.tries) == ("raw cache over its quota by 5 bytes", 1)
+        assert m.of("release") == [(first,)] and not m.of("submit")
+        assert order(m, "take_lock", "release_lock") == ["take_lock", "release_lock"]  # nothing in hand
+        m.quotas["u937"] = QuotaCheck(True)
+        await env.sleep(timedelta(minutes=1))
         await ready(h, m)
-    assert [args[1].record for args in m.of("submit")] == ["first", "second"]
-    assert order(m, "take_lock", "check_quota", "release_lock", record="second") == [
-        "check_quota",  # room: on to the stage slot, which first holds
-        "take_lock",  # after the slot wait
-        "check_quota",  # asked again in the slot: over
-        "release_lock",  # the lock and the slot are given back
-        "check_quota",  # outside the slot: over, blocked
-        "check_quota",  # room again
-        "take_lock",  # the slot is free this time: no further check
-        "release_lock",
-    ]
+    assert m.of("start_stage") == [("u937", 0), ("u937", 1)]
+    assert [key for key, _, _ in m.asked] == [first, second]  # a reservation is asked for once and never again
+    assert len(m.of("submit")) == 1 and [args[1] for args in m.of("settle")] == [second]
 
 
 ZENODO_FULL = Reservation(False, "zenodo.org: 3 jobs hold a slot, its limit is 3", wait=True, host="zenodo.org")
 
 
-async def test_a_dataset_refused_a_host_gives_back_its_lock_and_its_slot_and_asks_again(env):
-    """Spec host-slots §5.2, §5.3: the reservation names the hosts the job is given and is asked for last and
-    once. Told to wait, the dataset gives back the record's lock and its stage slot and says why; the round
-    looks for room after five minutes, and the dataset starts over from the lock."""
-    m = Mocks(plan=ONLY_U937, reservations={"stage": [ZENODO_FULL, Reservation(True)]})
+async def test_a_dataset_refused_a_host_waits_with_nothing_in_hand_and_is_started_at_its_turn(env):
+    """Spec host-slots §5.2: the reservation names the hosts the job is given and is the first thing a dataset
+    holds. Told to wait, it holds no lock; it is started once the same reservation is given."""
+    m = Mocks(plan=ONLY_U937, reservations={"stage": ZENODO_FULL})
+    key = turn_key(7, "i7-e11", "u937", 0, 0)
     async with started(env, m, signal="go") as h:
-        await until(lambda: m.of("release_lock"), m=m)
+        waiting = await waits_on_lock(h, "u937", "waiting-slot")
         await settled(h, m)
-        waiting = dataset(await h.query(MiaBuffer.status), "u937")
-        assert (waiting.status, waiting.reason) == ("waiting-slot", ZENODO_FULL.reason)
-        assert not m.of("submit") and not m.of("slot_room") and len(m.of("reserve")) == 1  # nothing in hand, no poll
-        await env.sleep(timedelta(minutes=5))
+        assert waiting.reason == NO_HOST_SLOT.format(host="zenodo.org")
+        assert not m.of("take_lock") and not m.of("submit")
+        m.reservations["stage"] = Reservation(True)
+        await env.sleep(timedelta(minutes=1))
         await idle(h, m, "staged")
-    key = m.of("submit")[0][0]
-    assert m.asked == [(key, ["zenodo.org"], "/w/i7-e11/stage-u937")] * 2
-    assert m.of("slot_room") == [(["zenodo.org"],)]  # one look, at the host that refused
-    assert m.looked == [{key: ["zenodo.org"]}]  # for the job that waits: the ledger notes that it still does
-    steps = [name for name in m.names() if name in ("take_lock", "reserve", "release_lock", "slot_room", "submit")]
-    assert steps == [
-        "take_lock",
-        "reserve",
-        "release_lock",
-        "slot_room",
-        "take_lock",
-        "reserve",
-        "submit",
-        "release_lock",
-    ]
-    assert [args[1] for args in m.of("settle")] == [key]
+    assert len(m.asked) >= 2 and set(m.asked) == {(key, None, "stage-u937")}
+    assert order(m, "take_lock", "submit", "release_lock") == ["take_lock", "submit", "release_lock"]
+    assert [args[1] for args in m.of("settle")] == [key] and not m.of("release")
 
 
-async def test_a_round_told_that_a_slot_was_freed_looks_at_once(env):
-    """Spec host-slots §5.3: on dev a third of a host's slots stood empty while rounds slept until their next
-    look, a buffer round also after a job of its own ended. buffer-api tells the round that comes next when a
-    slot is freed, and the round looks then."""
-    m = Mocks(plan=ONLY_U937, reservations={"stage": [ZENODO_FULL, Reservation(True)]})
+async def test_a_round_cancelled_while_a_dataset_waits_for_a_slot_closes_its_waiting_list(env):
+    """Spec host-slots §5.3: a round that ended while datasets waited for a host kept its root's turn there.
+    The pass that ends closes its waiting list: the ledger drops its wait notes and refuses whatever still
+    asks for it."""
+    m = Mocks(plan=ONLY_U937, reservations={"stage": ZENODO_FULL})
     async with started(env, m, signal="go") as h:
-        await until(lambda: m.of("release_lock"), m=m)
-        await settled(h, m)
-        assert not m.of("slot_room")
-        await h.signal("slot_freed")
-        await until(lambda: m.of("submit"), m=m)  # no time has passed: the look found the slot
-        await idle(h, m, "staged")
-    assert m.of("slot_room") == [(["zenodo.org"],)]
-
-
-async def test_a_round_cancelled_while_a_dataset_waits_for_a_slot_gives_up_the_wait(env):
-    """Spec host-slots §5.3: a buffer round that ended while datasets waited for a host kept their wait notes
-    for 25 minutes, and its root kept the turn on the host that long. The pass that ends names every job that
-    waited as waiting no longer, and buffer-api tells the round that comes next."""
-    m = Mocks(plan=ONLY_U937, reservations={"stage": [ZENODO_FULL]})
-    async with started(env, m, signal="go") as h:
-        await until(lambda: m.of("release_lock"), m=m)
-        await settled(h, m)
+        await waits_on_lock(h, "u937", "waiting-slot")
         await h.signal(MiaBuffer.cancel, ev("cancel", "12"))
         await idle(h, m, "cancelled")
-    key = m.asked[0][0]
-    assert m.of("slot_room") == [([],)] and m.left == [("", [key])] and m.looked == [{}]
+        state = await h.query(MiaBuffer.status)
+    name, _, joined, _, _, closed = m.of("open_turns")[-1]
+    assert closed and joined == [] and name in m.closed_lists and state.turns == ""
+    assert not m.of("kill_job") and not m.of("take_lock") and not m.of("release")  # it held nothing
 
 
-async def test_a_look_that_found_nothing_free_is_followed_by_one_after_twice_as_long(env):
-    """A round whose host stays full looked every five minutes for up to its day limit, some 44,000 events of a
-    history Temporal ends at 51,200. Each look that finds nothing free doubles the time to the next, up to
-    twenty minutes."""
-    full = {"zenodo.org": 0}
-    m = Mocks(
-        plan=ONLY_U937,
-        reservations={"stage": [ZENODO_FULL, Reservation(True)]},
-        rooms=[full, full, full, {"zenodo.org": 1}],
-    )
-    async with started(env, m, signal="go") as h:
-        await until(lambda: m.of("release_lock"), m=m)
-        await settled(h, m)
-        await env.sleep(timedelta(minutes=55))  # looks after 5, 15, 35 and 55 minutes
-        await idle(h, m, "staged")
-        timers = [
-            event.timer_started_event_attributes.start_to_fire_timeout.seconds
-            for event in (await h.fetch_history()).events
-            if event.event_type == EventType.EVENT_TYPE_TIMER_STARTED
-        ]
-    assert len(m.of("slot_room")) == 4 and len(m.of("submit")) == 1
-    # the look that found a slot is followed by one five minutes later: the dataset took the slot it found
-    assert [seconds for seconds in timers if seconds < 3600] == [300, 600, 1200, 1200, 300]
-
-
-async def test_one_look_serves_every_dataset_that_waits_and_only_as_many_ask_as_it_found_room_for(env):
-    """Spec host-slots §5.3: a round's wait costs one look every five minutes, however many of its datasets
-    wait for a host, and no dataset asks for a slot the look did not find."""
+async def test_a_round_whose_datasets_wait_for_a_host_writes_nothing_to_its_history_meanwhile(env):
+    """A round on prod whose host stayed full looked for room until Temporal ended its run at 51,200 events.
+    The wait for a turn is one activity, however many datasets wait and however long: hours of it add no
+    event to the round's history."""
     five = [DatasetPlan(f"z{number}", "TEM", 0.2, False) for number in range(5)]
-    m = Mocks(
-        plan=PlanResult(True, [], five, 1, levels=[1], patch=64),
-        limits=SourcingLimits(20, 120, "http://svc:8765"),
-        reservations={"stage": [ZENODO_FULL] * 5 + [Reservation(True)]},
-        rooms=[{"zenodo.org": 2}, {"zenodo.org": 3}],
-    )
+    m = Mocks(plan=PlanResult(True, [], five, 1, levels=[1], patch=64), reservations={"stage": ZENODO_FULL})
     async with started(env, m, signal="go") as h:
-        await until(lambda: len(m.of("release_lock")) == 5, m=m)  # no limit by source in the round: all five asked
+        for number in range(5):
+            await waits_on_lock(h, f"z{number}", "waiting-slot")
         await settled(h, m)
-        assert len(m.of("reserve")) == 5 and not m.of("submit")
-        await env.sleep(timedelta(minutes=5))
-        await until(lambda: len(m.of("submit")) == 2, m=m)
+        before = len((await h.fetch_history()).events)
+        asked = len(m.asked)
+        await env.sleep(timedelta(hours=6))
         await settled(h, m)
-        assert len(m.of("reserve")) == 7 and len(m.of("slot_room")) == 1  # room for two: two asked
-        assert len(m.looked[0]) == 5 and set(map(tuple, m.looked[0].values())) == {("zenodo.org",)}
-        await env.sleep(timedelta(minutes=5))
-        await idle(h, m, "staged")
-    assert len(m.of("reserve")) == 10 and len(m.of("submit")) == 5
-    assert m.of("slot_room") == [(["zenodo.org"],), (["zenodo.org"],)]
-    # the three that still wait are said no second time: the ledger keeps the round's notes, less the two served
-    assert m.looked[1] == {} and [renew for renew, _ in m.left] == ["buf-7-i7-e11-"] * 2
-    assert m.left[0][1] == [] and len(m.left[1][1]) == 2 and not set(m.left[1][1]) - set(m.looked[0])
+        events = (await h.fetch_history()).events
+    assert len(m.asked) > asked + 5 * 100  # the wait went on asking
+    assert len(events) == before and before < 150
+    assert not m.of("mark_dataset") or all(args[2] == "waiting-slot" for args in m.of("mark_dataset"))
 
 
-async def test_a_dataset_refused_a_host_its_first_binding_did_not_name_waits_for_that_host(env):
+async def test_a_dataset_whose_binding_names_a_new_host_at_its_start_asks_again_for_its_turn(env):
     """A host can become the dataset's between the round's first read of its binding and the read under the
-    lock: an approved redirect target, say. Refused under it, the dataset waits for a look at that host and
-    does not go round with its lock and its reservation."""
-    late = Reservation(False, "cdn.example.net: 3 jobs hold a slot, its limit is 3", wait=True, host="cdn.example.net")
-    m = Mocks(plan=ONLY_U937, reservations={"stage": [late, Reservation(True)]})
+    lock: an approved redirect target, say. Its reservation holds no slot there, so the start gives it back,
+    and the dataset waits under its next try, whose reservation names the hosts the binding names now."""
+    named = BindingInfo(True, "/s/u937.yaml", "bh", ["zenodo.org"])
+    m = Mocks(plan=ONLY_U937, bindings={"u937": [named, replace(named, hosts=["zenodo.org", "cdn.example.net"])]})
     async with started(env, m, signal="go") as h:
-        await until(lambda: m.of("release_lock"), m=m)
-        await settled(h, m)
-        assert len(m.of("reserve")) == 1 and len(m.of("take_lock")) == 1  # it waits: no second try
-        assert dataset(await h.query(MiaBuffer.status), "u937").status == "waiting-slot"
-        await env.sleep(timedelta(minutes=5))
         await idle(h, m, "staged")
-    assert m.of("slot_room") == [(["cdn.example.net"],)] and len(m.of("submit")) == 1
-    assert list(m.looked[0].values()) == [["cdn.example.net"]]
+    assert m.of("start_stage") == [("u937", 0), ("u937", 1)]
+    assert m.of("release") == [(turn_key(7, "i7-e11", "u937", 0, 0),)]
+    ((_, job),) = m.of("submit")
+    assert job.hosts == ["zenodo.org", "cdn.example.net"]
+    assert [args[1] for args in m.of("settle")] == [turn_key(7, "i7-e11", "u937", 0, 1)]
 
 
 def one_waits_for_a_slot(heavy=0.6, **plan) -> Mocks:
-    """Two datasets, `first` with the share `heavy` of the weight: `second` is refused a host slot once and
-    waits, and gets one at the round's next look."""
+    """Two datasets, `first` with the share `heavy` of the weight: `second` is refused a host slot and waits
+    until the test gives it one (`reservations["stage-second"]`)."""
     two = [DatasetPlan("first", "TEM", heavy, False), DatasetPlan("second", "TEM", 1 - heavy, False)]
     plan = PlanResult(True, [], two, 1, levels=[1], patch=64, **plan)
-    return Mocks(plan=plan, reservations={"stage-second": [ZENODO_FULL, Reservation(True)]})
+    return Mocks(plan=plan, reservations={"stage-second": ZENODO_FULL})
 
 
 async def test_a_dataset_that_waits_for_a_slot_keeps_the_gate_shut(env):
     """A dataset that waits for a slot is work the round still has to do: it is in play and unfinished, so the
-    round stays at `sourcing` over it and is offered at `staged` once a look found room and it landed."""
+    round stays at `sourcing` over it and is offered at `staged` once it had its turn and landed."""
     m = one_waits_for_a_slot()
     async with started(env, m, signal="go") as h:
         await until(lambda: len(m.of("register_dataset")) == 1, m=m)
+        await waits_on_lock(h, "second", "waiting-slot")
         await settled(h, m)
         state = await h.query(MiaBuffer.status)
         assert sorted(d.status for d in state.datasets) == ["servable", "waiting-slot"]
         assert m.stages == ["planning", "sourcing"]
-        await env.sleep(timedelta(minutes=5))
+        m.reservations["stage-second"] = Reservation(True)
+        await env.sleep(timedelta(minutes=1))
         await idle(h, m, "staged")
         assert {d.status for d in (await h.query(MiaBuffer.status)).datasets} == {"servable"}
     assert "Waiting" not in m.of("set_stage")[-1][2] and "Still running" not in m.of("set_stage")[-1][2]
@@ -1844,49 +2068,46 @@ async def test_replay_buffer_history_slots_in_play(recorder):
     await Replayer(workflows=[MiaBuffer]).replay_workflow(history)
 
 
-async def test_a_dataset_that_would_start_to_wait_for_a_slot_after_the_timeout_is_dropped(env):
-    """With one stage slot, one dataset waits for it (behind the other's stage job) past the timeout; its own
-    job is then refused a host. Nothing drops a waiter after the day limit, so it is dropped where it would
-    have begun to wait, and the round ends."""
+async def test_a_dataset_that_comes_to_wait_for_the_quota_after_the_day_limit_is_dropped(env):
+    """The day limit drops what waits for the quota or a slot and spares what waits for a lock, which another
+    buffer stages under. A dataset that comes to wait for the quota afterwards is dropped then: nothing else
+    would drop it, and the round would never end."""
     two = [DatasetPlan("first", "TEM", 0.6, False), DatasetPlan("second", "TEM", 0.4, False)]
-    m = Mocks(
-        plan=PlanResult(True, [], two, 1, levels=[1], patch=64, timeout_days=SHORT_DAYS),
-        limits=SourcingLimits(1, 120, "http://svc:8765"),
-        reservations={"stage": [Reservation(True), ZENODO_FULL]},
-        gate=asyncio.Event(),  # the stage job that got the slot is held
-    )
+    m = Mocks(plan=PlanResult(True, [], two, 1, levels=[1], patch=64, timeout_days=SHORT_DAYS), locks={"second": HELD})
     async with started(env, m, signal="go") as h:
-        await until(lambda: m.of("await"), m=m)
+        await idle(h, m, "staged")  # first is servable, second waits for its lock
         for _ in range(400):  # until the day limit fired
             if any(e.event_type == EventType.EVENT_TYPE_TIMER_FIRED for e in (await h.fetch_history()).events):
                 break
             await asyncio.sleep(0.05)
-        m.gate.set()
-        await ready(h, m)
-        await until(lambda: len(m.of("release_lock")) == 2, m=m)
+        await settled(h, m)
+        assert dataset(await h.query(MiaBuffer.status), "second").status == "waiting-lock"
+        m.locks["second"], m.quotas["second"] = LockTaken(True), QuotaCheck(False, over_by=5)
+        await env.sleep(timedelta(minutes=15))  # a wait says that what a dataset waits for changed within ten
+        await waits_on_lock(h, "second", "dropped")
         await settled(h, m)
         state = await h.query(MiaBuffer.status)
     assert sorted((d.status, d.reason) for d in state.datasets) == [
-        ("dropped", "still waiting-slot after 6e-05 days"),
+        ("dropped", "still blocked after 6e-05 days"),
         ("servable", ""),
     ]
-    assert len(m.of("reserve")) == 2 and len(m.of("submit")) == 1
-    # no look for room; the pass that ends names the dropped dataset's job as waiting no longer
-    assert m.of("slot_room") == [([],)] and m.left == [("", [m.of("reserve")[1][1]])]
+    assert [args[1].record for args in m.of("submit")] == ["first"] and not m.of("release")
+    assert [c[1] for c in m.of("comment") if c[1].endswith("dropped")] == ["dataset i7-e11 second dropped"]
 
 
 async def test_a_job_over_the_roots_jobs_at_once_waits_with_nothing_in_hand(env):
-    """The concurrency cap's wait is the same answer to the same call: the lock and the slot go back, and the
-    look asks how many more jobs the root may run."""
+    """The concurrency cap's wait is the same answer to the same ask: the dataset waits for its turn and holds
+    no lock meanwhile."""
     over = Reservation(False, "root o/buffers#7: 20 jobs running, max_concurrent_jobs 20", wait=True)
-    m = Mocks(plan=ONLY_U937, reservations={"stage": [over, Reservation(True)]})
+    m = Mocks(plan=ONLY_U937, reservations={"stage": over})
     async with started(env, m, signal="go") as h:
-        await until(lambda: m.of("release_lock"), m=m)
+        waiting = await waits_on_lock(h, "u937", "waiting-slot")
         await settled(h, m)
-        assert dataset(await h.query(MiaBuffer.status), "u937").reason == over.reason and not m.of("submit")
-        await env.sleep(timedelta(minutes=5))
+        assert waiting.reason == over.reason and not m.of("take_lock") and not m.of("submit")
+        m.reservations["stage"] = Reservation(True)
+        await env.sleep(timedelta(minutes=1))
         await idle(h, m, "staged")
-    assert m.of("slot_room") == [([""],)] and len(m.of("submit")) == 1
+    assert len(m.of("submit")) == 1
 
 
 async def test_dropped_files_mark_the_raw_row_and_stage_offline_without_a_quota_wait(env):
@@ -1912,8 +2133,7 @@ async def test_heaviest_dataset_is_sourced_first(env):
         await approve(h, m)
         await ready(h, m)
         state = await h.query(MiaBuffer.status)
-        bindings = await scheduled(h, "read_binding")
-    assert [args[1] for args in bindings[:2]] == ["heavy", "light"]
+    assert m.of("read_bindings") == [(["heavy", "light"], False)]  # one read for the round, heaviest first
     assert [(d.record, d.weight) for d in state.datasets] == [("light", 0.2), ("heavy", 0.8)]
 
 
@@ -1928,98 +2148,6 @@ async def test_timeout_drops_a_blocked_dataset_that_holds_no_lock(env):
         state = await h.query(MiaBuffer.status)
     assert dataset(state, "u937").status == "dropped" and "still blocked" in dataset(state, "u937").reason
     assert not m.of("take_lock") and not m.of("release_lock") and not m.of("submit")
-
-
-async def test_a_dataset_blocked_after_the_timeout_is_dropped_too(env):
-    """With one stage slot, `second` waits for it (behind `first`'s stage job) past the timeout; the quota asked
-    again in the slot is then over, so it is dropped rather than blocked forever, and the round ends."""
-    two = [DatasetPlan("first", "TEM", 0.6, False), DatasetPlan("second", "TEM", 0.4, False)]
-    short = PlanResult(True, [], two, 1, levels=[1], patch=64, timeout_days=SHORT_DAYS)
-    m = Mocks(
-        plan=short,
-        quotas={"second": [QuotaCheck(True), QuotaCheck(False, over_by=5)]},  # room, until first's stage filled it
-        limits=SourcingLimits(1, 120, "http://svc:8765"),
-        gate=asyncio.Event(),
-        gate_on="stage-first",
-        quota_after={"second": "first"},
-    )
-    async with started(env, m) as h:
-        await approve(h, m)
-        await until(lambda: m.of("await") and len(m.of("check_quota")) == 2, m=m)  # second waits for the slot
-        for _ in range(400):  # until the day limit fired
-            if any(e.event_type == EventType.EVENT_TYPE_TIMER_FIRED for e in (await h.fetch_history()).events):
-                break
-            await asyncio.sleep(0.05)
-        m.gate.set()
-        await ready(h, m)
-        await until(lambda: len(m.of("release_lock")) == 2, m=m)
-        state = await h.query(MiaBuffer.status)
-    assert {d.record: (d.status, d.reason) for d in state.datasets} == {
-        "first": ("servable", ""),
-        "second": ("dropped", "still blocked after 6e-05 days"),
-    }
-    assert order(m, "take_lock", "check_quota", "release_lock", record="second") == [
-        "check_quota",  # room: on to the stage slot, which first holds
-        "take_lock",  # after the slot wait
-        "check_quota",  # asked again in the slot: over
-        "release_lock",
-        "check_quota",  # outside the slot: over, and the day limit has fired
-    ]
-    assert [args[1].record for args in m.of("submit")] == ["first"]
-
-
-async def test_a_blocked_dataset_leaves_its_stage_slot_to_others(env):
-    """The quota wait comes before the stage slot, so with one slot a blocked dataset does not hold up another
-    dataset's stage."""
-    two = [DatasetPlan("first", "TEM", 0.6, False), DatasetPlan("second", "TEM", 0.4, False)]
-    m = Mocks(
-        plan=PlanResult(True, [], two, 1, levels=[1], patch=64),
-        quotas={"first": [QuotaCheck(False, over_by=5), QuotaCheck(True)]},
-        limits=SourcingLimits(1, 120, "http://svc:8765"),
-    )
-    async with started(env, m) as h:
-        await approve(h, m)
-        await until(lambda: m.of("submit"), m=m)
-        assert [args[1].record for args in m.of("submit")] == ["second"]  # while first is blocked
-        assert dataset(await h.query(MiaBuffer.status), "first").status == "blocked"
-        await env.sleep(timedelta(minutes=3))
-        await ready(h, m)
-    assert [args[1].record for args in m.of("submit")] == ["second", "first"]
-
-
-async def test_a_dataset_that_waits_for_a_lock_leaves_its_stage_slot_to_others(env):
-    """Another buffer holds `first`'s raw lock and stages the record meanwhile. With one stage slot, `first` gives
-    the slot back while it waits, so `second` is staged; `first` then registers the other buffer's pyramid: the
-    record is staged once."""
-    two = [DatasetPlan("first", "TEM", 0.6, False), DatasetPlan("second", "TEM", 0.4, False)]
-    unstaged = BindingInfo(True, "/s/first.yaml", "bh", ["zenodo.org"])
-    m = Mocks(
-        plan=PlanResult(True, [], two, 1, levels=[1], patch=64),
-        locks={"first": [HELD, HELD, LockTaken(True)]},
-        bindings={"first": [unstaged, replace(unstaged, staged=True)]},
-        limits=SourcingLimits(1, 120, "http://svc:8765"),
-        lock_first={"second": "first"},
-    )
-    async with started(env, m) as h:
-        await approve(h, m)
-        await until(lambda: m.of("register_dataset"), m=m)  # second is staged with the only slot
-        assert dataset(await h.query(MiaBuffer.status), "first").status == "waiting-lock"
-        await env.sleep(timedelta(minutes=10))
-        await ready(h, m)
-        state = await h.query(MiaBuffer.status)
-    assert [args[1].record for args in m.of("submit")] == ["second"]  # first's record was staged by the other buffer
-    assert {d.record: d.status for d in state.datasets} == {"first": "servable", "second": "servable"}
-    assert order(m, "take_lock", "read_binding", "read_stage", "release_lock", record="first") == [
-        "read_binding",
-        "take_lock",  # held: the slot goes back
-        "take_lock",
-        "take_lock",
-        "read_binding",  # with the lock: staged meanwhile
-        "read_stage",
-        "release_lock",
-    ]
-    (servable,) = [c[0] for c in m.of("comment") if c[1].endswith("first servable")]
-    assert "staged by mia-buffers i9-e9 rec while this buffer waited" in servable
 
 
 ON_DISK = BindingInfo(True, "/s/u937.yaml", "bh", ["zenodo.org"], sources=["zenodo.org"], staged=True)
@@ -2061,7 +2189,7 @@ async def test_a_reuse_registers_under_the_lock_whatever_the_raw_quota_and_the_s
 
 async def test_a_pyramid_evicted_after_the_first_look_is_staged_again(env):
     """The keeper evicts u937's pyramid between the round's first look and its lock. The look under the lock
-    finds it gone, and the record is staged as any other: after the quota wait, with one stage job."""
+    finds it gone, and the record is staged as any other: at its turn, with one stage job."""
     m = Mocks(plan=ONLY_U937, bindings={"u937": [ON_DISK, replace(ON_DISK, staged=False)]})
     async with started(env, m) as h:
         await approve(h, m)
@@ -2073,9 +2201,9 @@ async def test_a_pyramid_evicted_after_the_first_look_is_staged_again(env):
         "take_lock",
         "read_binding",  # with the lock: gone
         "release_lock",
-        "check_quota",
-        "take_lock",
+        "take_lock",  # its turn
         "read_binding",
+        "check_quota",
         "submit",
         "read_stage",
         "register_dataset",
@@ -2135,35 +2263,13 @@ async def test_a_lock_lost_before_the_volumes_are_registered_is_looked_at_again(
     ]
 
 
-async def test_a_dataset_that_waits_for_a_stage_slot_holds_no_lock(env):
-    """With one stage slot, `second` waits behind `first`'s job without its record's lock: nothing lapses, and no
-    other buffer waits on a record nobody is staging. It takes the lock once the slot is its own."""
-    two = [DatasetPlan("first", "TEM", 0.6, False), DatasetPlan("second", "TEM", 0.4, False)]
-    m = Mocks(
-        plan=PlanResult(True, [], two, 1, levels=[1], patch=64),
-        limits=SourcingLimits(1, 120, "http://svc:8765"),
-        gate=asyncio.Event(),
-        gate_on="stage-first",
-        quota_after={"second": "first"},
-    )
-    async with started(env, m) as h:
-        await approve(h, m)
-        await until(lambda: m.of("await") and len(m.of("check_quota")) == 2, m=m)  # second waits for the slot
-        await settled(h, m)  # a take, were there one, is made by now
-        assert [args[1] for args in m.of("take_lock")] == ["first"]
-        m.gate.set()
-        await ready(h, m)
-    assert [args[1] for args in m.of("take_lock")] == ["first", "second"]
-    assert [args[1].record for args in m.of("submit")] == ["first", "second"]
-
-
 async def test_a_go_while_blocked_stops_the_blocked_dataset(env):
-    """A new go abandons a blocked straggler: its task ends, so it neither asks the quota again nor takes the lock
-    and stages once the cache has room."""
+    """A new go abandons a blocked straggler: the pass closes its waiting list, so nothing asks for the
+    dataset's turn again and it is not staged once the cache has room."""
     two = [DatasetPlan("a", "TEM", 0.5, False), DatasetPlan("b", "TEM", 0.5, False)]
     m = Mocks(
         plan=PlanResult(True, [], two, 1, min_fraction=0.5, levels=[1], patch=64),
-        quotas={"b": [QuotaCheck(False, over_by=5), QuotaCheck(True)]},
+        quotas={"b": QuotaCheck(False, over_by=5)},
     )
     async with started(env, m) as h:
         await approve(h, m)
@@ -2171,12 +2277,16 @@ async def test_a_go_while_blocked_stops_the_blocked_dataset(env):
         await waits_on_lock(h, "b", "blocked")
         await h.signal(MiaBuffer.plan, ev("plan", "15"))
         await idle(h, m, "plan-review")
-        before = order(m, "check_quota", "take_lock", record="b")
+        name, _, _, _, _, closed = m.of("open_turns")[-1]
+        waits = len(m.of("await_turn"))
+        m.quotas["b"] = QuotaCheck(True)
         await env.sleep(timedelta(minutes=10))
         await settled(h, m)
         state = await h.query(MiaBuffer.status)
-    assert order(m, "check_quota", "take_lock", record="b") == before == ["check_quota"]
+        events = (await h.fetch_history()).events
+    assert closed and name in m.closed_lists and len(m.of("await_turn")) == waits and not m.asked[1:]
     assert [args[1].record for args in m.of("submit")] == ["a"] and state.round_id == "i7-e15"
+    assert ticker_timers_pending(events) == []
 
 
 async def test_cache_keeper_runs_one_keep_pass(env):
@@ -2405,66 +2515,6 @@ async def test_degraded_without_dropped_files_is_stopped_only_below_the_floor(en
     assert "): 2 datasets;" in detail and "TEM" in detail
 
 
-async def test_waiters_share_one_ticker(env):
-    """Three datasets wait for their raw locks: one timer per tick, doubling while no status changes; a change (w's
-    drop staged meanwhile) resets it to poll_minutes."""
-    pool = [DatasetPlan(record, "TEM", 0.2, False) for record in ("x", "y", "z")] + [DatasetPlan("w", "TEM", 0.4, True)]
-    m = Mocks(plan=PlanResult(True, [], pool, 4, levels=[1], patch=64), locks={r: HELD for r in ("x", "y", "z")})
-    async with started(env, m) as h:
-        await approve(h, m)
-        for record in ("x", "y", "z"):
-            await waits_on_lock(h, record)
-        await until(lambda: m.of("comment_drop"), m=m)
-        for _ in range(40):  # quiet: the ticks back off until the 16-minute timer
-            if (await poll_timers(h))[-1:] == [16]:
-                break
-            await env.sleep(timedelta(minutes=1))
-        await h.signal(MiaBuffer.dropped, "w")
-        for _ in range(400):
-            if dataset(await h.query(MiaBuffer.status), "w").status == "servable":
-                break
-            await asyncio.sleep(0.05)
-        await env.sleep(timedelta(minutes=17))  # the 16 fires; w changed status meanwhile
-        for _ in range(200):  # until the timer after the 16 started
-            if (timers := await poll_timers(h)).index(16) < len(timers) - 1:
-                break
-            await asyncio.sleep(0.05)
-        await settled(h, m)
-        events = (await h.fetch_history()).events
-    timers = [
-        e.timer_started_event_attributes.start_to_fire_timeout.ToTimedelta() / timedelta(minutes=1)
-        for e in events
-        if e.event_type == EventType.EVENT_TYPE_TIMER_STARTED
-        and e.timer_started_event_attributes.start_to_fire_timeout.ToTimedelta() < timedelta(hours=1)
-    ]
-    # one leading 2 more when a status changed during the first tick (the four datasets settle in any order)
-    assert timers[: timers.index(16) + 2] in ([2, 4, 8, 16, 2], [2, 2, 4, 8, 16, 2])
-    assert len(ticker_timers_pending(events)) <= 1
-    fired = len(timers) - len(ticker_timers_pending(events))
-    takes = [args[1] for args in m.of("take_lock")]
-    assert [takes.count(record) for record in ("x", "y", "z")] == [fired + 1] * 3  # each tries once per tick
-
-
-async def test_ticker_stops_with_the_round(env):
-    """b is blocked on quota (it waits on the ticker) when a go abandons it: the ticker is cancelled with the
-    round and no further timers fire."""
-    m = Mocks(plan=TWO, quotas={"b": QuotaCheck(False, over_by=5)})
-    async with started(env, m) as h:
-        await approve(h, m)
-        await ready(h, m)
-        await waits_on_lock(h, "b", "blocked")
-        await env.sleep(timedelta(minutes=3))
-        await until(lambda: len(m.of("check_quota")) >= 2, m=m)
-        await h.signal(MiaBuffer.plan, ev("plan", "15"))
-        await idle(h, m, "plan-review")
-        events = (await h.fetch_history()).events
-        timers, checks = await poll_timers(h), len(m.of("check_quota"))
-        await env.sleep(timedelta(hours=1))
-        await settled(h, m)
-        assert await poll_timers(h) == timers and len(m.of("check_quota")) == checks
-    assert len(timers) >= 2 and ticker_timers_pending(events) == []
-
-
 async def test_replay_buffer_history_d():
     """The run under `d-lifecycle` and `d-tick` and without `serving-state`: the plan auto-approves, u937 waits
     one tick for its raw lock, the buffer goes `ready`, `idle` when the keeper says so, back to `ready` on a keep
@@ -2488,29 +2538,32 @@ async def test_a_keeper_signal_about_another_buffer_is_ignored(env):
 
 
 async def test_retire_abandons_a_rebuild_that_waits(env):
-    """A rebuild whose raw lock is held elsewhere waits on the ticker; a retire does not wait for it."""
-    m = Mocks(plan=ONLY_U937, locks={"u937": [LockTaken(True), HELD]})  # sourcing takes it once
+    """A rebuild whose raw lock is held elsewhere waits for its turn; a retire does not wait for it."""
+    m = Mocks(plan=ONLY_U937)
     async with started(env, m) as h:
         await approve(h, m)
         await ready(h, m)
+        m.locks["u937"] = HELD
         await h.signal(MiaBuffer.degraded, DegradedSignal(["u937"], "pyramid missing: u937/v0.zarr", "i7-e11"))
         await waits_on_lock(h, "u937")
         await h.signal(MiaBuffer.retire, ev("retire", "32"))
         await idle(h, m, "retired")
-        takes = len(m.of("take_lock"))
+        waits = len(m.of("await_turn"))
+        m.locks["u937"] = LockTaken(True)
         await env.sleep(timedelta(hours=1))
         await settled(h, m)
         state = await h.query(MiaBuffer.status)
         events = (await h.fetch_history()).events
-    assert m.of("retire_buffer") == [("i7-e11",)] and len(m.of("take_lock")) == takes
+    assert m.of("retire_buffer") == [("i7-e11",)] and len(m.of("await_turn")) == waits and len(m.of("submit")) == 1
     assert dataset(state, "u937").reason == "abandoned: the buffer was retired" and ticker_timers_pending(events) == []
 
 
 async def test_go_abandons_a_rebuild_that_waits(env):
-    m = Mocks(plan=ONLY_U937, locks={"u937": [LockTaken(True), HELD]})  # sourcing takes it once
+    m = Mocks(plan=ONLY_U937)
     async with started(env, m) as h:
         await approve(h, m)
         await ready(h, m)
+        m.locks["u937"] = HELD
         await h.signal(MiaBuffer.degraded, DegradedSignal(["u937"], "pyramid missing: u937/v0.zarr", "i7-e11"))
         await waits_on_lock(h, "u937")
         await h.signal(MiaBuffer.plan, ev("plan", "15"))
@@ -2540,23 +2593,21 @@ async def test_lifecycle_labels_outside_the_serving_loop_are_refused_at_once(env
 async def test_a_rebuild_another_buffer_finished_while_this_one_waited_is_reused(env):
     """Two buffers share the artifact: the other one holds the raw lock while rebuilding it. Once the lock is ours
     the record is no longer missing, so the pyramid is registered as it is: no second stage job."""
-    m = Mocks(
-        plan=ONLY_U937,
-        locks={"u937": [LockTaken(True), HELD, LockTaken(True)]},  # sourcing takes it once
-        missing=[["u937"], []],  # missing when the keeper says so, back on disk once the lock is ours
-    )
+    m = Mocks(plan=ONLY_U937, missing=[["u937"], []])  # missing when the keeper says so, back once the lock is ours
     async with started(env, m) as h:
         await approve(h, m)
         await ready(h, m)
+        m.locks["u937"] = HELD
         await h.signal(MiaBuffer.degraded, DegradedSignal(["u937"], "pyramid missing: u937/v0.zarr", "i7-e11"))
         await waits_on_lock(h, "u937")
-        await env.sleep(timedelta(minutes=3))
+        m.locks["u937"] = LockTaken(True)
+        await env.sleep(timedelta(minutes=1))
         await until(lambda: any(c[0] == "rebuilt 1 dataset" for c in m.of("comment")), m=m)
         state = await h.query(MiaBuffer.status)
     assert len(m.of("submit")) == 1 and m.of("prepare_stage") == [("u937",)]
     assert m.of("read_stage") == [("u937",), ("u937", 1)] and len(m.of("register_dataset")) == 2
     servable = [c[0] for c in m.of("comment") if c[1] == "dataset i7-e11 u937 servable"]
-    assert servable[-1].endswith("rebuilt by mia-buffers i9-e9 rec while this buffer waited and reused.")
+    assert BACK_ON_DISK.strip() in servable[-1]
     assert dataset(state, "u937").status == "servable" and state.stage == "serving"
 
 
@@ -2652,7 +2703,6 @@ async def test_replay_buffer_history_d_rebuild(recorder):
 
 PREP_HISTORY = HISTORY.with_name("prep_history.json")
 PREP_E_HISTORY = HISTORY.with_name("buffer_history_e.json")
-NOT_PREPARED = "not prepared: prepare it first (Prepare these datasets, on the page)"
 
 
 class PrepMocks(Held):
@@ -3086,9 +3136,9 @@ async def test_a_stage_job_is_reserved_and_settled_once_with_what_it_transferred
     m = Mocks(plan=ONLY_U937, stage={"u937": StageResult(True, 1, bytes_fetched=4096)})
     async with started(env, m, signal="go") as h:
         await idle(h, m, "staged")
-    assert [(a[0], a[2]) for a in m.of("reserve")] == [("o/buffers#7", "stage")]
-    assert m.of("reserve")[0][1] == m.of("submit")[0][0]
-    assert [(a[1], a[3]) for a in m.of("settle")] == [(m.of("submit")[0][0], 4096)]
+    key = turn_key(7, "i7-e11", "u937", 0, 0)
+    assert m.asked == [(key, None, "stage-u937")] and not m.of("release")
+    assert [(a[0], a[1], a[3]) for a in m.of("settle")] == [("o/buffers#7", key, 4096)]
 
 
 async def test_a_failed_stage_settles_what_its_report_says(env):
@@ -3263,11 +3313,15 @@ async def test_a_pause_mid_round_stops_the_round_without_failing_its_datasets(en
     assert {d.status for d in state.datasets} == {"pending"}  # mia resume, then buffer:go: nothing is marked failed
 
 
-async def test_a_failed_stage_submit_settles_its_reservation(env):
+async def test_a_failed_stage_submit_gives_its_reservation_back(env):
     m = Mocks(plan=ONLY_U937, submit_error="csub refused the job")
     async with started(env, m, signal="go") as h:
         await idle(h, m, "stopped")
-    assert [a[1] for a in m.of("settle")] == [a[1] for a in m.of("reserve")] == [m.of("submit")[0][0]]
+        state = await h.query(MiaBuffer.status)
+    key = turn_key(7, "i7-e11", "u937", 0, 0)
+    assert [asked for asked, _, _ in m.asked] == [key] and m.of("release") == [(key,)] and not m.of("settle")
+    assert "csub refused the job" in dataset(state, "u937").reason
+    assert order(m, "take_lock", "release_lock") == ["take_lock", "release_lock"]
 
 
 async def test_a_superseded_buffer_still_unregisters_a_revoked_record(env):

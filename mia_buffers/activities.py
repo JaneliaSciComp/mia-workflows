@@ -1682,6 +1682,7 @@ class Activities:
 
     @activity.defn(name="read_bindings")
     @mia_permanent_errors
+    @heartbeats
     async def read_bindings(
         self, issue: int, round_id: str, buffer_id: str, records: list[str], rebuild: bool = False
     ) -> list[Bound]:
@@ -1748,6 +1749,7 @@ class Activities:
 
     @activity.defn(name="reuse_stages")
     @mia_permanent_errors
+    @heartbeats
     async def reuse_stages(
         self, issue: int, round_id: str, buffer_id: str, records: list[str], rebuilds: dict[str, int] | None = None
     ) -> list[Reused]:
@@ -1860,8 +1862,8 @@ class Activities:
 
         It returns when a reservation is open that the round does not know of (`known`: the datasets it holds
         as started), when one has closed or is refused, and when a wait is of another kind than the round
-        holds it to be (`outside`: the datasets it holds as `waiting-lock` or `blocked`; every other waits for
-        a slot), which it says at its first ask and then once it has run TURN_NEWS_S. An ask the ledger calls
+        holds it to be (`outside`: the status of each dataset it does not hold to wait for a slot), which it
+        says at its first ask and then once it has run TURN_NEWS_S. An ask the ledger calls
         stale ends it: a newer generation of the list is open, or the list is closed. It says that it is alive
         after each ask and each row it writes."""
         outside, held = outside or {}, set(known or [])
@@ -1899,7 +1901,7 @@ class Activities:
                 record, state = job["dataset"], job["state"]
                 if state == "open" and record not in held:
                     turns.open.append(record)
-                elif state == "closed":
+                elif state == "closed" and record not in held:  # one the round starts hears it from its start
                     turns.closed.append(record)
                 elif state == "refused":
                     turns.refused[record] = _cut(job["reason"])
@@ -1929,6 +1931,7 @@ class Activities:
 
     @activity.defn(name="start_stage")
     @mia_permanent_errors
+    @heartbeats
     async def start_stage(self, stage: StageOf) -> Started:
         """Start the stage job of a dataset that holds its reservation, at most once (`Started`).
 
@@ -2011,14 +2014,22 @@ class Activities:
 
     @activity.defn(name="finish_stage")
     @mia_permanent_errors
+    @heartbeats
     async def finish_stage(
-        self, stage: StageOf, job_id: str = "", state: str = "", exit_code: int | None = None, error: str = ""
+        self,
+        stage: StageOf,
+        job_id: str = "",
+        state: str = "",
+        exit_code: int | None = None,
+        error: str = "",
+        silent: bool = False,
     ) -> Finished:
         """End a dataset's stage (`Finished`): read the report of the job that ended, close the reservation with
         what the job transferred, register the volumes under the record's lock, release the lock, and write
         the board row and the entry. `error`: the start or the wait for the job failed with it, and the
         dataset fails; a job that still runs under the dataset's key is killed first, and a reservation no
-        job used is given back."""
+        job used is given back. `silent`: the round has said why itself (it was cancelled, or the dataset
+        abandoned), so no row and no entry is written."""
         issue, round_id, record, rebuild = stage.issue, stage.round_id, stage.record, stage.rebuild
         root, locks = self._pins(round_id).root, lock_dir(self.cfg)
         key, reservation = (
@@ -2037,11 +2048,12 @@ class Activities:
         if not job_id:
             await asyncio.to_thread(self.registry.release, root, reservation)
             await asyncio.to_thread(release_or_log, locks, *lock)
-            return Finished("failed", await self._dataset_failed(stage, error or "no job was started"))
+            why = error or "no job was started"
+            return Finished("failed", why if silent else await self._dataset_failed(stage, why))
         staged = await self.read_stage(round_id, record, rebuild) if state in ("DONE", "EXIT") and not error else None
         await self.settle(root, reservation, None, staged.bytes_fetched if staged else 0)
         if error:
-            done = Finished("failed", await self._dataset_failed(stage, error, workspace))
+            done = Finished("failed", error if silent else await self._dataset_failed(stage, error, workspace))
         elif staged is None:
             why = f"stage job {job_id} ended in state {state}"
             done = Finished("failed", await self._dataset_failed(stage, why, workspace))
