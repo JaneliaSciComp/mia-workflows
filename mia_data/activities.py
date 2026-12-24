@@ -58,8 +58,8 @@ from mia_core.layout import Layout
 from mia_core.locks import LockLost, heartbeat_through, release_or_log, take_or_holder
 from mia_core.registry import Registry, RegistryError, best_effort
 from mia_core.temporal import heartbeats, this_round
+from mia_core.untrusted import SECRET_RE, neutralize, read_untrusted
 from mia_core.untrusted import loads as _loads
-from mia_core.untrusted import neutralize, read_untrusted
 from mia_core.untrusted import text as _text
 from mia_core.untrusted import texts as _texts
 from mia_core.untrusted import write_atomic as write_atomic
@@ -1543,9 +1543,17 @@ class Activities:
             return MatchResult("needs_snippet", draft=draft or {"what_fails": "(the agent's draft was too large)"})
         if kind != "matched":  # size is the buffer plan's call, not ours: no outcome says a dataset is too small
             return MatchResult("failed", f"unknown match outcome {_text(kind, 100)!r}")
-        binding, errors = await self._check_binding(
-            read_untrusted(path, "binding.yaml", 1 << 20), round_id, pins, pins.snippets_commit
-        )
+        # a binding is what later jobs act on, so it is read as written and none of its values is replaced
+        written = read_untrusted(path, "binding.yaml", 1 << 20, binary=True)
+        binding_text = None if written is None else written.decode(errors="replace")
+        if binding_text and (found := SECRET_RE.search(binding_text)):
+            return MatchResult(
+                "failed",
+                f"binding check failed: binding.yaml line {binding_text.count(chr(10), 0, found.start()) + 1} holds "
+                "what has the shape of a credential (a long word that starts `sk-`, a GitHub token or a JWT), and "
+                "no binding is kept that holds one",
+            )
+        binding, errors = await self._check_binding(binding_text, round_id, pins, pins.snippets_commit)
         if errors:
             return MatchResult("failed", _text("binding check failed: " + "; ".join(errors)))
         binding_path, digest = self._store_binding(

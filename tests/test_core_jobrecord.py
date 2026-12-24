@@ -271,3 +271,4 @@ def test_a_key_is_scrubbed_from_a_records_keys_as_from_its_values():
     scrubbed = jobrecord._scrub({key: "x", "a": [{"b": f"t {key}", f"env {key}": {key: 1}}]})
     assert key not in json.dumps(scrubbed)
     assert scrubbed == {"[redacted]": "x", "a": [{"b": "t [redacted]", "env [redacted]": {"[redacted]": 1}}]}
+    assert key not in json.dumps(jobrecord._scrub({"line": json.dumps({"text": f"printed\n{key}"})}))

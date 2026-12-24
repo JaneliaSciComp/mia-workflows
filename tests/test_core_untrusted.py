@@ -53,6 +53,18 @@ def test_a_keys_shape_is_redacted_in_the_text_a_job_wrote_and_its_bytes_are_left
     assert neutralize(f"key {KEY}.") == "key [redacted]."
 
 
+def test_a_key_after_an_escape_of_the_files_own_notation_is_redacted(tmp_path):
+    """In a JSON file a line break before a key is the two characters of its escape, whose letter is no start
+    of a word."""
+    written = f'{{"note": "it holds:\\n{KEY}", "tab": "x\\t{KEY}", "code": "\\u000a{KEY}"}}'
+    assert f"\\n{KEY}" in written and f"\\u000a{KEY}" in written
+    (tmp_path / "out.json").write_text(written)
+    assert read_untrusted(tmp_path, "out.json", 1000) == (
+        '{"note": "it holds:\\n[redacted]", "tab": "x\\t[redacted]", "code": "\\u000a[redacted]"}'
+    )
+    assert KEY not in neutralize(written)
+
+
 def test_what_only_resembles_a_key_is_left_alone(tmp_path):
     plain = "sk-short task-1234567890123456789012 highs_lows.csv disk-0123456789abcdefghij0123"
     (tmp_path / "log").write_text(plain)

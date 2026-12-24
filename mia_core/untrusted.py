@@ -48,9 +48,11 @@ def read_untrusted(job_dir: Path, rel: str, limit: int, tail: bool = False, bina
 
 # ponytail: known secret shapes plus our own token (see neutralize); not a general secret scanner. The shapes:
 # a key of Anthropic, of OpenAI or of a model gateway (`sk-`), a GitHub token, a JWT. None starts inside a word,
-# so that a name which only holds such letters (`task-…`, `highs_lows`) is left as it is.
+# so that a name which only holds such letters (`task-…`, `highs_lows`) is left as it is; the letter of an escape
+# (`\n`, `\t`, `\u000a` in a JSON file's text) is no part of a word.
 SECRET_RE = re.compile(
-    r"(?<![A-Za-z0-9])(?:sk-ant-[\w-]+|sk-[A-Za-z0-9_-]{20,}|gh[pousr]_\w+|github_pat_\w+|eyJ[\w-]+\.[\w-]+\.[\w-]+)"
+    r"(?:(?<![A-Za-z0-9])|(?<=\\[nrtbf])|(?<=\\u[0-9A-Fa-f]{4}))"
+    r"(?:sk-ant-[\w-]+|sk-[A-Za-z0-9_-]{20,}|gh[pousr]_\w+|github_pat_\w+|eyJ[\w-]+\.[\w-]+\.[\w-]+)"
 )
 
 

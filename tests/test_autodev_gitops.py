@@ -195,6 +195,12 @@ def test_a_key_added_and_removed_again_is_still_in_what_would_be_pushed(setup):
     _assert_refused(origin, m, ws, base, SecretInCommitError)
 
 
+def test_a_key_after_an_escaped_line_break_in_a_json_file_is_refused(setup):
+    origin, m, ws, base = setup
+    agent_commit(ws / "repo", "notes.json", f'{{"note": "it holds:\\n{KEY}"}}\n', base)
+    _assert_refused(origin, m, ws, base, SecretInCommitError)
+
+
 def test_a_key_in_a_commit_message_is_refused(setup):
     origin, m, ws, base = setup
     repo = ws / "repo"

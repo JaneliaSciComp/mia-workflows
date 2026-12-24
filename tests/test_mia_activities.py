@@ -609,6 +609,19 @@ async def test_read_match_matched_copies_binding(tmp_path):
     assert r.binding_hash == hashlib.sha256(p.read_bytes()).hexdigest() and yaml.safe_load(p.read_text()) == BINDING
 
 
+@pytest.mark.parametrize("name", ["sk-mel-28_mitotracker_live_001.tif", "sk-TESTKEY0000000000000000"])
+async def test_read_match_refuses_a_binding_that_holds_a_credentials_shape_and_rewrites_none(tmp_path, name):
+    """A binding is what later jobs act on: a value in it is never replaced, so a file named like a key fails
+    the match with the line that holds it, and the value itself is in no result."""
+    t = _setup(tmp_path)
+    named = {**BINDING, "raw": [{**BINDING["raw"][0], "urls": [f"https://data.example.org/{name}"]}]}
+    _, ws = await _match_ws(t, {"outcome": "matched"}, named)
+    r = await t.a.read_match(str(ws))
+    assert r.outcome == "failed" and r.binding_path is None
+    assert "binding.yaml line 5 holds what has the shape of a credential" in r.reason and name not in r.reason
+    assert not list((t.cfg.paths.state_dir / "rounds" / ROUND).glob("binding-*"))
+
+
 async def test_read_match_stores_the_pinned_snippets_commit(tmp_path):
     t = _setup(tmp_path)
     _, ws = await _match_ws(t, {"outcome": "matched"}, {**BINDING, "snippets_commit": "f" * 40})
@@ -2653,6 +2666,12 @@ def test_a_fix_names_no_directory_and_no_host_of_any_root(tmp_path):
             "draft_binding": {"note": "use sk-TESTKEY0000000000000000", "sk-TESTKEY0000000000000000": 1},
             "what_fails": "sk-TESTKEY0000000000000000",
             "tried": ["with sk-TESTKEY0000000000000000"],
+        },
+        {
+            "outcome": "needs_snippet",
+            "draft_binding": {"note": "the key file holds:\nsk-TESTKEY0000000000000000"},
+            "what_fails": "printed\tsk-TESTKEY0000000000000000",
+            "tried": ["x\nsk-TESTKEY0000000000000000"],
         },
     ],
 )

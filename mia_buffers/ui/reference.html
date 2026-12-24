@@ -99,6 +99,12 @@ returned as written;</li>
 <li>in an agent's commits: autodev pushes none whose added lines or messages hold such a shape, and the round fails
 naming the files (<code>SecretInCommitError</code>).</li>
 </ul>
+<p>Two things a job writes are acted on as written, so nothing in them is replaced. One that holds such a shape is
+refused:</p>
+<ul>
+<li>a match's binding: the match fails and names the line of <code>binding.yaml</code>;</li>
+<li>a record fix: <code>check_fix</code> refuses a fixed record whose added lines hold one.</li>
+</ul>
 <h3 id="reference-the-stage-tables-are-the-state-machine">The stage tables are the state machine</h3>
 <p>Every subject (a dataset, a buffer or a preparation request) is at one stage. One table per kind of subject says
 what each stage allows.</p>
