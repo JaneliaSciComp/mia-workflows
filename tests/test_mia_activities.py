@@ -2572,3 +2572,24 @@ def test_a_fix_names_no_directory_and_no_host_of_any_root(tmp_path):
     for name in roots:
         assert f"{name.replace('_', '-')}.example.org" in private
     assert str(cfg.harness.dir) in private and "i1-e98" in private
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        {"outcome": "failed", "reason": "the request with sk-TESTKEY0000000000000000 was refused"},
+        {"outcome": "blocked", "reason": "x", "hosts": ["sk-TESTKEY0000000000000000.example.org"]},
+        {
+            "outcome": "needs_snippet",
+            "draft_binding": {"note": "use sk-TESTKEY0000000000000000", "sk-TESTKEY0000000000000000": 1},
+            "what_fails": "sk-TESTKEY0000000000000000",
+            "tried": ["with sk-TESTKEY0000000000000000"],
+        },
+    ],
+)
+async def test_a_key_a_match_job_wrote_is_in_no_result(tmp_path, outcome):
+    t = _setup(tmp_path)
+    _pins, ws = await _match_ws(t, outcome)
+    match = await t.a.read_match(str(ws))
+    assert match.outcome == outcome["outcome"]
+    assert "sk-TESTKEY" not in json.dumps(dataclasses.asdict(match))

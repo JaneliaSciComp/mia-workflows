@@ -89,6 +89,16 @@ so the workflow module never imports the activity implementations.</p>
 <li>Reduce it to a small typed result before it enters workflow history.</li>
 <li>Run it through <code>neutralize</code> before posting it to GitHub.</li>
 </ol>
+<p>A job may print a credential it holds. What has a credential's shape (<code>SECRET_RE</code> in
+<code>mia_core/untrusted.py</code>: a model key, a GitHub token, a JWT) is replaced by <code>[redacted]</code> in
+three places:</p>
+<ul>
+<li>in the text <code>read_untrusted</code> returns, so no result, history or ledger row holds it. Bytes are
+returned as written;</li>
+<li>in a job's record, in its keys and its values;</li>
+<li>in an agent's commits: autodev pushes none whose added lines or messages hold such a shape, and the round fails
+naming the files (<code>SecretInCommitError</code>).</li>
+</ul>
 <h3 id="reference-the-stage-tables-are-the-state-machine">The stage tables are the state machine</h3>
 <p>Every subject (a dataset, a buffer or a preparation request) is at one stage. One table per kind of subject says
 what each stage allows.</p>

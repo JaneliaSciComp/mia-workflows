@@ -40,3 +40,20 @@ def test_old_import_sites_still_work():
     from mia_data.activities import write_atomic as c
 
     assert a is core.neutralize and b is core.read_untrusted and c is core.write_atomic and _loads is core.loads
+
+
+KEY = "sk-TESTKEY0000000000000000"  # the shape of a gateway's key and of OpenAI's
+
+
+def test_a_keys_shape_is_redacted_in_the_text_a_job_wrote_and_its_bytes_are_left(tmp_path):
+    (tmp_path / "out.json").write_text(f'{{"reason": "used {KEY}", "{KEY}": 1}}')
+    assert read_untrusted(tmp_path, "out.json", 1000) == '{"reason": "used [redacted]", "[redacted]": 1}'
+    assert read_untrusted(tmp_path, "out.json", 1000, tail=True) == '{"reason": "used [redacted]", "[redacted]": 1}'
+    assert KEY.encode() in read_untrusted(tmp_path, "out.json", 1000, binary=True)
+    assert neutralize(f"key {KEY}.") == "key [redacted]."
+
+
+def test_what_only_resembles_a_key_is_left_alone(tmp_path):
+    plain = "sk-short task-1234567890123456789012 highs_lows.csv disk-0123456789abcdefghij0123"
+    (tmp_path / "log").write_text(plain)
+    assert read_untrusted(tmp_path, "log", 1000) == plain and neutralize(plain) == plain

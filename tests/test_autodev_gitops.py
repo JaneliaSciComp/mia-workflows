@@ -5,7 +5,7 @@ import pytest
 from autodev_helpers import GIT_ID, agent_commit, make_origin, run_git
 
 from autodev import gitops
-from autodev.gitops import GitError, Mirror, ProtectedPathError, RejectedBundleError
+from autodev.gitops import GitError, Mirror, ProtectedPathError, RejectedBundleError, SecretInCommitError
 
 URL = "https://github.com/o/r.git"
 
@@ -174,3 +174,65 @@ def test_token_never_on_disk_or_in_errors(tmp_path):
     with pytest.raises(GitError) as e:
         bad.sync()
     assert "sekrit-token" not in str(e.value)
+
+
+KEY = "sk-TESTKEY0000000000000000"
+
+
+def test_a_commit_that_adds_a_key_is_refused_and_nothing_is_pushed(setup):
+    origin, m, ws, base = setup
+    agent_commit(ws / "repo", "snippets/reader.py", f'TOKEN = "{KEY}"\n', base)
+    with pytest.raises(SecretInCommitError, match="snippets/reader.py") as refused:
+        _publish(m, ws, base)
+    assert KEY not in str(refused.value)
+    _assert_refused(origin, m, ws, base, SecretInCommitError)
+
+
+def test_a_key_added_and_removed_again_is_still_in_what_would_be_pushed(setup):
+    origin, m, ws, base = setup
+    agent_commit(ws / "repo", "notes.txt", f"{KEY}\n", base)
+    agent_commit(ws / "repo", "notes.txt", "nothing\n", base)
+    _assert_refused(origin, m, ws, base, SecretInCommitError)
+
+
+def test_a_key_in_a_commit_message_is_refused(setup):
+    origin, m, ws, base = setup
+    repo = ws / "repo"
+    (repo / "x.txt").write_text("x")
+    run_git("add", "-A", cwd=repo)
+    run_git("commit", "-qm", f"fix\n\nran with {KEY}", cwd=repo)
+    run_git("bundle", "create", "-q", str(ws / "result.bundle"), f"{base}..HEAD", cwd=repo)
+    with pytest.raises(SecretInCommitError, match="a commit message"):
+        _publish(m, ws, base)
+
+
+def test_a_line_that_poses_as_a_diff_header_is_read_as_a_line(setup):
+    origin, m, ws, base = setup
+    agent_commit(ws / "repo", "notes.txt", f"++ b/{KEY}\n", base)
+    with pytest.raises(SecretInCommitError) as refused:
+        _publish(m, ws, base)
+    assert KEY not in str(refused.value)
+
+
+def test_a_commit_that_removes_a_key_is_published(tmp_path):
+    origin, src = make_origin(tmp_path), tmp_path / "src"
+    (src / "old.txt").write_text(f"{KEY}\n")
+    run_git("add", "-A", cwd=src)
+    run_git(*GIT_ID, "commit", "-qm", "an old file", cwd=src)
+    run_git("push", "-q", str(origin), "main", cwd=src)
+    m = Mirror(tmp_path / "state" / "mirror.git", str(origin))
+    m.sync()
+    ws = tmp_path / "work" / "round-1"
+    base = m.workspace(ws, "main", "autodev/issue-7", URL)
+    head = agent_commit(ws / "repo", "old.txt", "cleaned\n", base)
+    assert _publish(m, ws, base) == head
+
+
+def test_a_commit_whose_text_is_not_utf8_is_read_and_published(setup):
+    origin, m, ws, base = setup
+    repo = ws / "repo"
+    (repo / "latin.txt").write_bytes(b"caf\xe9 \xff\xfe\n")
+    run_git("add", "-A", cwd=repo)
+    run_git("commit", "-qm", "latin", cwd=repo)
+    run_git("bundle", "create", "-q", str(ws / "result.bundle"), f"{base}..HEAD", cwd=repo)
+    assert _publish(m, ws, base) == run_git("rev-parse", "HEAD", cwd=repo)
