@@ -1,6 +1,6 @@
 # MIA: models through the institution's gateway, and judges on other models — Spec
 
-**Status:** v0.5 · 2026-12-23 · approved by the user 2026-12-23 and built. The request is the user's (2026-12-21): agent jobs stop
+**Status:** v0.5 · 2026-12-23 · approved by the user 2026-12-23, built, and tried on dev 2026-12-24 (§12). The request is the user's (2026-12-21): agent jobs stop
 using the operator's Claude Code login; a crop judge can be set to another vendor's model and compared with
 the judge of today. v0.1 and v0.2 designed a key gateway of our own; they are in this file's history. v0.3
 is the way the user chose (2026-12-22): every model is reached through the institution's LiteLLM, with one
@@ -618,5 +618,30 @@ Found beside the lines:
 - **Claude Code's base address may be plain HTTP on the loopback**, which the forwarder used. No design
   rests on it.
 
-Not tried, and first in the build (§9): a job on a compute node. Dev's policy does not allow the gateway's
-host, and a change of it is a change of the running installation.
+On 2026-12-24, on dev, with the build merged onto `dev`: the `gateway` block, the key file and Claude
+Code's program in the installation's share, an empty `[agents]` table, one restart. Every job ran on a
+compute node. Costs are the vendors' list prices, as Claude Code and the gateway state them.
+
+| | Tried | Result |
+| --- | --- | --- |
+| 1 | A debugger, a match and a crop judge job, in each of two rounds | Each ends with exit 0 and a result of the kind it gives on the login. The request names no agent mode, the two directories read-only and the gateway's host last. The record holds the model by its name at the gateway, Claude Code's cost and the tokens. No key is in a request, a command or a record. |
+| 1 | A snippet developer job | Not tried: no round of the trial asked for a new snippet (line 9). autodev's worker submits through the same job runner with the same `gateway` block, and its `check` passes. |
+| 2 | A job with the two mounts and no agent mode | Its home is empty: no login file, no configuration of the account, nothing of the operator's home. The key's and the program's directories refuse a write. |
+| 2 | A request that asks for the Claude mode | Refused by the broker: the policy permits no agent mode. |
+| 3 | The cache, from the records of one dataset's round on the gateway and of its round on the login four days before | Read on both. Of the input tokens of the debugger, the match and the judge, 88%, 89% and 62% came from the cache on the gateway, 94%, 91% and 76% on the login. The inputs differ: the login's round ran 40 and 23 turns where the gateway's ran 18 and 16, and the judge's evidence is built another way since. The same inputs on both ways: not tried. |
+| 6 | A request that names a vendor's host | Refused by the broker, for both vendors. |
+| 6 | The vendors' hosts, from a job that is given the gateway's host | Refused by the proxy. The gateway is reached, and refuses a request that has no key. |
+| 6 | The gateway's host and the vendors', from a job that is given no host | None is reached. |
+| 8 | Three judges on three sets: today's judge (Claude Code through the gateway), its model through the program, the other vendor's model through the program | Nine jobs, nine verdicts, none abstains. Both vendors take the request as the program sends it, the limit of the answer's length and the required form included, and the gateway's cost and the token counts are in each result. A run costs 0.26 dollars and takes 51 s, 0.28 and 24 s, 0.45 and 25 s, in that order. |
+| 9 | Two dataset rounds to their end | Both `done`, approved by the crop judge. One is a dataset done before: 9 minutes, 1.82 dollars for its three agent jobs. The other had stopped on dev, and a snippet written since fits it: 56 minutes, 21 of them the crop job's reads, 4.79 dollars. |
+| 9 | A snippet issue to its end | Not tried. The round above that was expected to ask for a snippet was matched to one, and a third round, of a dataset whose last round had asked for one, was stopped by its debugger: the deposit's only label file is cut off on its host. |
+| 10 | The key file replaced by a made-up key, then the right one back, with a sweep asked for after each | At the first sweep the repair agent's finding names the gateway, "refuses the installation's key", for every kind of subject. At the sweep after the right key is back the finding is gone. No restart. No job was started in between: what a job does with a wrong key is line 10 of 2026-12-22. |
+
+Found beside the lines:
+
+- **The share gives a new directory the setgid bit**, so the key's directory had mode 2700 and `mia up`
+  refused it. The check reads the permission bits alone.
+- **A round's evidence built before this build has another digest** than the collector's. "The live judge
+  then" is given for rounds from this build on.
+- **`mia-data check` names the queues as unknown on a host that is no LSF host**: `bqueues` is refused
+  there. It did so before the build, and the jobs run.
