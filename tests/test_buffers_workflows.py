@@ -4085,3 +4085,115 @@ async def test_a_row_keeps_the_head_of_a_long_reason_and_the_entry_all_of_it(env
     assert len(reason) == MAX_REASON and reason.endswith("…") and reason.startswith("root budget: xxx")
     (failed,) = [args[0] for args in m.of("comment") if args[1].endswith("u937 failed")]
     assert long in failed
+
+
+# --- replay of rounds that work in steps ---------------------------------------------------------
+
+STEPS_HISTORY = HISTORY.with_name("buffer_history_steps.json")
+OWN_RUN_HISTORY = HISTORY.with_name("buffer_history_own_run.json")
+HANDING_HISTORY = HISTORY.with_name("buffer_history_handing.json")
+HANDED_HISTORY = HISTORY.with_name("buffer_history_handed.json")
+
+
+async def history_of(env, h, run: str) -> str:
+    """The history of one run of the workflow, as a fixture holds it."""
+    history = await env.client.get_workflow_handle(h.id, run_id=run).fetch_history()
+    return json.dumps(_scrub(history.to_json_dict()), indent=1) + "\n"
+
+
+async def test_replay_buffer_history_steps(recorder):
+    """A go round that works its datasets in steps, in one run: it retires the version a lost run left, reuses
+    `a`'s pyramid from disk, starts `b` at its turn after a wait for a host and drops bcss by hand; it is
+    approved at the staged gate, stages `b` again while it serves, and a second go ends the run.
+    Its fixture was recorded with the command below and is never recorded again (docs/development.md):
+    MIA_BUFFERS_RECORD_HISTORY=1 pixi run pytest tests/test_buffers_workflows.py::test_replay_buffer_history_steps"""
+    if os.environ.get("MIA_BUFFERS_RECORD_HISTORY"):
+        on_disk = BindingInfo(True, "/s/a.yaml", "bh", ["zenodo.org"], sources=["zenodo.org"], staged=True)
+        pool = [
+            DatasetPlan("a", "TEM", 0.3, False),
+            DatasetPlan("b", "TEM", 0.3, False),
+            DatasetPlan("bcss", "histology-WSI", 0.4, True),
+        ]
+        m = Mocks(
+            plan=PlanResult(True, [], pool, 3, levels=[1], patch=64),
+            bindings={"a": on_disk},
+            reservations={"stage-b": ZENODO_FULL},
+            unfinished=["i7-e5"],
+        )
+        async with started(recorder, m, signal="go") as h:
+            await waits_on_lock(h, "b", "waiting-slot")
+            await until(lambda: m.of("comment_drop"), m=m)
+            m.reservations["stage-b"] = Reservation(True)
+            await recorder.sleep(timedelta(minutes=1))
+            await h.signal(MiaBuffer.dropped, "bcss")
+            await ready(h, m)
+            await h.signal(MiaBuffer.degraded, DegradedSignal(["b"], "pyramid missing: b/v0.zarr", "i7-e11"))
+            await until(lambda: any(c[0] == "rebuilt 1 dataset" for c in m.of("comment")), m=m)
+            await settled(h, m)
+            await h.signal(MiaBuffer.go, ev("go", "15"))
+            await next_run(h, h.first_run_id)
+            assert sorted(args[1].record for args in m.of("submit")) == ["b", "b", "bcss"]  # `a` never
+            assert m.of("retire_buffer")[0] == ("i7-e5",)
+            STEPS_HISTORY.write_text(await history_of(recorder, h, h.first_run_id))
+    history = WorkflowHistory.from_json("buffers-steps", STEPS_HISTORY.read_text())
+    await Replayer(workflows=[MiaBuffer]).replay_workflow(history)
+
+
+async def test_replay_buffer_history_own_run(recorder):
+    """The run a second go began: it starts with the go in its state, retires the round before it and works
+    its own to the staged gate.
+    Its fixture was recorded with the command below and is never recorded again (docs/development.md):
+    MIA_BUFFERS_RECORD_HISTORY=1 pixi run pytest tests/test_buffers_workflows.py::test_replay_buffer_history_own_run"""
+    if os.environ.get("MIA_BUFFERS_RECORD_HISTORY"):
+        m = Mocks(plan=ONLY_U937)
+        async with started(recorder, m, signal="go") as h:
+            await idle(h, m, "staged")
+            await h.signal(MiaBuffer.go, ev("go", "15"))
+            run = await next_run(h, h.first_run_id)
+            await until(lambda: m.stages.count("staged") == 2, m=m)
+            await settled(h, m)
+            OWN_RUN_HISTORY.write_text(await history_of(recorder, h, run))
+    history = WorkflowHistory.from_json("buffers-own-run", OWN_RUN_HISTORY.read_text())
+    await Replayer(workflows=[MiaBuffer]).replay_workflow(history)
+
+
+def woken_at(history: WorkflowHistory) -> int:
+    """The number of the event that woke a recorded run to hand its round over: its `slot_freed` signal."""
+    return next(
+        event.event_id
+        for event in history.events
+        if event.workflow_execution_signaled_event_attributes.signal_name == "slot_freed"
+    )
+
+
+async def test_replay_buffer_history_handover(recorder, monkeypatch):
+    """A round that goes from one run to the next: the first run hands over while `a`'s job runs and `b` waits
+    for a host, the second waits for the job again, starts `b` at its turn and reaches the staged gate. The
+    first run is due at the event its recording woke it with, so its history replays under that length as its
+    limit, and the second under the limit of the code.
+    The fixtures were recorded with the command below and are never recorded again (docs/development.md):
+    MIA_BUFFERS_RECORD_HISTORY=1 pixi run pytest tests/test_buffers_workflows.py::test_replay_buffer_history_handover"""
+    limit = workflows.HAND_EVENTS
+    if os.environ.get("MIA_BUFFERS_RECORD_HISTORY"):
+        m = Mocks(plan=weights(a=0.5, b=0.5), gates={"a": asyncio.Event()}, reservations={"stage-b": ZENODO_FULL})
+        async with started(recorder, m, runner=UnsandboxedWorkflowRunner(), signal="go") as h:
+            await until(lambda: m.of("await"), m=m)
+            await waits_on_lock(h, "b", "waiting-slot")
+            await settled(h, m)
+            monkeypatch.setattr(workflows, "HAND_EVENTS", len((await h.fetch_history()).events) + 1)
+            m.reservations["stage-b"] = Reservation(True)  # the host has room: the next ask is the next run's
+            await h.signal(MiaBuffer.slot_freed)
+            run = await next_run(h, h.first_run_id)
+            monkeypatch.setattr(workflows, "HAND_EVENTS", limit)
+            await until(lambda: len(m.of("await")) == 3 and m.of("open_turns")[-1][4], m=m)  # a, a again, b
+            m.gates["a"].set()
+            await idle(h, m, "staged")
+            assert await run_of(h) == run and len(m.of("submit")) == 2 and len(m.of("create_buffer")) == 1
+            HANDING_HISTORY.write_text(await history_of(recorder, h, h.first_run_id))
+            HANDED_HISTORY.write_text(await history_of(recorder, h, run))
+    handing = WorkflowHistory.from_json("buffers-handing", HANDING_HISTORY.read_text())
+    monkeypatch.setattr(workflows, "HAND_EVENTS", woken_at(handing))
+    await Replayer(workflows=[MiaBuffer], workflow_runner=UnsandboxedWorkflowRunner()).replay_workflow(handing)
+    monkeypatch.setattr(workflows, "HAND_EVENTS", limit)
+    handed = WorkflowHistory.from_json("buffers-handed", HANDED_HISTORY.read_text())
+    await Replayer(workflows=[MiaBuffer]).replay_workflow(handed)
