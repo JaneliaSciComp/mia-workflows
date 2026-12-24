@@ -614,6 +614,14 @@ def _planned(
     return expected, planned_bytes, unknown
 
 
+# The datasets a round's pool may hold. A round's state is one Temporal payload, which Temporal refuses over
+# 2 MB: with the longest rows the system writes, the state of this many is under half of that
+# (`test_the_state_of_the_largest_pool_...` builds it and fails when it is not).
+# ponytail: every dataset's row is in the workflow's state; a state that names its datasets and reads their
+# rows from the ledger lifts the limit.
+MAX_POOL = 1000
+
+
 def _some(ids: list[str], limit: int = 5) -> list[str]:
     """The first few ids with a count of the rest, so an error stays one readable line."""
     return ids if len(ids) <= limit else [*ids[:limit], f"… {len(ids) - limit} more"]
@@ -624,6 +632,8 @@ def _policy_errors(pool: list[Row], spec: Spec, expected: dict[str, float]) -> l
     errors: list[str] = []
     if not pool:
         return ["no dataset admitted"]
+    if len(pool) > MAX_POOL:
+        errors.append(f"the pool holds {len(pool)} datasets and a round holds at most {MAX_POOL}: narrow the selection")
     channel_policy = spec.sampling.patch.c
     if channel_policy == "all":
         by_count: dict[int, list[str]] = {}

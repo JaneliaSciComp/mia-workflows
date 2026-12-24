@@ -2103,6 +2103,12 @@ async def test_mark_dataset_and_retire(acts, server):
     assert buffer["config"]["recipe"]["harness_commit"] == pins.harness_commit
     assert acts.registry.request("GET", f"/buffers/{ROUND}/events")["events"] == []  # create_buffer writes none
     assert await acts.live_buffers(7) == [ROUND] and await acts.live_buffers(70) == []  # this subject's alone
+    unfinished = ["sourcing", "staged"]  # what a round that holds no version asks for: versions a lost run left
+    assert await acts.live_buffers(7, unfinished) == []  # no event says where this one stands
+    await acts.buffer_event(ROUND, "sourcing", "")
+    assert await acts.live_buffers(7, unfinished) == [ROUND] and await acts.live_buffers(70, unfinished) == []
+    await acts.buffer_event(ROUND, "serving", "")
+    assert await acts.live_buffers(7, unfinished) == [] and await acts.live_buffers(7) == [ROUND]
     work_root = acts.cfg.paths.work_root
     await acts.mark_dataset(ROUND, U937, "failed", job=str(work_root / "issue-7" / "stage-gone"))
     assert acts.registry.buffer_datasets(ROUND)[0]["job"] is None  # that job left no record: nothing to link
@@ -2120,7 +2126,7 @@ async def test_mark_dataset_and_retire(acts, server):
     assert await acts.raw_ready(ROUND, U937) is False  # nothing fetched
     await acts.buffer_event(ROUND, "idle", "superseded")  # as a run that began while `idle` was a state writes it
     assert set(await acts.retire_buffer(ROUND, ROUND)) >= {"refs", "draws"}
-    idle, retired = acts.registry.request("GET", f"/buffers/{ROUND}/events")["events"]
+    *_, idle, retired = acts.registry.request("GET", f"/buffers/{ROUND}/events")["events"]
     assert (idle["kind"], idle["issue"], idle["detail"]) == ("serving", 7, "superseded")
     assert (retired["kind"], retired["issue"], retired["detail"]) == ("retired", 7, "archive none")
     assert await acts.live_buffers(7) == []  # a retired version is not one a retire still has to release

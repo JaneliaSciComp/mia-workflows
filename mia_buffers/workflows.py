@@ -41,6 +41,7 @@ with workflow.unsafe.imports_passed_through():
     from .config import CANCELLABLE, PREP_STAGE_ACTIONS, stage_pass, stage_word
     from .models import (
         MAX_POLL_MINUTES,
+        MAX_REASON,
         NO_HOST_SLOT,
         NO_JOB_SLOT,
         NOT_PREPARED,
@@ -155,6 +156,7 @@ BEAT_SLACK = timedelta(minutes=3)  # the heartbeat timeout of a wait that says i
 # A run hands its round to a new run once its history is this long, or Temporal suggests it: far below the
 # 51,200 events and 50 MB at which Temporal ends a run.
 HAND_EVENTS, HAND_BYTES = 10_000, 10_000_000
+LOST_VERSIONS = "lost-versions"  # the patch under which a round that holds no version retires what a lost run left
 OWN_RUN = "own-run"  # with a go's event id: the patch under which that go's round begins in a run of its own
 # the activities that begin or end a step of a dataset: a run that hands its round over issues none of them
 STEP_ACTIVITIES = ("read_bindings", "reuse_stages", "open_turns", "start_stage", "finish_stage")
@@ -932,6 +934,7 @@ class MiaBuffer:
         # a staged round a go supersedes is retired like a failed one (a cancelled round retired its own already)
         over = state.stage in ("stopped", "staged")
         failed = state.buffer_id if over and state.buffer_id and not state.retired else None
+        versionless = state.buffer_id is None  # a workflow's first round, or one after a round that sourced nothing
         if _results() and state.pass_stage:  # left open by the round before: a go at plan-review or staged
             self._found(state.result or NEW_ROUND)
             await self._flush()
@@ -946,6 +949,14 @@ class MiaBuffer:
         self.paused_round = False
         if failed and workflow.patched("retire-failed-round"):
             await self._retire_failed(failed)
+        if versionless and workflow.patched(LOST_VERSIONS):
+            # A run that is gone (Temporal ended it, or it was stopped by force) may have left a version at
+            # `sourcing` or `staged`, which no state names. The registry does: it is released as a failed
+            # round's is, before this round registers its own.
+            unfinished = ["sourcing", "staged"]
+            lost = await self._act("live_buffers", state.issue, unfinished, seconds=300, result_type=list[str])
+            for buffer in lost:
+                await self._retire_failed(buffer, "unfinished")
         state.pins = await self._act("admit", state.issue, event.event_id, seconds=600, result_type=BufferPins)
         if workflow.patched("l-budget") and await self._act("paused", result_type=bool):
             return await self._finish("stopped", PAUSED)
@@ -1626,7 +1637,10 @@ class MiaBuffer:
             # the pass, names it as waiting no longer
             self.noted.setdefault(waited[0], [])
         changed = dataset.status != status
-        dataset.status, dataset.reason = status, reason
+        # the row keeps the head of a long reason (the state is one payload, `plan.MAX_POOL`): the dataset's
+        # entry in the timeline has all of it
+        dataset.status = status
+        dataset.reason = reason if len(reason) <= MAX_REASON else reason[: MAX_REASON - 1] + "…"
         if changed:
             self.progress += 1
             if not told:

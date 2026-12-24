@@ -2104,10 +2104,12 @@ class Activities:
 
     @activity.defn(name="live_buffers")
     @mia_permanent_errors
-    async def live_buffers(self, issue: int) -> list[str]:
+    async def live_buffers(self, issue: int, states: list[str] | None = None) -> list[str]:
         """The versions of a buffer that are still registered: the ids of the registry's buffers that are rounds
         of `issue` and whose latest event is not `retired`. What a person's retire releases (spec retire-anywhere
-        §3.3): read from the registry, so a run that began with the retire finds what earlier runs registered."""
+        §3.3): read from the registry, so a run that began with the retire finds what earlier runs registered.
+        With `states`, only the versions in one of them: what a round that holds no version finds left at
+        `sourcing` or `staged` by a run that is gone."""
         buffers = await asyncio.to_thread(self.registry.buffers)
         return sorted(
             buffer["id"]
@@ -2115,7 +2117,8 @@ class Activities:
             if ROUND_RE.fullmatch(buffer["id"])
             and buffer["id"].startswith("i")
             and _issue_of(buffer["id"]) == issue
-            and (buffer.get("latest_event") or {}).get("kind") != "retired"
+            and (state := (buffer.get("latest_event") or {}).get("kind")) != "retired"
+            and (states is None or state in states)
         )
 
     @activity.defn(name="retire_buffer")

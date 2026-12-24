@@ -24,6 +24,7 @@ from mia_buffers.models import (
     BACK_ON_DISK,
     LOCK_HELD,
     LOCK_LAPSED,
+    MAX_REASON,
     NO_HOST_SLOT,
     NO_JOB_SLOT,
     NOT_PREPARED,
@@ -151,11 +152,13 @@ class Mocks(Held):
         live=None,
         kill_error=None,
         lost=None,
+        unfinished=None,
     ):
         self.asked: list[tuple[str, None, str]] = []  # (reservation, None, `stage-<record>`) of each ask for one
         self.lost = lost or {}  # record → whether register_dataset finds its lock lost, in turn (the last repeats)
         self.register_locks: list[list[str] | None] = []  # the lock each register_dataset was given
         self.live = live or []  # the buffers the registry still holds for the issue, beside the round's own
+        self.unfinished = unfinished or []  # those of them a run that is gone left at `sourcing` or `staged`
         self.kill_error = kill_error  # a message: every kill_job raises it, non-retryable
         self.submit_gate = submit_gate  # an asyncio.Event: every submit waits for it, as a slow bsub would
         self.retire_gate = retire_gate  # an asyncio.Event: retire_buffer waits for it, as a large archive would
@@ -753,9 +756,10 @@ class Mocks(Held):
                 raise ApplicationError(self.kill_error, non_retryable=True)
 
         @activity.defn(name="live_buffers")
-        async def live_buffers(issue: int) -> list[str]:
-            rec("live_buffers", issue)
-            return [buffer for buffer in self.live if (buffer,) not in self.of("retire_buffer")]
+        async def live_buffers(issue: int, states: list[str] | None = None) -> list[str]:
+            rec("live_buffers", issue, *([states] if states else []))
+            versions = self.unfinished if states else self.live
+            return [buffer for buffer in versions if (buffer,) not in self.of("retire_buffer")]
 
         return [
             live_buffers,
@@ -4048,3 +4052,36 @@ async def test_every_round_begins_in_a_run_of_its_own(env):
     assert scheduled_in(events, "admit") == 1 and scheduled_in(events, "plan") == 1
     assert [args[0] for args in m.of("admit")] == ["11", "15", "17", "18", "20"]
     assert not m.of("refuse_label")
+
+
+async def test_a_round_that_holds_no_version_retires_the_versions_a_lost_run_left(env):
+    """Temporal ended a run on prod while it sourced, and its version stayed at `sourcing` with nothing to end
+    it. A workflow that starts anew holds no version: its first round releases what the registry still holds
+    at `sourcing` or `staged` for the buffer, before it plans. A round that has a version asks for none."""
+    m = Mocks(plan=ONLY_U937, unfinished=["i7-e5"])
+    async with started(env, m, signal="go") as h:
+        await idle(h, m, "staged")
+        await h.signal(MiaBuffer.go, ev("go", "15"))
+        await until(lambda: m.stages.count("staged") == 2, m=m)
+        await settled(h, m)
+    assert m.of("live_buffers") == [(7, ["sourcing", "staged"])]
+    assert m.of("retire_buffer") == [("i7-e5",), ("i7-e11",)]  # the lost one, then the staged round the go ended
+    assert ("unfinished round's buffer `i7-e5` retired: refs released", "retired i7-e5") in [
+        args[:2] for args in m.of("comment")
+    ]
+    names = m.names()
+    assert names.index("retire_buffer") < names.index("admit")
+
+
+async def test_a_row_keeps_the_head_of_a_long_reason_and_the_entry_all_of_it(env):
+    """The state is one payload of bounded size (`plan.MAX_POOL`): a row keeps a reason's first characters,
+    and the dataset's entry in the timeline says the whole."""
+    long = "x" * 500
+    m = Mocks(plan=ONLY_U937, reservations={"stage": Reservation(False, long)})
+    async with started(env, m, signal="go") as h:
+        await idle(h, m, "stopped")
+        state = await h.query(MiaBuffer.status)
+    reason = dataset(state, "u937").reason
+    assert len(reason) == MAX_REASON and reason.endswith("…") and reason.startswith("root budget: xxx")
+    (failed,) = [args[0] for args in m.of("comment") if args[1].endswith("u937 failed")]
+    assert long in failed

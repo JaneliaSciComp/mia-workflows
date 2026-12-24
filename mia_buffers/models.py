@@ -20,6 +20,7 @@ RAW_GONE = "pyramid missing and raw cache gone"
 NOT_PREPARED = "not prepared: prepare it first (Prepare these datasets, on the page)"
 REFUSED_ARTIFACT = "staged artifact {artifact} is refused: {why}"
 PAUSED = "paused by the operator (autonomy.pause); `mia resume`, then run it again"
+MAX_REASON = 200  # the characters of a reason a dataset's row keeps in the workflow's state (`plan.MAX_POOL`)
 LOCK_HELD = "raw cache held by {holder}"
 OVER_QUOTA_BY = "raw cache over its quota by {over_by} bytes"
 LOCK_LAPSED = "the record's lock lapsed before the volumes were registered"

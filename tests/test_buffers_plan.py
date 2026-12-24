@@ -453,6 +453,51 @@ def test_no_dataset_admitted(spec):
     assert plan.errors == ["no dataset admitted"]
 
 
+def test_a_pool_over_the_limit_is_refused_with_the_number(spec_2d, monkeypatch):
+    """A round's state holds every dataset's row and is one Temporal payload: a pool it could not hold is
+    refused where it is planned, before a round exists."""
+    monkeypatch.setattr("mia_buffers.plan.MAX_POOL", 1)
+    plan = build_plan(spec_2d, "h", None, records())
+    assert plan.errors == ["the pool holds 2 datasets and a round holds at most 1: narrow the selection"]
+    monkeypatch.setattr("mia_buffers.plan.MAX_POOL", 2)
+    assert build_plan(spec_2d, "h", None, records()).valid
+
+
+async def test_the_state_of_the_largest_pool_is_under_half_of_what_temporal_takes_as_one_payload():
+    """Temporal refuses a payload over 2 MB, and a round's state is one. `MAX_POOL` rows as long as the system
+    writes them (a record name of 80 characters, a reason at its cap, a job's workspace of 180, every field
+    set) stay under half of that. A field added to a row, or a longer cap, fails here until the limit is
+    lowered."""
+    from temporalio.converter import DataConverter
+
+    from mia_buffers.models import MAX_REASON, BufferState, DatasetStatus
+    from mia_buffers.plan import MAX_POOL
+
+    rows = [
+        DatasetStatus(
+            record=f"{number:05d}".ljust(80, "r"),
+            group="g" * 40,
+            manual=False,
+            status="failed",
+            volumes=9,
+            reason="x" * MAX_REASON,
+            voxel_size_nm={"z": 123.456, "y": 12.3456, "x": 12.3456},
+            weight=1 / MAX_POOL,
+            rebuilds=1,
+            artifact="a" * 64,
+            jobs=["/".ljust(180, "w")],
+            step="job",
+            tries=9,
+            job_id="123456789",
+        )
+        for number in range(MAX_POOL)
+    ]
+    state = BufferState(7, round_id="i12345678-e1234567890123456", datasets=rows)
+    state.pass_jobs = [row.jobs[0] for row in rows]
+    (payload,) = await DataConverter.default.encode([state])
+    assert len(payload.data) < 2 * 1024 * 1024 / 2
+
+
 def test_markdown_has_one_row_per_admitted_record_and_errors_first(spec, spec_2d):
     plan = build_plan(spec_with(spec, **{"select.where.annotations.source": "any"}), "h", "abc", records())
     text = plan.render_markdown()
