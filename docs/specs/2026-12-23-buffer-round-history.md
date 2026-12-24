@@ -1,6 +1,7 @@
 # MIA: a buffer round whose history follows its jobs and is renewed while it runs — Spec
 
-**Status:** v0.4 · 2026-12-24 · approved 2026-12-24 with the defaults of §10; nothing built yet. v0.3 took in a review of v0.2, whose five
+**Status:** v0.5 · 2026-12-24 · approved 2026-12-24 with the defaults of §10; steps 1 to 6 of §9 are built
+(§12), the check on dev (step 7) is owed. v0.3 took in a review of v0.2, whose five
 findings were each checked against the code and hold, and its rule that every round begins in a run of its
 own, whatever the history's length (§5.6). The findings: a start that runs again must find its job before it
 checks anything, and the ledger must say whether a reservation is open (§5.4); an `await_turn` that outlived
@@ -487,4 +488,58 @@ every ask of `await_turn` or less often, and the server's own limits (§5.10) ag
 
 ## 12. What the build settled
 
-Nothing yet.
+Steps 1 to 6 of §9. The check on dev (§8, step 7) is not done.
+
+What was left to the builder:
+
+- One `read_bindings` takes 200 datasets and one `reuse_stages` 50.
+- `start_stage` finds a job under its key through the job runner (`CsubJobs.find`): the id file the submit
+  wrote for the key, else a job the cluster runs in the workspace.
+- `await_turn` looks at each waiting dataset's lock before every ask and reads the quota with every tenth, five
+  minutes apart. One `await_turn` runs for at most seven days and the round then starts the next. An ask that
+  buffer-api does not answer fails the activity, and Temporal starts it again after 30 seconds.
+
+Where the build differs from §5:
+
+- **Every dataset has a task, also one that waits** (§5.1 gave a task only to what works). A task that waits
+  costs no history, and each run makes its tasks from the rows.
+- **A sourcing pass has a waiting list of its own,** named after the round and the pass (§5.3 spoke of the
+  round's list). The gate's pass, the stragglers' and a rebuild's each close the list they opened.
+- **The workflow never cancels an `await_turn`.** A newer generation or a closed list ends it at its next ask.
+- **The wait for a turn only writes rows.** A refusal by a cap and a drop after the day limit are said by the
+  dataset's own task, so the entry is written also when the pass ends in the same moment.
+- **After the day limit, a dataset that comes to wait for the quota or a slot is dropped** when it does, as
+  one that waited at the limit was. One that waits for a lock is not.
+- **A `finish_stage` that runs again holds no lock** (the first run released it). It settles and registers
+  nothing and answers that the lock is not the round's; the round registers the saved pyramid through
+  `reuse_stages`, under the lock.
+- **The patches name their round.** Temporal answers a patch once for a run, so a run whose history holds a
+  round from before could never take a plain `round-steps`: the ids are `round-steps <round id>` and
+  `own-run <action id>`. `rebuild-steps` (a rebuild of a round that was sourced before) and `lost-versions` are
+  plain.
+- **An idle run rolls over as before,** on Temporal's suggestion (`_roll_due`): changing that would change
+  what a recorded history replays. The 10,000 events and 10 MB of §5.5 hold for a round that works in steps.
+- **`MAX_POOL` is 1,000, not the "about 2,000" of §5.10 and §10.** That figure was measured with the rows of
+  the production buffer (583 bytes each). The limit has to hold for the longest rows the system writes: a
+  record name of 80 characters, a job's workspace of 180, every field set, and a reason of 200, which is where
+  a row now cuts a reason (`MAX_REASON`; the timeline entry keeps all of it). 1,000 such rows are 1,007 kB,
+  under half of 2 MiB. The buffer of §2 holds 299.
+- **What the timeline no longer says:** a dataset that begins to wait for the quota gets no entry of its own
+  (its board row says it), datasets dropped together are one entry that names up to 50 of them, and a pyramid
+  another buffer staged while this one waited is "staged earlier for this binding and reused" like any other
+  on disk.
+- **The page** says "waiting for their turn" for a `pending` dataset, with the root's `max_concurrent_jobs` as
+  the jobs a round runs at once (`/meta`).
+
+Tests of §8 that were built otherwise, or not at all:
+
+- "A buffer of 2,000 datasets runs over several runs" is 40 datasets with a handover every 150 events.
+- "A small buffer waits four weeks" is six hours of waiting that add no event to the history.
+- The handover is driven in tests by deciding which run is due, and in the replay fixture of a handover by the
+  event its recording woke the run with.
+- **Not built:** a worker stopped just before and just after a handover (each activity is tested to run again
+  as a whole, the stop itself is not), a handover while every place of the await queue is taken, and the
+  history bytes per dataset of a round of 2,000 against one of 100. The check on dev measures the last.
+
+The code a round in flight replays (one coroutine a dataset, the stage slots, the round's looks) stays until
+no run from before the release is open; a buffer's run is replaced at its next `go`.

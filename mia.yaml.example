@@ -317,7 +317,8 @@ services:
   # mia-buffers: training buffers. `buffers_repo` names the buffer and request workflows (its name is in their ids
   # and budget roots; they are created and run on the page, and no issue is written); `datasets_repo` is mia-data's
   # `data_repo`.
-  # `sourcing`: stage jobs in flight per buffer (`parallel`), and the tensorizer under <harness.dir>/tensorizers/.
+  # `sourcing`: the tensorizer under <harness.dir>/tensorizers/. A buffer runs as many stage jobs at once as its
+  # root may run jobs (`autonomy.root.max_concurrent_jobs`).
   mia-buffers:
     app: mia-buffers
     temporal: {namespace: mia-buffers}
@@ -325,5 +326,4 @@ services:
       buffers_repo: JaneliaSciComp/mia-buffers
       datasets_repo: JaneliaSciComp/mia-workflow-data
     sourcing:
-      parallel: 20
       tensorizer: muvit-nd
