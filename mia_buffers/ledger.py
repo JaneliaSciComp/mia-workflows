@@ -1437,8 +1437,8 @@ class Ledger:
 
     def release(self, root: str, reservation_id: str) -> list[str]:
         """Give back a reservation whose job was never started (`_release`): the hosts whose slots it held. Its
-        id is unknown afterwards. A reservation that is closed or unknown changes nothing: a job that ran is
-        settled, never released."""
+        id is unknown afterwards and in no waiting list, so it is never given again. A reservation that is
+        closed or unknown changes nothing: a job that ran is settled, never released."""
         now = time.time()
         with self._transaction() as db:
             stored = db.execute("SELECT data FROM budgets WHERE root = ?", (root,)).fetchone()
@@ -1446,6 +1446,8 @@ class Ledger:
                 return []
             row = json.loads(stored[0])
             hosts = self._release(db, row, root, reservation_id)
+            if reservation_id not in row["closed"]:
+                db.execute("DELETE FROM turn_jobs WHERE root = ? AND reservation = ?", (root, reservation_id))
             db.execute("INSERT OR REPLACE INTO budgets VALUES (?, ?, ?)", (root, json.dumps(row), now))
         return hosts
 
@@ -1465,8 +1467,8 @@ class Ledger:
         turn: {stale, generation, released, hosts}. `joined` are jobs that wait from now on, each {reservation,
         kind, hosts, weight, record, dataset}; `left` the reservations that wait no longer; `whole` says that `joined` is
         the list, as a run that takes a round over sends it (a job that was given its reservation keeps it).
-        `closed` ends the list for good: every reservation of it that was given and never started
-        (`turn_started`) is released. A list holds the highest generation it was written with: a call with a
+        A reservation that was given, never started (`turn_started`) and is named in `left` is released;
+        `closed` ends the list for good and releases every such reservation of it. A list holds the highest generation it was written with: a call with a
         lower one, and every call to a closed list, is `stale` and changes nothing. The wait notes of the jobs
         that left go. `hosts` are those on which another root may come next now."""
         now = time.time() if now is None else now
@@ -1504,7 +1506,7 @@ class Ledger:
                 )
                 for job in gone:
                     row.get("waiting", {}).pop(job, None)
-                    if closed and was[job] is not None and job in row["open"]:
+                    if (closed or job in left) and was[job] is not None and job in row["open"]:
                         hosts.update(self._release(db, row, root, job))
                         released.append(job)
                 db.execute("INSERT OR REPLACE INTO budgets VALUES (?, ?, ?)", (root, json.dumps(row), now))
@@ -1559,8 +1561,8 @@ class Ledger:
         `reserve` would: its place in the root's budget and a slot on each of its hosts, or nothing, all in one
         transaction. {stale, jobs, hosts}: `jobs` says of each job of the list its `state` (`open`: it holds
         its reservation, given now or before; `waiting`; `closed`: its reservation was given and has ended;
-        `refused`: a cap that ends work forbids it), with the `reason` and the `host` of a wait and the `dataset`
-        it stages; `hosts` are
+        `refused`: a cap that ends work forbids it), with the `reason` and the `host` of a wait, the `dataset`
+        it stages and whether it is `online` (it takes a slot on a host); `hosts` are
         those a slot was taken on now. A job that waits is noted at the time of the ask, as a look notes it,
         and names no round to tell. `skip` are the jobs that could not start now whatever is free (a lock, the
         quota): they are asked for nothing and hold their root no turn at a host; an ask that does not `give` asks for
@@ -1586,7 +1588,7 @@ class Ledger:
             full_hosts: dict[str, str] = {}
             for reservation_id, kind, hosts, record, dataset in entries:
                 named = json.loads(hosts)
-                about = {"dataset": dataset or ""}
+                about = {"dataset": dataset or "", "online": bool(named)}
                 if reservation_id in row["open"]:
                     jobs[reservation_id] = {"state": "open", "reason": "", "host": "", **about}
                     given = (now, root, name, reservation_id)

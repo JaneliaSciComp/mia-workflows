@@ -373,7 +373,7 @@ are removed. While the share is short of room, every count above zero is answere
 <b>waiting list</b>: the jobs of one sourcing pass that wait for their turn. It takes
 <code>{name, generation, joined, left, whole, closed}</code>. Each job of <code>joined</code> is
 <code>{reservation, kind, hosts, weight, record, dataset}</code>; <code>left</code> names reservations that wait
-no longer;
+no longer, and one of them that was given and never started is released;
 <code>whole</code> says that <code>joined</code> is the whole list. A list keeps the highest
 <code>generation</code> it was written with: a call with a lower one answers <code>stale</code> and changes
 nothing. <code>closed</code> ends the list for good, releases every reservation it gave whose job was never
@@ -383,7 +383,8 @@ started, and makes every later call <code>stale</code>.</li>
 heaviest dataset's first, each as <code>reserve</code> would. It answers <code>{stale, jobs, hosts}</code>:
 each job's <code>state</code> is <code>open</code> (it holds its reservation), <code>waiting</code>,
 <code>closed</code> (its reservation was given and has ended) or <code>refused</code> (a cap that ends work
-forbids it), with the <code>reason</code> and <code>host</code> of a wait and the <code>dataset</code> it stages.
+forbids it), with the <code>reason</code> and <code>host</code> of a wait, the <code>dataset</code> it stages
+and whether it is <code>online</code> (it takes a slot on a host).
 A job that waits is noted at the time of the ask and names no round to tell. The jobs of <code>skip</code> are
 asked for nothing and are not noted on a host; with <code>give</code> false no job is asked for, and the answer
 says what the list holds. A stale generation is given nothing and notes nothing.</li>

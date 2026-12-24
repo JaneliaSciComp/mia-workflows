@@ -426,7 +426,7 @@ class Registry:
         self, root: str, name: str, generation: int, caps: dict[str, float], skip: Sequence[str] = (), give: bool = True
     ) -> dict:
         """Ask for the turn of the waiting list's jobs: {stale, jobs, hosts}. `jobs` says of each its `state`
-        (`open`, `waiting`, `closed`, `refused`) with the `reason` and the `host` of a wait and its `dataset`.
+        (`open`, `waiting`, `closed`, `refused`) with the `reason` and the `host` of a wait, its `dataset` and whether it is `online`.
         `skip` are the jobs that could not start now whatever is free; an ask that does not `give` only says
         what the list holds."""
         body = {"name": name, "generation": generation, "caps": caps, "skip": list(skip), "give": give}

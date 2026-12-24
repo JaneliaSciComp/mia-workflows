@@ -1460,6 +1460,17 @@ def test_a_dataset_that_could_not_start_is_not_asked_for_and_holds_no_turn_at_a_
     assert led.budget("r#1")["waiting"] == {"job-locked": 130.0}  # it waits, and the repair agent reads that
 
 
+def test_a_reservation_given_back_or_named_as_left_is_in_no_list_and_never_given_again(tmp_path):
+    led = Ledger(tmp_path / "l.sqlite")
+    _listed(led, [_entry("job-kept", ["files.example.org"]), _entry("job-left", ["mirror.example.org"])])
+    assert _turn(led, 100.0)[1] == {"job-kept": "open", "job-left": "open"}
+    assert led.release("r#1", "job-kept") == ["files.example.org"]  # its start was kept: it takes its next try
+    assert _turn(led, 130.0)[1] == {"job-left": "open"} and led.reservation_state("r#1", "job-kept") == "unknown"
+    answer = _listed(led, [], generation=2, left=["job-left"])  # dropped before the round heard of the grant
+    assert answer["released"] == ["job-left"] and answer["hosts"] == ["mirror.example.org"]
+    assert led.slots_held() == {} and led.budget("r#1")["jobs"] == 0 and _turn(led, 160.0, generation=2)[1] == {}
+
+
 def test_an_ask_that_gives_nothing_says_what_the_list_holds(tmp_path):
     led = Ledger(tmp_path / "l.sqlite")
     files = "files.example.org"
