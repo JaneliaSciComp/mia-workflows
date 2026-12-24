@@ -1249,7 +1249,8 @@ domain the host is.</li>
 csub. A pattern's row therefore approves its domain for the same datasets.</p>
 <h3 id="reference-the-gateway">The gateway</h3>
 <p>A gateway is a server that holds the vendors' keys and answers model requests for a key of its own. The
-<code>gateway</code> block of <code>mia.yaml</code> names one, for every service:</p>
+<code>gateway</code> block at the top of <code>mia.yaml</code> names one, for every service. A service's own
+block cannot set another: <code>mia up</code> checks the one gateway. The block holds:</p>
 <ul>
 <li><code>url</code>: the gateway's address. It is <code>https</code>, a host name and nothing after it; an IP
 address is refused.</li>
