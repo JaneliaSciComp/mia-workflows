@@ -834,6 +834,13 @@ def test_what_mia_up_refuses_about_a_gateway(gated, broken, said):
     assert found and any(said in problem for problem in found), found
 
 
+def test_a_key_directory_that_hands_its_group_to_new_files_is_closed_all_the_same(gated):
+    """A shared file system makes every new directory setgid, so `mkdir` under `umask 077` gives mode 2700:
+    nobody but the owner gets in."""
+    gated.key.parent.chmod(0o2700)
+    assert problems(gated) == []
+
+
 def test_a_gateway_directory_under_home_is_refused(gated, monkeypatch):
     monkeypatch.setenv("HOME", str(gated.share))
     assert any("home" in problem for problem in problems(gated))
