@@ -6,8 +6,10 @@ from __future__ import annotations
 import json
 import urllib.error
 import urllib.request
+from typing import Any
 
 from .config import GatewayCfg
+from .hosts import missing_hosts
 
 ANSWER_BYTES = 4_000_000  # more than any model list; an answer is read no further
 
@@ -48,3 +50,30 @@ def models(gateway: GatewayCfg, timeout: float = 20.0) -> list[str]:
         raise GatewayDown(f"{gateway.host} answered {error.code}") from None
     except (OSError, ValueError, KeyError, TypeError) as error:  # no connection, a timeout, no JSON, no list
         raise GatewayDown(f"{gateway.host} gave no model list ({type(error).__name__})") from None
+
+
+def route_problems(gateway: GatewayCfg | None, probe: Any) -> list[str]:
+    """What in the policy the broker reads (`csub probe`) stops an agent job from reaching a model. With no
+    gateway the job runs in the Claude mode, which the policy must permit. With one it is given the gateway's
+    host and the directories of the key and of Claude Code's program, and the policy permits no agent mode."""
+    if gateway is None:
+        if "claude" in probe.agents:
+            return []
+        return [
+            'agent "claude" not permitted (base policy: add [agents] claude = ["api.anthropic.com", '
+            '"claude.ai", "platform.claude.com"])'
+        ]
+    problems = []
+    if agents := sorted(probe.agents):
+        problems.append(
+            f"agent mode permitted: {', '.join(agents)} (with a gateway the policy's [agents] table is empty)"
+        )
+    if missing_hosts([gateway.host], list(probe.allowed_hosts)):
+        problems.append(f"gateway host not allowed: {gateway.host} (`mia up` adds it)")
+    for setting, folder in (
+        ("gateway.key_file", gateway.key_file.parent),
+        ("gateway.claude_code", gateway.claude_code.parent),
+    ):
+        if not any(folder.is_relative_to(root) for root in probe.allowed_roots):
+            problems.append(f"{setting}: {folder} is not under allowed_roots")
+    return problems

@@ -29,6 +29,7 @@ from autodev.auth import bot_login, repo_token_fn, token_fn
 from autodev.cli import _client, _setup_logging, apply_schedule, run_checks
 from autodev.github import GitHub
 from mia_core.fs import require_local_dir, require_secret_file
+from mia_core.gateway import route_problems
 from mia_core.layout import mounts
 from mia_core.registry import report_worker
 from mia_core.temporal import job_workers, until_stopped
@@ -66,11 +67,7 @@ def _csub_problems(cfg: Config, probe: Any, lsf_queues: set[str] | None) -> list
         f"package host not allowed: {host} (add it to the base policy)"
         for host in missing_hosts(cfg.network.package_hosts, list(probe.allowed_hosts))
     ]
-    if "claude" not in probe.agents:
-        problems.append(
-            'agent "claude" not permitted (broker.toml: add [agents] claude = ["api.anthropic.com", '
-            '"claude.ai", "platform.claude.com"])'
-        )
+    problems += route_problems(cfg.gateway, probe)
     every_job_env = (*HARNESS_ENV, TRANSFERS_ENV)  # the job runner sets TRANSFERS_ENV for every job
     if missing := [var for var in every_job_env if not any(fnmatchcase(var, pattern) for pattern in probe.env_allow)]:
         problems.append(

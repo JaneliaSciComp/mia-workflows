@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
+from mia_core.gateway import route_problems
 from mia_core.transfers import TRANSFERS_ENV
 
 from .config import STAGES, USER_AGENT_ENV, load_config
@@ -72,10 +73,10 @@ async def _client(cfg: Deployment) -> Client:
 
 def _csub_problems(cfg: Config, probe: Any) -> list[str]:
     """Ways the csub broker policy (from `csub probe`) would stop agent jobs from running."""
-    need = set(cfg.agent.allow_hosts)  # Anthropic hosts come from the policy's [agents] claude entry
+    need = set(cfg.agent.allow_hosts)  # how the job reaches a model is `route_problems`'s to say
     work_root = cfg.paths.work_root.resolve()
     return [
-        *([] if "claude" in probe.agents else ['agent "claude" not in the policy [agents] table']),
+        *route_problems(cfg.gateway, probe),
         *(f"host not allowed: {host}" for host in sorted(need - set(probe.allowed_hosts))),
         *(
             []

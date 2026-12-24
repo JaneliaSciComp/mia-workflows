@@ -97,6 +97,30 @@ def _harness_bin(cfg, mode=0o755):
     b.chmod(mode)
 
 
+def test_csub_problems_with_a_gateway_ask_for_no_claude_mode(tmp_path):
+    """`mia-data check` on a gateway installation passes with an empty [agents] table, which `mia up` demands,
+    and names the gateway's host when the policy does not hold it."""
+    for folder in ("state", "work", "storage", "local"):
+        (tmp_path / folder).mkdir(exist_ok=True)
+    gateway = {
+        "url": "https://gateway.example.org",
+        "key_file": str(tmp_path / "key/key"),
+        "claude_code": str(tmp_path / "program/claude"),
+    }
+    cfg = make_cfg(tmp_path, gateway=gateway)
+    probe = SimpleNamespace(
+        agents=[],
+        allowed_hosts=["*"],
+        env_allow=["MIA_HARNESS_*"],
+        allowed_roots=["/"],
+        queues={"short": {}},
+    )
+    assert cli._csub_problems(cfg, probe, None) == []
+    probe.allowed_hosts = [*cfg.network.package_hosts]
+    assert cli._csub_problems(cfg, probe, None) == ["gateway host not allowed: gateway.example.org (`mia up` adds it)"]
+    assert any('agent "claude"' in problem for problem in cli._csub_problems(make_cfg(tmp_path), probe, None))
+
+
 def test_check_reports_every_row_and_fails_on_one(monkeypatch, tmp_path, capsys):
     _fake_env(monkeypatch, ["*"])
     for d in ("state", "work", "storage", "local"):
