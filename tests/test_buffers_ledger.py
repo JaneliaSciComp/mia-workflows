@@ -1327,3 +1327,142 @@ def test_the_commit_of_a_crop_set_is_read_from_a_later_attempts_id_too():
     assert head_of({"kind": "crop_set", "ref": f"i7-e11:i7-e11-{sha}-a2"}) == sha  # a resumed round's set
     assert head_of({"kind": "pr_head", "ref": sha + "c" * 28}) == sha
     assert head_of({"kind": "crop_set", "ref": "i7-e11:revoked"}) is None
+
+
+# --- a round's waiting list and its turn (spec buffer-round-history §5.3, §5.4) -----------------
+
+HOSTS = {"files.example.org": 1, "mirror.example.org": 1}
+
+
+def _entry(name, hosts, weight=1.0):
+    """One job of a waiting list: its reservation, its hosts, its dataset's weight and its record's address."""
+    return {"reservation": name, "kind": "stage", "hosts": hosts, "weight": weight, "record": f"{name}/stage"}
+
+
+def _listed(led, entries, generation=1, at=1.0, **how):
+    return led.open_turns("r#1", "round-1", generation, joined=entries, now=at, **how)
+
+
+def _turn(led, at, generation=1, limits=HOSTS, caps=None, skip=()):
+    answer = led.turn("r#1", "round-1", generation, caps or {}, limits, at, skip=skip)
+    return answer, {name: job["state"] for name, job in answer["jobs"].items()}
+
+
+def test_a_turn_gives_the_lists_jobs_their_reservations_heaviest_first_each_all_or_none(tmp_path):
+    led = Ledger(tmp_path / "l.sqlite")
+    files, mirror = "files.example.org", "mirror.example.org"
+    jobs = [_entry("job-light", [files], 1.0), _entry("job-heavy", [files], 5.0)]
+    _listed(led, [*jobs, _entry("job-both", [files, mirror], 3.0), _entry("job-other", [mirror], 0.5)])
+    answer, states = _turn(led, 100.0)
+    assert states == {"job-heavy": "open", "job-both": "waiting", "job-light": "waiting", "job-other": "open"}
+    assert answer["jobs"]["job-light"]["reason"] == "files.example.org: 1 job holds a slot, its limit is 1"
+    assert answer["hosts"] == [files, mirror] and led.slots_held() == {files: 1, mirror: 1}
+    budget = led.budget("r#1")
+    assert sorted(budget["open"]) == ["job-heavy", "job-other"] and budget["running"] == 2
+    assert budget["open"]["job-heavy"]["record"] == "job-heavy/stage"
+    assert sorted(budget["waiting"]) == ["job-both", "job-light"]  # the round has something to show for the wait
+    assert [wait["reservation"] for wait in led.host_waits(files, now=101.0)] == ["job-both", "job-light"]
+    answer, again = _turn(led, 130.0)  # the same generation asks again: what is open stays, nothing is taken twice
+    assert again == states and answer["hosts"] == [] and led.budget("r#1")["jobs"] == 2
+    assert led.budget("r#1")["waiting"]["job-light"] == 130.0  # and every ask renews the notes
+
+
+def test_a_turn_holds_the_roots_jobs_at_once_to_its_cap(tmp_path):
+    led = Ledger(tmp_path / "l.sqlite")
+    _listed(led, [_entry(f"job-{n}", [], float(n)) for n in range(4)])
+    answer, states = _turn(led, 100.0, caps={"max_concurrent_jobs": 2})
+    assert states == {"job-3": "open", "job-2": "open", "job-1": "waiting", "job-0": "waiting"}
+    assert answer["jobs"]["job-0"]["reason"] == "root r#1: 2 jobs running, max_concurrent_jobs 2"
+    led.settle("r#1", "job-3")
+    led.turn_started("r#1", "round-1", "job-3")
+    assert _turn(led, 130.0, caps={"max_concurrent_jobs": 2})[1] == {
+        "job-2": "open",
+        "job-1": "open",
+        "job-0": "waiting",
+    }
+
+
+def test_a_reservation_is_open_closed_or_unknown_and_a_turn_says_which(tmp_path):
+    led = Ledger(tmp_path / "l.sqlite")
+    _listed(led, [_entry("job-a", ["files.example.org"])])
+    assert led.reservation_state("r#1", "job-a") == "unknown"
+    assert _turn(led, 100.0)[1] == {"job-a": "open"} and led.reservation_state("r#1", "job-a") == "open"
+    led.settle("r#1", "job-a")  # the repair agent closed it: its start never ran
+    assert led.reservation_state("r#1", "job-a") == "closed"
+    assert _turn(led, 130.0)[1] == {"job-a": "closed"} and led.slots_held() == {}
+
+
+def test_a_reservation_given_back_unused_was_no_job(tmp_path):
+    led = Ledger(tmp_path / "l.sqlite")
+    caps = {"max_jobs": 2}
+    for attempt in range(10):  # kept by a lock ten times
+        name = f"job-a-t{attempt}"
+        _listed(led, [_entry(name, ["files.example.org"])], generation=attempt + 1)
+        assert _turn(led, 100.0 + attempt, generation=attempt + 1, caps=caps)[1] == {name: "open"}
+        led.release("r#1", name)
+        led.open_turns("r#1", "round-1", attempt + 1, left=[name])
+        assert led.reservation_state("r#1", name) == "unknown" and led.slots_held() == {}
+    budget = led.budget("r#1")
+    assert (budget["jobs"], budget["running"], budget["open"], budget["closed"]) == (0, 0, {}, [])
+    assert led.host_slots("files.example.org") == []  # a slot that ran no job is no evidence about its host
+    led.release("r#1", "job-a-t3")  # said twice: nothing to give back
+    assert led.budget("r#1")["jobs"] == 0
+
+
+def test_an_ask_of_an_older_generation_is_given_nothing_and_notes_nothing(tmp_path):
+    led = Ledger(tmp_path / "l.sqlite")
+    _listed(led, [_entry("job-a", ["files.example.org"])])
+    assert _listed(led, [], generation=2) == {"stale": False, "generation": 2, "released": [], "hosts": []}
+    answer, states = _turn(led, 100.0, generation=1)  # the activity of the run that handed over
+    assert answer["stale"] and states == {} and led.slots_held() == {}
+    assert led.budget("r#1") is None and led.host_waits(now=101.0) == []
+    assert _listed(led, [_entry("job-b", [])], generation=1)["stale"]  # nor does it change the list
+    assert _turn(led, 102.0, generation=2)[1] == {"job-a": "open"}
+
+
+def test_a_closed_list_frees_what_was_never_started_and_refuses_every_ask(tmp_path):
+    led = Ledger(tmp_path / "l.sqlite")
+    files, mirror = "files.example.org", "mirror.example.org"
+    _listed(led, [_entry("job-run", [files], 3.0), _entry("job-given", [mirror], 2.0), _entry("job-wait", [files])])
+    assert _turn(led, 100.0)[1] == {"job-run": "open", "job-given": "open", "job-wait": "waiting"}
+    led.turn_started("r#1", "round-1", "job-run")  # its job was submitted
+    closed = led.open_turns("r#1", "round-1", 2, closed=True, now=110.0)
+    assert closed["released"] == ["job-given"] and closed["hosts"] == [files, mirror]
+    assert led.slots_held() == {files: 1} and sorted(led.budget("r#1")["open"]) == ["job-run"]
+    assert led.budget("r#1")["waiting"] == {} and led.host_waits(now=111.0) == []
+    for generation in (2, 3):
+        assert _turn(led, 120.0, generation=generation)[0]["stale"]
+        assert _listed(led, [_entry("job-late", [])], generation=generation)["stale"]
+    assert led.slots_held() == {files: 1}
+
+
+def test_a_list_sent_whole_keeps_what_was_given_and_drops_the_notes_of_what_left(tmp_path):
+    led = Ledger(tmp_path / "l.sqlite")
+    files = "files.example.org"
+    _listed(led, [_entry("job-a", [files], 3.0), _entry("job-b", [files], 2.0), _entry("job-c", [files], 1.0)])
+    assert _turn(led, 100.0)[1] == {"job-a": "open", "job-b": "waiting", "job-c": "waiting"}
+    # the run that takes the round over: it never heard of job-a's reservation, and job-c was dropped
+    taken_over = _listed(led, [_entry("job-a", [files], 3.0), _entry("job-b", [files], 2.0)], 2, whole=True)
+    assert taken_over["hosts"] == [files] and sorted(led.budget("r#1")["waiting"]) == ["job-b"]
+    assert _turn(led, 130.0, generation=2)[1] == {"job-a": "open", "job-b": "waiting"}
+    assert led.slots_held() == {files: 1}
+
+
+def test_a_dataset_that_could_not_start_is_not_asked_for_and_holds_no_turn_at_a_host(tmp_path):
+    led = Ledger(tmp_path / "l.sqlite")
+    files = "files.example.org"
+    _listed(led, [_entry("job-locked", [files], 5.0), _entry("job-free", [files], 1.0)])
+    assert _turn(led, 100.0, limits={files: 0})[1] == {"job-locked": "waiting", "job-free": "waiting"}
+    answer, states = _turn(led, 130.0, skip=["job-locked"])  # another owner holds its record's lock
+    assert states == {"job-locked": "waiting", "job-free": "open"} and answer["jobs"]["job-locked"]["reason"] == ""
+    assert led.host_waits(files, now=131.0) == []
+    assert led.budget("r#1")["waiting"] == {"job-locked": 130.0}  # it waits, and the repair agent reads that
+
+
+def test_a_cap_that_ends_work_refuses_a_job_for_good(tmp_path):
+    led = Ledger(tmp_path / "l.sqlite")
+    _listed(led, [_entry("job-a", [], 2.0), _entry("job-b", [], 1.0)])
+    answer, states = _turn(led, 100.0, caps={"max_jobs": 1})
+    assert states == {"job-a": "open", "job-b": "refused"}
+    assert answer["jobs"]["job-b"]["reason"] == "root r#1: 1 jobs launched, max_jobs 1"
+    assert "job-b" not in led.budget("r#1")["waiting"]
