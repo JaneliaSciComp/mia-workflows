@@ -2107,6 +2107,35 @@ async def test_prepare_judge_builds_evidence_without_reasons(tmp_path):
         await t.a.prepare_judge(1, ROUND, "review", str(cw), str(vw), verified)
 
 
+async def test_the_set_collector_builds_the_evidence_a_round_gave_its_judge(tmp_path, monkeypatch, capsys):
+    """An item of an evaluation set is compared with what the live judge said of the same evidence, by digest."""
+    from mia_core.judge import policy
+    from mia_core.judge.evidence import evidence_digest
+    from mia_data.cli import cmd_collect_judge_set
+
+    t = _setup(tmp_path)
+    await t.a.admit(1, "99")
+    cw, vw, verified = _judged_round(t)
+    (vw / "verify.json").write_text(
+        json.dumps(
+            {"job": str(vw), "crops": [{"crop_id": c["crop_id"], "ok": True, "files": c["files"]} for c in verified]}
+        )
+    )
+    (t.a._round_workspace(1, ROUND) / "match-1").mkdir(parents=True)
+    ws = Path(await t.a.prepare_judge(1, ROUND, "crops", str(cw), str(vw), verified, 1, SNIP_SHA[:12]))
+    assert str(tmp_path) not in (ws / "evidence" / "verify.json").read_text()
+    ref = f"{ROUND}:{ROUND}-{SNIP_SHA[:12]}"
+    row = policy.new_assessment(
+        gate="crops", subject_kind="crop_set", subject_ref=ref, verdict="approve", by="human:a", at=10.0
+    )
+    fake = SimpleNamespace(assessments=lambda **kw: [row])
+    monkeypatch.setattr("mia_core.registry.Registry.from_config", classmethod(lambda cls, service: fake))
+    assert await cmd_collect_judge_set(t.a.cfg, SimpleNamespace(dir=str(tmp_path / "set"), limit=10)) == 0
+    item = tmp_path / "set" / ref.replace(":", "_")
+    assert item.is_dir(), capsys.readouterr().out
+    assert evidence_digest(item) == evidence_digest(ws) != ""
+
+
 async def test_the_judge_is_told_how_each_crop_was_placed_and_what_raw_values_it_holds(tmp_path):
     """Dataset 27657455: seven crops of blank glass, stretched to blocks and bars, were rejected as wrongly decoded
     tiles. The question names each crop's placement and raw values, and takes neither from a job's free text."""

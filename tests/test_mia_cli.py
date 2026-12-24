@@ -235,9 +235,10 @@ def test_collect_judge_set(monkeypatch, tmp_path, capsys):
     (verify_ws / "binding.yaml").write_text(
         yaml.safe_dump({"record": "rec-1", "labels": [{"segmentation_type": "instance"}], "reasons": ["guessed"]})
     )
-    (verify_ws / "verify.json").write_text(
-        json.dumps({"crops": [{"crop_id": "c1", "ok": True, "files": {"raw.png": hashlib.sha256(raw).hexdigest()}}]})
-    )
+    said = json.dumps({"crop_id": "c1", "plane": {"z": 4, "c": 0}}).encode()
+    (crop_ws / "crops" / "c1" / "crop.json").write_bytes(said)
+    digests = {"raw.png": hashlib.sha256(raw).hexdigest(), "crop.json": hashlib.sha256(said).hexdigest()}
+    (verify_ws / "verify.json").write_text(json.dumps({"crops": [{"crop_id": "c1", "ok": True, "files": digests}]}))
     (cfg.paths.state_dir / "rounds" / "i7-e11").mkdir(parents=True)
     (cfg.paths.state_dir / "rounds" / "i7-e11" / "record.yaml").write_text(
         yaml.safe_dump({"imaging": {"modality": ["fluorescence"]}})
@@ -292,6 +293,11 @@ def test_collect_judge_set(monkeypatch, tmp_path, capsys):
         item / "evidence" / "c1" / "overlay.png"
     ).exists()
     assert "reasons" not in yaml.safe_load((item / "evidence" / "binding.yaml").read_text())
+    assert (item / "evidence" / "c1" / "crop.json").read_bytes() == said
+    assert (
+        (item / "evidence" / "question.md").read_text().endswith("# The crops in this set\n\n- `c1`: plane z=4 c=0\n")
+    )
+    assert str(tmp_path) not in (item / "evidence" / "verify.json").read_text()
     assert "skipped i8-e12:i8-e12-bbbbbbbbbbbb" in out and "1 items in" in out
 
     # the set a resumed round made at the same commit: its id ends -a<attempt>, its workspaces with the attempt

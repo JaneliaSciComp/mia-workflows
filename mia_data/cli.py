@@ -441,7 +441,8 @@ async def cmd_collect_judge_set(cfg: Config, args: argparse.Namespace) -> int:
     from mia_core.registry import Registry
     from mia_core.untrusted import read_untrusted
 
-    from .gallery import gallery_files
+    from .activities import installation_words
+    from .gallery import crop_evidence
 
     if cfg.service is None:
         print("service.url is not set: no registry to read the human verdicts from", file=sys.stderr)
@@ -475,24 +476,17 @@ async def cmd_collect_judge_set(cfg: Config, args: argparse.Namespace) -> int:
                 for crop in verify.get("crops") or []
                 if crop.get("ok")
             ]
-            files = gallery_files(crop_ws, verify_ws, verified)
+            crops, items = crop_evidence(crop_ws, verify_ws, verified, record_file, installation_words(cfg))
         except (OSError, ValueError, KeyError) as error:
             print(f"skipped {ref}: {type(error).__name__}: {error}")
             continue
-        binding = yaml.safe_load(files.pop("binding.yaml")) or {}
-        binding.pop("reasons", None)
+        binding = yaml.safe_load(items["binding.yaml"]) or {}  # bytes the builder dumped
         record = yaml.safe_load(record_file.read_text()) or {}
         family = ((record.get("imaging") or {}).get("modality") or ["unknown"])[0]
         kinds = sorted({str(label.get("segmentation_type") or "unknown") for label in binding.get("labels") or []})
         category = f"{family}/{'+'.join(kinds) or 'none'}"
-        crops = "\n".join(f"- `{crop['crop_id']}`" for crop in verified) or "(no verified crop)"
         item = out / ref.replace(":", "_").replace("/", "_")
-        build_evidence(
-            item,
-            f"{prompt_text('crops')}\n# The crops in this set\n\n{crops}\n",
-            {**files, "binding.yaml": yaml.safe_dump(binding, sort_keys=False).encode(), "record.yaml": record_file},
-            author_workspace=round_ws / "match-1",
-        )
+        build_evidence(item, f"{prompt_text('crops')}\n{crops}", items, author_workspace=round_ws / "match-1")
         (item / "expected.json").write_text(
             json.dumps(
                 {"verdict": row["verdict"], "category": category, "by": row["by"], "subject": ref, "at": row["at"]}

@@ -318,9 +318,9 @@ For every judge of the crops gate, today's too:
 - **Every crop is covered.** A verdict whose findings are not exactly the set's crops, each once, none
   unknown, is recorded as an `escalate`. The worker checks it, outside the model. The parser's limit on
   findings, 64 today, is the set's size where the set is larger.
-- **No words of the installation in the evidence.** The names of this installation's directories, hosts and
-  rounds (`Activities._private`) are replaced in the evidence's text before it is listed, whichever model
-  judges.
+- **No words of the installation in the evidence.** The names of this installation's directories and hosts
+  (`installation_words`) are replaced in the evidence's text before it is listed, whichever model judges. A
+  round's id stays: a crop's id begins with it, and a verdict names crops by their ids.
 
 ### 5.6 Comparing judges
 

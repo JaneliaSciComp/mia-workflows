@@ -3701,6 +3701,10 @@ directory holds these, listed with sha256 in <code>evidence.json</code>:</p>
 <p>Nothing from the author's workspace enters unless the caller names that exact file. Any other file of that
 workspace raises <code>IndependenceError</code>.</p>
 <p>The binding goes in without its <code>reasons</code>. Agent-written text is fenced and labelled as data.</p>
+<p>A crop set's evidence is built by one function, for a round and for an evaluation set alike
+(<code>crop_evidence</code> in <code>mia_data/gallery.py</code>). It names no directory and no host of the
+installation: in every file that is no picture, such a name reads <code>(installation)</code>
+(<code>installation_words</code>). A round's id stays, since the crops are named after it.</p>
 <p>The judge's final message is one JSON verdict (<code>schema.parse_verdict</code>). Policy then changes some
 verdicts (<code>schema.effective_verdict</code>):</p>
 <ul>

@@ -6,7 +6,10 @@ from __future__ import annotations
 import hashlib
 import math
 import re
+from collections.abc import Sequence
 from pathlib import Path
+
+import yaml
 
 from mia_core.untrusted import loads, read_untrusted
 
@@ -97,3 +100,38 @@ def crop_facts(crop_workspace: Path, verified: list[dict]) -> str:
             facts.append(f"raw values {ends[0]:g} to {ends[1]:g}{kind} stretched to black and white")
         lines.append(f"- `{crop['crop_id']}`" + (": " + "; ".join(facts) if facts else ""))
     return "\n".join(lines) or "(no verified crop)"
+
+
+# What stands in the evidence where a text named a directory or a host of this installation. No bracket: the
+# binding and the record are YAML, where one at the start of a value begins a list.
+HIDDEN = b"(installation)"
+
+
+def crop_evidence(
+    crop_workspace: Path, verify_workspace: Path, verified: list[dict], record_file: Path, private: Sequence[str]
+) -> tuple[str, dict[str, bytes]]:
+    """What a judge of a crop set is given, built the same way for a round and for an evaluation set: the text that
+    follows the gate's prompt in the question (`crop_facts`) and the evidence's items: each verified crop's raw.png,
+    overlay.png and crop.json, verify.json, the binding without the author's `reasons`, and the record.
+
+    In every item that is no picture, each word of `private` longer than three characters is replaced by
+    `(installation)`, the longest first, so that no model reads where this installation keeps its files. The
+    question's lines are made of checked ids and numbers and need none replaced."""
+    files = gallery_files(crop_workspace, verify_workspace, verified)
+    binding = yaml.safe_load(files.pop("binding.yaml")) or {}
+    if isinstance(binding, dict):
+        binding.pop("reasons", None)  # the author arguing its case is not evidence
+    if not record_file.is_file():
+        raise ValueError(f"the round's record {record_file} is not a file")
+    items: dict[str, bytes] = {
+        **files,
+        "binding.yaml": yaml.safe_dump(binding, sort_keys=False).encode(),
+        "record.yaml": record_file.read_bytes(),
+    }
+    for crop in verified:  # everything the crop job recorded about the crop, beside its pictures (ids: checked)
+        items[f"{crop['crop_id']}/crop.json"] = crop_record(crop_workspace, crop)
+    words = sorted({word.encode() for word in private if len(word) > 3}, key=len, reverse=True)
+    for rel in [rel for rel in items if not rel.endswith(".png")]:
+        for word in words:
+            items[rel] = items[rel].replace(word, HIDDEN)
+    return f"# The crops in this set\n\n{crop_facts(crop_workspace, verified)}\n", items

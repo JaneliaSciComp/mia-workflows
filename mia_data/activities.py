@@ -70,7 +70,7 @@ from .fix import BRANCH as FIX_BRANCH
 from .fix import FIX_BYTES, FixRefused, NothingChanged, check_fix, pr_body, pr_title
 from .fix import FIXED_FILE as FIX_FILE
 from .fix import SOURCE_FILE as FIX_SOURCE
-from .gallery import crop_facts, crop_json, crop_record, gallery_files
+from .gallery import crop_evidence, crop_json, gallery_files
 from .jobspec import (
     ADVICE_FILE,
     SHA_RE,
@@ -227,6 +227,16 @@ def mia_permanent_errors[Fn: Callable[..., Awaitable]](fn: Fn) -> Fn:
             raise ApplicationError(str(error), *details, type=type(error).__name__, non_retryable=True) from error
 
     return cast(Fn, wrapper)
+
+
+def installation_words(cfg: Config) -> list[str]:
+    """The names of this installation's directories and hosts: what nothing sent outside it may hold."""
+    paths, service = cfg.paths, cfg.service
+    places = [*paths.directories().values(), cfg.harness.dir]
+    urls = [getattr(paths, f"{root}_url") for root in paths.ROOTS]
+    urls += [service.url, service.public_url] if service else []
+    hosts = [urlsplit(url).hostname for url in urls if url]
+    return [str(name) for name in (*places, Path.home(), *hosts, socket.gethostname()) if name]
 
 
 def _small_dict(value: Any, limit: int = 16384) -> dict | None:
@@ -694,27 +704,19 @@ class Activities:
         """Make the crop judge's workspace, `<round workspace>/judge-crops[-<tag>]-<attempt>` (`tag`: the tested
         commit, so every head of a round keeps its own evidence), with its evidence directory: the question, which
         lists every verified crop with the raw entry it was cut from, where, how it was placed and the raw values
-        it holds (`crop_facts`), each crop's raw.png, overlay.png and crop.json, verify.json, the binding without
-        the author's `reasons`, and the record. Nothing from the match agent's workspace. Returns the workspace
-        path."""
+        it holds, each crop's raw.png, overlay.png and crop.json, verify.json, the binding without the author's
+        `reasons`, and the record (`crop_evidence`, which names no directory or host of this installation).
+        Nothing from the match agent's workspace. Returns the workspace path."""
         if gate != "crops":
             raise ValueError(f"prepare_judge knows the crops gate, not {gate!r}")
         workspace = self._make_workspace(issue, round_id, f"judge-{gate}" + (f"-{tag}" if tag else ""), attempt)
         crop_dir = self._job_workspace(issue, round_id, crop_workspace)
         verify_dir = self._job_workspace(issue, round_id, verify_workspace)
-        files = await asyncio.to_thread(gallery_files, crop_dir, verify_dir, verified)
-        binding = yaml.safe_load(files.pop("binding.yaml")) or {}
-        if isinstance(binding, dict):
-            binding.pop("reasons", None)  # the author arguing its case is not evidence (spec §4)
-        items: dict[str, bytes | Path] = {
-            **files,
-            "binding.yaml": yaml.safe_dump(binding, sort_keys=False).encode(),
-            "record.yaml": self._round_dir(round_id) / "record.yaml",
-        }
-        for crop in verified:  # everything the crop job recorded about the crop, beside its images (ids: checked)
-            items[f"{crop['crop_id']}/crop.json"] = await asyncio.to_thread(crop_record, crop_dir, crop)
-        crops = await asyncio.to_thread(crop_facts, crop_dir, verified)
-        question = f"{prompt_text(gate)}\n# The crops in this set\n\n{crops}\n"
+        record_file = self._round_dir(round_id) / "record.yaml"
+        crops, items = await asyncio.to_thread(
+            crop_evidence, crop_dir, verify_dir, verified, record_file, installation_words(self.cfg)
+        )
+        question = f"{prompt_text(gate)}\n{crops}"
         author = self._round_workspace(issue, round_id) / "match-1"
         await asyncio.to_thread(build_evidence, workspace, question, items, author_workspace=author)
         return str(workspace)
@@ -1251,12 +1253,7 @@ class Activities:
 
     def _private(self, round_id: str) -> list[str]:
         """What a public pull request may not name: this installation's directories, its hosts and the round."""
-        paths, service = self.cfg.paths, self.cfg.service
-        places = [*paths.directories().values(), self.cfg.harness.dir]
-        urls = [getattr(paths, f"{root}_url") for root in paths.ROOTS]
-        urls += [service.url, service.public_url] if service else []
-        hosts = [urlsplit(url).hostname for url in urls if url]
-        return [str(name) for name in (*places, Path.home(), *hosts, socket.gethostname(), round_id) if name]
+        return [*installation_words(self.cfg), round_id]
 
     @activity.defn(name="propose_fix")
     @mia_permanent_errors
