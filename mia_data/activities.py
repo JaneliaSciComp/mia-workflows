@@ -38,8 +38,9 @@ from mia_core.assets import raw_asset
 from mia_core.config import manifest_path
 from mia_core.hosts import covered, csub_hosts, is_host_or_pattern, missing_hosts
 from mia_core.jobrecord import job_link, transferred_bytes
+from mia_core.judge import request as judge_request
+from mia_core.judge.evidence import PROGRAM_FILE, crop_ids, evidence_digest, named_judge, read_claude_json
 from mia_core.judge.evidence import build as build_evidence
-from mia_core.judge.evidence import crop_ids, evidence_digest, read_claude_json
 from mia_core.judge.policy import POLICY_VERSION, authorized, new_assessment
 from mia_core.judge.schema import (
     MAX_FINDINGS,
@@ -227,6 +228,9 @@ def mia_permanent_errors[Fn: Callable[..., Awaitable]](fn: Fn) -> Fn:
             raise ApplicationError(str(error), *details, type=type(error).__name__, non_retryable=True) from error
 
     return cast(Fn, wrapper)
+
+
+JUDGE_PROGRAM = Path(judge_request.__file__)  # the file a named judge's job runs: copied into its workspace
 
 
 def installation_words(cfg: Config) -> list[str]:
@@ -706,7 +710,8 @@ class Activities:
         lists every verified crop with the raw entry it was cut from, where, how it was placed and the raw values
         it holds, each crop's raw.png, overlay.png and crop.json, verify.json, the binding without the author's
         `reasons`, and the record (`crop_evidence`, which names no directory or host of this installation).
-        Nothing from the match agent's workspace. Returns the workspace path."""
+        Nothing from the match agent's workspace. Where the gate is given to a named judge (`judge.crops.by`) the
+        judge program is copied beside the evidence. Returns the workspace path."""
         if gate != "crops":
             raise ValueError(f"prepare_judge knows the crops gate, not {gate!r}")
         workspace = self._make_workspace(issue, round_id, f"judge-{gate}" + (f"-{tag}" if tag else ""), attempt)
@@ -719,6 +724,8 @@ class Activities:
         question = f"{prompt_text(gate)}\n{crops}"
         author = self._round_workspace(issue, round_id) / "match-1"
         await asyncio.to_thread(build_evidence, workspace, question, items, author_workspace=author)
+        if self.cfg.judge.crops.by is not None:  # a named judge: its program runs in the workspace, beside the evidence
+            await asyncio.to_thread(shutil.copyfile, JUDGE_PROGRAM, workspace / PROGRAM_FILE)
         return str(workspace)
 
     @activity.defn(name="read_judge")
@@ -757,7 +764,11 @@ class Activities:
             findings=findings,
             confidence=verdict.confidence,
             evidence_digest=evidence_digest(path),
-            checks={"verify": self._pins(round_id).harness_commit, "why": why},
+            checks={
+                "verify": self._pins(round_id).harness_commit,
+                "why": why,
+                **({"judge": name} if (name := named_judge(path)) else {}),  # what ran, as its program wrote it
+            },
             model=model or self.cfg.judge.model,
             prompt_version=prompt_version(gate),
         )

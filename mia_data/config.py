@@ -241,6 +241,8 @@ class Config(BaseModel):
         self._resolve_paths()
         self._check_limits()
         self._check_agent()
+        if self.gateway is None and (self.judge.judges or self.judge.crops.by):
+            raise ValueError("judge.judges needs a gateway: a named judge's program asks it with the key")
         return self
 
     def _check_github(self) -> None:

@@ -1250,7 +1250,8 @@ address is refused.</li>
 <li><code>key_file</code>: the file that holds the gateway's key, alone in its directory.</li>
 <li><code>claude_code</code>: Claude Code's program, a file named <code>claude</code>, alone in its directory.</li>
 </ul>
-<p>With a gateway, autodev's <code>agent.max_budget_usd</code> is required.</p>
+<p>With a gateway, autodev's <code>agent.max_budget_usd</code> is required. Only an installation with a gateway
+can have <a href="#docs/reference/named-judges">named judges</a>.</p>
 <h3 id="reference-hosts-that-are-never-approved">Hosts that are never approved</h3>
 <p>Some hosts stay closed to every dataset. Neither a person, an agent nor automatic approval opens such a host.
 Nothing approves any of these hosts (<code>HostCheck.never_approved</code>):</p>
@@ -3720,6 +3721,38 @@ crop of the set is recorded as an <code>escalate</code> that says which, with th
 may hold 64 findings, or as many as the set has crops where the set is larger.</p>
 <p>The result is an assessment <code>by: judge</code> with the evidence digest, model and prompt version. A
 <code>judge.model</code> other than <code>agent.model</code> is a precaution, not a rule.</p>
+<h3 id="reference-named-judges">Named judges</h3>
+<p>A named judge is one request to a model of the <a href="#docs/reference/the-gateway">gateway</a> that holds the
+whole evidence. <code>judge.judges</code> names them, each with a <code>model</code> and nothing else: the budget,
+the walltime and the least confidence are those of the <code>judge</code> block. <code>judge.crops.by</code> gives
+the crops gate of live rounds to one of them. Left out, the crop judge is the Claude Code job. The review judge is
+always that job. Named judges need a <code>gateway</code> block, and <code>mia up</code> checks that the gateway
+lists each one's model.</p>
+<p>The worker reads <code>judge.crops.by</code> when it prepares a judge's workspace and copies the judge program
+(<code>mia_core/judge/request.py</code>) beside the evidence. The job runs that file with the node's
+<code>python3</code> (<code>evidence.program_command</code>). A round issues the same steps and reserves the same
+budget for either judge. The job reaches the gateway's host and no other, and runs nothing that the evidence or a
+model wrote. The program:</p>
+<ul>
+<li>sends the question as the instruction, then every other file <code>evidence.json</code> lists, in the list's
+order. Each file is a part of its own after a part that names its path: a text inside a fence that is longer than
+any fence in it, a PNG as a picture;</li>
+<li>sends a PNG of 16 bits as a copy of 8 (<code>grey8</code>): each sample divided by 256 and rounded down,
+nothing stretched. Vendors differ in what they make of 16 bits, and every named judge is sent the same copy;</li>
+<li>sends nothing when a listed file cannot be sent: one that is missing, over 5 MB, neither text nor a PNG, or a
+PNG that is interlaced or of another depth. Its answer is then an <code>escalate</code> that names the file;</li>
+<li>asks for the verdict as an object of the verdict's schema, by the API's structured output, in one request
+that is not streamed. It repeats a request the gateway answers with 429 or a 5xx three times, and follows no
+redirect;</li>
+<li>takes the answer only when it is one JSON object and nothing else. Any other answer is an
+<code>escalate</code>;</li>
+<li>prints one result line, which is kept where Claude Code's is (<code>claude.json</code>): the answer, the
+judge's name, the model that answered, the gateway's cost (its <code>x-litellm-response-cost</code> header), the
+tokens, and <code>presented_digest</code>, the sha256 over the program's version (<code>PROGRAM_VERSION</code>),
+the question and the parts as they were sent.</li>
+</ul>
+<p>The assessment records the model and, under <code>checks.judge</code>, the name, both as the program wrote
+them. A job that got no answer from the gateway fails, and its verdict is an <code>escalate</code>.</p>
 <h3 id="reference-an-active-crop-judge-decides-and-a-person-can-overturn-it">An active crop judge decides, and a person can overturn it</h3>
 <p>The crop judge looks at each set of crops that passed its test. An active judge's verdict moves the round without
 asking a person: an approved set is saved, and a doubted one goes back to the developer.</p>

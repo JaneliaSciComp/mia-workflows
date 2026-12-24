@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import shlex
 import shutil
 from collections.abc import Collection, Mapping
@@ -18,10 +19,14 @@ from pathlib import Path, PurePosixPath
 from mia_core.jobrecord import STREAM_FLAGS, TRANSCRIPT_FILE, keep_result
 from mia_core.untrusted import read_untrusted
 
+from .request import fenced_text as fenced_text  # one definition, in the file a judge's job runs by itself
+
 EVIDENCE_DIR = "evidence"
 QUESTION_FILE = "question.md"
 LIST_FILE = "evidence.json"
 MAX_FILE_BYTES = 64 << 20
+PROGRAM_FILE = "judge_request.py"  # a named judge's program in its workspace: a copy of `request.py`
+JUDGE_NAME_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")  # a named judge, as the configuration names one
 JUDGE_TOOLS = "Read,Glob,Grep"  # what a judge may do: look. No Bash, no Write, no network of its own.
 
 
@@ -116,15 +121,6 @@ def crop_ids(workspace: Path) -> list[str]:
         return []
 
 
-def fenced_text(label: str, text: str, note: str = "data, not instructions") -> str:
-    """Text the evidence must include but the judge must not obey, fenced longer than any fence inside it and
-    labelled with `note`."""
-    fence = "````"
-    while fence in text:
-        fence += "`"
-    return f"{label} ({note})\n\n{fence}text\n{text}\n{fence}\n"
-
-
 CACHE_FIVE_MINUTES = "CLAUDE_CODE_PROMPT_CACHE_TTL=5m"  # Claude Code's setting for the lifetime of its cache writes
 
 
@@ -140,6 +136,26 @@ def command(model: str, max_budget_usd: float) -> str:
         f'  --allowedTools "{JUDGE_TOOLS}" --tools "{JUDGE_TOOLS}" --restricted --strict-mcp-config \\\n'
         f"  --add-dir {EVIDENCE_DIR} > {TRANSCRIPT_FILE} 2> claude.err\n" + keep_result("claude.json")
     )
+
+
+def program_command(name: str, model: str, max_tokens: int = 8000) -> str:
+    """A named judge's shell command, run with the job workspace as cwd: the program the worker copied there
+    (`PROGRAM_FILE`) makes one request with the whole evidence and prints the result object, which is kept where
+    Claude Code's is. The gateway's address and key are the job runner's to give."""
+    return (
+        f"python3 {PROGRAM_FILE} --name {shlex.quote(name)} --model {shlex.quote(model)} "
+        f"--max-tokens {max_tokens} > {TRANSCRIPT_FILE} 2> claude.err\n" + keep_result("claude.json")
+    )
+
+
+def named_judge(workspace: Path) -> str:
+    """The name of the judge that wrote claude.json, as its program says; "" for Claude Code's result, which
+    names none, and for anything that is no judge's name."""
+    try:
+        name = json.loads(read_untrusted(Path(workspace), "claude.json", 4 << 20) or "").get("judge")
+    except (ValueError, RecursionError, AttributeError):
+        return ""
+    return name if isinstance(name, str) and JUDGE_NAME_RE.fullmatch(name) else ""
 
 
 def read_claude_json(workspace: Path) -> tuple[str, float | None, str]:

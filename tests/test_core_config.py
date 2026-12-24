@@ -368,3 +368,20 @@ def test_only_the_config_multiplies_by_the_price_factor():
 
     for module in ("mia_data/activities.py", "mia_buffers/sweep.py", "autodev/activities.py"):
         assert ".price_factor" not in (PROJECT_DIR / module).read_text(), module
+
+
+def test_named_judges_and_who_judges_the_crops():
+    from mia_core.config import JudgeCfg
+
+    cfg = JudgeCfg(judges={"astra": {"model": "vendor/gpt"}}, crops={"mode": "shadow", "by": "astra"})
+    assert cfg.judges["astra"].model == "vendor/gpt" and cfg.crops.by == "astra"
+    assert JudgeCfg().judges == {} and JudgeCfg().crops.by is None
+    with pytest.raises(ValueError, match="judge.crops.by 'astra' is not one of judge.judges"):
+        JudgeCfg(crops={"by": "astra"})
+    with pytest.raises(ValueError, match="judge.review.by"):  # the review judge reads a checkout: a Claude Code job
+        JudgeCfg(judges={"astra": {"model": "vendor/gpt"}}, review={"by": "astra"})
+    with pytest.raises(ValueError):  # an entry sets the model and nothing else
+        JudgeCfg(judges={"astra": {"model": "vendor/gpt", "max_budget_usd": 9}})
+    for name in ("current", "Astra", "a b", ""):  # `current` names the judge of the block itself
+        with pytest.raises(ValueError, match="judge.judges"):
+            JudgeCfg(judges={name: {"model": "vendor/gpt"}})

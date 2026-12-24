@@ -854,6 +854,16 @@ def test_a_model_the_gateway_does_not_list_is_refused_by_its_setting(gated):
     assert [problem.split(":")[0] for problem in found] == ["autodev", "snippets", "mia-data"]
 
 
+def test_a_named_judges_model_is_one_the_gateway_lists():
+    from mia_core.config import JudgeCfg
+
+    judge = JudgeCfg(model="opus", judges={"astra": {"model": "vendor/gpt"}, "second": {"model": "opus"}})
+    cfg = SimpleNamespace(agent=SimpleNamespace(model="opus"), judge=judge)
+    service = SimpleNamespace(name="mia-data", app=SimpleNamespace(package="mia_data"), cfg=cfg)
+    found = services._model_problems(SimpleNamespace(services={"mia-data": service}), ["opus"])
+    assert found == ["mia-data: judge.judges.astra.model 'vendor/gpt' is not a model the gateway lists"]
+
+
 def test_a_key_the_gateway_refuses_stops_mia_up_and_a_gateway_that_is_down_does_not(gated, capsys):
     def refuses(gateway):
         raise GatewayRefused("gateway.example.org answered 401")

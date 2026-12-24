@@ -36,7 +36,7 @@ from autodev.config import USER_AGENT_ENV
 from autodev.gitops import GitError, Mirror, git
 from autodev.jobs import JobSpec
 from mia_core.jobrecord import STREAM_FLAGS, TRANSCRIPT_FILE, keep_result
-from mia_core.judge.evidence import EVIDENCE_DIR, QUESTION_FILE
+from mia_core.judge.evidence import EVIDENCE_DIR, PROGRAM_FILE, QUESTION_FILE, program_command
 from mia_core.judge.evidence import command as judge_command
 from mia_core.locks import LockDir
 
@@ -612,15 +612,21 @@ def verify_job(cfg: Config, args: JobArgs, crops_dir: Path, existing: Path | Non
 
 
 def judge_job(cfg: Config, args: JobArgs) -> JobSpec:
-    """The judge (spec autonomous-gates §4): Claude Code with read-only tools over `<workspace>/evidence/`, which
-    prepare_judge wrote. No hosts of its own (Anthropic's come from the csub policy's [agents] table), no dataset
-    cache, no snippet snapshot: it looks at evidence and writes one JSON verdict."""
+    """The judge (spec autonomous-gates §4) over `<workspace>/evidence/`, which prepare_judge wrote: Claude Code
+    with read-only tools, or the program of the named judge the crops gate is given to (`judge.crops.by`) where
+    prepare_judge left it in the workspace. No hosts of its own (the model's come with the agent mode: the
+    gateway's from the job runner, else Anthropic's from the csub policy's [agents] table), no dataset cache, no
+    snippet snapshot: it looks at evidence and writes one JSON verdict."""
+    by = cfg.judge.crops.by
+    named = by is not None and (Path(args.workspace) / PROGRAM_FILE).is_file()
     return _spec(
         cfg,
         "judge",
         Path(args.workspace),
         args.pins,
-        judge_command(cfg.judge.model, cfg.judge.max_budget_usd),
+        program_command(by, cfg.judge.judges[by].model)
+        if by is not None and named
+        else judge_command(cfg.judge.model, cfg.judge.max_budget_usd),
         [],
         [],
         walltime_min=cfg.judge.walltime_min,

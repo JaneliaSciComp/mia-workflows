@@ -144,7 +144,8 @@ a job. No queue has <code>node_slots</code>: a multi-node job runs outside the s
 <code>broker.allowed_hosts</code> opens neither the gateway's host nor a model vendor's.</p></li>
 <li><p><b>Add the block</b> to <code>mia.yaml</code>: <code>url</code>, <code>key_file</code> and
 <code>claude_code</code> (<code>mia.yaml.example</code>). Set each service's <code>agent.model</code> and
-<code>judge.model</code> to a name the gateway lists, and each autodev's <code>agent.max_budget_usd</code>. Set
+<code>judge.model</code>, and the model of each named judge (<code>judge.judges</code>), to a name the gateway
+lists, and each autodev's <code>agent.max_budget_usd</code>. Set
 <code>autonomy.price_factor</code> to what the installation pays through the gateway for a dollar at list price:
 Claude Code counts a job's cost at the vendor's list price.</p></li>
 <li><p><b>Restart</b> with <code>mia restart</code>.</p></li>

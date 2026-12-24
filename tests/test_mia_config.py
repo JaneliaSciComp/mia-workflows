@@ -173,3 +173,12 @@ def test_host_slots_have_defaults_and_max_is_not_under_start(tmp_path):
     with pytest.raises(ValidationError, match=r"max 4.*start 6"):
         make_cfg(tmp_path, network={"host_slots": {"start": 6, "max": 4}})
     assert make_cfg(tmp_path, network={"host_slots": {"start": 6}}).network.host_slots.start == 6
+
+
+def test_named_judges_need_a_gateway(tmp_path):
+    gateway = {"url": "https://gateway.example.org", "key_file": "/k/key", "claude_code": "/c/claude"}
+    judges = {"judges": {"astra": {"model": "vendor/gpt"}}}
+    with pytest.raises(ValueError, match="judge.judges needs a gateway"):
+        make_cfg(tmp_path, judge=judges)
+    cfg = make_cfg(tmp_path, gateway=gateway, judge={**judges, "crops": {"mode": "shadow", "by": "astra"}})
+    assert cfg.judge.crops.by == "astra" and cfg.gateway.host == "gateway.example.org"

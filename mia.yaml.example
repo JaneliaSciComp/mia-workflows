@@ -220,6 +220,11 @@ judge:
   min_confidence: 0.6
   crops: {mode: "off", max_reworks: 1}
   review: {mode: "off"}
+  # With a `gateway` block, a named judge: one request to a model with the whole evidence. `crops.by` gives the
+  # crops gate of live rounds to one; left out, the judge above looks at the crops.
+  # crops: {mode: shadow, max_reworks: 1, by: astra}
+  # judges:
+  #   astra: {model: <a name the gateway lists>}
 
 # Per request, and the operator's switches (autonomous-gates spec). `pause`: `mia pause` and `mia resume` flip it;
 # every worker re-reads it before each job and a paused round stops at its next job. `quarantine_days`: a revoked

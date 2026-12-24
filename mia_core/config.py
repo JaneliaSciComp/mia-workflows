@@ -8,13 +8,14 @@ from __future__ import annotations
 
 import copy
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Literal, overload
 from urllib.parse import urlparse
 
 import yaml
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .hosts import is_ip_literal
 from .layout import Layout
@@ -181,6 +182,7 @@ class GateCfg(BaseModel):
 
     mode: Literal["off", "shadow", "active"] = "off"
     max_reworks: int = Field(default=1, ge=0)
+    by: str | None = None  # a name under `judge.judges`; none: the judge of the block, a Claude Code job
 
     @model_validator(mode="before")
     @classmethod
@@ -197,6 +199,16 @@ class GateCfg(BaseModel):
         return "off" if value is False else value
 
 
+class NamedJudgeCfg(BaseModel):
+    """A judge that is one request with the whole evidence, sent by the judge program (`mia_core/judge/request.py`)
+    to a model of the gateway. An entry sets the model and nothing else: the budget, the walltime and the least
+    confidence are the block's."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    model: str
+
+
 class JudgeCfg(BaseModel):
     """The judge job (spec autonomous-gates §4): the model (a different one from the authors' is a precaution, not
     a rule), what one run may cost and run for, the confidence under which it abstains, and the mode of each gate."""
@@ -207,6 +219,24 @@ class JudgeCfg(BaseModel):
     min_confidence: float = Field(default=0.6, ge=0, le=1)
     crops: GateCfg = GateCfg()
     review: GateCfg = GateCfg()
+    judges: dict[str, NamedJudgeCfg] = {}
+
+    @model_validator(mode="after")
+    def _named(self) -> JudgeCfg:
+        """A named judge has a name a job can be given, `crops.by` names one, and the review judge is the block's."""
+        for name in self.judges:
+            if name == "current" or not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", name):
+                raise ValueError(
+                    f"judge.judges: {name!r} is no judge's name (lower-case letters, digits, . _ -; "
+                    "`current` is the judge of the block)"
+                )
+        if self.crops.by is not None and self.crops.by not in self.judges:
+            raise ValueError(f"judge.crops.by {self.crops.by!r} is not one of judge.judges")
+        if self.review.by is not None:
+            raise ValueError(
+                "judge.review.by is not available: the review judge reads a checkout, as a Claude Code job"
+            )
+        return self
 
     @field_validator("review")
     @classmethod

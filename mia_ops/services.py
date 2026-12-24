@@ -516,6 +516,9 @@ def _model_problems(stack: Stack, listed: list[str]) -> list[str]:
             name = getattr(getattr(svc.cfg, block, None), "model", None)
             if name is not None and name not in listed:
                 found.append(f"{svc.name}: {block}.model {name!r} is not a model the gateway lists")
+        for judge, named in getattr(getattr(svc.cfg, "judge", None), "judges", {}).items():
+            if named.model not in listed:
+                found.append(f"{svc.name}: judge.judges.{judge}.model {named.model!r} is not a model the gateway lists")
     return found
 
 
