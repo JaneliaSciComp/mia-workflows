@@ -23,6 +23,7 @@ from temporalio.worker import Replayer, UnsandboxedWorkflowRunner, Worker
 from mia_buffers import workflows
 from mia_buffers.models import (
     BACK_ON_DISK,
+    HOLDING,
     LOCK_HELD,
     LOCK_LAPSED,
     NO_HOST_SLOT,
@@ -66,6 +67,7 @@ from mia_buffers.models import (
     job_key,
     lock_owner,
     turn_key,
+    unpack,
 )
 from mia_buffers.workflows import BUSY, NO_KEEP, MiaBuffer
 from mia_data.models import JobDone, LabelEvent, LockTaken, Reservation
@@ -194,6 +196,8 @@ class Mocks(Held):
         self.said: dict[str, tuple[str, str]] = {}  # record → the wait its board row was last written with
         self.asking: set[tuple[str, str]] = set()  # the waits for a turn that found nothing and ask again
         self.hosts: dict[str, list[str]] = {}  # record → the hosts its binding named when the round read it
+        self.pool_gate: asyncio.Event | None = None  # every read_pool waits for it
+        self.pool_error = ""  # a message: every read_pool raises it, non-retryable
 
     def row(self, buffer, record, status, reason="", job=None):
         """A board row an activity of a round's steps writes, recorded as the row `mark_dataset` writes."""
@@ -563,6 +567,10 @@ class Mocks(Held):
         async def read_pool(round_id: str, plan_hash: str, first: int, count: int) -> PoolPage:
             rec("read_pool", round_id, first, count)
             assert plan_hash == PLAN_HASH
+            if self.pool_error:
+                raise ApplicationError(self.pool_error, non_retryable=True)
+            if self.pool_gate:
+                await self.hold(self.pool_gate)
             page = self.plan.pool[first : first + count]
             return PoolPage(
                 [dataset.record for dataset in page],
@@ -580,13 +588,13 @@ class Mocks(Held):
             issue: int, stage: str, state: BufferState | None = None, detail: str = "", extra: str = ""
         ) -> None:
             if state and state.pass_stage:  # the write carries the open pass's result (spec job-records §3.6)
-                rec("result", state.pass_stage, state.result, stage, shown(state))
+                rec("result", state.pass_stage, state.result, stage, shown(state, self.plan.pool))
             self.fat += fat(state)
             rec("set_stage", stage, detail, extra)
 
         @activity.defn(name="stage_result")
         async def stage_result(issue: int, state: BufferState) -> None:
-            rec("result", state.pass_stage, state.result, None, shown(state))
+            rec("result", state.pass_stage, state.result, None, shown(state, self.plan.pool))
             self.fat += fat(state)
 
         @activity.defn(name="comment")
@@ -843,17 +851,70 @@ class Mocks(Held):
 
 def fat(state) -> list[str]:
     """What the state of a round that works in steps holds beyond what comes next: a row's text, its artifact
-    and voxel size, more than its one job, a list of the pass's jobs. Every stage write of every test is
-    looked at (`started`), so the state's size follows the number of datasets and nothing a round does."""
+    and voxel size, more than its one job, a list of the pass's jobs; and of a round that reads its pool from
+    its plan anything that names a dataset, but for those that hold a reservation or a job. Every stage write
+    of every test is looked at (`started`), so the state's size follows the number of datasets and nothing a
+    round does."""
     if not state.steps:
         return []
-    rows = [d.record for d in state.datasets if d.reason or d.artifact or d.voxel_size_nm or len(d.jobs) > 1]
-    return [f"{state.stage}: {name}" for name in rows + (["pass_jobs"] if state.pass_jobs else [])]
+    held = state.datasets + state.active
+    rows = [d.record for d in held if d.reason or d.artifact or d.voxel_size_nm or len(d.jobs) > 1]
+    named = ["datasets"] * bool(state.datasets) + ["accepted"] * bool(state.accepted) if state.pool_size else []
+    named += [d.record for d in state.active if d.step not in HOLDING]
+    return [f"{state.stage}: {name}" for name in rows + named + (["pass_jobs"] if state.pass_jobs else [])]
 
 
-def shown(state) -> list[str]:
+def rows_of(state, pool) -> list[DatasetStatus]:
+    """The rows of a state as it left the workflow: its own, or of a round that reads its pool from its plan
+    the pool's (`pool`: the mock plan's) with what the state says of each position."""
+    if not state.pool_size:
+        return state.datasets
+    fresh = [DatasetStatus(d.record, d.group, False, weight=d.weight, position=at) for at, d in enumerate(pool)]
+    rows = unpack(state.rows, fresh)
+    for dataset in state.active:
+        rows[dataset.position] = dataset
+    return rows
+
+
+def named(state, pool):
+    """A state as it left the workflow, with its datasets and groups by name again, as a run holds it."""
+    if not state.pool_size:
+        return state
+    rows = rows_of(state, pool)
+    groups = dict.fromkeys(row.group for row in rows)
+    return dataclasses.replace(
+        state,
+        datasets=rows,
+        accepted=dict(zip(groups, state.floors, strict=True)) if state.floors else {},
+        rebuilding=[rows[at].record for at in state.rebuilding_at],
+        queued_drops=[rows[at].record for at in state.drops_at],
+    )
+
+
+class Handle:
+    """A workflow handle whose status query answers the state by name (`named`): the tests read rows."""
+
+    def __init__(self, handle, m):
+        self.handle, self.m = handle, m
+
+    def __getattr__(self, name):
+        return getattr(self.handle, name)
+
+    async def query(self, query, *args, **kwargs):
+        answer = await self.handle.query(query, *args, **kwargs)
+        return named(answer, self.m.plan.pool) if query is MiaBuffer.status else answer
+
+
+def shown(state, pool) -> list[str]:
     """The jobs the result of the pass open in `state` links, as `Activities._shown` picks them: a round that
-    works in steps names them on its rows."""
+    works in steps names them on its rows, and one that reads its pool from its plan by their workspaces'
+    names."""
+    if state.pool_size:
+        return [
+            f"/w/{state.round_id}/stage-{d.record}" + (f"-r{d.rebuilds}" if d.rebuilds else "")
+            for d in rows_of(state, pool)
+            if d.in_pass
+        ]
     if state.steps:
         return [d.jobs[-1] for d in state.datasets if d.in_pass and d.jobs]
     return list(state.pass_jobs)
@@ -909,7 +970,7 @@ async def started(env, m, first=None, runner=None, signal="plan", state=None):
             start_signal=signal,
             start_signal_args=[first or ev(signal, "11")],
         )
-        h = env.client.get_workflow_handle(h0.id)  # follows continue-as-new
+        h = Handle(env.client.get_workflow_handle(h0.id), m)  # follows continue-as-new
         h.first_run_id = h0.result_run_id  # the run this call started; `run_id` is unset on such a handle
         try:
             yield h
@@ -3966,6 +4027,101 @@ async def test_a_round_is_taken_over_with_its_jobs_running(env, monkeypatch):
     assert jobs == sorted([f"job-{key}" for key, _ in m.of("submit")] * 2)  # each run waited for both, by id
     assert len(m.of("finish_stage")) == len(m.of("register_dataset")) == len(m.of("settle")) == 2
     assert m.stages == ["planning", "sourcing", "staged"]
+
+
+def names_scheduled(events) -> list[str]:
+    """The activities a history schedules, in its order."""
+    wanted = EventType.EVENT_TYPE_ACTIVITY_TASK_SCHEDULED
+    return [e.activity_task_scheduled_event_attributes.activity_type.name for e in events if e.event_type == wanted]
+
+
+async def handed(h) -> dict:
+    """The state the run that works now was started with, as Temporal holds it."""
+    run = h.handle._client.get_workflow_handle(h.id, run_id=await run_of(h))
+    first = (await run.fetch_history()).events[0]
+    return json.loads(first.workflow_execution_started_event_attributes.input.payloads[0].data)
+
+
+EVERY_STEP = PlanResult(
+    True,
+    [],
+    [
+        DatasetPlan("job", "TEM", 0.3, False),
+        DatasetPlan("lock", "TEM", 0.2, False),
+        DatasetPlan("drop", "SEM", 0.2, True),
+        DatasetPlan("done", "SEM", 0.2, False),
+        DatasetPlan("bad", "LM", 0.1, False),
+    ],
+    5,
+    levels=[1],
+    patch=64,
+)
+
+
+async def test_a_run_that_takes_a_round_over_watches_its_jobs_before_it_reads_the_pool(env, monkeypatch):
+    """The state a run hands over names no dataset but the one that holds a job: the rows are numbers by
+    position. The new run asks for that job's wait before it asks for the pool, and while the pool cannot be
+    read the wait runs on. With the pool read it has the rows the run before had, in every step."""
+    due = hands_over(monkeypatch)
+    m = Mocks(plan=EVERY_STEP, gates={"job": asyncio.Event()}, locks={"lock": HELD}, states={"stage-bad": ("EXIT", 1)})
+    async with started(env, m, runner=UnsandboxedWorkflowRunner(), signal="go") as h:
+        await waits_on_lock(h, "lock")
+        await until(lambda: m.rows.get("done", ("",))[0] == "servable" and m.rows.get("bad", ("",))[0] == "failed")
+        await settled(h, m)
+        before = (await h.query(MiaBuffer.status)).datasets
+        m.pool_gate = asyncio.Event()
+        await next_run(h, await hand(h, due))
+        await until(lambda: len(m.of("await")) == 4 and len(m.of("read_pool")) == 2, m=m)  # the job's, again
+        await settled(h, m)
+        state = await handed(h)
+        assert state["datasets"] == [] and [row["record"] for row in state["active"]] == ["job"]
+        # staging in its job; waiting for a lock in the list; waiting for a drop; servable with a volume; failed:
+        # the three that ran a job in the pass that is open are marked for its result
+        ran = [0, 0, 0, 1]  # no rebuild, no try that came to nothing, no `why`, a job the pass has yet to link
+        assert state["rows"] == [[6, 5, 0, *ran], [3, 3], [2, 1], [7, 0, 1, *ran], [8, 0, 0, *ran]]
+        assert state["pool_size"] == 5
+        assert names_scheduled((await h.fetch_history()).events) == ["limits", "await_job", "read_pool"]
+        m.pool_gate.set()
+        m.pool_gate = None
+        await until(lambda: m.of("open_turns")[-1][4], m=m)  # the whole list, from the run that took it over
+        await settled(h, m)
+        assert (await h.query(MiaBuffer.status)).datasets == before
+        assert {row.record: row.step for row in before} == {
+            "job": "job",
+            "lock": "wait",
+            "drop": "drop",
+            "done": "",
+            "bad": "",
+        }
+        m.gates["job"].set()
+        await h.signal(MiaBuffer.dropped, "drop")
+        await until(lambda: m.rows["job"][0] == m.rows["drop"][0] == "servable", m=m)
+        await settled(h, m)
+        state = await h.query(MiaBuffer.status)
+    # the job the run was handed is finished once, the files a person dropped are staged, and what waits waits on
+    assert {row.record: row.status for row in state.datasets} == {
+        "job": "servable",
+        "lock": "waiting-lock",
+        "drop": "servable",
+        "done": "servable",
+        "bad": "failed",
+    }
+    assert len(m.of("submit")) == 4 and not m.of("kill_job") and len(m.of("finish_stage")) == 4
+
+
+async def test_a_round_whose_plan_cannot_be_read_stops_and_gives_up_what_it_held(env, monkeypatch):
+    """A run that takes a round over and cannot read its pool ends the round `stopped`: the job it was
+    handed is killed and its reservation settled, from the dataset the state holds in full."""
+    due = hands_over(monkeypatch)
+    m = Mocks(plan=weights(a=0.5, b=0.5), gates={"a": asyncio.Event()})
+    async with started(env, m, runner=UnsandboxedWorkflowRunner(), signal="go") as h:
+        await until(lambda: m.rows.get("b", ("",))[0] == "servable" and len(m.of("await")) == 2, m=m)
+        await settled(h, m)
+        m.pool_error = "round i7-e11's plan.json is not the plan the round wrote"
+        await next_run(h, await hand(h, due))
+        await idle(h, m, "stopped")
+    assert len(m.of("kill_job")) == 1 and m.rows["a"][:2] == ("failed", "the round's plan could not be read")
+    assert "the round's plan could not be read" in m.of("set_stage")[-1][1]
 
 
 async def test_a_round_taken_over_while_a_dataset_waits_goes_on_waiting_under_the_next_generation(env, monkeypatch):

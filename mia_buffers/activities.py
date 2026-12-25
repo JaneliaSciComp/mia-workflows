@@ -116,6 +116,7 @@ from .models import (
     BufferState,
     DatasetIssue,
     DatasetPlan,
+    DatasetStatus,
     DegradedSignal,
     DropResult,
     Finished,
@@ -142,6 +143,7 @@ from .models import (
     job_key,
     lock_owner,
     turn_key,
+    unpack,
 )
 from .plan import (
     NO_TIME,
@@ -928,9 +930,29 @@ class Activities:
         """What goes under the result of the pass open in `state`: a link to the record of each job the pass
         submitted. A buffer round that works in steps keeps no list of them: each dataset's row names its job
         until a result has linked it (`DatasetStatus.in_pass`)."""
+        if isinstance(state, BufferState) and state.pool_size:
+            return self._jobs_line([str(workspace) for workspace in self._in_pass(state)])
         if isinstance(state, BufferState) and state.steps:
             return self._jobs_line([dataset.jobs[-1] for dataset in state.datasets if dataset.in_pass and dataset.jobs])
         return self._jobs_line(state.pass_jobs)
+
+    def _in_pass(self, state: BufferState) -> list[Path]:
+        """The workspaces of the jobs the open pass of a round that reads its pool from its plan has yet to
+        link: such a state names positions (`pack`), and a dataset's job ran in the workspace of its record
+        and its rebuild."""
+        assert state.round_id
+        rows = unpack(state.rows, self._rows(state.round_id))
+        return [
+            self._stage_workspace(state.issue, state.round_id, row.record, row.rebuilds) for row in rows if row.in_pass
+        ]
+
+    def _rows(self, round_id: str) -> list[DatasetStatus]:
+        """A row for each dataset of the round's pool, as its plan left it."""
+        pool = self._pool(round_id).pool
+        return [
+            DatasetStatus(dataset.record, dataset.group, False, weight=dataset.weight, position=place)
+            for place, dataset in enumerate(pool)
+        ]
 
     def _jobs_line(self, workspaces: list[str]) -> str:
         """`**Jobs:**` with a link to the record of each job run in `workspaces` (a job that left none is not

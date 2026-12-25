@@ -283,6 +283,57 @@ class DatasetStatus:
     position: int = -1
 
 
+# What a row is written as where the state leaves the workflow (`pack`): the place of each word in its table.
+# A number, once given, keeps its meaning: a new word goes to the end of its table, never between two.
+ROW_STATUSES = (
+    "pending",
+    "waiting-dataset",
+    "waiting-drop",
+    "waiting-lock",
+    "waiting-slot",
+    "blocked",
+    "staging",
+    "servable",
+    "failed",
+    "dropped",
+)
+ROW_STEPS = ("", "drop", "reuse", "wait", "start", "job")
+ROW_WHYS = ("", "go", "cancelled", "retired", "raw-gone", *ROW_STATUSES[:7])
+HOLDING = ("start", "job")  # the steps at which a dataset holds a reservation or a job
+
+
+def pack(rows: list[DatasetStatus]) -> list[list[int]]:
+    """The rows of a round that reads its pool from its plan, as they leave the workflow: for each position
+    the numbers of what happened since the plan (status, step, volumes, rebuilds, tries, `why`, `in_pass`),
+    with the zeros at the end left out. A dataset as the plan left it is an empty list. What a row names
+    beyond these (its record, group and weight) is the plan's, and its job is in `BufferState.active`."""
+    packed = []
+    for row in rows:
+        numbers = [
+            ROW_STATUSES.index(row.status),
+            ROW_STEPS.index(row.step),
+            row.volumes,
+            row.rebuilds,
+            row.tries,
+            ROW_WHYS.index(row.why),
+            int(row.in_pass),
+        ]
+        while numbers and not numbers[-1]:
+            numbers.pop()
+        packed.append(numbers)
+    return packed
+
+
+def unpack(packed: list[list[int]], rows: list[DatasetStatus]) -> list[DatasetStatus]:
+    """`rows`, the pool as the plan left it, each with what `packed` says of its position. A row that lacks a
+    number at its end has that number's default: `unpack(pack(rows), <the pool>)` is `rows`."""
+    for numbers, row in zip(packed, rows, strict=True):
+        status, step, volumes, rebuilds, tries, why, in_pass = [*numbers, 0, 0, 0, 0, 0, 0, 0][:7]
+        row.status, row.step, row.why = ROW_STATUSES[status], ROW_STEPS[step], ROW_WHYS[why]
+        row.volumes, row.rebuilds, row.tries, row.in_pass = volumes, rebuilds, tries, bool(in_pass)
+    return rows
+
+
 @dataclass
 class Queued:
     """A lifecycle signal a run had not acted on when it handed its state to the next: its kind, the buffer
@@ -348,6 +399,17 @@ class BufferState:
     # (`read_pool`), and a read under another hash fails. 0: the round got its pool with the plan's answer.
     plan_hash: str = ""
     pool_size: int = 0
+    # Where the state of such a round leaves the workflow (a handover, a stage write, the status query) it
+    # names no dataset: `datasets`, `accepted`, `rebuilding` and `queued_drops` are empty, and in their place
+    # are the rows as numbers by position (`pack`), the datasets that hold a reservation or a job in full
+    # (a run that takes the round over watches their jobs before it has read the pool), the floors a person
+    # accepted at the gate (one for each weighting group, in the order of the groups' first datasets), and
+    # positions. A run that has read the pool holds the named fields in memory and these empty.
+    rows: list[list[int]] = field(default_factory=list)
+    active: list[DatasetStatus] = field(default_factory=list)
+    floors: list[float] = field(default_factory=list)
+    rebuilding_at: list[int] = field(default_factory=list)
+    drops_at: list[int] = field(default_factory=list)
     rebuilding: list[str] = field(default_factory=list)  # the records a rebuild in progress stages again
     rebuild_reason: str = ""  # what the keeper said of them
     # What a run holds beside its round when it hands its state to the next run: the actions and signals it

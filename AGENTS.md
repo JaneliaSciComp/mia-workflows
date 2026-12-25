@@ -289,7 +289,13 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   what the round decides by is the typed `DatasetStatus.why`, never the words of a reason. A row names its one
   job until the result of its pass linked it (`in_pass`). A field added to a row is measured by
   `test_the_state_of_the_largest_pool_is_under_half_of_what_temporal_takes_as_one_payload`, and anything new
-  that a row would keep per job, try or rebuild goes to the board or the timeline. A round that holds no
+  that a row would keep per job, try or rebuild goes to the board or the timeline. A round that reads its pool
+  from its plan (`write_plan`, `read_pool`) names no dataset where its state leaves the workflow (`_out`: a
+  handover, a stage write, the status query): the rows are numbers by position (`pack`, `unpack`), only a
+  dataset that holds a reservation or a job is there in full, and a run that takes the round over watches
+  those jobs before it reads the pool (`_load`). A new field of a row gets a number at the end of the row, a
+  new word the next number of its table, and anything new the state names datasets or groups by is a list of
+  positions. A round that holds no
   version retires the versions a lost run left at `sourcing` or `staged` before it plans.
 - **A buffer reads what its crops touch.** No job of a buffer round downloads a record or a file ahead of its reads: the
   stage job is online and its readers decide (`io.open` by range, `io.fetch` whole), within `limits.job_bytes`: what

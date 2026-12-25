@@ -1205,6 +1205,27 @@ abandoned it) or <code>raw-gone</code>. Nothing reads the words of a reason.</li
 (<code>in_pass</code>). The result's <code>Jobs</code> line is made from those rows.</li>
 <li>A round that stops says how many datasets are in each status, as in "nothing to serve: 3 failed, 1 dropped".</li>
 </ul>
+<p><b>Where the state leaves the workflow it names no dataset.</b> In a run's memory a round has a row for each
+dataset. The state that is handed to the next run, that a stage write carries and that the status query answers
+has numbers in their place (<code>pack</code> and <code>unpack</code> in <code>mia_buffers/models.py</code>). This
+holds for a round that reads its pool from its plan (<code>pool_size</code> in the state).</p>
+<ul>
+<li><code>rows</code> has one list for each position of the pool: status, step, volumes, rebuilds, tries,
+<code>why</code> and <code>in_pass</code>. A word is its place in a table that only grows
+(<code>ROW_STATUSES</code>, <code>ROW_STEPS</code>, <code>ROW_WHYS</code>). Zeros at the end are left out: a
+dataset as the plan left it is an empty list, and a row is at most 25 bytes.</li>
+<li><code>active</code> holds in full the datasets that have a reservation or a job (step <code>start</code> or
+<code>job</code>).</li>
+<li><code>floors</code> has the floor a person accepted at the gate for each weighting group, in the order of the
+groups' first datasets. The records a rebuild stages again and the records whose files a person dropped are
+positions (<code>rebuilding_at</code>, <code>drops_at</code>).</li>
+<li>The result's <code>Jobs</code> line is made from the positions marked <code>in_pass</code>: a job ran in the
+workspace of its record and its rebuild.</li>
+<li>A run that takes a round over begins the wait for each job in <code>active</code> first, then reads the pool
+and makes the rows (<code>_load</code>). A job that ends meanwhile is finished once the rows are there. A pool that
+cannot be read ends the round in <code>stopped</code>, and the jobs and reservations the run was handed are given
+up.</li>
+</ul>
 <p><b>A round goes on in a new run when its history is long.</b> A run hands its round over once its history holds
 10,000 events or 10 MB, or Temporal suggests it (<code>_hand_due</code>, <code>HAND_EVENTS</code> and
 <code>HAND_BYTES</code> in <code>mia_buffers/workflows.py</code>). It does so wherever a round waits: while it

@@ -60,6 +60,7 @@ from mia_buffers.models import (
     Waiter,
     job_key,
     lock_owner,
+    pack,
     turn_key,
 )
 from mia_buffers.plan import load_records, plan_hash
@@ -1192,6 +1193,27 @@ async def test_a_datasets_entry_links_the_records_of_its_jobs(acts):
     failed, servable = posted(acts)
     assert f"**Jobs:** [stage-u937]({acts.cfg.service.url.rstrip('/')}/#job/issue-7/{ROUND}/stage-u937)\n" in failed
     assert "**Jobs:**" not in servable
+
+
+async def test_a_state_that_names_positions_links_the_jobs_its_pass_has_yet_to_link(acts):
+    """A round that reads its pool from its plan sends rows as numbers by position: the result's `Jobs` line
+    is made from the positions marked `in_pass`, each job in the workspace of its record and its rebuild."""
+    await acts.plan(7, ROUND, await admitted(acts))
+    rows = acts._rows(ROUND)
+    first, second = (row.record for row in rows)
+    for record, rebuild in ((first, 0), (second, 2)):
+        workspace = acts._stage_workspace(7, ROUND, record, rebuild)
+        write_submitted(
+            layout_of(acts.cfg.paths.work_root), workspace, service="mia-buffers", key="k", job_id="5", request={}
+        )
+    rows[0].status, rows[0].in_pass = "servable", True
+    rows[1].status, rows[1].step, rows[1].rebuilds, rows[1].in_pass = "staging", "job", 2, True
+    state = BufferState(7, round_id=ROUND, steps=True, pool_size=2, rows=pack(rows), pass_stage="sourcing")
+    line = acts._shown(state)
+    assert f"[stage-{first}](" in line and f"[stage-{second}-r2](" in line
+    rows[0].in_pass = False  # a result linked it
+    line = acts._shown(dataclasses.replace(state, rows=pack(rows)))
+    assert f"stage-{first}" not in line and f"[stage-{second}-r2](" in line
 
 
 async def test_a_stage_pass_of_a_buffer_writes_its_start_and_its_result(acts):

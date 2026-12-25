@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 from collections.abc import AsyncIterator, Callable, Coroutine
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, NoReturn
@@ -40,6 +41,7 @@ with workflow.unsafe.imports_passed_through():
 
     from .config import CANCELLABLE, PREP_STAGE_ACTIONS, stage_pass, stage_word
     from .models import (
+        HOLDING,
         MAX_POLL_MINUTES,
         NO_HOST_SLOT,
         NO_JOB_SLOT,
@@ -80,8 +82,10 @@ with workflow.unsafe.imports_passed_through():
         Waiter,
         job_key,
         lock_owner,
+        pack,
         round_prefix,
         turn_key,
+        unpack,
     )
     from .status import counted, render_ready, render_staged
 
@@ -161,6 +165,9 @@ BEAT_SLACK = timedelta(minutes=3)  # the heartbeat timeout of a wait that says i
 # A run hands its round to a new run once its history is this long, or Temporal suggests it: far below the
 # 51,200 events and 50 MB at which Temporal ends a run.
 HAND_EVENTS, HAND_BYTES = 10_000, 10_000_000
+# the stages at which a run that is handed a round takes something of it up, and so reads its pool (`_load`)
+LOADED_AT = ("plan-review", "sourcing", "staged", "serving")
+NO_POOL = "the round's plan could not be read"
 LOST_VERSIONS = "lost-versions"  # the patch under which a round that holds no version retires what a lost run left
 OWN_RUN = "own-run"  # with a go's event id: the patch under which that go's round begins in a run of its own
 # the activities that begin or end a step of a dataset: a run that hands its round over issues none of them
@@ -372,6 +379,12 @@ class MiaBuffer:
         # the board rows the workflow decided (record, status, reason, job), until one board write takes them
         self.unposted: dict[str, list[str | None]] = {}
         self.working: set[str] = set()  # the datasets whose task runs in this run
+        # A round that reads its pool from its plan (`BufferState.pool_size`): whether this run holds the rows
+        # in memory. Until it does the state is as it was handed, and leaves the workflow as it is (`_out`).
+        self.loaded = False
+        self.places: dict[str, int] = {}  # record → its position in the pool
+        self.watches: dict[str, asyncio.Future] = {}  # record → the wait for its job, begun before the pool was read
+        self.rewrite = False  # buffer-api asked for the board before the pool was read
 
     @workflow.signal
     def go(self, event: LabelEvent) -> None:
@@ -447,11 +460,16 @@ class MiaBuffer:
         """buffer-api started: write the whole status board again, as this run holds it. A row the board lost,
         or holds wrongly, is the workflow's again; a buffer with no version registered has no board."""
         if self.lifecycle_on and self.state.buffer_id and workflow.patched("write-board"):
-            self.board.append(asyncio.create_task(self._mark_all(self.state.buffer_id)))
+            if self.state.pool_size and not self.loaded:  # written once the rows are read (`_load`)
+                self.rewrite = True
+            else:
+                self.board.append(asyncio.create_task(self._mark_all(self.state.buffer_id)))
 
     @workflow.query
     def status(self) -> BufferState:
-        return self.state
+        """The state as it leaves the workflow (`_out`): of a round that reads its pool from its plan, the
+        rows as numbers by position."""
+        return self._out()
 
     @property
     def timed_out(self) -> bool:
@@ -470,6 +488,8 @@ class MiaBuffer:
         self.gate_on = workflow.patched("staged-gate")
         self.slots_in_play = workflow.patched("slots-in-play")
         own, state.own_go = state.own_go, ""  # the go this run was started for: its round is the first thing it does
+        if not own:
+            await self._load()
         if own:
             pass
         elif state.stage == "plan-review":  # rolled over while waiting for an approve
@@ -581,7 +601,73 @@ class MiaBuffer:
         ]
         state.queued_drops = sorted(self.drops)
         state.rebuilding, state.rebuild_reason = sorted(self.degraded_records), self.degraded_reason
-        workflow.continue_as_new(state)
+        workflow.continue_as_new(self._out())
+
+    def _out(self) -> BufferState:
+        """The state as it leaves the workflow: handed to the next run, carried by a stage write, answered to
+        the status query. A round that reads its pool from its plan names no dataset there
+        (`BufferState.rows`): its size follows the number of datasets by a few bytes each. A run that has not
+        read the pool, and a round that got its pool with the plan's answer, send the state as it is."""
+        state = self.state
+        if not self.loaded:
+            return state
+        groups = dict.fromkeys(dataset.group for dataset in state.datasets)
+        return dataclasses.replace(
+            state,
+            datasets=[],
+            rows=pack(state.datasets),
+            active=[dataset for dataset in state.datasets if dataset.step in HOLDING],
+            accepted={},
+            floors=[state.accepted.get(group, 1.0) for group in groups] if state.accepted else [],
+            rebuilding=[],
+            rebuilding_at=sorted(self.places[record] for record in state.rebuilding if record in self.places),
+            queued_drops=[],
+            drops_at=sorted(self.places[record] for record in state.queued_drops if record in self.places),
+        )
+
+    async def _load(self) -> None:
+        """A run that takes over a round which reads its pool from its plan makes the round's rows. It
+        watches the jobs that run first, from the datasets the state holds in full: the run before has stopped
+        renewing their locks. Then it reads the pool and gives each position what the state says of it. A
+        job that ends meanwhile is finished once the rows are there (`_watch`). A pool that cannot be read
+        ends the round `stopped`, with every job and reservation it held given up."""
+        state = self.state
+        if not state.pool_size or state.stage not in LOADED_AT:
+            return
+        if running := [dataset for dataset in state.active if dataset.step == "job"]:
+            limits = await self._limits()
+            for dataset in running:
+                watch = self.watches[dataset.record] = self._watching(dataset, limits)
+                watch.add_done_callback(lambda over: over.cancelled() or over.exception())  # read where awaited
+        try:
+            rows = await self._read_pool()
+        except (ActivityError, RoundFailed) as error:
+            if isinstance(error, ActivityError) and isinstance(error.cause, CancelledError):
+                raise
+            self.watches = {}  # each wait ends with its job
+            held, state.active = state.active, []
+            for dataset in held:  # the state goes on as it was handed, but for what these held
+                await self._give_up(dataset, NO_POOL)
+                dataset.status = "failed"
+                state.rows[dataset.position] = pack([dataset])[0]
+            if held and state.buffer_id:
+                await self._mark_rows(state.buffer_id, [[dataset.record, "failed", NO_POOL, None] for dataset in held])
+            return await self._finish("stopped", f"{NO_POOL}: {error_message(error)}")
+        self._loaded(unpack(state.rows, rows))
+        for dataset in state.active:
+            state.datasets[dataset.position] = dataset
+        if state.floors:
+            state.accepted = dict(zip(dict.fromkeys(row.group for row in rows), state.floors, strict=True))
+        self.degraded_records = {rows[position].record for position in state.rebuilding_at}
+        self.drops |= {rows[position].record for position in state.drops_at}
+        state.rows, state.active, state.floors, state.rebuilding_at, state.drops_at = [], [], [], [], []
+        if self.rewrite and state.buffer_id:
+            self.board.append(asyncio.create_task(self._mark_all(state.buffer_id)))
+
+    def _loaded(self, rows: list[DatasetStatus]) -> None:
+        """This run holds the rows of a round that reads its pool from its plan."""
+        self.state.datasets, self.loaded = rows, True
+        self.places = {dataset.record: dataset.position for dataset in rows}
 
     def _hand_due(self) -> bool:
         """Whether a round in steps goes on in a new run now (spec buffer-round-history §5.5): Temporal
@@ -812,7 +898,7 @@ class MiaBuffer:
         carried = len(self.state.pass_jobs)  # sourcing tasks may submit jobs while the write runs
         # the same, of a round in steps: the jobs this write's result links
         linked = {dataset.record: dataset.jobs for dataset in self.state.datasets if dataset.in_pass}
-        await self._act("set_stage", self.state.issue, stage, self.state, detail, extra, budget=budget)
+        await self._act("set_stage", self.state.issue, stage, self._out(), detail, extra, budget=budget)
         if _results():  # `idle`: the pass a run from before `serving-state` opened there, which it replays
             opened = stage_pass(stage) or stage == "idle"
             _pass_begun(self.state, stage, opened, carried)
@@ -855,7 +941,7 @@ class MiaBuffer:
         if not state.pass_stage:
             return
         try:
-            await self._act("stage_result", state.issue, state, budget=timedelta(minutes=30))
+            await self._act("stage_result", state.issue, self._out(), budget=timedelta(minutes=30))
         except ActivityError as error:
             if isinstance(error.cause, CancelledError):  # the workflow is being cancelled: not a write that failed
                 raise
@@ -1014,7 +1100,8 @@ class MiaBuffer:
         state.approved_by = ""
         state.passes, state.pass_stage, state.pass_jobs, state.result = {}, "", [], ""
         state.turns, state.lists, state.sourcing_since = "", 0, None
-        state.plan_hash, state.pool_size = "", 0
+        state.plan_hash, state.pool_size, self.loaded = "", 0, False
+        state.rows, state.active, state.floors, state.rebuilding_at, state.drops_at = [], [], [], [], []
         # Whether the round works in steps is decided here, before it plans, and is the round's in every run:
         # such a round's plan answers no pool, and the round reads it from the plan (`_read_pool`).
         state.steps = self.gate_on and workflow.patched(f"{STEPS} {state.round_id}")
@@ -1040,7 +1127,7 @@ class MiaBuffer:
             return await self._finish("stopped", "the plan is invalid: " + "; ".join(plan.errors))
         if state.steps:
             state.plan_hash, state.pool_size = plan.plan_hash, plan.pool_size
-            state.datasets = await self._read_pool()
+            self._loaded(await self._read_pool())
         else:
             state.datasets = [
                 DatasetStatus(
@@ -3000,12 +3087,19 @@ class MiaBuffer:
 
     async def _watch(self, dataset: DatasetStatus) -> JobDone:
         """Wait for the dataset's job on the await queue; the wait renews the record's lock. A run that takes
-        the round over waits for the same job by its id."""
+        the round over waits for the same job by its id, and has begun to before it read the pool (`_load`)."""
+        if (begun := self.watches.pop(dataset.record, None)) is not None:
+            return await begun
+        limits = await self._limits()
+        await self._unless_handing()
+        return await self._watching(dataset, limits)
+
+    def _watching(self, dataset: DatasetStatus, limits: SourcingLimits) -> asyncio.Future[JobDone]:
+        """Begin the wait for the dataset's job, now: one activity, however long the job runs."""
         state = self.state
         assert state.round_id
-        walltime = timedelta(minutes=(await self._limits()).walltime_min)
-        await self._unless_handing()
-        return await workflow.execute_activity(
+        walltime = timedelta(minutes=limits.walltime_min)
+        return workflow.start_activity(
             "await_job",
             args=[
                 dataset.job_id,
