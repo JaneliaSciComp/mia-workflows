@@ -30,6 +30,18 @@ async def test_submit_once_per_key(tmp_path):
     assert await fresh.submit("k1", spec) == "777" and len(fake.submitted) == 1
 
 
+async def test_find_says_whether_a_key_has_a_job_and_submits_nothing(tmp_path):
+    workspace = tmp_path / "ws"
+    fake, spec = FakeCsub(), JobSpec("j", "true", str(workspace), 10)
+    jobs = _jobs(tmp_path, fake)
+    assert jobs.find("k1", str(workspace)) is None and fake.submitted == []
+    fake.existing = [SimpleNamespace(job_id="55", cwd=str(workspace))]  # submitted by a worker that wrote no id file
+    assert jobs.find("k1", str(workspace)) == ("55", False) and not (tmp_path / "ids" / "k1.id").exists()
+    assert await jobs.submit("k1", spec) == "55" and fake.submitted == []  # the submit records the job it finds
+    fake.existing = []
+    assert jobs.find("k1", str(workspace)) == ("55", True)
+
+
 async def test_overlapping_submits_of_one_key_start_one_job(tmp_path):
     """An attempt cancelled while csub answers and the attempt after it: the second waits and finds the id."""
 

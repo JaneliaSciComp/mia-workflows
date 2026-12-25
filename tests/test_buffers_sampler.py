@@ -2,8 +2,40 @@
 
 import dataclasses
 import random
+from collections import Counter
 
-from mia_buffers.sampler import Level, Volume, capacity, draw, draw_frozen, fits, footprint, servable
+from mia_buffers import sampler
+from mia_buffers.sampler import Draws, FrozenDraws, Level, Volume, capacity, draw, fits, footprint, servable
+
+HOW = {"patch": 256, "levels": [1, 2, 4], "channels": 1}
+
+
+def draw_frozen(rng, volumes, split, used, **how):
+    """One crop of a frozen list that holds the candidates of `used`."""
+    draws = FrozenDraws(volumes, split, **how)
+    for volume_id, index in used:
+        draws.use(volume_id, index)
+    return draws.draw(rng)
+
+
+def one_draw(rng, volumes, split, used=None):
+    """What one draw is, made from the volumes each time: a volume by weight among those of a weight above 0
+    that serve the split, for a frozen list (`used`) those with a candidate the list does not hold; then one of
+    its candidates, for a frozen list one the list does not hold."""
+    served = [volume for volume in servable(volumes, split) if volume.weight > 0]
+    lengths = {volume.id: len(volume.samples[split]) for volume in served if volume.samples}
+    if used is not None:
+        taken = Counter(volume_id for volume_id, index in used if 0 <= index < lengths.get(volume_id, 0))
+        served = [volume for volume in served if not volume.samples or taken[volume.id] < lengths[volume.id]]
+    if not served:
+        return None
+    volume = rng.choices(served, weights=[volume.weight for volume in served])[0]
+    index = None
+    if volume.samples and used is None:
+        index = rng.randrange(lengths[volume.id])
+    elif volume.samples:
+        index = rng.choice([i for i in range(lengths[volume.id]) if (volume.id, i) not in used])
+    return sampler._crop(rng, volume, split, index, **HOW)
 
 
 def vol(vid, planes=4, extent=1024, weight=1.0, splits=None):
@@ -124,3 +156,44 @@ def test_zero_weight_volumes_are_never_drawn_or_counted():
     assert first is not None and first["volume"] == "a"
     used.add(("a", 0))
     assert draw_frozen(random.Random(0), [a, b], "val", used, patch=256, levels=[1, 2, 4], channels=1) is None
+
+
+def many(seed: int, legacy: bool) -> list[Volume]:
+    """Three hundred volumes of every kind: weights that differ and some of 0, one to four candidates in `val`,
+    some that serve no `val`, some that are missing, and with `legacy` some without samples."""
+    maker = random.Random(seed)
+    volumes = []
+    for number in range(300):
+        splits = {"train": (0, 1)} if maker.random() < 0.1 else {"train": (0, 1), "val": (2, 3)}
+        volume = vol(f"v{number:03d}", weight=maker.choice([0.0, maker.random(), maker.random() * 1e-6]), splits=splits)
+        if not (legacy and maker.random() < 0.05):
+            volume = dataclasses.replace(volume, samples={split: candidates(maker.randrange(1, 5)) for split in splits})
+        volumes.append(dataclasses.replace(volume, missing=maker.random() < 0.05))
+    return volumes
+
+
+def test_a_request_draws_the_crops_that_one_draw_after_another_gives():
+    """The crops of a request come from lists made once, and are, seed for seed and crop for crop, what a draw
+    made from the volumes each time gives: with replacement for a training request, and without for a frozen
+    list, to its last candidate, also where the list holds a candidate that was not the one drawn."""
+    for seed in range(4):
+        volumes = many(seed, legacy=bool(seed % 2))
+        rng, plain = random.Random(seed), random.Random(seed)
+        draws = Draws(volumes, "train", **HOW)
+        for _ in range(400):
+            assert draws.draw(rng) == one_draw(plain, volumes, "train")
+        frozen, used = FrozenDraws(volumes, "val", **HOW), {("not-a-volume", 0), ("v000", 99)}
+        for entry in used:
+            frozen.use(*entry)
+        for number in range(1500):  # a list with a volume without samples has no end
+            crop = frozen.draw(rng)
+            assert crop == one_draw(plain, volumes, "val", used)
+            if crop is None:
+                break
+            if "candidate" in crop:
+                held = (crop["volume"], crop["candidate"])
+                if number % 7 == 0:  # the list holds another candidate of the volume at this place
+                    held = (crop["volume"], (crop["candidate"] + 1) % 4)
+                used.add(held)
+                frozen.use(*held)
+        assert (crop is None) == (seed % 2 == 0) and number > 400

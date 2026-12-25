@@ -2427,10 +2427,10 @@ def test_the_source_step_counts_every_dataset_that_is_not_on_disk() -> None:
     body = "print([restLine(input, { parallel: 8 }), restLine(input), restLine(input.slice(0, 2))]);"
     limits, bare, none = run_js(body, {"flow.js": "restLine"}, board)
     assert limits == (
-        " 2 being staged, 6 waiting for a stage slot (8 jobs at once in a round), "
+        " 2 being staged, 6 waiting for their turn (8 jobs at once in a round), "
         "3 waiting for a slot on their host, 1 waiting for a lock on the raw cache, 1 waiting for room in the raw cache, 1 failed."
     )
-    assert "6 waiting for a stage slot, 3 waiting" in bare and none == ""
+    assert "6 waiting for their turn, 3 waiting" in bare and none == ""
 
 
 def test_the_source_step_says_what_an_approve_at_a_gate_with_jobs_running_serves() -> None:

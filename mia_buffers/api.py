@@ -86,7 +86,7 @@ from .models import job_of, subject_of
 from .peek import Peeker, PeekFailed
 from .plan import bound_access, bound_labels, bound_scales, bound_shapes, build_plan, crop_text, human_bytes
 from .repair import CATALOG, WORK_DIR
-from .sampler import Level, Volume, capacity, draw, draw_frozen, fits, misplaced, of_dims, servable
+from .sampler import Draws, FrozenDraws, Level, Volume, capacity, draw, fits, misplaced, of_dims, servable
 from .spec import DIMS, SpecError, load_prep_text, load_spec_text, shape_errors, spec_text_hash
 from .specmap import facts
 from .status import counted
@@ -280,7 +280,7 @@ class HostsActionBody(_Strict):
 
 class BoardBody(_Strict):
     status: str
-    reason: str = ""
+    reason: str | None = ""  # None: the row keeps its reason and its job while its status is the one written
     job: str | None = None
     at: float | None = None  # when the writer decided the status: the board keeps the row decided last
 
@@ -577,6 +577,43 @@ class RoomBody(_Strict):
     workflow: str = ""  # and its workflow id
 
 
+class TurnJob(_Strict):
+    """One job of a round's waiting list."""
+
+    reservation: str
+    kind: str = "stage"
+    hosts: list[str] = []  # the hosts the job is given for its dataset: it takes a slot on each
+    weight: float = 0.0  # its dataset's weight: the heaviest is given its reservation first
+    record: str = ""  # the address the job's record will have
+    dataset: str = ""  # the dataset it stages
+
+
+class TurnsBody(_Strict):
+    name: str  # the list: one sourcing pass of a round
+    generation: int  # raised with every write; a lower one than the list holds is stale
+    joined: list[TurnJob] = []
+    left: list[str] = []  # reservations that wait no longer
+    whole: bool = False  # `joined` is the whole list
+    closed: bool = False  # the pass ended: the list is closed for good
+
+
+class TurnBody(_Strict):
+    name: str
+    generation: int
+    caps: dict[str, float] = {}
+    skip: list[str] = []  # reservations whose job could not start now whatever is free (a lock, the quota)
+    give: bool = True  # false: say what the list holds and give nothing
+
+
+class ReservationBody(_Strict):
+    reservation_id: str
+
+
+class StartedBody(_Strict):
+    name: str
+    reservation_id: str
+
+
 class SettleBody(_Strict):
     reservation_id: str
     usd: float | None = None
@@ -766,6 +803,11 @@ ROUTES = [
     ("POST", re.compile(r"^/budgets/([^/]+)/reserve$"), "reserve", "worker"),
     ("POST", re.compile(r"^/budgets/([^/]+)/settle$"), "settle", "worker"),
     ("POST", re.compile(r"^/budgets/([^/]+)/room$"), "room", "worker"),
+    ("POST", re.compile(r"^/budgets/([^/]+)/turns$"), "turns", "worker"),
+    ("POST", re.compile(r"^/budgets/([^/]+)/turn$"), "turn", "worker"),
+    ("POST", re.compile(r"^/budgets/([^/]+)/started$"), "started", "worker"),
+    ("POST", re.compile(r"^/budgets/([^/]+)/release$"), "release", "worker"),
+    ("POST", re.compile(r"^/budgets/([^/]+)/reservation$"), "reservation", "worker"),
     ("GET", re.compile(r"^/budgets/([^/]+)$"), "get_budget", "read"),
     ("GET", re.compile(r"^/budgets$"), "list_budgets", "read"),
     ("DELETE", re.compile(r"^/buffers/([^/]+)/volumes/([^/]+)$"), "delete_volume", "worker"),
@@ -2969,12 +3011,7 @@ class BufferService:
         """Charge a job to its root and take its slot on each host it names, each within the host's limit. A
         host the job names beside a pattern that covers it takes the pattern's slot alone."""
         parsed = _parse(ReserveBody, body)
-        hosts = sorted({host.lower() for host in parsed.hosts})
-        if strange := [host for host in hosts if not is_host_or_pattern(host)]:
-            raise HttpError(422, f"not a host name or a pattern: {', '.join(strange)[:200]}")
-        # a name under a pattern the job also names is counted under the pattern: one slot, and one limit
-        patterns = [host for host in hosts if pattern_domain(host) is not None]
-        hosts = [host for host in hosts if host in patterns or not any(covered(host, over) for over in patterns)]
+        hosts = self._counted(parsed.hosts)
         limits = {host: self._slot_limit(host) for host in hosts}
         answer = self.ledger.reserve(
             root,
@@ -2989,6 +3026,77 @@ class BufferService:
             waiter=(parsed.namespace, parsed.workflow),
         )
         self._wake(answer["hosts"])
+        return 200, answer, {}
+
+    @staticmethod
+    def _counted(named: list[str]) -> list[str]:
+        """The hosts a job that is given `named` takes a slot on, lowercase and sorted. A name under a pattern
+        the job also names is counted under the pattern: one slot, and one limit."""
+        hosts = sorted({host.lower() for host in named})
+        if strange := [host for host in hosts if not is_host_or_pattern(host)]:
+            raise HttpError(422, f"not a host name or a pattern: {', '.join(strange)[:200]}")
+        patterns = [host for host in hosts if pattern_domain(host) is not None]
+        return [host for host in hosts if host in patterns or not any(covered(host, over) for over in patterns)]
+
+    def _turns(self, root: str, *, query: dict[str, str], body: bytes) -> Response:
+        """Write, change or close a round's waiting list (`Ledger.open_turns`): the jobs of a sourcing pass that
+        wait for their turn, each with the hosts it takes a slot on. Where a wait was given up or a reservation
+        released, the round that comes next on the host is told (`_wake`)."""
+        parsed = _parse(TurnsBody, body)
+        joined = [{**job.model_dump(), "hosts": self._counted(job.hosts)} for job in parsed.joined]
+        answer = self.ledger.open_turns(
+            root,
+            parsed.name,
+            parsed.generation,
+            joined=joined,
+            left=parsed.left,
+            whole=parsed.whole,
+            closed=parsed.closed,
+        )
+        self._wake(answer["hosts"])
+        return 200, answer, {}
+
+    def _turn(self, root: str, *, query: dict[str, str], body: bytes) -> Response:
+        """Give the jobs of a round's waiting list their reservations, the heaviest dataset's first, each within
+        the root's caps and its hosts' limits (`Ledger.turn`). The answer says of every job of the list whether
+        its reservation is open, waits, is closed or is refused, and which dataset it stages. While the share is short of room every job
+        the caps allow waits."""
+        parsed = _parse(TurnBody, body)
+        limits = {host: self._slot_limit(host) for host in self.ledger.turn_hosts(root, parsed.name)}
+        answer = self.ledger.turn(
+            root,
+            parsed.name,
+            parsed.generation,
+            parsed.caps,
+            limits,
+            skip=parsed.skip,
+            give=parsed.give,
+            short=self._short("stage"),
+        )
+        self._wake(answer["hosts"])
+        return 200, answer, {}
+
+    def _started(self, root: str, *, query: dict[str, str], body: bytes) -> Response:
+        """The job of a reservation a waiting list gave was submitted: the list holds it no longer."""
+        parsed = _parse(StartedBody, body)
+        self.ledger.turn_started(root, parsed.name, parsed.reservation_id)
+        return 200, {}, {}
+
+    def _release(self, root: str, *, query: dict[str, str], body: bytes) -> Response:
+        """Give back a reservation whose job was never started (`Ledger.release`), and tell the round that comes
+        next on each host it held a slot on."""
+        hosts = self.ledger.release(root, _parse(ReservationBody, body).reservation_id)
+        self._wake(hosts)
+        return 200, {"hosts": hosts}, {}
+
+    def _reservation(self, root: str, *, query: dict[str, str], body: bytes) -> Response:
+        """What a reservation is: `open`, `closed` or `unknown`, and the hosts it holds a slot on. A POST only
+        to carry the id; it writes nothing."""
+        reservation = _parse(ReservationBody, body).reservation_id
+        answer = {
+            "state": self.ledger.reservation_state(root, reservation),
+            "hosts": self.ledger.slot_hosts(root, reservation),
+        }
         return 200, answer, {}
 
     def _settle(self, root: str, *, query: dict[str, str], body: bytes) -> Response:
@@ -3336,11 +3444,8 @@ class BufferService:
             if buffer not in self._rng:  # seed from what the ledger already served, so a restart draws fresh crops
                 self._rng[buffer] = random.Random(f"{config.seed}:{self.ledger.max_seq(buffer)}")
             rng = self._rng[buffer]
-            descriptors = [
-                d
-                for _ in range(n)
-                if (d := draw(rng, volumes, split, patch=config.patch, levels=config.levels, channels=config.channels))
-            ]
+            draws = Draws(volumes, split, patch=config.patch, levels=config.levels, channels=config.channels)
+            descriptors = [d for _ in range(n) if (d := draws.draw(rng))]
         if not descriptors:
             return self._no_content(buffer)
         return 200, {"descriptors": self.ledger.record_draws(buffer, consumer_id, descriptors)}, {}
@@ -3385,17 +3490,17 @@ class BufferService:
             end = min(start + n, size)
             if len(frozen) < end:
                 rng = random.Random(f"{config.seed}:{split}")
-                used: set[tuple[str, int]] = set()
+                draws = FrozenDraws(volumes, split, patch=patch, levels=levels, channels=channels)
                 fresh = []
                 for index in range(end):  # replay the whole prefix so the list never depends on request order
-                    d = draw_frozen(rng, volumes, split, used, patch=patch, levels=levels, channels=channels)
+                    d = draws.draw(rng)
                     if d is None:  # a defence: unreachable while the candidates are unchanged (capacity caps end)
                         break
                     entry = frozen[index] if index < len(frozen) else {**d, "seq": index}
                     if index >= len(frozen):
                         fresh.append(entry)
                     if "candidate" in entry:
-                        used.add((entry["volume"], entry["candidate"]))
+                        draws.use(entry["volume"], entry["candidate"])
                 self.ledger.extend_frozen(buffer, split, fresh)
                 frozen += fresh
         return 200, {"descriptors": frozen[start:end], "size": size, "exhausted": exhausted}, {}
@@ -3728,7 +3833,7 @@ def page_meta(cfg: Config) -> dict:
         "snippet_address_pattern": paths.SNIPPET_ADDRESS_RE,
         "quota": cfg.quota.model_dump(),
         "keeper": cfg.keeper.model_dump(),
-        "sourcing": {"parallel": cfg.sourcing.parallel},
+        "sourcing": {"parallel": cfg.autonomy.root.max_concurrent_jobs},  # the jobs a round runs at once
         "host_slots": cfg.network.host_slots.model_dump(),
         "auto_approve": cfg.network.auto_approve,
         "lines": LINES,

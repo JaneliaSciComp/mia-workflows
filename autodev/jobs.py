@@ -217,16 +217,11 @@ class CsubJobs:
         with self._submitting.setdefault(key, threading.Lock()):
             if id_file.exists():
                 return id_file.read_text().strip()
-            workspace = os.path.realpath(spec.workspace)
-            running = [
-                status
-                for status in self.client.status()
-                if os.path.realpath(getattr(status, "cwd", None) or "/nonexistent") == workspace
-            ]
             # same workspace (unique per job): submitted, then the worker died before writing the id file
+            running = self._running_in(spec.workspace)
             answer = None
             if running:
-                job_id = running[0].job_id
+                job_id = running
             else:
                 answer = self.client.submit(request)
                 job_id = answer.job_id
@@ -243,6 +238,28 @@ class CsubJobs:
                 transcript_file=spec.transcript_file,
             )
         return job_id
+
+    def _running_in(self, workspace: str) -> str | None:
+        """The id of a job the broker holds as running in `workspace`, None when there is none."""
+        where = os.path.realpath(workspace)
+        for status in self.client.status():
+            if os.path.realpath(getattr(status, "cwd", None) or "/nonexistent") == where:
+                return status.job_id
+        return None
+
+    def find(self, key: str, workspace: str) -> tuple[str, bool] | None:
+        """The job submitted under `key`, if there is one: (its id, whether the id file holds it). One that runs
+        in `workspace` with no id file was submitted by a worker that stopped before it wrote the file: `submit`
+        records it. None: no job was submitted under the key. It waits for a submit of the key that is under
+        way, and submits nothing."""
+        if not JOB_KEY_RE.fullmatch(key):
+            raise ValueError(f"invalid job key {key!r}: want {JOB_KEY_RE.pattern}")
+        id_file = self.id_dir / f"{key}.id"
+        with self._submitting.setdefault(key, threading.Lock()):
+            if id_file.exists():
+                return id_file.read_text().strip(), True
+            running = self._running_in(workspace)
+        return (running, False) if running else None
 
     async def _status(self, job_id: str) -> Any:
         """The job's status as csub gives it, None when LSF knows no such job. Jobs that are asked about at the

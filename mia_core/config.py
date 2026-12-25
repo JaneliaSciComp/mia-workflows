@@ -34,6 +34,7 @@ class TemporalCfg(BaseModel):
     poll_minutes: int = 2
     max_activities: int = Field(default=32, ge=1)  # activities a worker runs at once on its main queue
     max_awaits: int = Field(default=100, ge=1)  # cluster jobs a worker waits for at once (its await queue)
+    max_turns: int = Field(default=100, ge=1)  # buffer rounds a worker waits with for their turn (its turns queue)
 
 
 class ServiceCfg(BaseModel):

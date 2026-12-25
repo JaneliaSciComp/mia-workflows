@@ -803,7 +803,7 @@ function planStep(pane, subject, redraw, _wanted, entries) {
 // What a dataset that is not on disk does, by its status on the board and in the order a round passes them.
 const DOING = {
   staging: "being staged",
-  pending: "waiting for a stage slot",
+  pending: "waiting for their turn",
   "waiting-slot": "waiting for a slot on their host",
   "waiting-lock": "waiting for a lock on the raw cache",
   blocked: "waiting for room in the raw cache",
@@ -813,7 +813,7 @@ const DOING = {
   dropped: "left out",
 };
 // The datasets of a board that are not on disk, counted by what they do: with those on disk they add up to the
-// board. `limits`: the stage jobs a round runs at once (`sourcing` of /meta), named where datasets wait for one.
+// board. `limits`: the jobs a round runs at once (`sourcing` of /meta), named where datasets wait for their turn.
 export function restLine(board, limits) {
   const rest = board.filter(dataset => dataset.status !== "servable"),
     counts = {};

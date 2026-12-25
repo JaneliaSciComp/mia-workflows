@@ -31,6 +31,7 @@ temporal:
   poll_minutes: 2
   # max_activities: 32   # activities a worker runs at once; one that publishes or submits holds a place meanwhile
   # max_awaits: 100      # cluster jobs a worker waits for at once: at least the jobs its requests may run together
+  # max_turns: 100       # buffer rounds the buffers worker waits with for their turn: at least the rounds that source
   # ui_url: https://host.example.org:8443   # the Temporal web UI; the buffers page links each dataset's workflow
 
 # GitHub: who the services act as, and the repos every service reads. `auth: token` runs as you with
@@ -316,7 +317,8 @@ services:
   # mia-buffers: training buffers. `buffers_repo` names the buffer and request workflows (its name is in their ids
   # and budget roots; they are created and run on the page, and no issue is written); `datasets_repo` is mia-data's
   # `data_repo`.
-  # `sourcing`: stage jobs in flight per buffer (`parallel`), and the tensorizer under <harness.dir>/tensorizers/.
+  # `sourcing`: the tensorizer under <harness.dir>/tensorizers/. A buffer runs as many stage jobs at once as its
+  # root may run jobs (`autonomy.root.max_concurrent_jobs`).
   mia-buffers:
     app: mia-buffers
     temporal: {namespace: mia-buffers}
@@ -324,5 +326,4 @@ services:
       buffers_repo: JaneliaSciComp/mia-buffers
       datasets_repo: JaneliaSciComp/mia-workflow-data
     sourcing:
-      parallel: 20
       tensorizer: muvit-nd

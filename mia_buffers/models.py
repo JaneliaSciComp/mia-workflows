@@ -10,9 +10,21 @@ import hashlib
 import re
 from dataclasses import dataclass, field
 
-from mia_data.models import dataset_prefix
+from mia_data.models import LabelEvent, dataset_prefix
 
 MAX_POLL_MINUTES = 30  # a lock or quota wait polls after poll_minutes, doubling each try up to this
+# What a dataset's row and entry say; a round's workflow and its activities both write them.
+NO_HOST_SLOT = "{host}: no slot was free at the round's last look"
+NO_JOB_SLOT = "the round's budget ran as many jobs as it may at the round's last look"
+RAW_GONE = "pyramid missing and raw cache gone"
+NOT_PREPARED = "not prepared: prepare it first (Prepare these datasets, on the page)"
+REFUSED_ARTIFACT = "staged artifact {artifact} is refused: {why}"
+PAUSED = "paused by the operator (autonomy.pause); `mia resume`, then run it again"
+LOCK_HELD = "raw cache held by {holder}"
+OVER_QUOTA_BY = "raw cache over its quota by {over_by} bytes"
+LOCK_LAPSED = "the record's lock lapsed before the volumes were registered"
+REUSED = " The pyramid was staged earlier for this binding and reused."
+BACK_ON_DISK = " The pyramid is back on disk and reused."
 
 
 @dataclass
@@ -59,12 +71,29 @@ class PlanResult:
     idle_hours: float = 72  # spec idle.hours and retire_after_days: how long nobody draws before the keeper
     retire_after_days: float = 365  # retires the version
     finished_weight: float = 1.0  # spec ready.finished_weight; a plan made without it waits for every dataset
+    # What `write_plan` answers a round that works in steps: no pool, and how many datasets it holds. The round
+    # reads them in pages (`read_pool`), under the plan's hash.
+    pool_size: int = 0
+
+
+POOL_PAGE = 2000  # the datasets one `read_pool` answers at most
+SIGNAL_RECORDS = 2000  # the records one `degraded` or `revoked` signal of the keeper names at most
+
+
+@dataclass
+class PoolPage:
+    """Some datasets of a round's pool, in the pool's order (`read_pool`): each one's record, its weighting
+    group ("" where the group is the record itself, as with the default weighting) and its weight."""
+
+    records: list[str] = field(default_factory=list)
+    groups: list[str] = field(default_factory=list)
+    weights: list[float] = field(default_factory=list)
 
 
 @dataclass
 class RevokedSignal:
     """The keeper's `revoked` signal: records of `buffer` whose staged volumes are quarantined (a revocation,
-    spec autonomous-gates §6), the volume ids, and why."""
+    spec autonomous-gates §6), and why. `volumes` is read by nothing, and the keeper names none."""
 
     records: list[str]
     volumes: list[str]
@@ -235,6 +264,125 @@ class DatasetStatus:
     rebuilds: int = 0  # times a degraded (missing) pyramid was staged again
     artifact: str = ""  # the staged artifact the dataset's volumes live in, from the binding
     jobs: list[str] = field(default_factory=list)  # workspaces of the jobs this dataset ran: its entries link them
+    # In a round that works in steps (`BufferState.steps`), what the dataset holds and so what is done next:
+    # "" (its binding is to be read), `drop` (a person drops its files), `reuse` (its pyramid on disk is to be
+    # registered), `wait` (it is in the round's waiting list, and holds nothing), `start` (it holds its
+    # reservation: its job is to be started) or `job` (its job `job_id` runs in `jobs[-1]`, under the record's
+    # lock). A dataset that is settled holds nothing.
+    step: str = ""
+    tries: int = 0  # how many reservations of this stage came to nothing: the next one's id names the try
+    job_id: str = ""
+    # Such a round's row says what comes next and holds no text and no history (`plan.MAX_POOL`): `reason`,
+    # `artifact` and `voxel_size_nm` stay empty, and `jobs` names the dataset's one job while it runs or until
+    # the open pass's result has linked it (`in_pass`). The board has the reason and the job of each row, the
+    # timeline every entry. `why` is what the round itself decides by: of a dropped dataset the wait it was
+    # dropped from, of a failed one `go`, `cancelled` or `retired` (it was abandoned) or `raw-gone`.
+    why: str = ""
+    in_pass: bool = False
+    # the dataset's place in the pool of its round's plan, from 0, in a round that reads its pool from the plan
+    # (`BufferState.pool_size`); -1 in a round that got its pool with the plan's answer
+    position: int = -1
+
+
+# What a row is written as where the state leaves the workflow (`pack`): the place of each word in its table.
+# A number, once given, keeps its meaning: a new word goes to the end of its table, never between two.
+ROW_STATUSES = (
+    "pending",
+    "waiting-dataset",
+    "waiting-drop",
+    "waiting-lock",
+    "waiting-slot",
+    "blocked",
+    "staging",
+    "servable",
+    "failed",
+    "dropped",
+)
+ROW_STEPS = ("", "drop", "reuse", "wait", "start", "job")
+ROW_WHYS = ("", "go", "cancelled", "retired", "raw-gone", *ROW_STATUSES[:7])
+HOLDING = ("start", "job")  # the steps at which a dataset holds a reservation or a job
+
+
+def pack(rows: list[DatasetStatus]) -> list[list[int]]:
+    """The rows of a round that reads its pool from its plan, as they leave the workflow: for each position
+    the numbers of what happened since the plan (status, step, volumes, rebuilds, tries, `why`, `in_pass`),
+    with the zeros at the end left out. A dataset as the plan left it is an empty list. What a row names
+    beyond these (its record, group and weight) is the plan's, and its job is in `BufferState.active`."""
+    packed = []
+    for row in rows:
+        numbers = [
+            ROW_STATUSES.index(row.status),
+            ROW_STEPS.index(row.step),
+            row.volumes,
+            row.rebuilds,
+            row.tries,
+            ROW_WHYS.index(row.why),
+            int(row.in_pass),
+        ]
+        while numbers and not numbers[-1]:
+            numbers.pop()
+        packed.append(numbers)
+    return packed
+
+
+def unpack(packed: list[list[int]], rows: list[DatasetStatus]) -> list[DatasetStatus]:
+    """`rows`, the pool as the plan left it, each with what `packed` says of its position. A row that lacks a
+    number at its end has that number's default: `unpack(pack(rows), <the pool>)` is `rows`."""
+    for numbers, row in zip(packed, rows, strict=True):
+        status, step, volumes, rebuilds, tries, why, in_pass = [*numbers, 0, 0, 0, 0, 0, 0, 0][:7]
+        row.status, row.step, row.why = ROW_STATUSES[status], ROW_STEPS[step], ROW_WHYS[why]
+        row.volumes, row.rebuilds, row.tries, row.in_pass = volumes, rebuilds, tries, bool(in_pass)
+    return rows
+
+
+NAMED = 20  # the datasets or groups a text about many names: the rest are counted
+
+
+@dataclass
+class BoardRows:
+    """Rows of a buffer's board the workflow decided, by position (`mark_positions`): the datasets at
+    `positions` have `status`, for `reason` (None: the board's own reason and job stay). `rebuild`: a settled
+    row links the record's stage job of that rebuild; -1, none."""
+
+    positions: list[int]
+    status: str
+    reason: str | None = None
+    rebuild: int = -1
+
+
+@dataclass
+class PoolAssessed:
+    """`assess_pool`'s answer: how many assessments the gate's verdict wrote, and the positions of the datasets
+    whose artifact the policy does not authorize. The activity wrote each of those its row and its entry."""
+
+    assessments: int = 0
+    refused: list[int] = field(default_factory=list)
+
+
+@dataclass
+class RevokedAt:
+    """What a `revoke` touched, by position (`revoke_positions`): how many reject assessments it wrote, how
+    many volumes they cover, and the datasets that have one."""
+
+    assessments: int = 0
+    volumes: int = 0
+    positions: list[int] = field(default_factory=list)
+
+
+@dataclass
+class Queued:
+    """A lifecycle signal a run had not acted on when it handed its state to the next: its kind, the buffer
+    the sender meant ("" for the one that serves), and what it carried. A round that names its datasets by
+    position hands on the keeper's `degraded` and `revoked` signals about its own buffer as `reason` and
+    `positions`, those of one kind and one reason as one."""
+
+    kind: str
+    buffer: str = ""
+    event: LabelEvent | None = None
+    degraded: DegradedSignal | None = None
+    revoked: RevokedSignal | None = None
+    reason: str = ""
+    positions: list[int] = field(default_factory=list)
 
 
 @dataclass
@@ -271,10 +419,48 @@ class BufferState:
     # stage write carries it out (spec job-records §3.6)
     passes: dict[str, int] = field(default_factory=dict)  # stage -> passes begun this round
     pass_stage: str = ""  # the open pass; "" when no result is due
-    # ponytail: one workspace path per job, in a state every stage write carries (a few hundred kB at the 2,000
-    # datasets a sourcing pass is good for); the upgrade is paths relative to the work root
-    pass_jobs: list[str] = field(default_factory=list)  # workspaces of the jobs the open pass submitted
+    # workspaces of the jobs the open pass submitted, in a round from before the steps; a round that works in
+    # steps keeps no such list: the rows the pass has yet to link name them (`DatasetStatus.in_pass`)
+    pass_jobs: list[str] = field(default_factory=list)
     result: str = ""  # what the open pass found
+    # A round that sources in steps (spec buffer-round-history): each dataset's row says what it holds, so a
+    # run can take the round over. `turns` is its waiting list in the ledger ("" before the first dataset
+    # waits, and after the pass), `lists` how many lists the round has named, `generation` the number its
+    # last write of a list carried, `sourcing_since` when it began to source: its day limit counts from then.
+    steps: bool = False
+    turns: str = ""
+    lists: int = 0
+    generation: int = 0
+    sourcing_since: str | None = None
+    timed_out: bool = False  # the round's day limit fired and dropped what waited
+    # Such a round plans by receipt (`write_plan`): the plan is a file of the round that is written once, and
+    # the state names it by its hash and the number of datasets in its pool. A run reads the pool from it
+    # (`read_pool`), and a read under another hash fails. 0: the round got its pool with the plan's answer.
+    plan_hash: str = ""
+    pool_size: int = 0
+    # Where the state of such a round leaves the workflow (a handover, a stage write, the status query) it
+    # names no dataset: `datasets`, `accepted`, `rebuilding` and `queued_drops` are empty, and in their place
+    # are the rows as numbers by position (`pack`), the datasets that hold a reservation or a job in full
+    # (a run that takes the round over watches their jobs before it has read the pool), the floors a person
+    # accepted at the gate (one for each weighting group, in the order of the groups' first datasets), and
+    # positions. A run that has read the pool holds the named fields in memory and these empty.
+    rows: list[list[int]] = field(default_factory=list)
+    active: list[DatasetStatus] = field(default_factory=list)
+    floors: list[float] = field(default_factory=list)
+    rebuilding_at: list[int] = field(default_factory=list)
+    drops_at: list[int] = field(default_factory=list)
+    rebuilding: list[str] = field(default_factory=list)  # the records a rebuild in progress stages again
+    rebuild_reason: str = ""  # what the keeper said of them
+    # What a run holds beside its round when it hands its state to the next run: the actions and signals it
+    # has not acted on, the records whose files a person said are in place, and the `go` the next run was
+    # started for (every round begins in a run of its own). Each is empty while a run works.
+    queued_gos: list[LabelEvent] = field(default_factory=list)
+    queued_approves: list[LabelEvent] = field(default_factory=list)
+    queued_cancels: list[LabelEvent] = field(default_factory=list)
+    queued_retires: list[LabelEvent] = field(default_factory=list)
+    queued_lifecycle: list[Queued] = field(default_factory=list)
+    queued_drops: list[str] = field(default_factory=list)
+    own_go: str = ""
 
 
 @dataclass
@@ -299,6 +485,9 @@ class StagedSummary:
     running: list[str] = field(default_factory=list)
     shares: dict[str, float] = field(default_factory=dict)
     finished_weight: float = 1.0
+    # asked for by a round whose rows hold no text: dataset → (status, reason) as the board has them, of the
+    # datasets that are not servable, as many as fit the gate's entry
+    reasons: dict[str, list[str]] = field(default_factory=dict)
 
 
 @dataclass
@@ -345,6 +534,119 @@ class PrepState:
     result: str = ""  # what the open pass found
 
 
+@dataclass
+class Bound:
+    """What `read_bindings` found for one dataset. `kind`: `stage` (it is to be staged), `reuse` (its pyramid is
+    on disk), `drop` (a person drops its files first: asked for), or `failed` (not prepared, its artifact
+    refused, or a binding nothing can read: `reason`; its board row and its entry are written)."""
+
+    record: str
+    kind: str
+    artifact: str = ""
+    reason: str = ""
+
+
+@dataclass
+class Reused:
+    """What `reuse_stages` did with one dataset whose pyramid is on disk. `status`: `servable` (`volumes`
+    registered), `gone` (the pyramid is no longer there: the dataset is staged), `held` (another owner holds the
+    record's lock, or it lapsed: asked again later) or `failed`; `reason` is the row's."""
+
+    record: str
+    status: str
+    reason: str = ""
+    volumes: int = 0
+
+
+@dataclass
+class Waiter:
+    """A dataset that joins its round's waiting list. Its try and its rebuild name its reservation
+    (`turn_key`)."""
+
+    record: str
+    weight: float = 0.0
+    tries: int = 0
+    rebuild: int = 0
+
+
+@dataclass
+class TurnsAt:
+    """`Turns` by position, as `await_turns` answers a round that reads its pool from its plan. `refused`: the
+    positions a cap forbids, under each reason, of at most `NAMED` reasons an answer. `waits`: the positions whose wait is of another kind than the
+    round held it to be, under the status that says it; the board's row has the reason."""
+
+    open: list[int] = field(default_factory=list)
+    closed: list[int] = field(default_factory=list)
+    refused: dict[str, list[int]] = field(default_factory=dict)
+    waits: dict[str, list[int]] = field(default_factory=dict)
+    stale: bool = False
+
+
+@dataclass
+class TurnList:
+    """What the ledger answered to a write of a round's waiting list. `stale`: the list holds a higher
+    generation or is closed, and nothing was written."""
+
+    stale: bool = False
+    released: int = 0  # reservations a close gave back: given, and never started
+
+
+@dataclass
+class Turns:
+    """What `await_turn` came back with, by dataset. `open`: these hold their reservation now, and are started.
+    `closed`: their reservation was given and has ended with no job of the round's: they take their next try.
+    `refused`: a cap that ends work forbids their job, with the reason. `waits`: the datasets whose wait is of
+    another kind than the round held it to be, each as [status, reason]. `stale`: the list has a newer
+    generation or is closed, and the activity did nothing."""
+
+    open: list[str] = field(default_factory=list)
+    closed: list[str] = field(default_factory=list)
+    refused: dict[str, str] = field(default_factory=dict)
+    waits: dict[str, list[str]] = field(default_factory=dict)
+    stale: bool = False
+
+
+@dataclass
+class StageOf:
+    """Which dataset's stage `start_stage` and `finish_stage` are about: the round, its buffer, its waiting
+    list (`turns`), the dataset, and the rebuild and the try that name its job and its reservation."""
+
+    issue: int
+    round_id: str
+    buffer_id: str
+    turns: str
+    record: str
+    rebuild: int = 0
+    tries: int = 0
+
+
+@dataclass
+class Started:
+    """What `start_stage` did for a dataset that holds its reservation: its job (`job_id`, in `workspace`) runs
+    under the record's lock, or something `kept` it from starting, and it holds nothing. `kept`: `gone` (the
+    reservation is closed or unknown), `paused` (the operator's switch), `lock` (another owner holds the
+    record's), `quota` (the raw cache is over its quota), `hosts` (its binding names a host the reservation
+    holds no slot on), `reuse` (its pyramid is on disk now) or `failed` (its row and entry are written);
+    `reason` is what its row says."""
+
+    job_id: str = ""
+    workspace: str = ""
+    kept: str = ""
+    reason: str = ""
+    why: str = ""  # of a `failed` one, the reason the round decides by, if it is one (`DatasetStatus.why`)
+
+
+@dataclass
+class Finished:
+    """How a dataset's stage ended. `status`: `servable` (`volumes` registered), `failed`, or `lost` (the
+    record's lock was not the round's when the volumes were registered: what is on disk is looked at again);
+    `reason` is the row's. The reservation is settled and the lock released."""
+
+    status: str = "failed"
+    reason: str = ""
+    volumes: int = 0
+
+
 def round_prefix(issue: int, round_id: str) -> str:
     """What the key of every stage job of the buffer round starts with, and no other round's."""
     return f"buf-{issue}-{round_id}-"
@@ -359,6 +661,18 @@ def job_key(issue: int, round_id: str, record: str, rebuild: int = 0) -> str:
     """csub job key of a dataset's stage job: unique per round, record and rebuild, within csub's 120 characters."""
     stage = f"stage{rebuild}" if rebuild else "stage"
     return f"{round_prefix(issue, round_id)}{stage}{_key_end(record)}"
+
+
+def turn_key(issue: int, round_id: str, record: str, rebuild: int = 0, tries: int = 0) -> str:
+    """The reservation of a dataset's stage job in a round whose jobs wait for their turn: the job's key, and
+    from the second try on one that names the try. It begins and ends as the job's key does."""
+    stage = (f"stage{rebuild}" if rebuild else "stage") + (f"t{tries}" if tries else "")
+    return f"{round_prefix(issue, round_id)}{stage}{_key_end(record)}"
+
+
+def lock_owner(round_id: str, record: str) -> str:
+    """Who a buffer round is when it holds a record's lock."""
+    return f"mia-buffers {round_id} {record}"
 
 
 def job_of(key: str, record: str, number: int | None) -> bool:

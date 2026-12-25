@@ -90,7 +90,7 @@ async def test_a_services_workers_run_as_many_at_once_as_the_temporal_settings_s
     from temporalio.testing import WorkflowEnvironment
 
     from mia_core.config import TemporalCfg
-    from mia_core.temporal import job_workers
+    from mia_core.temporal import job_workers, turn_worker
 
     @activity.defn(name="set_stage")
     async def set_stage() -> None: ...
@@ -98,13 +98,19 @@ async def test_a_services_workers_run_as_many_at_once_as_the_temporal_settings_s
     @activity.defn(name="await_job")
     async def await_job() -> None: ...
 
-    assert (TemporalCfg().max_activities, TemporalCfg().max_awaits) == (32, 100)
+    @activity.defn(name="await_turn")
+    async def await_turn() -> None: ...
+
+    assert (TemporalCfg().max_activities, TemporalCfg().max_awaits, TemporalCfg().max_turns) == (32, 100, 100)
     env = await WorkflowEnvironment.start_time_skipping()
     try:
-        settings = TemporalCfg(max_activities=3, max_awaits=5)
+        settings = TemporalCfg(max_activities=3, max_awaits=5, max_turns=7)
         main, awaits = job_workers(env.client, settings, "tq", "tq-await", activities=[set_stage], watch=await_job)
         assert (main.task_queue, main.config()["max_concurrent_activities"]) == ("tq", 3)
         assert (awaits.task_queue, awaits.config()["max_concurrent_activities"]) == ("tq-await", 5)
         assert main.config()["graceful_shutdown_timeout"] == awaits.config()["graceful_shutdown_timeout"] == DRAIN
+        turns = turn_worker(env.client, settings, "tq-turns", turns=[await_turn])  # a wait takes no watcher's place
+        assert (turns.task_queue, turns.config()["max_concurrent_activities"]) == ("tq-turns", 7)
+        assert turns.config()["graceful_shutdown_timeout"] == DRAIN
     finally:
         await env.shutdown()

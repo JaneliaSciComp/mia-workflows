@@ -1043,7 +1043,7 @@ def test_meta_route(tmp_path):
     assert set(meta) | {"disk"} == set(empty) and meta["buffers_repo"] == cfg.github.buffers_repo
     assert (meta["datasets_repo"], meta["catalog_repo"]) == (cfg.github.datasets_repo, cfg.github.catalog_repo)
     assert meta["service_url"] == cfg.service.url
-    assert meta["sourcing"] == {"parallel": cfg.sourcing.parallel}
+    assert meta["sourcing"] == {"parallel": cfg.autonomy.root.max_concurrent_jobs}
     assert meta["host_slots"] == {"start": 3, "max": 12, "adaptive": False}
     assert meta["datasets_workflow_url"] is None
     cfg.temporal.ui_url = "https://temporal.example.org:8443/"
@@ -5481,3 +5481,78 @@ def test_a_frozen_list_keeps_its_order_for_one_dimensionality(tmp_path):
     past = {"from": str(len(of_deep)), "n": "1", "consumer": cid, "dims": "3D"}
     assert call(s, "GET", "/buffers/b/split/val", past)[0] == 416
     assert call(s, "GET", "/buffers/b/split/val", {"from": "0", "n": "1", "consumer": cid, "dims": "3D+t"})[0] == 204
+
+
+# --- a round's waiting list and its turn (spec buffer-round-history §5.3, §5.4) -----------------
+
+TURNS = "/budgets/o%2Fbuffers%237"
+
+
+def _listed(s, jobs, generation=1, **how):
+    """Write the waiting list `round-1` of the one root; the answer."""
+    return worker(s, "POST", f"{TURNS}/turns", {"name": "round-1", "generation": generation, "joined": jobs, **how})[1]
+
+
+def _waiting_job(name, weight, hosts=("Files.Example.org",)):
+    return {"reservation": name, "hosts": list(hosts), "weight": weight, "record": f"r/{name}"}
+
+
+def _turn_of(s, generation=1, **how):
+    answer = worker(s, "POST", f"{TURNS}/turn", {"name": "round-1", "generation": generation, **how})[1]
+    return answer, {name: job["state"] for name, job in answer["jobs"].items()}
+
+
+def test_the_turn_routes_give_a_waiting_lists_jobs_their_reservations_within_a_hosts_limit(tmp_path):
+    """Spec buffer-round-history §5.3: a round's wait is an activity that asks. A host holds
+    `network.host_slots.start` (3) jobs."""
+    s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t")
+    jobs = [_waiting_job(f"job-{n}", float(n)) for n in range(5)]
+    for route, body in (
+        ("turns", {"name": "round-1", "generation": 1}),
+        ("turn", {"name": "round-1", "generation": 1}),
+    ):
+        assert call(s, "POST", f"{TURNS}/{route}", payload=body)[0] == 401
+    assert _listed(s, jobs) == {"stale": False, "generation": 1, "released": [], "hosts": []}
+    answer, states = _turn_of(s)
+    assert [name for name, state in states.items() if state == "open"] == ["job-4", "job-3", "job-2"]
+    assert states["job-1"] == states["job-0"] == "waiting" and answer["jobs"]["job-0"]["host"] == "files.example.org"
+    assert s.ledger.slots_held() == {"files.example.org": 3}  # a host is one slot however it is written
+    assert s.ledger.budget("o/buffers#7")["open"]["job-4"]["record"] == "r/job-4"
+    asked = {"reservation_id": "job-4"}
+    assert call(s, "POST", f"{TURNS}/reservation", payload=asked)[0] == 401
+    assert worker(s, "POST", f"{TURNS}/reservation", asked)[1] == {"state": "open", "hosts": ["files.example.org"]}
+    assert worker(s, "POST", f"{TURNS}/started", {"name": "round-1", "reservation_id": "job-4"})[0] == 200
+    assert worker(s, "POST", f"{TURNS}/release", {"reservation_id": "job-3"})[1] == {"hosts": ["files.example.org"]}
+    assert worker(s, "POST", f"{TURNS}/reservation", {"reservation_id": "job-3"})[1] == {
+        "state": "unknown",
+        "hosts": [],
+    }
+    assert _listed(s, [], generation=2, left=["job-3"])["generation"] == 2
+    assert _turn_of(s, generation=1)[0] == {"stale": True, "jobs": {}, "hosts": []}  # the run that handed over
+    # job-4 was started and is the list's no longer; it still holds its slot
+    assert _turn_of(s, generation=2)[1] == {"job-2": "open", "job-1": "open", "job-0": "waiting"}
+
+
+def test_a_turn_waits_while_the_share_is_short_of_room(tmp_path, monkeypatch):
+    s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t")
+    monkeypatch.setattr(s, "_short", lambda kind="": "the share has 1 GB free")
+    _listed(s, [_waiting_job("job-a", 1.0)])
+    answer, states = _turn_of(s)
+    assert states == {"job-a": "waiting"} and answer["jobs"]["job-a"]["reason"] == "the share has 1 GB free"
+    assert s.ledger.slots_held() == {}
+
+
+def test_a_wait_for_a_turn_names_no_round_and_what_it_gives_up_wakes_the_round_that_comes_next(tmp_path):
+    """Spec buffer-round-history §5.3: a round that asks every 30 seconds is never told. A dataset round that
+    waits on the same host is, when the list releases a reservation or is closed."""
+    gateway = Gateway()
+    s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t", dispatcher=gateway)
+    _listed(s, [_waiting_job(f"job-{n}", float(n)) for n in range(4)])
+    assert list(_turn_of(s)[1].values()) == ["open", "open", "open", "waiting"]
+    assert _settle(s, "job-3")[0] == 200 and gateway.woken == []  # the list's own job comes next: nobody is told
+    assert _turn_of(s)[1]["job-0"] == "open"
+    assert _waits_on(s, "o/data#8", "crop-b", "data/8")["wait"]
+    assert worker(s, "POST", f"{TURNS}/release", {"reservation_id": "job-0"})[0] == 200
+    assert gateway.woken == [([("buf-ns", "data/8")], "slot_freed")]
+    assert _listed(s, [], generation=2, closed=True)["released"] == ["job-1", "job-2"]
+    assert len(gateway.woken) == 2 and s.ledger.slots_held() == {}

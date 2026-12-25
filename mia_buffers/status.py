@@ -4,16 +4,23 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from mia_buffers.models import StagedSummary
+from mia_buffers.models import NAMED, StagedSummary
 from mia_buffers.plan import crop_text, human_bytes
 from mia_data.status import render_links, safe_text
 
 COMMENT_LIMIT = 60_000  # the most characters of an entry: the plan's table and the staged board are cut to fit
+GROUPS_ROOM = 10_000  # the most characters of the weighting groups an entry lists: the rest are counted
 
 
 def counted(n: int, one: str = "dataset") -> str:
     """`1 dataset`, `3 datasets`: a sentence counts the datasets, and a table names them."""
     return f"{n} {one}{'' if n == 1 else 's'}"
+
+
+def listed(names: Sequence[str], most: int = NAMED, by: str = ", ") -> str:
+    """The names joined, the first `most` of them: a text about many names those and counts the rest."""
+    more = f" and {len(names) - most} more" if len(names) > most else ""
+    return by.join(names[:most]) + more
 
 
 def _in_pool(row: dict) -> bool:
@@ -26,13 +33,16 @@ def _voxel(row: dict) -> str:
     return f"{cell} (assumed)" if cell and row.get("assumed") else cell
 
 
-def render_plan_comment(plan: dict, link: str | None, dropped: dict[str, str] | None = None) -> str:
+def render_plan_comment(
+    plan: dict, link: str | None, dropped: dict[str, str] | None = None, named: int | None = None
+) -> str:
     """The plan as a timeline entry: errors, warnings, the pool as a table (cut at COMMENT_LIMIT), a link to
     the browsable copy of plan.md and plan.json. Each row says the dataset's dimensionality, the estimate of
     what its crops stage (`planned_bytes`, uncompressed), and the lines above the table what a crop of each
     dimensionality is and the estimate for the whole pool. The splits' names stand once, in the table's head:
     every row of a plan has the same ones in the same order, and a row gives its counts alone. `dropped` (record id -> reason) lists datasets that
-    left the pool during sourcing; they are kept out of the table and the count."""
+    left the pool during sourcing; they are kept out of the table and the count. With `named`, that many of
+    them are listed and the rest counted."""
     rows = plan.get("rows") or []
     dropped = dropped or {}
     pool = [row for row in rows if _in_pool(row) and row.get("id") not in dropped]
@@ -56,7 +66,9 @@ def render_plan_comment(plan: dict, link: str | None, dropped: dict[str, str] | 
     if plan.get("warnings"):
         head += ["**Warnings**", "", *(f"- {safe_text(warning)}" for warning in plan["warnings"]), ""]
     if dropped:
-        head += ["**Dropped**", "", *(f"- `{safe_text(rid)}`: {safe_text(why)}" for rid, why in dropped.items()), ""]
+        listed = list(dropped.items())[:named]
+        head += ["**Dropped**", "", *(f"- `{safe_text(rid)}`: {safe_text(why)}" for rid, why in listed)]
+        head += [f"- … and {counted(len(dropped) - len(listed))} more", ""] if len(dropped) > len(listed) else [""]
     tail = render_links({"Full plan": link}) if link else ""
     names = " / ".join((pool[0].get("splits") or {}) if pool else {})
     table = [
@@ -120,7 +132,18 @@ def render_staged(
     count them."""
     served = sum(1 for _, status, _ in datasets if status == "servable")
     lines: list[str] = []
-    budget = COMMENT_LIMIT - 2_000  # room for the head, the groups, the summary and the call to action
+    marks, room, below = [], GROUPS_ROOM, 0
+    for group, (servable, total) in sorted(groups.items()):
+        short = servable / total < min_fraction
+        mark = f"`{safe_text(group)}` {servable}/{total}" + (" **below**" if short else "")
+        if (room := room - len(mark) - 2) >= 0:
+            marks.append(mark)
+        else:
+            below += short
+    if rest := len(groups) - len(marks):
+        marks.append(f"and {rest} more, {below} of them below")
+    # room for the head, the groups, the summary and the call to action
+    budget = COMMENT_LIMIT - 2_000 - sum(len(mark) + 2 for mark in marks)
     for record, status, reason in datasets:
         cut = reason if len(reason) <= 300 else reason[:300] + "…"
         line = f"| `{safe_text(record)}` | {safe_text(status)} | {safe_text(cut)} |"
@@ -132,10 +155,6 @@ def render_staged(
         lines.append(line)
         budget -= len(line) + 1
     rows = "\n".join(lines)
-    marks = ", ".join(
-        f"`{safe_text(group)}` {servable}/{total}" + (" **below**" if servable / total < min_fraction else "")
-        for group, (servable, total) in sorted(groups.items())
-    )
     splits = ", ".join(f"{safe_text(split)} {count}" for split, count in summary.servable.items())
     waiting = f"\nWaiting: {counted(len(summary.waiting))}." if summary.waiting else ""
     if summary.running:
@@ -146,7 +165,7 @@ def render_staged(
         )
     return (
         f"**Staged:** {served} of {len(datasets)} datasets servable.\n\n| dataset | outcome | detail |\n|---|---|---|\n"
-        f"{rows}\n\nWeighting groups against ready.min_fraction {min_fraction:g}: {marks}.\n"
+        f"{rows}\n\nWeighting groups against ready.min_fraction {min_fraction:g}: {', '.join(marks)}.\n"
         f"Volumes servable per split: {splits or 'none'}. On disk: {summary.bytes / 1e6:.1f} MB.{waiting}\n\n"
         + (
             "Next: approve to serve it as it is; the datasets still running join the buffer as they land."
@@ -161,9 +180,17 @@ def render_ready(
 ) -> str:
     """The ready notice: the buffer id, the service and the lines that open the buffer in a trainer; `short` names
     the weighting groups (as "group servable/total") the approve accepted below `min_fraction`."""
-    datasets = "\n".join(f"- `{safe_text(record)}`" for record in servable)
+    lines: list[str] = []
+    room = COMMENT_LIMIT - 4_000  # for the head, the groups approved below their floor and the lines to open it
+    for record in servable:
+        line = f"- `{safe_text(record)}`"
+        if (room := room - len(line) - 1) < 0:
+            lines.append(f"- and {len(servable) - len(lines)} more: the board on the web UI has them all")
+            break
+        lines.append(line)
+    datasets = "\n".join(lines)
     accepted = (
-        f"below ready.min_fraction {min_fraction:g}: {', '.join(safe_text(g) for g in short)}, approved\n\n"
+        f"below ready.min_fraction {min_fraction:g}: {listed([safe_text(g) for g in short])}, approved\n\n"
         if short
         else ""
     )

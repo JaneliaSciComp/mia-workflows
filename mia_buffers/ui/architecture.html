@@ -376,7 +376,7 @@ the round serves them as a buffer version.</p>
 <tr><td><code>cancelled</code>, <code>stopped</code> or <code>retired</code></td><td>The timeline records why work ended. A new buffer plan produces a new buffer version ID rather than editing the old training history.</td></tr>
 </tbody></table>
 <p>
-  Quota and lock waits use a shared timer with backoff rather than one busy loop per record. Before approval,
+  A record that waits for a host, a lock or the quota is an entry of the round's waiting list and has no timer of its own. Before approval,
   <code>sourcing.dataset_timeout_days</code> bounds waits for groups with nothing available. When nothing can serve,
   there is no partial pool to approve.
 </p>
@@ -1020,10 +1020,19 @@ open and close is a round trip.</p></li>
 </ul>
 <h3 id="architecture-parallelism">A round's jobs</h3>
 <ul>
-<li><b><code>sourcing.parallel</code> stage jobs run at a time</b>, the heaviest datasets first. A dataset that waits for a lock, for
-quota or for a host holds no slot.</li>
+<li><b>A round runs as many stage jobs at a time as its root may run jobs</b> (<code>max_concurrent_jobs</code>), the heaviest
+datasets first. A dataset that waits for a lock, for quota or for a host holds nothing.</li>
 <li><b>Each job takes a slot on every host it is given.</b> buffer-api counts the slots of a host over all rounds, and a job that finds a
-host full waits with nothing in hand. When a job ends, takes a slot or gives up its wait, buffer-api tells the round that comes next on its hosts to look for a free slot.</li>
+host full waits with nothing in hand. When a job ends, takes a slot or gives up its wait, buffer-api tells the dataset or snippet round that comes next on its hosts to look for a free slot.</li>
+<li><b>A buffer round's waiting datasets are a list in the ledger.</b> One activity asks buffer-api for the round's turn every 30
+seconds, and buffer-api gives the list's datasets their reservations, heaviest first. Temporal records an activity's start and end and
+nothing between, so a round that waits for weeks writes nothing to its history.</li>
+<li><b>A dataset is a few activities that can each run again as a whole:</b> its binding read with up to 200 others, its start, the
+wait for its job, its report and registration. A pyramid on disk is registered with up to 50 others in one.</li>
+<li><b>A round's progress is in the workflow's state</b>, one row per dataset that says what the dataset holds: nothing, a
+reservation or a job. So a round goes on in a new Temporal run whenever its history is long, with its jobs running, and every round
+begins in a run of its own. Temporal ends a run at 51,200 events; a round hands over at 10,000. A pool is at most 3,000 datasets:
+the state names a dataset by its position in the round's plan, and a worker replays a run of that many in good time.</li>
 <li><b>The staged gate opens at <code>ready.finished_weight</code></b> of the sampling weight in play, so approval can precede the slowest datasets. They can join later.</li>
 </ul>
 <h3 id="architecture-throughput">A trainer's reads</h3>

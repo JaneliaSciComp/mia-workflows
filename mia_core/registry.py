@@ -220,10 +220,17 @@ class Registry:
     # --- a buffer's status board, events and lifecycle ------------------------------------------
 
     def put_buffer_dataset(
-        self, buffer: str, record: str, status: str, reason: str = "", job: str | None = None, at: float | None = None
+        self,
+        buffer: str,
+        record: str,
+        status: str,
+        reason: str | None = "",
+        job: str | None = None,
+        at: float | None = None,
     ) -> dict:
         """Put the record's row on the buffer's board; `at`: when the status was decided (now, when None). The
-        board keeps the row decided last and returns the one it holds."""
+        board keeps the row decided last and returns the one it holds. `reason` None: the writer knows the
+        status alone, and a row that has it keeps its reason and its job."""
         path = f"/buffers/{quote(buffer, safe='')}/datasets/{quote(record, safe='')}"
         return self.request("PUT", path, json={"status": status, "reason": reason, "job": job, "at": at})
 
@@ -403,6 +410,54 @@ class Registry:
             "staged_bytes": staged_bytes,
         }
         return self.request("POST", f"/budgets/{quote(root, safe='')}/settle", json=body)
+
+    def open_turns(
+        self,
+        root: str,
+        name: str,
+        generation: int,
+        joined: Sequence[Mapping[str, object]] = (),
+        left: Sequence[str] = (),
+        whole: bool = False,
+        closed: bool = False,
+    ) -> dict:
+        """Write, change or close the waiting list `name` of a round: {stale, generation, released, hosts}.
+        `joined` are the jobs that wait from now on, each {reservation, kind, hosts, weight, record, dataset}; `left` the
+        reservations that wait no longer; `whole` says `joined` is the list; `closed` ends it for good and
+        releases what it gave and nobody started. A generation below the list's is `stale`."""
+        body = {"name": name, "generation": generation, "joined": [dict(job) for job in joined], "left": list(left)}
+        body |= {"whole": whole, "closed": closed}
+        return self.request("POST", f"/budgets/{quote(root, safe='')}/turns", json=body)
+
+    def turn(
+        self, root: str, name: str, generation: int, caps: dict[str, float], skip: Sequence[str] = (), give: bool = True
+    ) -> dict:
+        """Ask for the turn of the waiting list's jobs: {stale, jobs, hosts}. `jobs` says of each its `state`
+        (`open`, `waiting`, `closed`, `refused`) with the `reason` and the `host` of a wait, its `dataset` and whether it is `online`.
+        `skip` are the jobs that could not start now whatever is free; an ask that does not `give` only says
+        what the list holds."""
+        body = {"name": name, "generation": generation, "caps": caps, "skip": list(skip), "give": give}
+        return self.request("POST", f"/budgets/{quote(root, safe='')}/turn", json=body)
+
+    def turn_started(self, root: str, name: str, reservation_id: str) -> None:
+        """The job of a reservation the waiting list gave was submitted."""
+        body = {"name": name, "reservation_id": reservation_id}
+        self.request("POST", f"/budgets/{quote(root, safe='')}/started", json=body)
+
+    def release(self, root: str, reservation_id: str) -> list[str]:
+        """Give back a reservation whose job was never started: the hosts whose slots it held."""
+        body = {"reservation_id": reservation_id}
+        return self.request("POST", f"/budgets/{quote(root, safe='')}/release", json=body)["hosts"]
+
+    def reservation(self, root: str, reservation_id: str) -> str:
+        """What the reservation is: `open`, `closed` or `unknown`."""
+        body = {"reservation_id": reservation_id}
+        return self.request("POST", f"/budgets/{quote(root, safe='')}/reservation", json=body)["state"]
+
+    def held_hosts(self, root: str, reservation_id: str) -> list[str]:
+        """The hosts the reservation holds a slot on now."""
+        body = {"reservation_id": reservation_id}
+        return self.request("POST", f"/budgets/{quote(root, safe='')}/reservation", json=body)["hosts"]
 
     def budget(self, root: str) -> dict | None:
         return self._lookup(f"/budgets/{quote(root, safe='')}")

@@ -8,6 +8,7 @@ ledger, this module only turns (volumes, split, rng) into one crop descriptor wi
 
 from __future__ import annotations
 
+import itertools
 import random
 from collections import Counter
 from dataclasses import dataclass, field
@@ -134,16 +135,87 @@ def servable(volumes: list[Volume], split: str) -> list[Volume]:
 
 
 def _drawable(volumes: list[Volume], split: str) -> list[Volume]:
-    """The servable volumes `draw_frozen` can pick: a weight of 0 or less is never drawn (`choices` would raise once
+    """The servable volumes a draw can pick: a weight of 0 or less is never drawn (`choices` would raise once
     only such volumes have candidates left)."""
     return [volume for volume in servable(volumes, split) if volume.weight > 0]
 
 
 def capacity(volumes: list[Volume], split: str) -> int | None:
-    """How many crops `draw_frozen` yields for the split before it runs out: every candidate of a drawable volume, or
+    """How many crops `FrozenDraws` yields for the split before it runs out: every candidate of a drawable volume, or
     None (no end) when a drawable volume without samples serves it."""
     drawable = _drawable(volumes, split)
     return None if any(not volume.samples for volume in drawable) else sum(len(v.samples[split]) for v in drawable)
+
+
+class Draws:
+    """The crops of one request, drawn one after another with replacement. The volumes that can be drawn and
+    their summed weights are made once: `random.choices` picks from summed weights as it does from weights,
+    so a seeded sequence does not depend on how many crops a request asks for."""
+
+    def __init__(self, volumes: list[Volume], split: str, *, patch: int, levels: list[int], channels: int | str):
+        self.split, self.patch, self.levels, self.channels = split, patch, levels, channels
+        self.choices = _drawable(volumes, split)
+        self.summed = list(itertools.accumulate(volume.weight for volume in self.choices))
+
+    def draw(self, rng: random.Random) -> dict | None:
+        """One crop descriptor (without seq), or None when no volume of a weight above 0 serves the split."""
+        if not self.choices:
+            return None
+        volume = rng.choices(self.choices, cum_weights=self.summed)[0]
+        return self._crop(rng, volume, self._candidate(rng, volume))
+
+    def _candidate(self, rng: random.Random, volume: Volume) -> int | None:
+        return rng.randrange(len(volume.samples[self.split])) if volume.samples else None
+
+    def _crop(self, rng: random.Random, volume: Volume, index: int | None) -> dict:
+        return _crop(rng, volume, self.split, index, patch=self.patch, levels=self.levels, channels=self.channels)
+
+
+class FrozenDraws(Draws):
+    """The crops of one frozen list, drawn one after another without replacement: a volume by weight among
+    those with a candidate that is not used (a volume without samples always has one), then such a candidate
+    uniformly. The caller says which candidates the list holds (`use`). A volume whose last one is used keeps
+    its place with a weight of 0: the sums after it are those of a list made without it, so it is drawn no
+    more and every other volume is drawn as from that list."""
+
+    def __init__(self, volumes: list[Volume], split: str, *, patch: int, levels: list[int], channels: int | str):
+        super().__init__(volumes, split, patch=patch, levels=levels, channels=channels)
+        self.lengths = {volume.id: len(volume.samples[split]) for volume in self.choices if volume.samples}
+        self.place = {volume.id: at for at, volume in enumerate(self.choices)}
+        self.weights = [volume.weight for volume in self.choices]
+        self.left = len(self.choices)  # the volumes with a candidate that is not used
+        self.used: set[tuple[str, int]] = set()
+        self.taken: Counter[str] = Counter()
+
+    def draw(self, rng: random.Random) -> dict | None:
+        """One crop descriptor (without seq) whose candidate is not used, or None when nothing is left.
+        Whether it is None does not depend on `rng`."""
+        if not self.left:
+            return None
+        at = self.place[rng.choices(self.choices, cum_weights=self.summed)[0].id]
+        while not self.weights[at]:  # a pick at the very end of the sums is the last volume: the last one left
+            at -= 1
+        volume = self.choices[at]
+        return self._crop(rng, volume, self._candidate(rng, volume))
+
+    def _candidate(self, rng: random.Random, volume: Volume) -> int | None:
+        if not volume.samples:
+            return None
+        return rng.choice([i for i in range(self.lengths[volume.id]) if (volume.id, i) not in self.used])
+
+    def use(self, volume_id: str, index: int) -> None:
+        """The candidate is in the list."""
+        if (volume_id, index) in self.used:
+            return
+        self.used.add((volume_id, index))
+        if not 0 <= index < self.lengths.get(volume_id, 0):
+            return
+        self.taken[volume_id] += 1
+        if self.taken[volume_id] == self.lengths[volume_id]:
+            at = self.place[volume_id]
+            self.weights[at], self.left = 0.0, self.left - 1
+            again = itertools.accumulate(self.weights[at:], initial=self.summed[at - 1] if at else 0.0)
+            self.summed[at:] = itertools.islice(again, 1, None)  # the sum before it comes first
 
 
 def draw(
@@ -151,38 +223,7 @@ def draw(
 ) -> dict | None:
     """One crop descriptor (without seq) for the split, with replacement, or None when no volume of a weight
     above 0 serves it."""
-    choices = _drawable(volumes, split)
-    if not choices:
-        return None
-    volume = rng.choices(choices, weights=[v.weight for v in choices])[0]
-    index = rng.randrange(len(volume.samples[split])) if volume.samples else None
-    return _crop(rng, volume, split, index, patch=patch, levels=levels, channels=channels)
-
-
-def draw_frozen(
-    rng: random.Random,
-    volumes: list[Volume],
-    split: str,
-    used: set[tuple[str, int]],
-    *,
-    patch: int,
-    levels: list[int],
-    channels: int | str,
-) -> dict | None:
-    """One crop descriptor (without seq) whose (volume, candidate) is not in `used`, or None when nothing is left: a
-    volume by weight among the positive-weight ones with an unused candidate (a volume without samples always has
-    one), then an unused candidate uniformly. Whether it returns None does not depend on `rng`."""
-    served = _drawable(volumes, split)
-    lengths = {volume.id: len(volume.samples[split]) for volume in served if volume.samples}
-    taken = Counter(volume_id for volume_id, index in used if 0 <= index < lengths.get(volume_id, 0))
-    choices = [volume for volume in served if not volume.samples or taken[volume.id] < lengths[volume.id]]
-    if not choices:
-        return None
-    volume = rng.choices(choices, weights=[v.weight for v in choices])[0]
-    index = None
-    if volume.samples:
-        index = rng.choice([i for i in range(lengths[volume.id]) if (volume.id, i) not in used])
-    return _crop(rng, volume, split, index, patch=patch, levels=levels, channels=channels)
+    return Draws(volumes, split, patch=patch, levels=levels, channels=channels).draw(rng)
 
 
 def _crop(

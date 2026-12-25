@@ -429,8 +429,16 @@ def _depth_2d(f: Facts, array: ArrayFacts) -> int:
     return max(f.n_items, array.planes) // f.n_items if array.planes > 1 else 1
 
 
-def _group_key(row: Row, level: str) -> str:
-    return {"modality": row.modality_group, "organism": row.organism, "dims": row.dims}.get(level, row.id) or "none"
+def _group_key(row: Row | dict, level: str) -> str:
+    """The weighting group of a plan's row at `level`: the row as planned, or as the plan's file holds it."""
+    name = {"modality": "modality_group", "organism": "organism", "dims": "dims"}.get(level, "id")
+    return (row[name] if isinstance(row, dict) else getattr(row, name)) or "none"
+
+
+def pool_of(plan: dict) -> list[dict]:
+    """The pool of a stored plan, in the plan's order: the rows a round sources. A dataset's place in this list
+    is its position in the round."""
+    return [row for row in plan["rows"] if row["admitted"] and (row.get("fit") or {}).get("ok")]
 
 
 def weights(rows: list[Row], over: Sequence[str], temperature: float) -> dict[str, float]:
@@ -614,6 +622,15 @@ def _planned(
     return expected, planned_bytes, unknown
 
 
+# The datasets a round's pool may hold: the largest pool a round was run with and measured at. Every payload
+# of such a round is under a MiB (`tests/test_buffers_state.py` builds each at its largest), a round of this
+# many ends with each dataset settled once, and a worker replays a run of it in under half of the ten seconds
+# Temporal gives a workflow task (`test_a_round_of_the_largest_pool`, run before this number is raised).
+# ponytail: a run holds a row and a waiting coroutine for each dataset, so a replay's time follows the pool;
+# a round whose datasets' progress is in the ledger lifts the limit.
+MAX_POOL = 3000
+
+
 def _some(ids: list[str], limit: int = 5) -> list[str]:
     """The first few ids with a count of the rest, so an error stays one readable line."""
     return ids if len(ids) <= limit else [*ids[:limit], f"… {len(ids) - limit} more"]
@@ -624,6 +641,8 @@ def _policy_errors(pool: list[Row], spec: Spec, expected: dict[str, float]) -> l
     errors: list[str] = []
     if not pool:
         return ["no dataset admitted"]
+    if len(pool) > MAX_POOL:
+        errors.append(f"the pool holds {len(pool)} datasets and a round holds at most {MAX_POOL}: narrow the selection")
     channel_policy = spec.sampling.patch.c
     if channel_policy == "all":
         by_count: dict[int, list[str]] = {}
