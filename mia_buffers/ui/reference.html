@@ -2343,6 +2343,9 @@ second asks buffer-api again under the lock and registers the rebuilt pyramid as
 weight.</p>
 <p>Val and test lists are drawn from the candidates without replacement, so a list can run out. The response then
 says <code>exhausted</code>, and the candidates available cap <code>size</code>.</p>
+<p>A request draws all its crops from lists made once: the volumes that can be drawn and their summed weights
+(<code>Draws</code> and <code>FrozenDraws</code> in <code>mia_buffers/sampler.py</code>). A seeded sequence does not
+depend on how many crops a request asks for, and nothing is kept between requests.</p>
 <h3 id="reference-normalisation-statistics">Normalisation statistics</h3>
 <p>By default each patch is scaled by its own percentiles. A definition can ask for bounds taken over a whole volume or
 dataset. The stage job records a sample of values for that.</p>

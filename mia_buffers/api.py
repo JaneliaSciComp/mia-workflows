@@ -86,7 +86,7 @@ from .models import job_of, subject_of
 from .peek import Peeker, PeekFailed
 from .plan import bound_access, bound_labels, bound_scales, bound_shapes, build_plan, crop_text, human_bytes
 from .repair import CATALOG, WORK_DIR
-from .sampler import Level, Volume, capacity, draw, draw_frozen, fits, misplaced, of_dims, servable
+from .sampler import Draws, FrozenDraws, Level, Volume, capacity, draw, fits, misplaced, of_dims, servable
 from .spec import DIMS, SpecError, load_prep_text, load_spec_text, shape_errors, spec_text_hash
 from .specmap import facts
 from .status import counted
@@ -3438,11 +3438,8 @@ class BufferService:
             if buffer not in self._rng:  # seed from what the ledger already served, so a restart draws fresh crops
                 self._rng[buffer] = random.Random(f"{config.seed}:{self.ledger.max_seq(buffer)}")
             rng = self._rng[buffer]
-            descriptors = [
-                d
-                for _ in range(n)
-                if (d := draw(rng, volumes, split, patch=config.patch, levels=config.levels, channels=config.channels))
-            ]
+            draws = Draws(volumes, split, patch=config.patch, levels=config.levels, channels=config.channels)
+            descriptors = [d for _ in range(n) if (d := draws.draw(rng))]
         if not descriptors:
             return self._no_content(buffer)
         return 200, {"descriptors": self.ledger.record_draws(buffer, consumer_id, descriptors)}, {}
@@ -3487,17 +3484,17 @@ class BufferService:
             end = min(start + n, size)
             if len(frozen) < end:
                 rng = random.Random(f"{config.seed}:{split}")
-                used: set[tuple[str, int]] = set()
+                draws = FrozenDraws(volumes, split, patch=patch, levels=levels, channels=channels)
                 fresh = []
                 for index in range(end):  # replay the whole prefix so the list never depends on request order
-                    d = draw_frozen(rng, volumes, split, used, patch=patch, levels=levels, channels=channels)
+                    d = draws.draw(rng)
                     if d is None:  # a defence: unreachable while the candidates are unchanged (capacity caps end)
                         break
                     entry = frozen[index] if index < len(frozen) else {**d, "seq": index}
                     if index >= len(frozen):
                         fresh.append(entry)
                     if "candidate" in entry:
-                        used.add((entry["volume"], entry["candidate"]))
+                        draws.use(entry["volume"], entry["candidate"])
                 self.ledger.extend_frozen(buffer, split, fresh)
                 frozen += fresh
         return 200, {"descriptors": frozen[start:end], "size": size, "exhausted": exhausted}, {}
