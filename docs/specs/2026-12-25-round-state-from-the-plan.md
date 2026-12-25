@@ -1,6 +1,7 @@
 # MIA: a round's state holds what differs from its plan — Spec
 
-**Status:** v0.2 · 2026-12-25 · draft, not approved, nothing built. The direction is the user's (2026-12-25):
+**Status:** v0.2 · 2026-12-25 · approved 2026-12-25 with the defaults of §9; nothing built yet. The direction
+is the user's (2026-12-25):
 a buffer must hold more than 1,000 datasets, and soon. This is the short way there. It changes the round of
 [buffer round history](2026-12-23-buffer-round-history.md) v0.6 (branch `round-batches`, not yet released)
 before that round runs anywhere. [Large pools](2026-12-25-large-pools.md) v0.1 is the long way: it moves a
