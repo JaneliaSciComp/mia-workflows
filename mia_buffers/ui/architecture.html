@@ -1031,8 +1031,8 @@ nothing between, so a round that waits for weeks writes nothing to its history.<
 wait for its job, its report and registration. A pyramid on disk is registered with up to 50 others in one.</li>
 <li><b>A round's progress is in the workflow's state</b>, one row per dataset that says what the dataset holds: nothing, a
 reservation or a job. So a round goes on in a new Temporal run whenever its history is long, with its jobs running, and every round
-begins in a run of its own. Temporal ends a run at 51,200 events; a round hands over at 10,000. A pool is at most 1,000 datasets,
-which keeps the state under Temporal's limit for one payload.</li>
+begins in a run of its own. Temporal ends a run at 51,200 events; a round hands over at 10,000. A pool is at most 3,000 datasets:
+the state names a dataset by its position in the round's plan, and a worker replays a run of that many in good time.</li>
 <li><b>The staged gate opens at <code>ready.finished_weight</code></b> of the sampling weight in play, so approval can precede the slowest datasets. They can join later.</li>
 </ul>
 <h3 id="architecture-throughput">A trainer's reads</h3>

@@ -105,7 +105,10 @@ Every worker re-reads the file before each job.</li>
 </ul>
 <p><code>max_usd</code> is money paid. An agent job is reserved at its per-run cap. It is settled at the cost that
 Claude Code reports for it (<code>JobDone.cost_usd</code>, list price). Both amounts are multiplied by
-<code>autonomy.price_factor</code>. A job whose cost nobody read keeps its reservation as its cost.</p></li>
+<code>autonomy.price_factor</code>. A job whose cost nobody read keeps its reservation as its cost.</p>
+<p>A buffer round's request is its buffer, and it launches a stage job for each dataset it stages. A pool may
+hold 3,000 datasets, so <code>max_jobs</code> and <code>max_fetch_bytes</code> are set for the largest pool the
+installation plans: a round that reaches one of them fails every dataset it has yet to start.</p></li>
 <li><p><b>How many jobs read one host at once is in <code>network.host_slots</code>.</b></p>
 <p>Every job that reads a dataset's files holds a slot on each host it is given. <code>start</code> (3) is a host's
 limit, and <code>max</code> (12) is the most any host gets. buffer-api learns a limit for each host from how long

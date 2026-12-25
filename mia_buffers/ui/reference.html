@@ -1011,10 +1011,11 @@ and the worker agree on &quot;prepared&quot;.</li>
 </ul>
 <p>The plan has one row per record that the selection admitted. The rest are a count per rule under
 <code>excluded</code>. A record that fits but is not prepared is out with the rule <code>not prepared</code>.</p>
-<p>A pool of more than 1,000 datasets is an error of the plan (<code>MAX_POOL</code> in
-<code>mia_buffers/plan.py</code>), and the designer's plan says so before a round exists. A round keeps a row for
-each dataset in its workflow's state (<a href="#reference-a-round-and-its-runs">A round and its runs</a>), and
-Temporal takes that state as one payload of at most 2 MB.</p>
+<p>A pool of more than 3,000 datasets is an error of the plan (<code>MAX_POOL</code> in
+<code>mia_buffers/plan.py</code>), and the designer's plan says so before a round exists. It is the largest pool a
+round was run with and measured at: each payload a round hands Temporal stays under a MiB, and a worker that
+takes a run over replays it in under half of the ten seconds Temporal gives a workflow task
+(<a href="#reference-a-round-and-its-runs">A round and its runs</a>).</p>
 <h3 id="reference-how-the-plan-fits-a-record">How the plan fits a record</h3>
 <p>A record is in the plan only when its arrays can hold the footprint of a crop: the box that the crop's coarsest
 level reads.</p>

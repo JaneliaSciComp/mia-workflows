@@ -622,12 +622,13 @@ def _planned(
     return expected, planned_bytes, unknown
 
 
-# The datasets a round's pool may hold. A round's state is one Temporal payload, which Temporal refuses over
-# 2 MB: with the longest rows the system writes, the state of this many is under half of that
-# (`test_the_state_of_the_largest_pool_...` builds it and fails when it is not).
-# ponytail: every dataset's row is in the workflow's state; a state that names its datasets and reads their
-# rows from the ledger lifts the limit.
-MAX_POOL = 1000
+# The datasets a round's pool may hold: the largest pool a round was run with and measured at. Every payload
+# of such a round is under a MiB (`tests/test_buffers_state.py` builds each at its largest), a round of this
+# many ends with each dataset settled once, and a worker replays a run of it in under half of the ten seconds
+# Temporal gives a workflow task (`test_a_round_of_the_largest_pool`, run before this number is raised).
+# ponytail: a run holds a row and a waiting coroutine for each dataset, so a replay's time follows the pool;
+# a round whose datasets' progress is in the ledger lifts the limit.
+MAX_POOL = 3000
 
 
 def _some(ids: list[str], limit: int = 5) -> list[str]:

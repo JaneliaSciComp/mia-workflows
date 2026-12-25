@@ -1,6 +1,6 @@
 # MIA: a round's state holds what differs from its plan — Spec
 
-**Status:** v0.2 · 2026-12-25 · approved 2026-12-25 with the defaults of §9; steps 1 to 3 of §8 are built on `round-batches` (§13). The direction
+**Status:** v0.2 · 2026-12-25 · approved 2026-12-25 with the defaults of §9; built on `round-batches`, and `MAX_POOL` is 3,000 (§13, §14). The direction
 is the user's (2026-12-25):
 a buffer must hold more than 1,000 datasets, and soon. This is the short way there. It changes the round of
 [buffer round history](2026-12-23-buffer-round-history.md) v0.6 (branch `round-batches`, not yet released)
@@ -301,6 +301,9 @@ By the review's numbers the ask for a turn passes at 2,500 and is at the bound a
 - The keeper sends its signals in pieces from the release on. A run from before takes them as it takes one.
 - `MAX_POOL` is raised in the release that carries the results of §5 and §7.9, for rounds and for the
   designer's preview together.
+- A buffer round launches a stage job for each dataset it stages, under its buffer as the root. An
+  installation that plans a pool of thousands sets `autonomy.root.max_jobs` (200 by default) and
+  `max_fetch_bytes` for it: a round that reaches one fails every dataset it has yet to start.
 
 ## 11. What large pools keeps of this, and what it replaces
 
@@ -348,3 +351,82 @@ twelve bytes each. Four things in §4 are as they are because of it:
 What the list measures at 10,000 datasets: the state 732 kB with every field at its largest; the largest
 arguments 652 kB (`mark_positions`, 50 reasons of 1,000 characters), the largest answer 607 kB
 (`reuse_stages`, 50 reasons).
+
+Two things of §4.7 and §7 are as they are because of what step 5 of §8 measured (§14):
+
+- **The longest workflow task is a replay, and its bound is Temporal's.** §4.7 asked that no workflow task
+  take over one second, to stay clear of the two seconds after which the Python worker reports a task as
+  stuck. That report is about one step of a run, and no step comes near it (the longest is 0.16 s at 3,000
+  datasets). The task that grows with the pool is another one: a worker that does not hold a run (after a
+  restart, or after a handover that met an answer on its way) replays the run's whole history in one
+  workflow task, and Temporal gives a workflow task ten seconds. A run that cannot be replayed in that time
+  never goes on. So the limit's third condition is measured as: the replay of the longest run takes under
+  five seconds, and so does every task of the round.
+- **The round of §7.9 and the positions of §7.7 are one round of 3,000 in the suite,** which is the limit:
+  it goes to the staged gate, is approved with a group a dataset, and is told that every pyramid is missing
+  in the keeper's pieces. The quota that fills, the day limit and the cap are a second test of 3,000. The
+  round on demand (`MIA_BUFFERS_SCALE`) adds the replay and writes what it measured.
+
+## 14. What was measured, and the limit
+
+Step 5 of §8, on `round-batches` after `7f01eb7`, on the dev host.
+
+**The round** (§7.9): mock activities, twenty jobs at once as a root's `max_concurrent_jobs` allows, names
+of 80 characters, a weighting group a dataset.
+
+| | 3,000 | 10,000 |
+| --- | ---: | ---: |
+| Every dataset servable, none submitted, registered or settled twice | yes | yes |
+| Runs | 9 | 28 |
+| Events of the longest run | 4,172 | 4,183 |
+| Bytes of the longest run's history | 2.2 MB | 4.3 MB |
+| Largest payload | 216 kB (`read_pool`'s answer) | 220 kB (`set_stage`'s arguments) |
+| The state a run starts with | 57 kB | 165 kB |
+| Replay of the longest run | 2.6 s | 4.8 s |
+| Longest workflow task of the round | 2.1 s | 5.3 s |
+
+- A run hands over at about 4,100 events whatever the pool, where Temporal's server suggests it.
+- The longest task is a replay in both columns (§13). Of the other 1,450 tasks at 3,000 datasets the median
+  takes 15 ms and the longest 0.16 s.
+- A replay's time follows the events of a run times the datasets of the pool. A run keeps a waiting
+  coroutine for each dataset, and Temporal's worker asks each of them at every step whether it may go on;
+  the staged gate sums the pool's weight at every step too (a third of the replay at 3,000). Neither is
+  changed here: with a dataset's progress in the ledger a run holds neither (large pools).
+
+**Outside the workflow** (§5): the worker's activities against a buffer-api with a ledger of its own in a
+temporary directory, never dev's ledger: one catalog record copied to the number of datasets, each prepared,
+bound to one host and one volume.
+
+| What | Bound | 3,000 | 10,000 |
+| --- | --- | ---: | ---: |
+| The `plan` activity, the first at its catalog ref (the sync included) | 10 minutes | 5.1 s | 17.5 s |
+| A record's row in the plan, per lookup | does not grow | 10 µs | 12 µs |
+| One ask for a turn, every dataset waiting for one host | 100 ms | 41 ms | **147 ms** |
+| The whole-board write, statuses alone | 5 minutes | 7.5 s | 40 s |
+| The whole-board write, a reason for every dataset | 5 minutes | 11 s | 84 s |
+| `GET /buffers/<id>/datasets`, whole | one second | 27 ms | 86 ms |
+| The same, one page of 50 as the page asks | one second | 27 ms | 80 ms |
+| A request for 1,024 crops after a change of the volumes (their read included) | 100 ms | 70 ms | **266 ms** |
+| A request for 1,024 crops otherwise | 100 ms | 14 ms | 15 ms |
+| A request for 1,024 crops of a frozen list | 100 ms | 29 ms | 34 ms |
+| The same when every draw uses up a volume | 100 ms | 45 ms | **152 ms** |
+| The staged gate's summary, reasons included | 5 minutes | 35 ms | 0.1 s |
+| A keeper pass over two assets a dataset | 25 minutes | 1.4 s | 4.6 s |
+
+Also measured, with no bound in §5:
+
+- Reading the bindings takes 15 ms a dataset: 46 s for 3,000 in 15 activities, 163 s for 10,000 in 50.
+- The first wait for a turn writes the board row of each dataset that waits, one request each: 11 s at
+  3,000 and 64 s at 10,000, with a heartbeat after each row.
+- A board write costs more a row as the board grows (2.5 ms at 3,000, 4 ms at 10,000): buffer-api asks with
+  each row whether the buffer still stages.
+- The page's board was not opened in a browser at this size. It asks for its rows a page at a time, and that
+  request is the row above; the check on dev looks at it.
+- The list of §4.5 at 10,000 datasets: §13.
+
+**The limit is 3,000.** At 3,000 every condition of §4.7 holds. At 10,000 the payloads and the round hold,
+and four things miss: the replay is at its bound, with nothing to spare on a slower or busier host; an ask
+for a turn takes 147 ms under the ledger's lock; a request for crops that reads 10,000 volumes anew takes
+266 ms; a frozen list whose draws each use up a volume takes 152 ms. Each of the four is work for large
+pools, which holds no row and no coroutine for a dataset in a run and reads a dataset's volumes and waits
+by index.
