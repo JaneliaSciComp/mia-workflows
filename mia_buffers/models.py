@@ -20,7 +20,6 @@ RAW_GONE = "pyramid missing and raw cache gone"
 NOT_PREPARED = "not prepared: prepare it first (Prepare these datasets, on the page)"
 REFUSED_ARTIFACT = "staged artifact {artifact} is refused: {why}"
 PAUSED = "paused by the operator (autonomy.pause); `mia resume`, then run it again"
-MAX_REASON = 200  # the characters of a reason a dataset's row keeps in the workflow's state (`plan.MAX_POOL`)
 LOCK_HELD = "raw cache held by {holder}"
 OVER_QUOTA_BY = "raw cache over its quota by {over_by} bytes"
 LOCK_LAPSED = "the record's lock lapsed before the volumes were registered"
@@ -256,6 +255,13 @@ class DatasetStatus:
     step: str = ""
     tries: int = 0  # how many reservations of this stage came to nothing: the next one's id names the try
     job_id: str = ""
+    # Such a round's row says what comes next and holds no text and no history (`plan.MAX_POOL`): `reason`,
+    # `artifact` and `voxel_size_nm` stay empty, and `jobs` names the dataset's one job while it runs or until
+    # the open pass's result has linked it (`in_pass`). The board has the reason and the job of each row, the
+    # timeline every entry. `why` is what the round itself decides by: of a dropped dataset the wait it was
+    # dropped from, of a failed one `go`, `cancelled` or `retired` (it was abandoned) or `raw-gone`.
+    why: str = ""
+    in_pass: bool = False
 
 
 @dataclass
@@ -304,9 +310,9 @@ class BufferState:
     # stage write carries it out (spec job-records §3.6)
     passes: dict[str, int] = field(default_factory=dict)  # stage -> passes begun this round
     pass_stage: str = ""  # the open pass; "" when no result is due
-    # ponytail: one workspace path per job, in a state every stage write carries (a few hundred kB at the 2,000
-    # datasets a sourcing pass is good for); the upgrade is paths relative to the work root
-    pass_jobs: list[str] = field(default_factory=list)  # workspaces of the jobs the open pass submitted
+    # workspaces of the jobs the open pass submitted, in a round from before the steps; a round that works in
+    # steps keeps no such list: the rows the pass has yet to link name them (`DatasetStatus.in_pass`)
+    pass_jobs: list[str] = field(default_factory=list)
     result: str = ""  # what the open pass found
     # A round that sources in steps (spec buffer-round-history): each dataset's row says what it holds, so a
     # run can take the round over. `turns` is its waiting list in the ledger ("" before the first dataset
@@ -354,6 +360,9 @@ class StagedSummary:
     running: list[str] = field(default_factory=list)
     shares: dict[str, float] = field(default_factory=dict)
     finished_weight: float = 1.0
+    # asked for by a round whose rows hold no text: dataset → (status, reason) as the board has them, of the
+    # datasets that are not servable, as many as fit the gate's entry
+    reasons: dict[str, list[str]] = field(default_factory=dict)
 
 
 @dataclass
@@ -486,6 +495,7 @@ class Started:
     workspace: str = ""
     kept: str = ""
     reason: str = ""
+    why: str = ""  # of a `failed` one, the reason the round decides by, if it is one (`DatasetStatus.why`)
 
 
 @dataclass

@@ -220,10 +220,17 @@ class Registry:
     # --- a buffer's status board, events and lifecycle ------------------------------------------
 
     def put_buffer_dataset(
-        self, buffer: str, record: str, status: str, reason: str = "", job: str | None = None, at: float | None = None
+        self,
+        buffer: str,
+        record: str,
+        status: str,
+        reason: str | None = "",
+        job: str | None = None,
+        at: float | None = None,
     ) -> dict:
         """Put the record's row on the buffer's board; `at`: when the status was decided (now, when None). The
-        board keeps the row decided last and returns the one it holds."""
+        board keeps the row decided last and returns the one it holds. `reason` None: the writer knows the
+        status alone, and a row that has it keeps its reason and its job."""
         path = f"/buffers/{quote(buffer, safe='')}/datasets/{quote(record, safe='')}"
         return self.request("PUT", path, json={"status": status, "reason": reason, "job": job, "at": at})
 

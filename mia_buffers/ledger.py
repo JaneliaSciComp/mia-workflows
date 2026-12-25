@@ -338,20 +338,33 @@ class Ledger:
     # --- a buffer's status board, lifecycle events and summary: what the page shows -------------
 
     def put_buffer_dataset(
-        self, buffer: str, record: str, status: str, reason: str = "", job: str | None = None, at: float | None = None
+        self,
+        buffer: str,
+        record: str,
+        status: str,
+        reason: str | None = "",
+        job: str | None = None,
+        at: float | None = None,
     ) -> dict:
         """Put the record's row on the buffer's board and return the row the board then holds. `at`: when the
         writer decided the status (now, when it names none). Board writes are not delivered in the order they
-        were decided, so one decided before the row on the board changes nothing."""
-        row = (record, status, reason, job, time.time() if at is None else at)
+        were decided, so one decided before the row on the board changes nothing. `reason` None: the writer
+        holds the status and no text (a round's whole board, written again): a row that has that status keeps
+        its reason and its job, and one that has another loses both."""
+        keep = reason is None
+        row = (record, status, reason or "", job, time.time() if at is None else at)
         with self._lock:
             # ponytail: two writes decided at the same instant keep the one delivered last; a counter per row
             # from the writer is the upgrade
             self._db.execute(
                 "INSERT INTO buffer_datasets VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (buffer, record) DO UPDATE SET "
-                "status = excluded.status, reason = excluded.reason, job = excluded.job, "
+                "reason = CASE WHEN ? AND buffer_datasets.status = excluded.status "
+                "THEN buffer_datasets.reason ELSE excluded.reason END, "
+                "job = CASE WHEN ? AND buffer_datasets.status = excluded.status "
+                "THEN buffer_datasets.job ELSE excluded.job END, "
+                "status = excluded.status, "
                 "updated_at = excluded.updated_at WHERE excluded.updated_at >= buffer_datasets.updated_at",
-                (buffer, *row),
+                (buffer, *row, keep, keep),
             )
             held = self._db.execute(
                 f"SELECT {', '.join(BOARD_COLUMNS)} FROM buffer_datasets WHERE buffer = ? AND record = ?",

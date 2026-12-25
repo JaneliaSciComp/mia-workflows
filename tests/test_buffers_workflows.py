@@ -5,7 +5,7 @@ import contextlib
 import json
 import os
 import uuid
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -24,7 +24,6 @@ from mia_buffers.models import (
     BACK_ON_DISK,
     LOCK_HELD,
     LOCK_LAPSED,
-    MAX_REASON,
     NO_HOST_SLOT,
     NO_JOB_SLOT,
     NOT_PREPARED,
@@ -175,6 +174,8 @@ class Mocks(Held):
         self.limits = limits or SourcingLimits(2, 120, "http://svc:8765")
         self.raw_ready = raw_ready or {}  # record -> raw_ready's answer; default True
         self.board: list[tuple[str, str]] = []  # (record, status) as mark_dataset received them
+        self.rows: dict[str, tuple[str, str, str | None]] = {}  # record → (status, reason, job) as the board holds it
+        self.fat: list[str] = []  # what a state of a round in steps held that grows with its history (`fat`)
         self.missing = missing  # missing_records' answers in turn (the last repeats); default: every pool record
         # job kind, or a job's workspace name (`stage-<record>`) -> Reservation (default ok)
         self.paused, self.reservations = paused, reservations or {}
@@ -194,7 +195,19 @@ class Mocks(Held):
     def row(self, buffer, record, status, reason="", job=None):
         """A board row an activity of a round's steps writes, recorded as the row `mark_dataset` writes."""
         self.calls.append(("mark_dataset", (buffer, record, status, reason, job)))
+        self.put_row(record, status, reason, job)
+
+    def put_row(self, record, status, reason, job):
+        """A board write as the ledger takes it: one with no reason keeps the row's reason and job while its
+        status is the one written."""
         self.board.append((record, status))
+        held = self.rows.get(record)
+        kept = held is not None and reason is None and held[0] == status
+        self.rows[record] = (status, held[1], held[2]) if kept else (status, reason or "", job)
+
+    def reason(self, record):
+        """The reason the board holds for a dataset: a row of a round that works in steps holds none."""
+        return self.rows[record][1]
 
     def give_turns(self, name, buffer, outside, known):
         """One ask for the turn of the waiting list `name`, as the ledger and `await_turn` answer it together: a
@@ -548,12 +561,14 @@ class Mocks(Held):
             issue: int, stage: str, state: BufferState | None = None, detail: str = "", extra: str = ""
         ) -> None:
             if state and state.pass_stage:  # the write carries the open pass's result (spec job-records §3.6)
-                rec("result", state.pass_stage, state.result, stage, list(state.pass_jobs))
+                rec("result", state.pass_stage, state.result, stage, shown(state))
+            self.fat += fat(state)
             rec("set_stage", stage, detail, extra)
 
         @activity.defn(name="stage_result")
         async def stage_result(issue: int, state: BufferState) -> None:
-            rec("result", state.pass_stage, state.result, None, list(state.pass_jobs))
+            rec("result", state.pass_stage, state.result, None, shown(state))
+            self.fat += fat(state)
 
         @activity.defn(name="comment")
         async def comment(issue: int, body: str, marker: str, jobs: list[str] | None = None) -> str | None:
@@ -705,21 +720,23 @@ class Mocks(Held):
         @activity.defn(name="mark_dataset")
         async def mark_dataset(buffer: str, record: str, status: str, reason: str = "", job: str | None = None) -> None:
             rec("mark_dataset", buffer, record, status, reason, job)
-            self.board.append((record, status))
+            self.put_row(record, status, reason, job)
 
         @activity.defn(name="mark_board")
         async def mark_board(buffer: str, rows: list[list[str | None]]) -> None:
             rec("mark_board", buffer, [tuple(row) for row in rows])
-            self.board.extend((row[0], row[1]) for row in rows)
+            for row in rows:
+                self.put_row(*row)
 
         @activity.defn(name="buffer_event")
         async def buffer_event(buffer_id: str, kind: str, detail: str = "") -> None:
             rec("buffer_event", buffer_id, kind, detail)
 
         @activity.defn(name="staged_summary")
-        async def staged_summary(buffer_id: str) -> StagedSummary:
+        async def staged_summary(buffer_id: str, reasons: bool = False) -> StagedSummary:
             rec("staged_summary", buffer_id)
-            return StagedSummary(servable={"train": 1}, bytes=1000)
+            told = {record: [row[0], row[1]] for record, row in self.rows.items() if row[1]} if reasons else {}
+            return StagedSummary(servable={"train": 1}, bytes=1000, reasons=told)
 
         @activity.defn(name="retire_buffer")
         async def retire_buffer(round_id: str, buffer_id: str) -> dict:
@@ -803,6 +820,24 @@ class Mocks(Held):
         return [a[0] for a in self.of("set_stage")]
 
 
+def fat(state) -> list[str]:
+    """What the state of a round that works in steps holds beyond what comes next: a row's text, its artifact
+    and voxel size, more than its one job, a list of the pass's jobs. Every stage write of every test is
+    looked at (`started`), so the state's size follows the number of datasets and nothing a round does."""
+    if not state.steps:
+        return []
+    rows = [d.record for d in state.datasets if d.reason or d.artifact or d.voxel_size_nm or len(d.jobs) > 1]
+    return [f"{state.stage}: {name}" for name in rows + (["pass_jobs"] if state.pass_jobs else [])]
+
+
+def shown(state) -> list[str]:
+    """The jobs the result of the pass open in `state` links, as `Activities._shown` picks them: a round that
+    works in steps names them on its rows."""
+    if state.steps:
+        return [d.jobs[-1] for d in state.datasets if d.in_pass and d.jobs]
+    return list(state.pass_jobs)
+
+
 def turn(answers, record, default):
     """The next of a record's queued answers (a list; its last one repeats), the one answer, or `default`."""
     queued = answers.get(record, default)
@@ -859,6 +894,7 @@ async def started(env, m, first=None, runner=None, signal="plan", state=None):
             yield h
         finally:
             await h.terminate()
+        assert not m.fat, m.fat
 
 
 async def approve(h, m, eid="12", dt=1):
@@ -998,8 +1034,8 @@ async def test_stage_report_not_ok_fails_dataset_without_registering(env):
         await idle(h, m, "stopped")
         state = await h.query(MiaBuffer.status)
     assert not m.of("register_dataset") and dataset(state, "u937").status == "failed"
-    assert "voxel size unknown" in dataset(state, "u937").reason
-    assert "nothing to serve" in m.of("set_stage")[-1][1] and "u937" in m.of("set_stage")[-1][1]
+    assert "voxel size unknown" in m.reason("u937")
+    assert m.of("set_stage")[-1][1] == "nothing to serve: 1 failed"  # the board and the dataset's entry say why
 
 
 async def test_job_exit_failure_fails_dataset_with_the_reports_errors(env):
@@ -1010,7 +1046,7 @@ async def test_job_exit_failure_fails_dataset_with_the_reports_errors(env):
         await approve(h, m)
         await idle(h, m, "stopped")
         state = await h.query(MiaBuffer.status)
-    reason = dataset(state, "u937").reason
+    reason = m.reason("u937")
     assert dataset(state, "u937").status == "failed" and "exited with code 1" in reason and "zenodo.org" in reason
     assert len(m.of("read_stage")) == 1 and not m.of("register_dataset")
 
@@ -1044,7 +1080,8 @@ async def test_timeout_without_ready_is_stopped(env):
         await until(lambda: m.of("comment_drop"))
         await idle(h, m, "stopped")
     detail = m.of("set_stage")[-1][1]
-    assert "after 6e-05 days" in detail and "bcss" in detail and not m.of("verify_drop")
+    assert detail == "nothing to serve: 1 dropped" and not m.of("verify_drop")  # the board and the entries say why
+    assert "after 6e-05 days" in m.reason("bcss")
 
 
 async def test_timeout_after_ready_changes_nothing(env):
@@ -1217,11 +1254,13 @@ async def test_the_gate_opens_once_the_finished_datasets_carry_enough_of_the_wei
 
 async def test_buffer_api_starting_has_the_whole_board_written_again(env):
     """`write_board` (buffer-api sends it at its start): the run writes every row of its status board again, in
-    one write and as it holds them, so a row the board lost or holds wrongly is the workflow's again."""
+    one write, so a row the board lost or holds wrongly is the workflow's again. The run holds statuses and no
+    text: a row whose status the board has keeps the reason and the job the board holds."""
     m = Mocks()
     async with started(env, m, signal="go") as h:
         await idle(h, m, "staged")
         last = dict(m.board)  # each row as its own last write left it
+        held = m.rows["bcss"]
         writes = len(m.of("mark_board"))
         await h.signal(MiaBuffer.write_board)
         await until(lambda: len(m.of("mark_board")) > writes, m=m)
@@ -1231,8 +1270,30 @@ async def test_buffer_api_starting_has_the_whole_board_written_again(env):
     buffer, rows = m.of("mark_board")[-1]
     assert buffer == "i7-e11" and {row[0]: row[1] for row in rows} == last
     assert last == {"u937": "servable", "bcss": "waiting-drop"}
-    assert {row[0]: row[2] for row in rows} == {d.record: d.reason for d in state.datasets}
-    assert {row[0]: row[3] for row in rows} == {"u937": "/w/i7-e11/stage-u937", "bcss": None}  # a settled row's job
+    assert {(row[2], row[3]) for row in rows} == {(None, None)} and not any(d.reason for d in state.datasets)
+    assert m.rows["u937"] == ("servable", "", "/w/i7-e11/stage-u937")  # the job its own write named
+    assert m.rows["bcss"] == held
+
+
+async def test_a_board_written_again_keeps_what_the_board_holds_of_a_failure(env):
+    """A row holds no text, so the whole-board write names none: the reason and the job of a failed dataset are
+    the board's, and stay."""
+    m = Mocks(plan=ONE_GROUP, refuse={"a": "__raise__"})  # register_dataset raises a non-retryable error for a
+    async with started(env, m, signal="go") as h:
+        await until(lambda: m.of("comment_drop"), m=m)
+        await h.signal(MiaBuffer.dropped, "b")
+        await idle(h, m, "staged")
+        held = m.rows["a"]
+        writes = len(m.of("mark_board"))
+        await h.signal(MiaBuffer.write_board)
+        await until(lambda: len(m.of("mark_board")) > writes, m=m)
+        await settled(h, m)
+        state = await h.query(MiaBuffer.status)
+    assert held[0] == "failed" and "boom" in held[1] and held[2] == "/w/i7-e11/stage-a"
+    assert ("a", "failed", None, None) in m.of("mark_board")[-1][1] and m.rows["a"] == held
+    assert not dataset(state, "a").jobs  # the result of its pass linked the job, and the board names it
+    (gate,) = [args for args in m.of("set_stage") if args[0] == "staged"]
+    assert "boom" in gate[2]  # the gate's entry says why, in the board's words
 
 
 async def at(m, stage):
@@ -1359,7 +1420,8 @@ async def test_a_cancel_at_an_open_gate_kills_the_job_that_still_runs(env):
     (job,) = [a[0] for a in m.of("await") if a[1].endswith("stage-b")]
     assert m.of("kill_job") == [(job,)] and m.of("retire_buffer") == [("i7-e11",)]
     assert dataset(state, "a").status == "servable"
-    assert (dataset(state, "b").status, dataset(state, "b").reason) == ("failed", "abandoned: the round was cancelled")
+    assert (dataset(state, "b").status, m.reason("b")) == ("failed", "abandoned: the round was cancelled")
+    assert dataset(state, "b").why == "cancelled"
 
 
 async def test_approve_while_sourcing_is_refused_and_not_reused(env):
@@ -1706,7 +1768,7 @@ async def test_activity_failure_fails_only_that_dataset(env):
         await h.signal(MiaBuffer.dropped, "b")
         await ready(h, m)  # b alone is half the group
         state = await h.query(MiaBuffer.status)
-    assert dataset(state, "a").status == "failed" and "boom" in dataset(state, "a").reason
+    assert dataset(state, "a").status == "failed" and "boom" in m.reason("a")
     assert dataset(state, "b").status == "servable" and "stopped" not in m.stages
 
 
@@ -1741,8 +1803,9 @@ async def test_timeout_drops_waiting_datasets_and_may_reach_ready(env):
         await ready(h, m)
         state = await h.query(MiaBuffer.status)
     bcss = dataset(state, "bcss")
-    assert bcss.status == "dropped" and "after 6e-05 days" in bcss.reason and "waiting-drop" in bcss.reason
-    assert m.of("comment_plan")[-1][1] == {"bcss": bcss.reason} and "stopped" not in m.stages
+    assert (bcss.status, bcss.why, bcss.reason) == ("dropped", "waiting-drop", "")  # the row says what it waited for
+    assert m.reason("bcss") == "still waiting-drop after 6e-05 days"
+    assert m.of("comment_plan")[-1][1] == {"bcss": m.reason("bcss")} and "stopped" not in m.stages
     assert state.ready and dataset(state, "u937").status == "servable"
 
 
@@ -1824,7 +1887,7 @@ async def test_two_buffers_one_record_second_waits_then_reuses(env):
         await approve(h, m)
         waiting = await waits_on_lock(h, "u937")
         await settled(h, m)
-        assert "raw cache held by mia-buffers i9-e9 rec" in waiting.reason
+        assert "raw cache held by mia-buffers i9-e9 rec" in m.reason("u937") and not waiting.reason
         assert not m.of("take_lock") and not m.asked  # the wait looks at the lock's holder and asks for no slot
         m.locks["u937"] = LockTaken(True)
         await env.sleep(timedelta(minutes=1))
@@ -1880,7 +1943,7 @@ async def test_a_stage_over_its_byte_cap_fails_the_dataset_with_the_harness_mess
         await approve(h, m)
         await idle(h, m, "stopped")
         state = await h.query(MiaBuffer.status)
-    assert dataset(state, "u937").status == "failed" and over in dataset(state, "u937").reason
+    assert dataset(state, "u937").status == "failed" and over in m.reason("u937")
     assert len(m.of("submit")) == 1 and m.of("release_lock") == [("raw", "u937", OWNER)]
     (failed,) = [c for c in m.of("comment") if c[1].endswith("u937 failed")]
     assert failed[2] == ["/w/i7-e11/stage-u937"]  # the entry that reports the job links it
@@ -1894,7 +1957,7 @@ async def test_blocked_waits_for_quota_then_stages(env):
         await approve(h, m)
         blocked = await waits_on_lock(h, "u937", "blocked")
         await settled(h, m)
-        assert blocked.reason == "raw cache over its quota by 5 bytes"
+        assert m.reason("u937") == "raw cache over its quota by 5 bytes" and not blocked.reason
         assert not m.asked and not m.of("take_lock") and not m.of("submit")
         m.quotas["u937"] = QuotaCheck(True)
         await env.sleep(timedelta(minutes=1))
@@ -1915,7 +1978,7 @@ async def test_a_cache_that_filled_before_the_start_gives_the_reservation_back_a
         await until(lambda: m.of("release"), m=m)
         blocked = await waits_on_lock(h, "u937", "blocked")
         await settled(h, m)
-        assert (blocked.reason, blocked.tries) == ("raw cache over its quota by 5 bytes", 1)
+        assert (m.reason("u937"), blocked.tries) == ("raw cache over its quota by 5 bytes", 1)
         assert m.of("release") == [(first,)] and not m.of("submit")
         assert order(m, "take_lock", "release_lock") == ["take_lock", "release_lock"]  # nothing in hand
         m.quotas["u937"] = QuotaCheck(True)
@@ -1937,7 +2000,7 @@ async def test_a_dataset_refused_a_host_waits_with_nothing_in_hand_and_is_starte
     async with started(env, m, signal="go") as h:
         waiting = await waits_on_lock(h, "u937", "waiting-slot")
         await settled(h, m)
-        assert waiting.reason == NO_HOST_SLOT.format(host="zenodo.org")
+        assert m.reason("u937") == NO_HOST_SLOT.format(host="zenodo.org") and not waiting.reason
         assert not m.of("take_lock") and not m.of("submit")
         m.reservations["stage"] = Reservation(True)
         await env.sleep(timedelta(minutes=1))
@@ -2091,7 +2154,7 @@ async def test_a_dataset_that_comes_to_wait_for_the_quota_after_the_day_limit_is
         await waits_on_lock(h, "second", "dropped")
         await settled(h, m)
         state = await h.query(MiaBuffer.status)
-    assert sorted((d.status, d.reason) for d in state.datasets) == [
+    assert sorted((d.status, m.reason(d.record)) for d in state.datasets) == [
         ("dropped", "still blocked after 6e-05 days"),
         ("servable", ""),
     ]
@@ -2105,9 +2168,9 @@ async def test_a_job_over_the_roots_jobs_at_once_waits_with_nothing_in_hand(env)
     over = Reservation(False, "root o/buffers#7: 20 jobs running, max_concurrent_jobs 20", wait=True)
     m = Mocks(plan=ONLY_U937, reservations={"stage": over})
     async with started(env, m, signal="go") as h:
-        waiting = await waits_on_lock(h, "u937", "waiting-slot")
+        await waits_on_lock(h, "u937", "waiting-slot")
         await settled(h, m)
-        assert waiting.reason == over.reason and not m.of("take_lock") and not m.of("submit")
+        assert m.reason("u937") == over.reason and not m.of("take_lock") and not m.of("submit")
         m.reservations["stage"] = Reservation(True)
         await env.sleep(timedelta(minutes=1))
         await idle(h, m, "staged")
@@ -2150,7 +2213,7 @@ async def test_timeout_drops_a_blocked_dataset_that_holds_no_lock(env):
         await approve(h, m)
         await idle(h, m, "stopped")
         state = await h.query(MiaBuffer.status)
-    assert dataset(state, "u937").status == "dropped" and "still blocked" in dataset(state, "u937").reason
+    assert dataset(state, "u937").status == "dropped" and "still blocked" in m.reason("u937")
     assert not m.of("take_lock") and not m.of("release_lock") and not m.of("submit")
 
 
@@ -2246,8 +2309,8 @@ async def test_a_lock_lost_before_the_volumes_are_registered_is_looked_at_again(
     m = Mocks(plan=ONLY_U937, bindings={"u937": ON_DISK}, lost={"u937": [True, False]})
     async with started(env, m) as h:
         await approve(h, m)
-        found = await waits_on_lock(h, "u937")
-        assert "lapsed" in found.reason and len(m.of("register_dataset")) == 1 and len(m.of("release_lock")) == 1
+        await waits_on_lock(h, "u937")
+        assert "lapsed" in m.reason("u937") and len(m.of("register_dataset")) == 1 and len(m.of("release_lock")) == 1
         await env.sleep(timedelta(minutes=10))
         await ready(h, m)
         state = await h.query(MiaBuffer.status)
@@ -2426,6 +2489,8 @@ async def test_degraded_rebuilds_from_the_raw_cache(env):
     assert m.of("submit")[1][1].rebuild == 1 and m.of("read_stage") == [("u937",), ("u937", 1)]
     assert len(m.of("register_dataset")) == 2
     assert m.board[-4:] == [("u937", "servable"), ("u937", "pending"), ("u937", "staging"), ("u937", "servable")]
+    # a row holds no history: once its dataset is settled it names no job, and the board names the newest
+    assert not u937.jobs and m.rows["u937"] == ("servable", "", "/w/i7-e11/stage-u937-r1")
 
 
 async def test_degraded_manual_dataset_rebuilds_without_a_new_drop(env):
@@ -2486,7 +2551,7 @@ async def test_a_rebuild_of_a_record_dropped_for_its_host_is_raw_gone_once_its_f
         await h.signal(MiaBuffer.degraded, DegradedSignal(["u937"], "pyramid missing: u937/v0.zarr", "i7-e11"))
         await idle(h, m, "stopped")
         state = await h.query(MiaBuffer.status)
-    assert dataset(state, "u937").status == "failed" and dataset(state, "u937").reason == workflows.RAW_GONE
+    assert dataset(state, "u937").status == "failed" and m.reason("u937") == workflows.RAW_GONE
     assert m.of("raw_ready") == [("u937",)] and len(m.of("submit")) == 1
 
 
@@ -2506,10 +2571,7 @@ async def test_degraded_without_dropped_files_is_stopped_only_below_the_floor(en
         await h.signal(MiaBuffer.degraded, DegradedSignal(["a"], "pyramid missing: a/v0.zarr"))  # the next keeper pass
         await settled(h, m)
         state = await h.query(MiaBuffer.status)
-        assert (
-            dataset(state, "a").status == "failed"
-            and dataset(state, "a").reason == "pyramid missing and raw cache gone"
-        )
+        assert dataset(state, "a").status == "failed" and m.reason("a") == "pyramid missing and raw cache gone"
         assert state.stage == "serving" and m.of("raw_ready") == [("a",)]
         await h.signal(MiaBuffer.degraded, DegradedSignal(["a", "b"], "pyramid missing: a/v0.zarr, b/v0.zarr"))
         await idle(h, m, "stopped")
@@ -2556,10 +2618,9 @@ async def test_retire_abandons_a_rebuild_that_waits(env):
         m.locks["u937"] = LockTaken(True)
         await env.sleep(timedelta(hours=1))
         await settled(h, m)
-        state = await h.query(MiaBuffer.status)
         events = (await h.fetch_history()).events
     assert m.of("retire_buffer") == [("i7-e11",)] and len(m.of("await_turn")) == waits and len(m.of("submit")) == 1
-    assert dataset(state, "u937").reason == "abandoned: the buffer was retired" and ticker_timers_pending(events) == []
+    assert m.reason("u937") == "abandoned: the buffer was retired" and ticker_timers_pending(events) == []
 
 
 async def test_go_abandons_a_rebuild_that_waits(env):
@@ -3084,7 +3145,7 @@ async def test_buffer_fails_an_unprepared_record_instead_of_waiting(env):
         await approve(h, m)
         await ready(h, m)
         state = await h.query(MiaBuffer.status)
-    assert dataset(state, "b").status == "failed" and dataset(state, "b").reason == NOT_PREPARED
+    assert dataset(state, "b").status == "failed" and m.reason("b") == NOT_PREPARED
     assert not m.of("nudge_dataset") and not m.of("comment_drop") and state.ready
     assert any(a[0] == f"`b` failed: {NOT_PREPARED}" for a in m.of("comment"))
 
@@ -3158,7 +3219,7 @@ async def test_a_stage_killed_with_no_report_fails_the_dataset_and_settles_zero(
     async with started(env, m, signal="go") as h:
         await idle(h, m, "stopped")
         state = await h.query(MiaBuffer.status)
-    assert dataset(state, "u937").status == "failed" and "ended in state KILLED" in dataset(state, "u937").reason
+    assert dataset(state, "u937").status == "failed" and "ended in state KILLED" in m.reason("u937")
     assert not m.of("read_stage") and [(a[1], a[3]) for a in m.of("settle")] == [(m.of("submit")[0][0], 0)]
 
 
@@ -3168,7 +3229,7 @@ async def test_a_refused_reservation_fails_the_dataset_with_the_reason(env):
     async with started(env, m, signal="go") as h:
         await idle(h, m, "stopped")
         state = await h.query(MiaBuffer.status)
-    assert dataset(state, "u937").status == "failed" and "max_jobs 200" in dataset(state, "u937").reason
+    assert dataset(state, "u937").status == "failed" and "max_jobs 200" in m.reason("u937")
     assert "submit" not in m.names()
 
 
@@ -3206,7 +3267,7 @@ async def test_a_refused_artifact_is_unregistered_and_its_dataset_fails_at_the_a
         state = await h.query(MiaBuffer.status)
     assert m.of("unregister_volumes") == [("i7-e11", "a")]
     assert dataset(state, "a").status == "failed"
-    assert dataset(state, "a").reason == "refused: rejected by human:bob at t: revoked"
+    assert m.reason("a") == "refused: rejected by human:bob at t: revoked"
     assert state.accepted == {"TEM": 0.5}
 
 
@@ -3236,7 +3297,7 @@ async def test_a_refused_staged_artifact_is_not_reused(env):
         await idle(h, m, "stopped")
         state = await h.query(MiaBuffer.status)
     assert dataset(state, "u937").status == "failed"
-    assert dataset(state, "u937").reason == "staged artifact art-u is refused: human:bob at t: revoked"
+    assert m.reason("u937") == "staged artifact art-u is refused: human:bob at t: revoked"
     assert "read_stage" not in m.names() and "submit" not in m.names()
 
 
@@ -3253,7 +3314,7 @@ async def test_a_revoked_signal_unregisters_the_record_and_serves_on_at_the_floo
         await until(lambda: any("serving without" in c[0] for c in m.of("comment")), m=m)
         state = await h.query(MiaBuffer.status)
     assert m.of("unregister_volumes") == [("i7-e11", "a")]
-    assert dataset(state, "a").status == "failed" and dataset(state, "a").reason == "revoked: quarantined: a/v0.zarr"
+    assert dataset(state, "a").status == "failed" and m.reason("a") == "revoked: quarantined: a/v0.zarr"
     assert state.stage == "serving" and any("serving without 1 dataset" in c[0] for c in m.of("comment"))
 
 
@@ -3282,7 +3343,7 @@ async def test_buffer_revoke_label_quarantines_the_named_records_and_degrades_th
     assert m.of("revoke_targets") == [("alice", "2030-01-01T00:00:00Z")]
     assert m.of("revoke_artifacts") == [("i7-e11", ["a"], "human:alice")]  # zz is not in the pool: dropped
     assert m.of("unregister_volumes") == [("i7-e11", "a")] and dataset(state, "a").status == "failed"
-    assert dataset(state, "a").reason == "revoked: buffer:revoke by alice" and state.stage == "serving"
+    assert m.reason("a") == "revoked: buffer:revoke by alice" and state.stage == "serving"
 
 
 async def test_buffer_revoke_without_revoke_lines_is_refused(env):
@@ -3321,10 +3382,9 @@ async def test_a_failed_stage_submit_gives_its_reservation_back(env):
     m = Mocks(plan=ONLY_U937, submit_error="csub refused the job")
     async with started(env, m, signal="go") as h:
         await idle(h, m, "stopped")
-        state = await h.query(MiaBuffer.status)
     key = turn_key(7, "i7-e11", "u937", 0, 0)
     assert [asked for asked, _, _ in m.asked] == [key] and m.of("release") == [(key,)] and not m.of("settle")
-    assert "csub refused the job" in dataset(state, "u937").reason
+    assert "csub refused the job" in m.reason("u937")
     assert order(m, "take_lock", "release_lock") == ["take_lock", "release_lock"]
 
 
@@ -3370,10 +3430,11 @@ async def test_cancel_while_sourcing_kills_the_jobs_releases_what_the_round_held
         assert names.index("kill_job") < names.index("release_lock")  # one writer per raw cache
         taken = {a[2] for a in m.of("take_lock")}  # a lock is re-taken after a slot wait: owners, not calls
         assert {a[2] for a in m.of("release_lock")} == taken and taken  # every raw lock is released
-        assert {d.record: (d.status, d.reason) for d in state.datasets} == {
+        assert {d.record: (d.status, m.reason(d.record)) for d in state.datasets} == {
             "u937": ("failed", "abandoned: the round was cancelled"),
             "bcss": ("failed", "abandoned: the round was cancelled"),
         }
+        assert {d.why for d in state.datasets} == {"cancelled"}
         assert m.of("set_stage")[-1][:2] == ("cancelled", "cancelled by alice") and not m.of("register_dataset")
         # the cancelled pass writes its own result: the write that sets `cancelled` carries it, with the killed job
         assert m.of("result")[-1] == ("sourcing", "", "cancelled", ["/w/i7-e11/stage-u937"])
@@ -3542,10 +3603,11 @@ async def test_retire_while_sourcing_ends_the_round_as_a_cancel_does_and_rests_a
         f"Retired by alice: released `i7-e5` (draws archived to {archive('i7-e5')}), "
         f"`i7-e11` (draws archived to {archive('i7-e11')})."
     )
-    assert {d.record: d.reason for d in state.datasets} == {
+    assert {d.record: m.reason(d.record) for d in state.datasets} == {
         "u937": "abandoned: the buffer was retired",
         "bcss": "abandoned: the buffer was retired",
     }
+    assert {d.why for d in state.datasets} == {"retired"}
     assert not any(marker.startswith("retired i7") for _, marker in m.of("comment"))  # no "cancelled round" entry
     # the pass the retire ended writes its own result: the write that sets `retired` carries it, with the killed job
     assert m.of("result")[-1] == ("sourcing", "", "retired", ["/w/i7-e11/stage-u937"])
@@ -3628,7 +3690,7 @@ async def test_retire_of_a_ready_buffer_whose_late_dataset_still_waits_ends_that
         await idle(h, m, "retired")
         state = await h.query(MiaBuffer.status)
     assert m.of("retire_buffer") == [("i7-e11",)] and state.retired and not m.of("refuse_label")
-    assert dataset(state, "bcss").reason == "abandoned: the buffer was retired"
+    assert m.reason("bcss") == "abandoned: the buffer was retired"
     assert dataset(state, "u937").status == "servable" and m.stages[-2:] == ["serving", "retired"]
 
 
@@ -3929,7 +3991,7 @@ async def test_the_day_limit_is_the_rounds_and_not_the_runs(env, monkeypatch):
         if event.event_type == EventType.EVENT_TYPE_TIMER_STARTED
     ]
     assert 0 < timer < SHORT_DAYS * 86400 - 0.9
-    assert dataset(state, "bcss").reason == "still waiting-drop after 6e-05 days" and state.timed_out
+    assert m.reason("bcss") == "still waiting-drop after 6e-05 days" and state.timed_out
     assert m.stages == ["planning", "sourcing", "staged"]  # the gate is where the round stood: not written again
 
 
@@ -4073,18 +4135,20 @@ async def test_a_round_that_holds_no_version_retires_the_versions_a_lost_run_lef
     assert names.index("retire_buffer") < names.index("admit")
 
 
-async def test_a_row_keeps_the_head_of_a_long_reason_and_the_entry_all_of_it(env):
-    """The state is one payload of bounded size (`plan.MAX_POOL`): a row keeps a reason's first characters,
-    and the dataset's entry in the timeline says the whole."""
-    long = "x" * 500
+async def test_a_row_holds_no_text_and_the_board_and_the_entry_say_all_of_it(env):
+    """The state is one payload whose size follows the number of datasets and nothing else: a row holds no
+    reason, whatever its length or its script. The board's row and the dataset's entry say the whole."""
+    long = "原因🙂" * 400
     m = Mocks(plan=ONLY_U937, reservations={"stage": Reservation(False, long)})
     async with started(env, m, signal="go") as h:
         await idle(h, m, "stopped")
         state = await h.query(MiaBuffer.status)
-    reason = dataset(state, "u937").reason
-    assert len(reason) == MAX_REASON and reason.endswith("…") and reason.startswith("root budget: xxx")
+    row = dataset(state, "u937")
+    assert (row.status, row.reason, row.why, row.artifact, row.voxel_size_nm) == ("failed", "", "", "", None)
+    assert long not in json.dumps(asdict(state), ensure_ascii=False)
+    assert long in m.reason("u937")
     (failed,) = [args[0] for args in m.of("comment") if args[1].endswith("u937 failed")]
-    assert long in failed
+    assert long in failed and m.of("set_stage")[-1][1] == "nothing to serve: 1 failed"
 
 
 # --- replay of rounds that work in steps ---------------------------------------------------------

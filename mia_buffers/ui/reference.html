@@ -1182,8 +1182,15 @@ itself decides (dropped at the day limit, abandoned at a new go) goes out as one
 entry for all of them.</li>
 <li>A dataset that is staged costs four activities, and a wait costs none of its own
 (<a href="#reference-a-buffer-rounds-turn">A buffer round's wait for its turn</a>).</li>
-<li>A row keeps the first 200 characters of a reason (<code>MAX_REASON</code>). The dataset's timeline entry says
-all of it.</li>
+<li>A row says what comes next and holds no text and no history, so the state's size follows the number of
+datasets and nothing a round does. The reason of a status is on the board's row and in the dataset's timeline
+entry.</li>
+<li>What the round itself decides by is one word on the row (<code>why</code>): of a dropped dataset the wait it
+was dropped from, of a failed one <code>go</code>, <code>cancelled</code> or <code>retired</code> (the round
+abandoned it) or <code>raw-gone</code>. Nothing reads the words of a reason.</li>
+<li>A row names the dataset's one job while it runs, and until the result of its pass has linked the job's record
+(<code>in_pass</code>). The result's <code>Jobs</code> line is made from those rows.</li>
+<li>A round that stops says how many datasets are in each status, as in "nothing to serve: 3 failed, 1 dropped".</li>
 </ul>
 <p><b>A round goes on in a new run when its history is long.</b> A run hands its round over once its history holds
 10,000 events or 10 MB, or Temporal suggests it (<code>_hand_due</code>, <code>HAND_EVENTS</code> and
@@ -1220,14 +1227,19 @@ such a version, and nothing else would end it.</p>
 events record its stages.</p>
 <p>The workflow writes one row per dataset on every status change. The routes are
 <code>PUT /buffers/&lt;id&gt;/datasets/&lt;record&gt;</code> and <code>GET /buffers/&lt;id&gt;/datasets</code>. A row
-holds the <code>DatasetStatus</code> values.</p>
+holds the record, its status, the reason in words and the job. The board is where the reason and the job are kept:
+the workflow's own row holds neither once they are written.</p>
 <p>A row that is <code>servable</code>, <code>failed</code> or <code>dropped</code> has in <code>job</code> the address
 of the record of the dataset's last job.</p>
 <p>The row's <code>at</code> is when the workflow scheduled the write. The board keeps the row scheduled last, since
 the writes of one dataset start in any order. A write that does not reach buffer-api is run again for ten minutes and
 keeps its time.</p>
 <p>buffer-api at its start tells each buffer whose workflow runs to write its whole board again. This is
-<code>write_board</code>, which is one <code>mark_board</code> activity of the rows as the run holds them.</p>
+<code>write_board</code>, which is one <code>mark_board</code> activity of each row's status. Such a write names
+no reason: a row that has the status keeps its reason and its job, and a row that has another status loses
+both.</p>
+<p>The staged gate's entry takes the reason of each dataset that is not servable from the board
+(<code>staged_summary</code>), up to 300 characters each.</p>
 <p>Each stage writes the version's event under its own word. The routes are <code>POST</code> and
 <code>GET /buffers/&lt;id&gt;/events</code>. The kinds are <code>planning</code>, <code>plan-review</code>,
 <code>sourcing</code>, <code>staged</code>, <code>serving</code>, <code>stopped</code> and <code>retired</code>.</p>

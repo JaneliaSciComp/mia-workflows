@@ -369,6 +369,22 @@ def test_a_start_leaves_the_board_row_of_a_dataset_under_rebuild(tmp_path):
     assert Ledger(path).buffer_datasets("b1") == [row]
 
 
+def test_a_board_write_with_no_reason_keeps_the_rows_words_while_its_status_holds(tmp_path):
+    """A round's rows hold no text, so its write of the whole board names statuses only: a row that has the
+    status keeps its reason and its job, a row that has another loses both, and a new row is written bare."""
+    ledger = Ledger(tmp_path / "l.sqlite")
+    ledger.put_buffer_dataset("b1", "rec", "failed", "stage failed: boom", job="j1", at=1.0)
+    kept = ledger.put_buffer_dataset("b1", "rec", "failed", None, at=2.0)
+    assert (kept["reason"], kept["job"], kept["updated_at"]) == ("stage failed: boom", "j1", 2.0)
+    moved = ledger.put_buffer_dataset("b1", "rec", "servable", None, at=3.0)
+    assert (moved["status"], moved["reason"], moved["job"]) == ("servable", "", None)
+    new = ledger.put_buffer_dataset("b1", "other", "pending", None, at=3.0)
+    assert (new["reason"], new["job"]) == ("", None)
+    # a write that names a reason is the row's own: it replaces what was there
+    own = ledger.put_buffer_dataset("b1", "rec", "servable", "", job="j2", at=4.0)
+    assert (own["reason"], own["job"]) == ("", "j2")
+
+
 def test_status_board_and_events(tmp_path):
     ledger = Ledger(tmp_path / "l.sqlite")
     ledger.put_buffer_dataset("b1", "rec", "staging", job="j1")

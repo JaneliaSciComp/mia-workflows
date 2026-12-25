@@ -280,7 +280,7 @@ class HostsActionBody(_Strict):
 
 class BoardBody(_Strict):
     status: str
-    reason: str = ""
+    reason: str | None = ""  # None: the row keeps its reason and its job while its status is the one written
     job: str | None = None
     at: float | None = None  # when the writer decided the status: the board keeps the row decided last
 

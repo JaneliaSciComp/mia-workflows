@@ -464,36 +464,65 @@ def test_a_pool_over_the_limit_is_refused_with_the_number(spec_2d, monkeypatch):
 
 
 async def test_the_state_of_the_largest_pool_is_under_half_of_what_temporal_takes_as_one_payload():
-    """Temporal refuses a payload over 2 MB, and a round's state is one. `MAX_POOL` rows as long as the system
-    writes them (a record name of 80 characters, a reason at its cap, a job's workspace of 180, every field
-    set) stay under half of that. A field added to a row, or a longer cap, fails here until the limit is
-    lowered."""
+    """Temporal refuses a payload over 2 MB, and a round's state is one. A row says what comes next and holds
+    no text and no history, so the state's size follows the number of datasets, never the jobs, tries,
+    rebuilds, handovers or days of a round. `MAX_POOL` rows with every field a round in steps sets at its
+    longest (a row no phase holds whole: a job, a wait and a rebuild at once), in a state that also hands
+    over a rebuild and queued signals naming every record, stay under half of that. A field added to a row
+    fails here until the limit is lowered. That no round puts more into a row is looked at with every stage
+    write of the workflow tests (`fat` in `test_buffers_workflows.py`)."""
     from temporalio.converter import DataConverter
 
-    from mia_buffers.models import MAX_REASON, BufferState, DatasetStatus
+    from mia_buffers.models import BufferState, DatasetStatus, DegradedSignal, Queued
     from mia_buffers.plan import MAX_POOL
+    from mia_data.models import LabelEvent
 
     rows = [
         DatasetStatus(
             record=f"{number:05d}".ljust(80, "r"),
-            group="g" * 40,
+            group=f"{number % 50:02d}".ljust(40, "g"),
             manual=False,
-            status="failed",
-            volumes=9,
-            reason="x" * MAX_REASON,
-            voxel_size_nm={"z": 123.456, "y": 12.3456, "x": 12.3456},
+            status="waiting-dataset",
+            volumes=99,
             weight=1 / MAX_POOL,
-            rebuilds=1,
-            artifact="a" * 64,
+            rebuilds=52,
             jobs=["/".ljust(180, "w")],
-            step="job",
-            tries=9,
-            job_id="123456789",
+            step="start",
+            tries=100,
+            job_id="123456789012",
+            why="waiting-dataset",
+            in_pass=True,
         )
         for number in range(MAX_POOL)
     ]
-    state = BufferState(7, round_id="i12345678-e1234567890123456", datasets=rows)
-    state.pass_jobs = [row.jobs[0] for row in rows]
+    records = [row.record for row in rows]
+    words = "🙂" * 500  # the longest text the state takes from outside: the keeper's reason, 12 bytes a character
+    events = [
+        LabelEvent("approve", str(number) * 12, "human:" + "a" * 39, "2026-12-24T00:00:00Z") for number in range(5)
+    ]
+    state = BufferState(
+        7,
+        round_id="i12345678-e1234567890123456",
+        buffer_id="i12345678-e1234567890123456",
+        stage="serving",
+        steps=True,
+        datasets=rows,
+        handled=["1234567890123456"] * 50,
+        superseded=["i12345678-e1234567890123456"] * 50,
+        accepted={row.group: 0.123456789 for row in rows},
+        passes={"sourcing": 9, "staged": 9, "plan-review": 9},
+        pass_stage="staged",
+        result=words,
+        turns="i12345678-e1234567890123456-turns-99",
+        rebuilding=records,
+        rebuild_reason=words,
+        queued_gos=events,
+        queued_approves=events,
+        queued_cancels=events,
+        queued_retires=events,
+        queued_lifecycle=[Queued("degraded", "i12345678-e1234567890123456", degraded=DegradedSignal(records, words))],
+        queued_drops=records,
+    )
     (payload,) = await DataConverter.default.encode([state])
     assert len(payload.data) < 2 * 1024 * 1024 / 2
 

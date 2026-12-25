@@ -41,6 +41,7 @@ from mia_buffers.models import (
     Bound,
     BufferPins,
     BufferState,
+    DatasetStatus,
     DegradedSignal,
     Finished,
     KeeperReport,
@@ -471,6 +472,16 @@ async def test_staged_summary_reads_servable_and_bytes(acts, server):
     registry.request("PUT", "/assets/staged/%2Fstaged%2Fz", json={"record": "other", "bytes": 999})
     assert await acts.staged_summary("i7-e11") == StagedSummary(servable={"train": 1, "val": 1}, bytes=1234)
     assert await acts.staged_summary("nobody") == StagedSummary()
+    # a round whose rows hold no text also asks for what the board says of each dataset that is not servable
+    await acts.mark_board(
+        "i7-e11", [["rec", "failed", "stage failed: " + "x" * 400, None], ["a", "servable", "", None]]
+    )
+    await acts.mark_board("i7-e11", [["rec", "failed", None, None], ["late", "waiting-lock", None, None]])
+    told = (await acts.staged_summary("i7-e11", True)).reasons
+    assert list(told) == ["rec"] and told["rec"][0] == "failed" and len(told["rec"][1]) == 300
+    board = {row["record"]: row for row in acts.registry.buffer_datasets("i7-e11")}
+    assert len(board["rec"]["reason"]) == 414 and board["late"]["reason"] == ""  # the second write kept the words
+    assert not (await acts.staged_summary("i7-e11")).reasons
 
 
 def test_render_plan_comment_truncates():
@@ -1180,6 +1191,11 @@ async def test_a_stage_pass_of_a_buffer_writes_its_start_and_its_result(acts):
     assert "fetch-u937-1" not in result  # a job that left no record is not listed
     assert gate.startswith("**Stage:** `buffer:staged`") and "approve to serve it" in gate and "the board" in gate
     assert acts.registry.timeline("buffer", 7)["subject"]["stage"] == "staged"
+    # a round that works in steps keeps no list of the pass's jobs: the rows the pass has yet to link name them
+    rows = [DatasetStatus("u937", "g", False, jobs=[str(staged)], in_pass=True), DatasetStatus("b", "g", False)]
+    rows.append(DatasetStatus("old", "g", False, jobs=[str(staged.with_name("stage-old"))]))  # linked before
+    stepped = dataclasses.replace(state, steps=True, pass_jobs=[], datasets=rows)
+    assert acts._shown(stepped) == acts._shown(state) and "stage-u937" in acts._shown(stepped)
 
     # the pass that ends the round says so itself; the same entry moves the spec to where it rests
     state.passes, state.pass_stage, state.pass_jobs = {"sourcing": 1, "staged": 1}, "staged", []

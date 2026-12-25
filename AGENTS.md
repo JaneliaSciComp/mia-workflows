@@ -282,10 +282,15 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   issued, and is parked while a run hands over (`_unless_handing`); a new queue or flag a round needs across a
   handover is a field of `BufferState`, and a new place where a round waits asks `_hand_due`. A patch that a
   later round of the same run must be asked anew names the round in its id (`round-steps <round id>`): Temporal
-  answers a patch once for a run. The state is one payload: the plan refuses a pool over `MAX_POOL` datasets, a
-  row keeps `MAX_REASON` characters of a reason, and a field added to a row is measured by
-  `test_the_state_of_the_largest_pool_is_under_half_of_what_temporal_takes_as_one_payload`. A round that holds
-  no version retires the versions a lost run left at `sourcing` or `staged` before it plans.
+  answers a patch once for a run. The state is one payload whose size follows the number of datasets and
+  nothing a round does: the plan refuses a pool over `MAX_POOL` datasets, and a row says what comes next and
+  holds no text and no history. The board's row has the reason and the job (a whole-board write names statuses
+  only, and buffer-api keeps the reason and job of a row that has the status), the timeline every entry, and
+  what the round decides by is the typed `DatasetStatus.why`, never the words of a reason. A row names its one
+  job until the result of its pass linked it (`in_pass`). A field added to a row is measured by
+  `test_the_state_of_the_largest_pool_is_under_half_of_what_temporal_takes_as_one_payload`, and anything new
+  that a row would keep per job, try or rebuild goes to the board or the timeline. A round that holds no
+  version retires the versions a lost run left at `sourcing` or `staged` before it plans.
 - **A buffer reads what its crops touch.** No job of a buffer round downloads a record or a file ahead of its reads: the
   stage job is online and its readers decide (`io.open` by range, `io.fetch` whole), within `limits.job_bytes`: what
   writing a kept crop reads is read when the crop is kept, so a stage that reaches the cap writes the crops it kept and

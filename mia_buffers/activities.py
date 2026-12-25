@@ -159,7 +159,7 @@ from .repair import standing
 from .select import decide_all
 from .spec import SpecError, load_prep_text, load_spec
 from .specmap import facts
-from .status import counted, render_drop_comment, render_plan_comment
+from .status import COMMENT_LIMIT, counted, render_drop_comment, render_plan_comment
 
 if TYPE_CHECKING:
     from temporalio.client import Client
@@ -825,7 +825,10 @@ class Activities:
 
     def _shown(self, state: BufferState | PrepState) -> str:
         """What goes under the result of the pass open in `state`: a link to the record of each job the pass
-        submitted."""
+        submitted. A buffer round that works in steps keeps no list of them: each dataset's row names its job
+        until a result has linked it (`DatasetStatus.in_pass`)."""
+        if isinstance(state, BufferState) and state.steps:
+            return self._jobs_line([dataset.jobs[-1] for dataset in state.datasets if dataset.in_pass and dataset.jobs])
         return self._jobs_line(state.pass_jobs)
 
     def _jobs_line(self, workspaces: list[str]) -> str:
@@ -1623,10 +1626,11 @@ class Activities:
         return result
 
     def _put_board_row(
-        self, buffer: str, record: str, status: str, reason: str, job: str | None, at: float | None
+        self, buffer: str, record: str, status: str, reason: str | None, job: str | None, at: float | None
     ) -> None:
         """Put one row on the buffer's status board. `job`: the workspace of the dataset's last job; the row
-        names its record's address, if it left one. A write buffer-api refuses is logged and dropped; one that
+        names its record's address, if it left one. `reason` None: the writer holds the status alone, and a
+        row that has it keeps its reason and its job. A write buffer-api refuses is logged and dropped; one that
         does not reach it is raised, so Temporal runs the activity again, which keeps its scheduled time."""
         where = self.cfg.paths.address(job) if job else None
         if where and not self.cfg.paths.record_file(where).is_file():
@@ -1653,13 +1657,14 @@ class Activities:
     @mia_permanent_errors
     async def mark_board(self, buffer: str, rows: list[list[str | None]]) -> None:
         """Put every row of the buffer's status board as the workflow holds it: (record, status, reason, job)
-        each. The rows carry the instant before the time the workflow scheduled this write, so a row's own write
+        each; a row with no reason (None) is a status the board's own reason and job stay with. The rows carry
+        the instant before the time the workflow scheduled this write, so a row's own write
         scheduled at that time, which the workflow decided with or after the board, is the one kept."""
         at = math.nextafter(activity.info().scheduled_time.timestamp(), 0) if activity.in_activity() else None
 
         def put() -> None:
             for record, status, reason, job in rows:
-                self._put_board_row(buffer, str(record), str(status), reason or "", job, at)
+                self._put_board_row(buffer, str(record), str(status), reason, job, at)
 
         await asyncio.to_thread(put)
 
@@ -2005,7 +2010,7 @@ class Activities:
         online = not binding.manual
         if not online and stage.rebuild and not await self.raw_ready(round_id, record):
             # dropped files exist nowhere else: gone from the cache, they cannot be staged
-            return Started(kept="failed", reason=await self._dataset_failed(stage, RAW_GONE))
+            return Started(kept="failed", reason=await self._dataset_failed(stage, RAW_GONE), why="raw-gone")
         if online and set(self._slot_hosts(binding.hosts)) - listed:
             return Started(kept="hosts")  # the reservation holds no slot on a host the job would be given
         if online and not (quota := await self.check_quota(round_id, record)).ok:
@@ -2075,9 +2080,11 @@ class Activities:
 
     @activity.defn(name="staged_summary")
     @mia_permanent_errors
-    async def staged_summary(self, buffer_id: str) -> StagedSummary:
+    async def staged_summary(self, buffer_id: str, reasons: bool = False) -> StagedSummary:
         """What the staged comment needs from buffer-api (spec §15): servable volumes per split from the buffer's
-        row and the bytes of the staged assets it references; an unknown buffer gives the empty summary."""
+        row and the bytes of the staged assets it references; an unknown buffer gives the empty summary. With
+        `reasons`, also what the board says of each dataset that is not servable: the round's rows hold no
+        text."""
         registry = self.registry
         rows = [row for row in await asyncio.to_thread(registry.buffers) if row.get("id") == buffer_id]
         servable = {str(k): int(v) for k, v in ((rows[0].get("servable") or {}) if rows else {}).items()}
@@ -2087,7 +2094,13 @@ class Activities:
             size = (asset.get("data") or {}).get("bytes")
             if buffer_id in (asset.get("refs") or []) and isinstance(size, int) and not isinstance(size, bool):
                 total += size
-        return StagedSummary(servable=servable, bytes=total)
+        summary = StagedSummary(servable=servable, bytes=total)
+        room = COMMENT_LIMIT  # more than the gate's entry shows
+        for row in await asyncio.to_thread(registry.buffer_datasets, buffer_id) if reasons else []:
+            reason = (row.get("reason") or "")[:300]
+            if reason and row["status"] != "servable" and (room := room - len(reason)) >= 0:
+                summary.reasons[row["record"]] = [row["status"], reason]
+        return summary
 
     @activity.defn(name="buffer_event")
     @mia_permanent_errors

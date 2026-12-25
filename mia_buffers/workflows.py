@@ -41,7 +41,6 @@ with workflow.unsafe.imports_passed_through():
     from .config import CANCELLABLE, PREP_STAGE_ACTIONS, stage_pass, stage_word
     from .models import (
         MAX_POLL_MINUTES,
-        MAX_REASON,
         NO_HOST_SLOT,
         NO_JOB_SLOT,
         NOT_PREPARED,
@@ -105,6 +104,10 @@ NO_ROUND = "there is no round in progress to cancel"
 ROUND_ENDED = "the round ended before the cancel reached it"
 CANCEL_PATIENCE = timedelta(minutes=15)  # how long a cancel waits for the activities in flight to answer
 RETIRED_WHILE = "abandoned: the buffer was retired"
+# what the row of a dataset the round abandoned says, where a row holds no text (`DatasetStatus.why`)
+ABANDONS = {ABANDONED: "go", CANCELLED: "cancelled", RETIRED_WHILE: "retired"}
+# what a row of a round that works in steps keeps of a failure the round decides by (`DatasetStatus.why`)
+WHYS = {**ABANDONS, RAW_GONE: "raw-gone"}
 NO_BUFFER = "this buffer has no serving version"
 SOURCING = "{count} datasets still sourcing; ask for `{label}` again once they settle"
 NO_KEEP = "a version nobody draws from stays serving: there is nothing to keep"
@@ -252,8 +255,9 @@ def _label(event: Any) -> LabelEvent | None:
 
 
 def _abandoned(dataset: DatasetStatus) -> bool:
-    """A new go or a retire cancelled the dataset's task: its reason says so."""
-    return dataset.reason.startswith("abandoned:")
+    """A new go, a cancel or a retire ended the dataset's task: its row says so (`why`, or the reason of a row
+    that holds its text)."""
+    return dataset.why in ABANDONS.values() or dataset.reason.startswith("abandoned:")
 
 
 def _rollover_due() -> bool:
@@ -363,7 +367,9 @@ class MiaBuffer:
         self.leaving: list[str] = []  # the reservations it names as left
         self.refusals: dict[str, str] = {}  # record → why a cap of the root forbids its job, for its task to say
         self.pumps: list[asyncio.Task] = []
-        self.unposted: dict[str, DatasetStatus] = {}  # rows the workflow decided, until one board write takes them
+        # the board rows the workflow decided (record, status, reason, job), until one board write takes them
+        self.unposted: dict[str, list[str | None]] = {}
+        self.working: set[str] = set()  # the datasets whose task runs in this run
 
     @workflow.signal
     def go(self, event: LabelEvent) -> None:
@@ -788,9 +794,22 @@ class MiaBuffer:
         `_ran` gathered); the stage written is then the open pass, or none where the spec rests."""
         self.state.stage = stage
         carried = len(self.state.pass_jobs)  # sourcing tasks may submit jobs while the write runs
+        # the same, of a round in steps: the jobs this write's result links
+        linked = {dataset.record: dataset.jobs for dataset in self.state.datasets if dataset.in_pass}
         await self._act("set_stage", self.state.issue, stage, self.state, detail, extra, budget=budget)
         if _results():  # `idle`: the pass a run from before `serving-state` opened there, which it replays
-            _pass_begun(self.state, stage, stage_pass(stage) or stage == "idle", carried)
+            opened = stage_pass(stage) or stage == "idle"
+            _pass_begun(self.state, stage, opened, carried)
+            datasets = self.state.datasets
+            self._linked([d for d in datasets if linked.get(d.record) == d.jobs] if opened else datasets)
+
+    def _linked(self, datasets: list[DatasetStatus]) -> None:
+        """A result entry linked these datasets' jobs, or the pass they ran in is over: a row whose dataset is
+        settled names its job no longer. The dataset's own entry and its board row link the job's record."""
+        for dataset in datasets if self.state.steps else []:
+            dataset.in_pass = False
+            if dataset.status in SETTLED and dataset.record not in self.working:
+                dataset.jobs = []
 
     def _found(self, text: str) -> None:
         """What the open pass found, for its result entry; the next stage write, or `_flush`, writes it."""
@@ -802,6 +821,11 @@ class MiaBuffer:
         link its record. A job submitted while the buffer rests (a straggler or a rebuild at `serving`) belongs to no
         pass."""
         state = self.state
+        if state.steps:  # the row names the dataset's one job, and whether the open pass has yet to link it
+            for dataset in state.datasets:
+                if dataset.record == record:
+                    dataset.jobs, dataset.in_pass = [workspace], bool(_results() and state.pass_stage)
+            return
         if _results() and state.pass_stage and workspace not in state.pass_jobs:
             state.pass_jobs.append(workspace)
         for dataset in state.datasets:
@@ -823,6 +847,34 @@ class MiaBuffer:
                 "issue #%d: the result of %s was not written: %s", state.issue, state.pass_stage, error_message(error)
             )
         state.pass_stage, state.pass_jobs, state.result = "", [], ""
+        self._linked(state.datasets)
+
+    def _why_not(self, datasets: list[DatasetStatus]) -> str:
+        """Why the datasets that are not servable are not, for the round's last word: each one's reason, or in a
+        round whose rows hold no text how many ended in each status. Each dataset's own entry says why."""
+        rest = [dataset for dataset in datasets if dataset.status != "servable"]
+        if not self.state.steps:
+            return "; ".join(f"{dataset.record}: {dataset.reason or dataset.status}" for dataset in rest)
+        statuses = sorted({dataset.status for dataset in rest})
+        return ", ".join(f"{sum(dataset.status == status for dataset in rest)} {status}" for status in statuses)
+
+    def _slim(self) -> None:
+        """The round works in steps from here: a row says what comes next and holds no text and no history
+        (`DatasetStatus.why`). What a row held from before is on the board and in the timeline; a dropped row
+        keeps its few words, which say what it was dropped from."""
+        for dataset in self.state.datasets:
+            dataset.why = WHYS.get(dataset.reason, "")
+            dataset.artifact, dataset.voxel_size_nm = "", None
+            if dataset.status != "dropped":
+                dataset.reason = ""
+            if dataset.status in SETTLED:
+                dataset.jobs = []
+
+    def _dropped(self) -> dict[str, str]:
+        """Each dropped dataset with why it was dropped, as the plan's entry lists them."""
+        days = f"{self.state.timeout_days:g} days"
+        dropped = [dataset for dataset in self.state.datasets if dataset.status == "dropped"]
+        return {dataset.record: dataset.reason or f"still {dataset.why} after {days}" for dataset in dropped}
 
     def _sourced(self) -> str:
         """What a sourcing pass came to, for its result: how many datasets of the pool are in each status."""
@@ -1089,6 +1141,7 @@ class MiaBuffer:
             state.steps = self.gate_on and workflow.patched(f"{STEPS} {state.round_id}")
             if state.steps:  # every row is on the board from the start: in one write
                 state.sourcing_since = workflow.now().isoformat()
+                self._slim()
                 await self._mark_all(state.buffer_id)
             else:
                 for dataset in state.datasets:
@@ -1144,7 +1197,7 @@ class MiaBuffer:
                 return False  # a new go: the main loop plans again
         await asyncio.gather(*tasks, return_exceptions=True)  # every task handles its own failure (_source)
         if not state.ready:
-            reasons = "; ".join(f"{d.record}: {d.reason or d.status}" for d in state.datasets if d.status != "servable")
+            reasons = self._why_not(state.datasets)
             groups = ", ".join(self._below())
             await self._finish(
                 "stopped", f"weighting groups below ready.min_fraction {state.min_fraction:g}: {groups}; {reasons}"
@@ -1258,8 +1311,7 @@ class MiaBuffer:
             raise RoundFailed(PAUSED)
         if not any(dataset.status == "servable" for dataset in datasets):
             await asyncio.gather(*tasks, return_exceptions=True)
-            reasons = "; ".join(f"{d.record}: {d.reason or d.status}" for d in datasets if d.status != "servable")
-            await self._finish("stopped", f"nothing to serve: {reasons}")
+            await self._finish("stopped", f"nothing to serve: {self._why_not(datasets)}")
             return False
         return True
 
@@ -1272,7 +1324,10 @@ class MiaBuffer:
     async def _staged_board(self, tasks: list[asyncio.Task]) -> str:
         state = self.state
         assert state.buffer_id
-        summary = await self._act("staged_summary", state.buffer_id, seconds=300, result_type=StagedSummary)
+        if state.steps:  # the detail of each row is the board's: the rows the round decided are written first
+            await self._flush_board()
+        asked = (state.buffer_id, True) if state.steps else (state.buffer_id,)
+        summary = await self._act("staged_summary", *asked, seconds=300, result_type=StagedSummary)
         summary.waiting = [d.record for d in state.datasets if self._outside(d)]
         summary.running = [
             dataset.record
@@ -1281,8 +1336,15 @@ class MiaBuffer:
         ]
         if summary.running:
             summary.shares, summary.finished_weight = self._shares(tasks), state.finished_weight
-        rows = [(d.record, d.status, d.reason) for d in state.datasets]
+        rows = [(d.record, d.status, d.reason or self._on_board(summary, d)) for d in state.datasets]
+        summary.reasons = {}
         return render_staged(rows, self._groups(), state.min_fraction, summary)
+
+    @staticmethod
+    def _on_board(summary: StagedSummary, dataset: DatasetStatus) -> str:
+        """The reason the board has for the dataset's status, if the board's row is of that status."""
+        status, reason = summary.reasons.get(dataset.record, ("", ""))
+        return reason if status == dataset.status else ""
 
     async def _staged_gate(self, tasks: list[asyncio.Task], limits: SourcingLimits, deadline: asyncio.Task) -> bool:
         """Stop at `staged` with the board and wait: an approve newer than the staged entry serves the
@@ -1569,6 +1631,8 @@ class MiaBuffer:
         self.degraded_reason = signal.reason
         if not self.rebuild and not state.steps:  # a round that was sourced the old way: this rebuild is in steps
             state.steps = workflow.patched(REBUILD_STEPS)
+            if state.steps:
+                self._slim()
         for dataset in hit:
             self.degraded_records.add(dataset.record)
             dataset.rebuilds += 1
@@ -1613,7 +1677,12 @@ class MiaBuffer:
         degraded, self.degraded_records = self.degraded_records, set()
         datasets = [dataset for dataset in state.datasets if dataset.record in degraded]
         if not self._ready_now():
-            gone = [d for d in state.datasets if d.status != "servable" and (d in datasets or d.reason == RAW_GONE)]
+            lost = ("raw-gone", RAW_GONE)  # as a row says it, with its text or without
+            gone = [
+                d
+                for d in state.datasets
+                if d.status != "servable" and (d in datasets or d.why in lost or d.reason in lost)
+            ]
             records = counted(len(gone))
             await self._finish(
                 "stopped",
@@ -1629,22 +1698,24 @@ class MiaBuffer:
 
     # --- the status board and the shared ticker ------------------------------------------------
 
-    def _set(self, dataset: DatasetStatus, status: str, reason: str = "", told: bool = False) -> None:
+    def _set(self, dataset: DatasetStatus, status: str, reason: str = "", told: bool = False, why: str = "") -> None:
         """Set a dataset's status; a change bumps `progress` and goes to the status board (d-lifecycle). `told`:
-        an activity said so and wrote the row itself."""
+        an activity said so and wrote the row itself. In a round that works in steps the row keeps `why` and
+        no reason: the board row and the dataset's entry have the words."""
         if status != "waiting-slot" and (waited := self.slot_waits.pop(dataset.record, None)):
             # the look renews its wait note no more, and the ledger may hold one: the next look, or the end of
             # the pass, names it as waiting no longer
             self.noted.setdefault(waited[0], [])
         changed = dataset.status != status
-        # the row keeps the head of a long reason (the state is one payload, `plan.MAX_POOL`): the dataset's
-        # entry in the timeline has all of it
         dataset.status = status
-        dataset.reason = reason if len(reason) <= MAX_REASON else reason[: MAX_REASON - 1] + "…"
+        if self.state.steps:
+            dataset.reason, dataset.why = "", why or WHYS.get(reason, "")
+        else:
+            dataset.reason = reason
         if changed:
             self.progress += 1
             if not told:
-                self._post(dataset)
+                self._post(dataset, reason)
 
     @staticmethod
     def _row(dataset: DatasetStatus) -> tuple[str, str, str, str | None]:
@@ -1652,9 +1723,10 @@ class MiaBuffer:
         job = dataset.jobs[-1] if dataset.jobs and dataset.status in SETTLED else None
         return dataset.record, dataset.status, dataset.reason, job
 
-    def _post(self, dataset: DatasetStatus) -> None:
+    def _post(self, dataset: DatasetStatus, reason: str = "") -> None:
         """Write the dataset's row on the buffer's status board without waiting: the board is best effort. In a
-        round that works in steps the rows that change together are one write."""
+        round that works in steps the rows that change together are one write, and `reason` is what the row
+        says: the state does not keep it."""
         if not (self.lifecycle_on and self.state.buffer_id):
             return
         if not self.state.steps:
@@ -1662,12 +1734,13 @@ class MiaBuffer:
             return
         if not self.unposted:  # the write begins once this task waits: it takes every row set until then
             self.board.append(asyncio.create_task(self._mark_unposted(self.state.buffer_id)))
-        self.unposted[dataset.record] = dataset
+        job = dataset.jobs[-1] if dataset.jobs and dataset.status in SETTLED else None
+        self.unposted[dataset.record] = [dataset.record, dataset.status, reason, job]
 
     async def _mark_unposted(self, buffer_id: str) -> None:
         """Write the rows the workflow decided since the last such write, in one activity."""
-        datasets, self.unposted = list(self.unposted.values()), {}
-        await self._mark_rows(buffer_id, datasets)
+        rows, self.unposted = list(self.unposted.values()), {}
+        await self._mark_rows(buffer_id, rows)
 
     async def _mark(self, buffer_id: str, record: str, status: str, reason: str, job: str | None) -> None:
         try:
@@ -1681,13 +1754,15 @@ class MiaBuffer:
 
     async def _mark_all(self, buffer_id: str) -> None:
         """Write every dataset's row on the status board in one activity. The row of a dataset in the round's
-        waiting list is left out: the wait for a turn writes it, with what the dataset waits for."""
-        listed = [dataset for dataset in self.state.datasets if not (self.state.steps and dataset.step == "wait")]
-        await self._mark_rows(buffer_id, listed)
+        waiting list is left out: the wait for a turn writes it, with what the dataset waits for. A round that
+        works in steps writes each status and no text: a row that has the status keeps its reason and its job."""
+        if not self.state.steps:
+            return await self._mark_rows(buffer_id, [list(self._row(dataset)) for dataset in self.state.datasets])
+        listed = [dataset for dataset in self.state.datasets if dataset.step != "wait"]
+        await self._mark_rows(buffer_id, [[dataset.record, dataset.status, None, None] for dataset in listed])
 
-    async def _mark_rows(self, buffer_id: str, datasets: list[DatasetStatus]) -> None:
-        """Write these datasets' rows on the status board in one activity, best effort as a single row is."""
-        rows = [list(self._row(dataset)) for dataset in datasets]
+    async def _mark_rows(self, buffer_id: str, rows: list[list[str | None]]) -> None:
+        """Write these rows on the status board in one activity, best effort as a single row is."""
         try:
             await self._act("mark_board", buffer_id, rows, seconds=300, budget=timedelta(minutes=10), cleanup=True)
         except ActivityError as error:
@@ -2313,16 +2388,16 @@ class MiaBuffer:
             await self._retake(dataset, owner)
         return True
 
-    async def _drop(self, dataset: DatasetStatus, reason: str) -> None:
-        """Take the dataset out of the plan and the ready denominator; say so and re-post the plan."""
+    async def _drop(self, dataset: DatasetStatus, reason: str, why: str = "") -> None:
+        """Take the dataset out of the plan and the ready denominator; say so and re-post the plan. `why`: the
+        wait it is dropped from, which is what a row that holds no text says."""
         state = self.state
         assert state.round_id
-        self._set(dataset, "dropped", reason)
+        self._set(dataset, "dropped", reason, why=why)
         await self._comment(
             f"`{dataset.record}` dropped from the plan: {reason}", f"dataset {state.round_id} {dataset.record} dropped"
         )
-        dropped = {d.record: d.reason for d in state.datasets if d.status == "dropped"}
-        await self._act("comment_plan", state.issue, state.round_id, dropped, seconds=300)
+        await self._act("comment_plan", state.issue, state.round_id, self._dropped(), seconds=300)
 
     async def _drop_waiting(self, tasks: list[asyncio.Task], reason: str) -> None:
         """At the timeout: cancel the datasets still waiting on a human or mia-data and drop them; `reason` may
@@ -2333,18 +2408,12 @@ class MiaBuffer:
         for task, dataset in zip(tasks, state.datasets, strict=True):
             if not task.done() and dataset.status in WAITING:
                 task.cancel()
-                self._set(dataset, "dropped", reason.format(status=dataset.status))
-                dropped[dataset.record] = dataset.reason
+                dropped[dataset.record] = reason.format(status=dataset.status)
+                self._set(dataset, "dropped", dropped[dataset.record], why=dataset.status)
         if not dropped:
             return
         await self._say_dropped(dropped)
-        await self._act(
-            "comment_plan",
-            state.issue,
-            state.round_id,
-            {d.record: d.reason for d in state.datasets if d.status == "dropped"},
-            seconds=300,
-        )
+        await self._act("comment_plan", state.issue, state.round_id, self._dropped(), seconds=300)
 
     async def _say_dropped(self, dropped: dict[str, str]) -> None:
         """Say which datasets were dropped from the plan, each with its reason: an entry each, or in a round
@@ -2391,7 +2460,7 @@ class MiaBuffer:
                 f"dataset {state.round_id} {dataset.record} failed",
                 dataset.jobs,
             )
-        except ActivityError as error:  # best effort: the status carries the reason either way
+        except ActivityError as error:  # best effort: the board's row has the reason either way
             workflow.logger.warning(
                 "issue #%d: could not post %s's failure: %s", state.issue, dataset.record, error_message(error)
             )
@@ -2766,6 +2835,7 @@ class MiaBuffer:
         stage job → register, or its pyramid on disk registered. Each step is an activity that can run again
         as a whole, and the row is written when it answers. An activity that gives up fails this dataset
         alone. A task that is told to stop while the dataset holds a reservation or a job ends both first."""
+        self.working.add(dataset.record)
         try:
             while dataset.status not in SETTLED and await self._step(dataset):
                 pass
@@ -2783,13 +2853,17 @@ class MiaBuffer:
                 await self._fail(dataset, error_message(error))
         finally:
             self._leave(dataset)
+            self.working.discard(dataset.record)
+            if dataset.status in SETTLED and not dataset.in_pass:  # else the pass's result links its job first
+                dataset.jobs = []
 
     async def _stopped(self, dataset: DatasetStatus) -> None:
         """The dataset's task was told to stop: by a cancel of the round, or by whoever dropped or abandoned
         the dataset and said so in its row first. What it holds is given up. A task that ends with its run
         (the run hands the round over, or the worker lets go of it) holds what it held."""
         if dataset.step in ("start", "job") and (self.cancelling or dataset.status in SETTLED):
-            await self._give_up(dataset, dataset.reason if _abandoned(dataset) else CANCELLED)
+            said = {why: text for text, why in ABANDONS.items()}
+            await self._give_up(dataset, said.get(dataset.why, CANCELLED))
 
     async def _step(self, dataset: DatasetStatus) -> bool:
         """Do what the dataset's row calls for next. False: the round was paused, and the dataset ends as it
@@ -2798,7 +2872,6 @@ class MiaBuffer:
         assert state.round_id
         if dataset.step == "":
             bound: Bound = await self._asked(self.reading, dataset)
-            dataset.artifact = bound.artifact
             if bound.kind == "failed":
                 self._set(dataset, "failed", bound.reason, told=True)
             elif bound.kind == "drop":
@@ -2836,7 +2909,7 @@ class MiaBuffer:
                 return False
             if self.timed_out:  # the day limit has dropped the datasets that waited: nothing would drop this one
                 waited = dataset.status if dataset.status in GATE_WAITING else "waiting-slot"
-                await self._drop(dataset, f"still {waited} after {state.timeout_days:g} days")
+                await self._drop(dataset, f"still {waited} after {state.timeout_days:g} days", waited)
                 return True
             self._join(dataset)  # its status is what it last waited for, until the wait for its turn says more
             await workflow.wait_condition(
@@ -2895,7 +2968,7 @@ class MiaBuffer:
             self.listed.pop(dataset.record, None)  # it was given back, and no list holds it
         dataset.tries += 1
         if started.kept == "failed":
-            return self._set(dataset, "failed", started.reason, told=True)
+            return self._set(dataset, "failed", started.reason, told=True, why=started.why)
         if started.kept == "paused":  # the round stops once nothing runs, and no dataset is at fault
             self.paused_round = True
         dataset.step = "reuse" if started.kept == "reuse" else "wait"
