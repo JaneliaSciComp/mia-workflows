@@ -1061,6 +1061,16 @@ a record of modality <code>other</code> under the family <code>other</code>.</p>
 <li>The round posts the plan to the timeline with its pool table. The table is cut so that the entry stays under 60k
 characters.</li>
 <li>The plan's hash goes to the buffer. It is the sha256 of the <code>plan.json</code> text.</li>
+<li>A round is planned once. The round directory's <code>plan.json</code> is written last, and a
+<code>plan</code> that runs again for the round answers from that file and plans nothing anew, also when more
+datasets were prepared meanwhile.</li>
+<li>The pool is the plan's rows that are admitted and fit, in the plan's order. A dataset's place in it, from 0, is
+its position in the round. One function makes the pool from the file (<code>Activities._pool</code>), and a worker
+keeps a round's plan read, with each row by its record.</li>
+<li>A round that works in steps is answered a receipt (<code>write_plan</code>): valid or not, the errors, the
+settings, the hash and the pool's size. It reads the pool in pages of 2,000 datasets (<code>read_pool</code>:
+record, weighting group, weight), each read under the plan's hash. A file with another hash is an error, never
+another pool.</li>
 </ul>
 <p>A round whose plan is invalid ends in <code>stopped</code>. So does a round with no
 <code>tensorizers/&lt;name&gt;</code> in the harness checkout.</p>
@@ -1161,6 +1171,9 @@ after <code>retire_after_days</code>.</p>
 <p>A buffer's workflow is one Temporal workflow that lives as long as the buffer. Temporal keeps what a run did as the
 run's history and ends a run whose history holds 51,200 events or 50 MB. So a round is never bound to one run: where
 it stands is in the workflow's state, and a new run goes on from the state.</p>
+<p><b>A round decides at its start whether it works in steps.</b> It asks before it plans
+(<code>round-steps &lt;round id&gt;</code>) and keeps the answer in its state (<code>steps</code>) for every run. A
+round that was planned by a worker from before the steps sources as it did then.</p>
 <p><b>A dataset's row says what the dataset holds.</b> The row (<code>DatasetStatus</code>) has the status the board
 shows and the step the round takes next for it (<code>step</code>):</p>
 <table>

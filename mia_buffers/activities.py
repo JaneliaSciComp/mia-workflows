@@ -105,6 +105,7 @@ from .models import (
     NOT_PREPARED,
     OVER_QUOTA_BY,
     PAUSED,
+    POOL_PAGE,
     RAW_GONE,
     REFUSED_ARTIFACT,
     REUSED,
@@ -120,6 +121,7 @@ from .models import (
     Finished,
     KeeperReport,
     PlanResult,
+    PoolPage,
     PrepOutcome,
     PrepPins,
     PrepState,
@@ -144,7 +146,6 @@ from .models import (
 from .plan import (
     NO_TIME,
     UNREADABLE,
-    Row,
     _group_key,
     bound_access,
     bound_labels,
@@ -153,6 +154,7 @@ from .plan import (
     build_plan,
     load_records,
     plan_hash,
+    pool_of,
 )
 from .register import buffer_config, recipe_for, scales_read, shortfall, volume_bodies
 from .repair import standing
@@ -196,11 +198,30 @@ OVER_QUOTA = (
 )
 
 
-def _voxel(row: Row) -> dict[str, float]:
-    """The stage job's voxel size: the plan's per-axis nm, plus 1 nm for the plane axis a 2D stack keeps (its fields
-    of view, not a physical z; the harness has no other source for it and refuses to write a pyramid without)."""
-    known = {axis: float(value) for axis, value in row.voxel_size_nm.items() if value is not None}
-    return {"z": 1.0, **known} if row.dims == "2D" else known
+def _voxel(row: dict) -> dict[str, float]:
+    """The stage job's voxel size: the plan row's per-axis nm, plus 1 nm for the plane axis a 2D stack keeps (its
+    fields of view, not a physical z; the harness has no other source for it and refuses to write a pyramid
+    without)."""
+    known = {axis: float(value) for axis, value in row["voxel_size_nm"].items() if value is not None}
+    return {"z": 1.0, **known} if row["dims"] == "2D" else known
+
+
+KEPT_PLANS = 4  # the rounds whose plan a worker keeps read
+
+
+@dataclasses.dataclass
+class StoredPlan:
+    """A round's plan as its file holds it, read once by a worker: the plan, its hash and each row by its
+    record. Of a buffer round's plan also the pool in its order (`Activities._pool`), where a dataset's place
+    is its position in the round."""
+
+    stamp: tuple[int, int]  # the file's mtime and size when it was read
+    hash: str
+    plan: dict
+    rows: dict[str, dict]
+    pooled: bool = False  # the pool was made
+    pool: list[DatasetPlan] = dataclasses.field(default_factory=list)
+    places: dict[str, int] = dataclasses.field(default_factory=dict)  # record → its position in the pool
 
 
 def voxel_size_json(row: dict) -> dict[str, dict]:
@@ -244,6 +265,7 @@ class Activities:
         self.cfg, self.gh_issues, self.gh_snippets, self.gh_catalog = cfg, gh_issues, gh_snippets, gh_catalog
         self.jobs, self.bot, self.client = jobs, bot, client
         self.registry = Registry.from_config(cfg.service)  # synchronous: call it through asyncio.to_thread
+        self._plans: dict[str, StoredPlan] = {}  # round → its plan as read (`_stored`)
         if jobs is not None:  # a job's transfer rows go to the ledger at its end
             jobs.transfers_sink = self.registry.put_transfers
         self.probe = probe or (lambda: list(jobs.client.probe().allowed_hosts) if jobs else [])
@@ -303,6 +325,8 @@ class Activities:
             self.open_turns,
             self.start_stage,
             self.finish_stage,
+            self.write_plan,
+            self.read_pool,
         ]
 
     # --- assessments at the staged gate (spec autonomous-gates §5) -----------------------------------
@@ -526,13 +550,45 @@ class Activities:
     def _spec(self, round_id: str):
         return load_spec(self._round_dir(round_id) / "spec.yaml")
 
+    def _stored(self, round_id: str) -> StoredPlan:
+        """The round's plan, read from its file once and kept: a lookup of a row or a position costs the same
+        whatever the pool's size. The file is written once (`_planned`); one that changed all the same is read
+        again."""
+        path = self._round_dir(round_id) / "plan.json"
+        about = path.stat()
+        stamp = (about.st_mtime_ns, about.st_size)
+        kept = self._plans.get(round_id)
+        if kept is None or kept.stamp != stamp:
+            text = path.read_text()
+            plan = json.loads(text)
+            kept = StoredPlan(stamp, plan_hash(text), plan, {row["id"]: row for row in plan["rows"]})
+            self._plans.pop(round_id, None)
+            self._plans[round_id] = kept
+            # ponytail: a worker keeps the last few rounds' plans, some megabytes each at thousands of
+            # datasets; a round that leaves the few is read again at its next lookup
+            while len(self._plans) > KEPT_PLANS:
+                del self._plans[next(iter(self._plans))]
+        return kept
+
     def _plan(self, round_id: str) -> dict:
-        return json.loads((self._round_dir(round_id) / "plan.json").read_text())
+        return self._stored(round_id).plan
+
+    def _pool(self, round_id: str) -> StoredPlan:
+        """The buffer round's plan with its pool: each dataset's record, weighting group and weight, in the
+        plan's order. The one place that makes a round's pool, for the plan's answer and every later read."""
+        stored = self._stored(round_id)
+        if not stored.pooled:
+            level = self._spec(round_id).sampling.weighting.over[0]
+            rows = pool_of(stored.plan)
+            pool = [DatasetPlan(row["id"], _group_key(row, level), row["weight"], False) for row in rows]
+            stored.places = {dataset.record: place for place, dataset in enumerate(pool)}
+            stored.pool, stored.pooled = pool, True
+        return stored
 
     def _row(self, round_id: str, record: str) -> dict:
         if not ID_RE.fullmatch(record):
             raise ValueError(f"bad record id {record!r}")
-        row = next((row for row in self._plan(round_id)["rows"] if row["id"] == record), None)
+        row = self._stored(round_id).rows.get(record)
         if row is None:
             raise ValueError(f"{record} is not in round {round_id}'s plan")
         return row
@@ -618,7 +674,7 @@ class Activities:
         binding_path = self._binding_path(round_id, record)
         if not binding_path.is_file() or not (self._round_dir(round_id) / "plan.json").is_file():
             return None
-        if not any(row["id"] == record for row in self._plan(round_id)["rows"]):
+        if record not in self._stored(round_id).rows:
             return None
         row = self._row(round_id, record)
         artifact = self._artifact(round_id, record)
@@ -685,9 +741,83 @@ class Activities:
     @activity.defn(name="plan")
     @mia_permanent_errors
     async def plan(self, issue: int, round_id: str, pins: BufferPins) -> PlanResult:
-        """Build the plan over buffer-api's records at the round's catalog ref (synced into it first when it has
-        never seen the ref) and its prepared datasets; plan.json and plan.md go to the round dir and to the round's
-        browsable workspace. Returns the summary the workflow needs. A registry outage raises: the activity retries."""
+        """Plan the round (`_planned`) and answer the summary the workflow needs, with the pool: for a round that
+        keeps its pool in its state."""
+        stored = await self._planned(issue, round_id, pins)
+        receipt = self._receipt(round_id, stored)
+        receipt.pool = [
+            dataclasses.replace(dataset, voxel_size_nm=_voxel(stored.rows[dataset.record])) for dataset in stored.pool
+        ]
+        return receipt
+
+    @activity.defn(name="write_plan")
+    @mia_permanent_errors
+    async def write_plan(self, issue: int, round_id: str, pins: BufferPins) -> PlanResult:
+        """Plan the round (`_planned`) and answer its receipt: whether the plan is valid, its settings, its hash
+        and how many datasets its pool holds, and no pool. The round reads that in pages (`read_pool`)."""
+        stored = await self._planned(issue, round_id, pins)
+        receipt = self._receipt(round_id, stored)
+        receipt.pool_size = len(stored.pool)
+        return receipt
+
+    @activity.defn(name="read_pool")
+    @mia_permanent_errors
+    async def read_pool(self, round_id: str, plan_hash: str, first: int, count: int) -> PoolPage:
+        """The datasets of the round's pool from position `first`, `count` of them at most (and never more
+        than `POOL_PAGE`), from the plan the round wrote. A plan with another hash than the round's is an
+        error, never another pool."""
+        stored = await asyncio.to_thread(self._pool, round_id)
+        if stored.hash != plan_hash:
+            raise ValueError(f"round {round_id}'s plan.json is not the plan the round wrote ({plan_hash[:12]})")
+        page = stored.pool[first : first + min(count, POOL_PAGE)]
+        return PoolPage(
+            [dataset.record for dataset in page],
+            ["" if dataset.group == dataset.record else dataset.group for dataset in page],
+            [dataset.weight for dataset in page],
+        )
+
+    async def _planned(self, issue: int, round_id: str, pins: BufferPins) -> StoredPlan:
+        """The round's plan, written once. The first call builds it over buffer-api's records at the round's
+        catalog ref (synced into it first when it has never seen the ref) and its prepared datasets; plan.json
+        and plan.md go to the round's browsable workspace and to the round dir, the round dir's plan.json last.
+        A call that finds that file plans nothing anew, whatever was prepared since: a round has one pool. A
+        registry outage raises: the activity retries."""
+        if not (self._round_dir(round_id) / "plan.json").is_file():
+            await self._write_plan(issue, round_id, pins)
+        stored = await asyncio.to_thread(self._pool, round_id)
+        spec, registry = self._spec(round_id), self.registry
+        if not stored.plan["errors"] and spec.plan.auto_approve:
+            # no stage write says `plan-review`: the version's events need it
+            await asyncio.to_thread(
+                best_effort,
+                lambda: registry.event(round_id, "plan-review", issue=issue, event_id=None, detail="auto-approved"),
+                f"plan-review event of {round_id}",
+                log,
+            )
+        return stored
+
+    def _receipt(self, round_id: str, stored: StoredPlan) -> PlanResult:
+        """What a round is told of its plan beside the pool: from the stored plan and the round's definition."""
+        spec, plan = self._spec(round_id), stored.plan
+        patch = (spec.patch_for("2D") or {}).get("y") or 0
+        return PlanResult(
+            not plan["errors"],
+            plan["errors"][:20],
+            [],
+            plan["n_seen"],
+            spec.ready.min_fraction,
+            spec.sourcing.dataset_timeout_days,
+            list(spec.sampling.levels),
+            int(patch),
+            auto_approve=spec.plan.auto_approve,
+            finished_weight=spec.ready.finished_weight,
+            plan_hash=stored.hash,
+            idle_hours=spec.idle.hours,
+            retire_after_days=spec.retire_after_days,
+        )
+
+    async def _write_plan(self, issue: int, round_id: str, pins: BufferPins) -> None:
+        """Build the round's plan and write its files."""
         from .cli import catalog_sync  # the `catalog sync` command's body; imported here, not with the activities
 
         spec, ref, registry = self._spec(round_id), pins.catalog_ref, self.registry
@@ -724,38 +854,9 @@ class Activities:
         plan_json, plan_md = json.dumps(plan.to_dict(), indent=1), plan.render_markdown()
         workspace = self._round_workspace(issue, round_id)
         workspace.mkdir(parents=True, exist_ok=True)
-        for directory in (self._round_dir(round_id), workspace):
-            write_atomic(directory / "plan.json", plan_json)
+        for directory in (workspace, self._round_dir(round_id)):
             write_atomic(directory / "plan.md", plan_md)
-        over = spec.sampling.weighting.over
-        pool = [
-            DatasetPlan(row.id, _group_key(row, over[0]), row.weight, False, _voxel(row))
-            for row in plan.rows
-            if row.in_pool
-        ]
-        patch = (spec.patch_for("2D") or {}).get("y") or 0
-        if plan.valid and spec.plan.auto_approve:  # no stage write says `plan-review`: the version's events need it
-            await asyncio.to_thread(
-                best_effort,
-                lambda: registry.event(round_id, "plan-review", issue=issue, event_id=None, detail="auto-approved"),
-                f"plan-review event of {round_id}",
-                log,
-            )
-        return PlanResult(
-            plan.valid,
-            plan.errors[:20],
-            pool,
-            plan.n_seen,
-            spec.ready.min_fraction,
-            spec.sourcing.dataset_timeout_days,
-            list(spec.sampling.levels),
-            int(patch),
-            auto_approve=spec.plan.auto_approve,
-            finished_weight=spec.ready.finished_weight,
-            plan_hash=plan_hash(plan_json),
-            idle_hours=spec.idle.hours,
-            retire_after_days=spec.retire_after_days,
-        )
+            write_atomic(directory / "plan.json", plan_json)  # the round dir's, last: the round is planned
 
     @activity.defn(name="limits")
     async def limits(self) -> SourcingLimits:

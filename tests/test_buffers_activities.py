@@ -45,6 +45,7 @@ from mia_buffers.models import (
     DegradedSignal,
     Finished,
     KeeperReport,
+    PoolPage,
     PrepOutcome,
     PrepPins,
     PrepState,
@@ -257,6 +258,29 @@ async def test_plan_writes_files_and_summarises(acts):
     assert (workspace / "plan.md").read_text() == (round_dir / "plan.md").read_text()
 
 
+async def test_a_round_is_planned_once_and_its_pool_is_read_in_pages_under_the_plans_hash(acts):
+    """A plan that runs again answers the plan that is there, also when more was prepared meanwhile; a round
+    that works in steps gets a receipt and reads the pool by position; a plan that is not the round's is an
+    error, never another pool."""
+    acts.registry.put_dataset(U937, state="in-progress")
+    pins = await admitted(acts)
+    receipt = await acts.write_plan(7, ROUND, pins)
+    plan_file = acts.cfg.paths.state_dir / "rounds" / ROUND / "plan.json"
+    text = plan_file.read_text()
+    assert (receipt.pool, receipt.pool_size, receipt.plan_hash) == ([], 1, plan_hash(text))
+    acts.registry.put_dataset(U937, state="prepared")  # prepared after the plan: not in this round
+    again = await acts.plan(7, ROUND, pins)
+    assert plan_file.read_text() == text and [dataset.record for dataset in again.pool] == [BCSS]
+    assert dataclasses.replace(again, pool=[], pool_size=1) == receipt
+    assert await acts.read_pool(ROUND, receipt.plan_hash, 0, 5000) == PoolPage([BCSS], ["histology-WSI"], [1.0])
+    assert await acts.read_pool(ROUND, receipt.plan_hash, 1, 10) == PoolPage()
+    assert acts._pool(ROUND) is acts._pool(ROUND) and acts._pool(ROUND).places == {BCSS: 0}  # read once
+    plan_file.write_text(text + "\n")
+    with pytest.raises(ApplicationError, match="not the plan the round wrote") as error:
+        await acts.read_pool(ROUND, receipt.plan_hash, 0, 10)
+    assert error.value.non_retryable
+
+
 async def test_plan_leaves_out_a_dataset_whose_bound_arrays_are_under_the_footprint(acts):
     """Buffer 28161271: four datasets were planned on the record's largest array, while their bindings read
     smaller ones, and each stage job ended `no samples planned`."""
@@ -386,8 +410,11 @@ async def test_plan_reads_the_registry_and_syncs_the_ref_on_demand(acts, server,
     assert result.plan_hash == plan_hash(plan_text) and result.auto_approve is True
     [planned] = acts.registry.request("GET", f"/buffers/{ROUND}/events")["events"]  # no plan-review stage writes it
     assert (planned["kind"], planned["issue"], planned["detail"]) == ("plan-review", 7, "auto-approved")
+    plan_file = acts.cfg.paths.state_dir / "rounds" / ROUND / "plan.json"
+    plan_file.unlink()  # a round that has no plan yet
     await acts.plan(7, ROUND, pins)
     assert synced == [REF]  # synced once: the ref is in the registry now
+    plan_file.unlink()
     acts.registry = Registry("http://127.0.0.1:9")
     with pytest.raises(RegistryError):  # buffer-api down: the activity retries, it never plans without it
         await acts.plan(7, ROUND, pins)
@@ -917,6 +944,7 @@ async def test_a_round_asks_for_scales_only_of_a_pinned_harness_that_reads_them(
 
     finest = planned()
     assert "use_source_multiscales" not in finest["plan_rule"]  # a harness that reads no scales is not asked for them
+    (round_dir / "plan.json").unlink()  # the round as one admitted under a harness that reads scales plans it
     await acts.plan(7, ROUND, dataclasses.replace(pins, reads_scales=True))
     assert planned()["plan_rule"]["use_source_multiscales"] is True
     module = tmp_path / "hsnap" / "src" / "mia_harness" / "scales.py"  # the snapshot of the pinned commit

@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+import dataclasses
 import json
 import os
 import uuid
@@ -44,6 +45,7 @@ from mia_buffers.models import (
     DropResult,
     Finished,
     PlanResult,
+    PoolPage,
     PrepOutcome,
     PrepPins,
     PrepState,
@@ -68,6 +70,7 @@ from mia_buffers.models import (
 from mia_buffers.workflows import BUSY, NO_KEEP, MiaBuffer
 from mia_data.models import JobDone, LabelEvent, LockTaken, Reservation
 
+PLAN_HASH = "p" * 64  # the hash the mock plan's receipt names
 PINS = BufferPins("s" * 64, "c" * 40, "h" * 40, "d" * 64, root="o/buffers#7")
 PLAN = PlanResult(
     True,
@@ -551,6 +554,22 @@ class Mocks(Held):
             rec("plan", round_id)
             return self.plan
 
+        @activity.defn(name="write_plan")
+        async def write_plan(issue: int, round_id: str, pins: BufferPins) -> PlanResult:
+            rec("plan", round_id)
+            return dataclasses.replace(self.plan, pool=[], plan_hash=PLAN_HASH, pool_size=len(self.plan.pool))
+
+        @activity.defn(name="read_pool")
+        async def read_pool(round_id: str, plan_hash: str, first: int, count: int) -> PoolPage:
+            rec("read_pool", round_id, first, count)
+            assert plan_hash == PLAN_HASH
+            page = self.plan.pool[first : first + count]
+            return PoolPage(
+                [dataset.record for dataset in page],
+                ["" if dataset.group == dataset.record else dataset.group for dataset in page],
+                [dataset.weight for dataset in page],
+            )
+
         @activity.defn(name="limits")
         async def limits() -> SourcingLimits:
             rec("limits")
@@ -673,6 +692,8 @@ class Mocks(Held):
         own = [
             admit,
             plan,
+            write_plan,
+            read_pool,
             limits,
             set_stage,
             stage_result,
@@ -1573,6 +1594,7 @@ async def test_a_run_that_takes_over_a_round_with_no_pass_open_writes_its_stage_
         pins=PINS,
         planned_at=planned,
         datasets=[DatasetStatus("u937", "confocal", False, weight=1.0)],
+        steps=True,
         levels=[1],
         patch=64,
     )
@@ -4111,7 +4133,7 @@ async def test_every_round_begins_in_a_run_of_its_own(env):
         events = (await h.fetch_history()).events
         state = await h.query(MiaBuffer.status)
     assert len(set(runs)) == 5 and state.round_id == "i7-e20" and state.own_go == ""
-    assert scheduled_in(events, "admit") == 1 and scheduled_in(events, "plan") == 1
+    assert scheduled_in(events, "admit") == 1 and scheduled_in(events, "write_plan") == 1
     assert [args[0] for args in m.of("admit")] == ["11", "15", "17", "18", "20"]
     assert not m.of("refuse_label")
 

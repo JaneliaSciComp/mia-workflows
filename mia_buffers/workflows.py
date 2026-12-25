@@ -45,6 +45,7 @@ with workflow.unsafe.imports_passed_through():
         NO_JOB_SLOT,
         NOT_PREPARED,
         PAUSED,
+        POOL_PAGE,
         RAW_GONE,
         REFUSED_ARTIFACT,
         BindingInfo,
@@ -58,6 +59,7 @@ with workflow.unsafe.imports_passed_through():
         Finished,
         KeeperReport,
         PlanResult,
+        PoolPage,
         PrepOutcome,
         PrepPins,
         PrepState,
@@ -626,6 +628,20 @@ class MiaBuffer:
         late = any(dataset.status not in SETTLED for dataset in state.datasets) and not self.degraded_records
         return state.stage in ("sourcing", "staged") or (state.stage == "serving" and late)
 
+    async def _read_pool(self) -> list[DatasetStatus]:
+        """A row for each dataset of the round's pool as its plan left it, read from the plan in pages under
+        the plan's hash. A dataset's place in the list is its position."""
+        state = self.state
+        rows: list[DatasetStatus] = []
+        while len(rows) < state.pool_size:
+            asked = (state.round_id, state.plan_hash, len(rows), POOL_PAGE)
+            page: PoolPage = await self._act("read_pool", *asked, seconds=300, result_type=PoolPage)
+            if not page.records:
+                raise RoundFailed(f"the plan's pool ends at {len(rows)} of {state.pool_size} datasets")
+            for record, group, weight in zip(page.records, page.groups, page.weights, strict=True):
+                rows.append(DatasetStatus(record, group or record, False, weight=weight, position=len(rows)))
+        return rows
+
     async def _limits(self) -> SourcingLimits:
         if self.limits is None:
             self.limits = await self._act("limits", result_type=SourcingLimits)
@@ -997,7 +1013,11 @@ class MiaBuffer:
         state.accepted, state.staged_at = {}, None
         state.approved_by = ""
         state.passes, state.pass_stage, state.pass_jobs, state.result = {}, "", [], ""
-        state.steps, state.turns, state.lists, state.sourcing_since = False, "", 0, None
+        state.turns, state.lists, state.sourcing_since = "", 0, None
+        state.plan_hash, state.pool_size = "", 0
+        # Whether the round works in steps is decided here, before it plans, and is the round's in every run:
+        # such a round's plan answers no pool, and the round reads it from the plan (`_read_pool`).
+        state.steps = self.gate_on and workflow.patched(f"{STEPS} {state.round_id}")
         self.paused_round = False
         if failed and workflow.patched("retire-failed-round"):
             await self._retire_failed(failed)
@@ -1013,26 +1033,31 @@ class MiaBuffer:
         if workflow.patched("l-budget") and await self._act("paused", result_type=bool):
             return await self._finish("stopped", PAUSED)
         await self._stage("planning")
-        plan = await self._act("plan", state.issue, state.round_id, state.pins, seconds=1800, result_type=PlanResult)
+        planned = (state.issue, state.round_id, state.pins)
+        plan = await self._act("write_plan" if state.steps else "plan", *planned, seconds=1800, result_type=PlanResult)
         await self._act("comment_plan", state.issue, state.round_id, seconds=300)
         if not plan.valid:
             return await self._finish("stopped", "the plan is invalid: " + "; ".join(plan.errors))
-        state.datasets = [
-            DatasetStatus(
-                dataset.record,
-                dataset.group,
-                dataset.manual,
-                voxel_size_nm=dataset.voxel_size_nm,
-                weight=dataset.weight,
-            )
-            for dataset in plan.pool
-        ]
+        if state.steps:
+            state.plan_hash, state.pool_size = plan.plan_hash, plan.pool_size
+            state.datasets = await self._read_pool()
+        else:
+            state.datasets = [
+                DatasetStatus(
+                    dataset.record,
+                    dataset.group,
+                    dataset.manual,
+                    voxel_size_nm=dataset.voxel_size_nm,
+                    weight=dataset.weight,
+                )
+                for dataset in plan.pool
+            ]
         state.min_fraction, state.timeout_days = plan.min_fraction, plan.timeout_days
         state.finished_weight = plan.finished_weight
         state.levels, state.patch = list(plan.levels), plan.patch
         state.idle_hours, state.retire_after_days = plan.idle_hours, plan.retire_after_days
         state.planned_at, state.auto_approve = workflow.now().isoformat(), plan.auto_approve
-        self._found(f"Planned: {len(plan.pool)} dataset(s) in the pool; the plan is in the timeline.")
+        self._found(f"Planned: {len(state.datasets)} dataset(s) in the pool; the plan is in the timeline.")
         if self.gate_on:  # spec §15: a `plan` round waits at the plan; a `go` round stages first and asks at the gate
             if event.kind == "plan":
                 await self._stage(
@@ -1138,10 +1163,8 @@ class MiaBuffer:
             state.buffer_id = state.round_id
             limits = await self._limits()
             await self._act("create_buffer", state.round_id, state.buffer_id, seconds=300)
-            state.steps = self.gate_on and workflow.patched(f"{STEPS} {state.round_id}")
             if state.steps:  # every row is on the board from the start: in one write
                 state.sourcing_since = workflow.now().isoformat()
-                self._slim()
                 await self._mark_all(state.buffer_id)
             else:
                 for dataset in state.datasets:

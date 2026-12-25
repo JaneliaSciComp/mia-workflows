@@ -429,8 +429,16 @@ def _depth_2d(f: Facts, array: ArrayFacts) -> int:
     return max(f.n_items, array.planes) // f.n_items if array.planes > 1 else 1
 
 
-def _group_key(row: Row, level: str) -> str:
-    return {"modality": row.modality_group, "organism": row.organism, "dims": row.dims}.get(level, row.id) or "none"
+def _group_key(row: Row | dict, level: str) -> str:
+    """The weighting group of a plan's row at `level`: the row as planned, or as the plan's file holds it."""
+    name = {"modality": "modality_group", "organism": "organism", "dims": "dims"}.get(level, "id")
+    return (row[name] if isinstance(row, dict) else getattr(row, name)) or "none"
+
+
+def pool_of(plan: dict) -> list[dict]:
+    """The pool of a stored plan, in the plan's order: the rows a round sources. A dataset's place in this list
+    is its position in the round."""
+    return [row for row in plan["rows"] if row["admitted"] and (row.get("fit") or {}).get("ok")]
 
 
 def weights(rows: list[Row], over: Sequence[str], temperature: float) -> dict[str, float]:

@@ -71,6 +71,22 @@ class PlanResult:
     idle_hours: float = 72  # spec idle.hours and retire_after_days: how long nobody draws before the keeper
     retire_after_days: float = 365  # retires the version
     finished_weight: float = 1.0  # spec ready.finished_weight; a plan made without it waits for every dataset
+    # What `write_plan` answers a round that works in steps: no pool, and how many datasets it holds. The round
+    # reads them in pages (`read_pool`), under the plan's hash.
+    pool_size: int = 0
+
+
+POOL_PAGE = 2000  # the datasets one `read_pool` answers at most
+
+
+@dataclass
+class PoolPage:
+    """Some datasets of a round's pool, in the pool's order (`read_pool`): each one's record, its weighting
+    group ("" where the group is the record itself, as with the default weighting) and its weight."""
+
+    records: list[str] = field(default_factory=list)
+    groups: list[str] = field(default_factory=list)
+    weights: list[float] = field(default_factory=list)
 
 
 @dataclass
@@ -262,6 +278,9 @@ class DatasetStatus:
     # dropped from, of a failed one `go`, `cancelled` or `retired` (it was abandoned) or `raw-gone`.
     why: str = ""
     in_pass: bool = False
+    # the dataset's place in the pool of its round's plan, from 0, in a round that reads its pool from the plan
+    # (`BufferState.pool_size`); -1 in a round that got its pool with the plan's answer
+    position: int = -1
 
 
 @dataclass
@@ -324,6 +343,11 @@ class BufferState:
     generation: int = 0
     sourcing_since: str | None = None
     timed_out: bool = False  # the round's day limit fired and dropped what waited
+    # Such a round plans by receipt (`write_plan`): the plan is a file of the round that is written once, and
+    # the state names it by its hash and the number of datasets in its pool. A run reads the pool from it
+    # (`read_pool`), and a read under another hash fails. 0: the round got its pool with the plan's answer.
+    plan_hash: str = ""
+    pool_size: int = 0
     rebuilding: list[str] = field(default_factory=list)  # the records a rebuild in progress stages again
     rebuild_reason: str = ""  # what the keeper said of them
     # What a run holds beside its round when it hands its state to the next run: the actions and signals it
