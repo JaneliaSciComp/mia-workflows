@@ -1,11 +1,12 @@
 # MIA: a round's state holds what differs from its plan — Spec
 
-**Status:** v0.1 · 2026-12-25 · draft, not approved, nothing built. The direction is the user's (2026-12-25):
+**Status:** v0.2 · 2026-12-25 · draft, not approved, nothing built. The direction is the user's (2026-12-25):
 a buffer must hold more than 1,000 datasets, and soon. This is the short way there. It changes the round of
 [buffer round history](2026-12-23-buffer-round-history.md) v0.6 (branch `round-batches`, not yet released)
 before that round runs anywhere. [Large pools](2026-12-25-large-pools.md) v0.1 is the long way: it moves a
-dataset's progress into the ledger and has no limit by design. This spec does not replace it. §11 says what
-of this spec that one keeps and what it replaces. §9 lists the decisions that are the user's.
+dataset's progress into the ledger and has no limit by design. This spec does not replace it. v0.2 took in a
+review of v0.1, read on the user's word; §12 says what it found and what was done with each finding. §9
+lists the decisions that are the user's.
 
 ## 1. Intent
 
@@ -15,10 +16,12 @@ a state of at most 2 MB, and the limit that keeps the state under half of that i
 
 Most of a row never changes. A dataset's name, its group and its weight are in the round's plan, which is a
 file of the round and is never written again. So the state stops repeating the plan. It says only what has
-happened since: which datasets are no longer as the plan left them, and how. A run reads the plan's pool
-from the round's files when it starts.
+happened since, in a few numbers for each dataset. A run reads the plan's pool from the round's files when
+it starts.
 
-The limit stays a number in the planner, and it becomes the largest pool a test has run. The aim is 10,000.
+The limit stays a number in the planner, and it becomes the largest pool that tests and measurements have
+passed. The first release aims at 3,000, which holds every dataset prepared today. 10,000 follows where the
+measurements allow it, and does not hold the release up.
 
 ## 2. What is measured
 
@@ -41,30 +44,44 @@ On `round-batches` at `effd0f2`, with Temporal's Python data converter and the t
   test: jobs that end at once collide with a handover, the handover is tried again, and each try decodes the
   whole state. A round of 6,000 was stopped unfinished.
 
-Not measured, and part of this work (§5): the planner, the ledger's turn giving, the board, the page and the
-sampler with thousands of datasets.
+Measured in the review of v0.1, on synthetic inputs, and not repeated here:
+
+| | 300 | 2,500 | 10,000 |
+| --- | ---: | ---: | ---: |
+| One draw, one volume a dataset | 41 µs | 320 µs | 1,291 µs |
+| One ask for a turn, every dataset waiting for one host | | 21 ms | 115 ms |
+
+- The default weighting is by dataset, so each dataset is a weighting group of its own. The floors a person
+  accepted at the gate, kept by group name, are then 871 kB for 10,000 datasets with names of 80 characters,
+  and 1,701 kB together with one queued signal that names every record.
+- A draw makes the list of drawable volumes and their weights anew each time (`sampler.draw`), and a request
+  may ask for 1,024 crops: over a second inside buffer-api at 10,000 datasets.
+
+Not measured yet, and part of this work (§5): the planner, the board, the page and the read of a buffer's
+volumes with thousands of datasets.
 
 ## 3. What this is and is not
 
-1. One buffer over the largest pool that passes §5 and §7, with 10,000 as the aim and 2,500 as the least
-   that is worth releasing.
+1. One buffer over the largest pool that passes §4.7. The first release aims at 3,000.
 2. No payload that passes through Temporal grows by more than a few bytes a dataset: the state, an activity's
    input and answer, a signal, the status query. Each stays under 1 MiB at the limit, with the longest names
-   the system allows.
+   the system allows and with one weighting group a dataset.
 3. No change to what a round decides: the order datasets are staged in, the gate, the day limit, approval,
-   cancel, retire, rebuilds, the handover. No change to the plan, to artifact ids or to what a trainer draws.
+   cancel, retire, rebuilds, the handover. No change to the plan, to artifact ids or to what a trainer draws,
+   crop for crop.
 
 It is not a design without a limit. The workflow still holds a row per dataset in memory and still starts a
 task for each dataset that is not settled, and the ledger still reads a round's whole waiting list at each
-ask. Those are what large pools removes. Nothing here raises a budget or a host's limit: 10,000 datasets
-are still 10,000 stage jobs, 20 at once.
+ask. Those are what large pools removes. Nothing here raises a budget or a host's limit: 3,000 datasets
+are still 3,000 stage jobs, 20 at once.
 
 ## 4. Design
 
 ### 4.1 A dataset has a position in its round's plan
 
 The pool of a plan is a list in a fixed order. A dataset's **position** is its place in that list, from 0.
-Whatever names many datasets between the workflow and an activity names their positions (§4.4).
+A weighting group's position is that of the first dataset that is in it. Whatever names many datasets or
+groups between the workflow and an activity names positions (§4.4).
 
 - **The plan is written once.** The `plan` activity writes `plan.json` and `plan.md` to the round's
   directory. Run again for the same round, it answers from the plan that is there and plans nothing anew,
@@ -81,29 +98,44 @@ Whatever names many datasets between the workflow and an activity names their po
   not, the errors, the settings, the hash and the pool's size.
 - `read_pool(round, hash, first, count)` answers up to 2,000 datasets of the pool: record, group, weight.
   No voxel size: a stage job reads it from the plan.
-- A run reads the pool before it does anything else with a round that has a plan: after planning, and at
-  the start of every run that takes a round over. 10,000 datasets are five activities and about 1 MB of
-  history for a run. A run hands over at 10 MB.
+- 10,000 datasets are five activities and about 1 MB of history for a run. A run hands over at 10 MB.
 
-### 4.3 The state holds what differs from the plan
+**A run that takes a round over watches its jobs first.** The run before it has stopped renewing the locks
+of the jobs that run, and a lock's lease is 15 minutes.
 
-In memory a round has a row per dataset, as today, and the round's code is unchanged. What changes is what
-leaves the workflow: the state handed to the next run, the state a stage write carries, and the answer of
-the status query.
+1. The state holds every dataset that has a reservation or a job in full: its name, its job's id and
+   workspace, its try (§4.3). The new run starts the watch of each such job from that alone.
+2. Then it reads the pool, and makes the rows of all datasets.
+3. A job that ends before the pool is read is finished once it is. If the pool cannot be read for longer
+   than a lease, the lock lapses, the finish answers that the lock is not the round's, and the round
+   registers the saved pyramid as it does today for a lock that lapsed.
 
-- **`datasets` is empty in a payload.** In its place the state has a list of groups (`packed`). Each group is
-  one row, without record, group or weight, and the positions of the datasets whose row is that one.
-- **A dataset as the plan left it is in no group:** pending, nothing read, nothing tried.
-- **Most datasets share a row.** Every dataset that is servable with one volume is one group, every dataset
-  that waits for a slot at its first try another. A position is about 6 bytes.
-- **A row names a job only while the job runs.** A job's workspace follows from the round, the record and
-  the count of its rebuilds (`Activities._stage_workspace`), so a settled row holds none, also while the
-  result of its pass has yet to link it. The result's `Jobs` line is made from the positions of the rows
-  marked `in_pass`.
-- **Lists of records in the state are lists of positions:** the records a rebuild stages again, the records
-  whose files a person dropped.
-- **The size** is about 8 bytes a dataset, 300 bytes for each distinct row, and a full row for each dataset
-  that holds a reservation or a job. 10,000 datasets with 2,000 distinct rows and 50 jobs are about 0.7 MB.
+### 4.3 The state holds a few numbers for each dataset
+
+In memory a round has a row per dataset with named fields, as today, and the round's code is unchanged. What
+changes is what leaves the workflow: the state handed to the next run, the state a stage write carries, and
+the answer of the status query.
+
+- **`datasets` is empty in a payload.** In its place the state has one short list of numbers for each
+  position, in the pool's order: status, step, volumes, rebuilds, tries, `why` and `in_pass`. A dataset as
+  the plan left it is an empty list.
+- **The words are numbers from tables that only grow.** A status, a step and a `why` each have a number in
+  `mia_buffers/models.py`. A number, once given, keeps its meaning; a new word gets the next. A number added
+  at the end of a row reads as its default in a row that lacks it.
+- **Its size does not depend on what the datasets did.** A row is at most 25 bytes whatever its values, so
+  10,000 datasets are at most 250 kB. No grouping, no assumption that datasets are alike.
+- **Datasets with a reservation or a job are held in full beside the rows,** each with its position. There
+  are as many as the root runs jobs at once (20).
+- **A row names no job.** A job's workspace follows from the round, the record and the count of its rebuilds
+  (`Activities._stage_workspace`). The result's `Jobs` line is made from the positions of the rows marked
+  `in_pass`.
+- **Everything else in the state that names datasets or groups names positions:** the records a rebuild
+  stages again, the records whose files a person dropped, and the floors a person accepted at the gate, which
+  are one number for each group in the order of the groups' positions.
+- **A signal that waits for the next run waits by position.** A run that hands over keeps of each queued
+  `degraded` or `revoked` signal its kind, its reason and the positions it names. Signals of one kind and
+  one reason for one buffer are one entry. The volume ids of a `revoked` signal are not kept: the workflow
+  reads none of them.
 
 Two functions, `pack` and `unpack` in `mia_buffers/models.py`, are the whole encoding: `unpack(pack(rows))`
 gives the rows back for every list of rows, which a property test holds them to.
@@ -116,43 +148,61 @@ of them. The activity reads the names from the plan's index.
 | Call | Today | Then |
 | --- | --- | --- |
 | `plan`, answer | the pool, a row a dataset | a receipt (§4.2) |
-| The state: handover, `set_stage`, `stage_result`, the status query | a row a dataset | packed (§4.3) |
+| The state: handover, `set_stage`, `stage_result`, the status query | a row a dataset | numbers by position (§4.3) |
 | `mark_board`, the whole board | record and status of each | positions by status |
-| `open_turns`, the list a round begins with | a `Waiter` by name for each | at most 2,000 a call; a longer list is several calls of one generation |
+| `open_turns`: who joined, who left | a `Waiter` by name, a reservation id | position, try and rebuild of each, in one call |
 | `await_turn`, what it is told (`outside`, `known`) | names | positions by status |
 | `await_turn`, answer (`waits`, `refused`, `open`, `closed`) | names, each with its reason | positions by status or by reason |
 | The plan's entry with the dropped datasets | name and reason of each | positions by the wait they were dropped from |
 | `assess_board`, answer | an assessment id for each artifact, the refused by name | a count, and the refused as positions by reason |
-| The keeper's `degraded` and `revoked` signals | every record in one signal | at most 2,000 records a signal |
+| `revoke_artifacts` | records in; volume ids, assessment ids and records out | positions in; counts and positions out |
+| The records a person's revoke names, the records whose volumes are missing | names | positions |
+| The keeper's `degraded` and `revoked` signals | every record and volume in one signal | at most 2,000 records a signal, no volume ids |
+| A stage's detail and an entry's marker that list records or groups | every name | the first 20 names and a count; a marker names its round, its pass and a count |
+| The staged gate's board | the datasets cut to fit, every group listed | both cut to fit, each with a count of the rest |
 
+- **A waiting list is still written in one write.** `open_turns` stays one activity and one request to
+  buffer-api, which takes the whole list in one transaction. Only what passes through Temporal is small:
+  the activity makes the names, weights, hosts and reservation ids from the plan and the round's files. A
+  list written in several pieces would lose the mark of a reservation that was given (§12).
 - `read_bindings` (200 datasets) and `reuse_stages` (50) keep their pages and their names.
 - An activity that a round from before this change still calls keeps what it takes and answers. Where a
   round in steps needs another shape, it calls an activity of another name.
 - The whole-board write is still one board row a dataset inside the activity. §5 measures it.
 
-### 4.5 What an entry shows of a large round
+### 4.5 Every collection that crosses Temporal is in one list
+
+The table of §4.4 is kept as a list in the tests: every field of the state, every argument and answer of an
+activity a round in steps calls, every signal and the query, each with what bounds it (a page, the jobs at
+once, a count of positions, a cut text). A test builds each at `MAX_POOL` with names of 80 characters and one
+group a dataset and holds it under 1 MiB. A field or a call that is not in the list fails the test, so a
+collection added later is sized before it ships.
+
+### 4.6 What an entry and a draw do with a large round
 
 - **A pass's result links as many jobs as fit its entry** (60,000 characters, about 400 links), the heaviest
   datasets' first, and counts the rest. Every job's record stays linked from its dataset's own entry and
   from its row on the board.
-- The plan's table and the staged gate's board are cut to fit an entry today, with a count of what is left
-  out. That stays.
+- **A request draws all its crops from lists made once.** The drawable volumes and their summed weights are
+  made once for a request and used for each of its crops. `random.choices` draws the same from summed
+  weights as from weights, so a seeded sequence is the one of today. Nothing is kept between requests, so
+  no change of volumes has to be told to anything.
 
-### 4.6 The limit is what was run
+### 4.7 The limit is what was run
 
 `MAX_POOL` stays the one number the plan and the designer's preview refuse a pool by. It is raised to the
 largest pool for which all of this holds, and to no more than that:
 
-1. Every payload of §4.4 is under 1 MiB, built at the longest names the system allows.
+1. Every payload of §4.5 is under 1 MiB.
 2. A mock round of that size ends with every dataset settled once, over as many runs as it takes (§7).
 3. No workflow task takes over one second.
 4. The measurements of §5 are within their bounds.
 
 ## 5. Outside the workflow
 
-Each is measured at 2,500 and at the pool size aimed for, on dev's ledger with synthetic rows where a real
-pool of that size does not exist. What misses its bound is either fixed here, where the fix is small, or
-sets the limit, and is named in the results as work for large pools.
+Each is measured at 3,000 and at 10,000, on dev's ledger with synthetic rows where a real pool of that size
+does not exist. What misses its bound is either fixed here, where the fix is small, or sets the limit, and
+is named in the results as work for large pools.
 
 | What | Bound | If it misses |
 | --- | --- | --- |
@@ -161,80 +211,115 @@ sets the limit, and is named in the results as work for large pools.
 | One ask for a turn with every dataset waiting, under the ledger's lock | 100 ms | sets the limit |
 | The whole-board write | 5 minutes, its activity's time | written in pieces |
 | `GET /buffers/<id>/datasets` and the page's board | one second to answer, the page stays usable | the page shows it in pages |
-| One draw from a buffer of that many volumes | no slower than twice a draw from 300 | sets the limit |
+| A request for 1,024 crops, the read of the volumes included | 100 ms inside buffer-api | the draw is fixed here (§4.6); the read sets the limit |
+| A request for 1,024 crops of a frozen list | 100 ms inside buffer-api | lists made once for the request, as §4.6 |
 | The staged gate's summary and a keeper pass | within their activities' times | sets the limit |
+
+By the review's numbers the ask for a turn passes at 2,500 and is at the bound at 10,000.
 
 ## 6. What changes and what stays
 
-- `mia_buffers/models.py`: the packed rows, the plan's receipt fields, the shapes by position. Every field
-  is added with a default; none is renamed or removed.
+- `mia_buffers/models.py`: the rows as numbers and their tables, the plan's receipt fields, the shapes by
+  position. Every field is added with a default; none is renamed or removed.
 - `mia_buffers/activities.py`: the plan written once, the index, `read_pool`, the calls of §4.4, the result's
-  job links.
-- `mia_buffers/workflows.py`: a run reads the pool and unpacks; the state is packed where it leaves the
-  workflow; the calls of §4.4. The round's decisions are not touched.
-- `mia_buffers/plan.py`: `MAX_POOL`. The keeper's pass (`activities.py`): its signals in pieces.
+  job links, the keeper's signals in pieces.
+- `mia_buffers/workflows.py`: a run watches its jobs, reads the pool and unpacks; the state is packed where
+  it leaves the workflow; the calls of §4.4. The round's decisions are not touched.
+- `mia_buffers/sampler.py` and the draw routes: the lists of a request. `mia_buffers/status.py`: the gate's
+  board cuts its groups. `mia_buffers/plan.py`: `MAX_POOL`.
 - The Reference (A round and its runs; the status board) and `AGENTS.md` change in the commits that change
   what they describe.
-- No change to the ledger's tables, to buffer-api's routes, to the harness, to `MiaPrep` or to dataset
-  rounds.
+- No change to the ledger's tables, to the routes a worker or a trainer calls, to the harness, to `MiaPrep`
+  or to dataset rounds.
 
 ## 7. Tests
 
-1. **The encoding.** `unpack(pack(rows))` is the rows, for generated rows in every step and status. A state
-   of `MAX_POOL` datasets with 2,000 distinct rows, 50 jobs, a rebuild handed over and queued signals is
-   under 1 MiB. So is each call of §4.4 at `MAX_POOL` with names of 80 characters.
-2. **The round.** Every workflow test of a round in steps passes with the packed state: the tests read rows
+1. **The encoding.** `unpack(pack(rows))` is the rows, for generated rows in every step and status. A row
+   packed without its last numbers unpacks with their defaults.
+2. **The list of §4.5,** at `MAX_POOL`, names of 80 characters, one group a dataset, every row different.
+3. **The round.** Every workflow test of a round in steps passes with the packed state: the tests read rows
    through a helper that unpacks. Every stage write of every test is still looked at for text and job
    history (`fat`).
-3. **The plan.** A `plan` that runs again answers the plan that is there. A pool read under another hash
+4. **The plan.** A `plan` that runs again answers the plan that is there. A pool read under another hash
    fails. A run that takes a round over has the same rows as the run before, also with a rebuild in progress
    and with datasets in every step.
-4. **Positions.** A wait that changes kind for 3,000 datasets at once (the quota fills), a cap that refuses
-   them all, a day limit that drops them all, and a `degraded` signal for them all each pass through
-   payloads under 1 MiB and leave every dataset with the status it should have.
-5. **Scale.** A mock round of 2,500 datasets runs in the suite. A round at `MAX_POOL` is a test of its own,
+5. **A handover with jobs.** The new run asks for each running job's watch before it asks for the pool. With
+   a pool that cannot be read, the watches run on and no lock lapses while its job runs.
+6. **A waiting list across a handover.** Two datasets hold reservations, the run hands over, the round is
+   cancelled before the new run's first wait: both reservations are released. The same with 3,000 waiting.
+7. **Positions.** A wait that changes kind for 3,000 datasets at once (the quota fills), a cap that refuses
+   them all, a day limit that drops them all, a `degraded` signal for them all in pieces, and an approval at
+   the gate with one group a dataset each pass through payloads under 1 MiB and leave every dataset with the
+   status it should have. A run that hands over with those signals queued hands them over by position.
+8. **Draws.** For a seed, a request draws the crops it draws today, crop for crop, for ordinary and frozen
+   draws, with zero weights and with a split that some volumes do not serve.
+9. **Scale.** A mock round of 2,500 datasets runs in the suite. A round at `MAX_POOL` is a test of its own,
    run before the limit is raised and at a release, not with every change: it records the runs, the largest
    payload of each kind, the history's events and bytes for a run, and the longest workflow task.
-6. **Replay.** Every fixture of a round from before replays unchanged. The four fixtures of a round in
-   steps were recorded on this branch on 2026-12-24 from code no installation has run; they are recorded
-   again, since the commands of such a round change (§10).
+10. **Replay.** Every fixture of a round from before replays unchanged. The fixtures of a round in steps
+    are decision 5 of §9.
 
 ## 8. Build order
 
 1. The plan written once, the pool's one function, the index, the receipt and `read_pool`.
-2. `pack` and `unpack`, the state packed at the workflow's edges, the test helper.
-3. The calls of §4.4, one at a time, each with its test of §7.4.
-4. The result's job links (§4.5).
+2. `pack` and `unpack`, the state packed at the workflow's edges, jobs watched before the pool is read, the
+   test helper.
+3. The list of §4.5 and its test, failing; then the calls of §4.4 one at a time, each with its test.
+4. The result's job links and the draw's lists (§4.6).
 5. The scale test and the measurements of §5; what they show is written into this spec.
 6. `MAX_POOL` is set to what passed. Docs.
 
 ## 9. Decisions for the user (proposed defaults in bold)
 
-1. **The limit is what the tests pass, aimed at 10,000,** and the number reached is reported. Not: a number
-   promised before it has run.
-2. **This is released together with the round history fix,** which so reaches production about two days
-   later. The alternative is to release that fix now with the limit of 1,000 and this after it; a round in
-   steps would then exist in two forms, and the first would have to stay replayable until its rounds end.
-3. **A pass's result links the jobs that fit and counts the rest** (§4.5). Large pools proposes a job list
+1. **The first release aims at 3,000 and ships with the number that passed.** 10,000 is tried in the same
+   measurements and taken only if it passes too; otherwise it is raised later.
+2. **This is released together with the round history fix,** which so reaches production some days later.
+   The alternative is to release that fix now with the limit of 1,000 and this after it; a round in steps
+   would then exist in two forms, and the first would have to stay replayable until its rounds end.
+3. **A pass's result links the jobs that fit and counts the rest** (§4.6). Large pools proposes a job list
    of its own in pages; the board already is one.
 4. **Large pools is built after this, and stage retries on large pools,** not on the rows of this state.
+5. **The four fixtures of a round in steps are replaced.** They were recorded on this branch on 2026-12-24,
+   from code that is on no installation and not on `dev`, and the commands of such a round change here. The
+   repository's rule is that a fixture already there is never recorded again, because it is the history of
+   a run that started before the change; no such run can exist for these. The review asks to keep them and
+   add new ones. That is possible: the round would then keep both forms (the pool in the plan's answer or
+   read in pages, calls by name or by position) for histories that only the tests hold.
 
 ## 10. Rollout
 
 - A round decides at its start, before it plans, whether it works in steps (one patch that names the
   round), and keeps the choice in its state across runs. A round planned before the release sources as it
   did before, with its rows in the state, and so does a rebuild of it.
-- No installation has run a round in steps, so its state and its calls change in place: there is no second
-  form to replay. The four fixtures of 2026-12-24 are replaced by recordings of the round as this spec
-  makes it.
+- No installation has run a round in steps, so its state and its calls change in place (decision 5).
 - The keeper sends its signals in pieces from the release on. A run from before takes them as it takes one.
-- `MAX_POOL` is raised in the release that carries the results of §5 and §7.5, for rounds and for the
+- `MAX_POOL` is raised in the release that carries the results of §5 and §7.9, for rounds and for the
   designer's preview together.
 
 ## 11. What large pools keeps of this, and what it replaces
 
 Keeps: the plan written once with its hash checked, the receipt without a pool, the index by record and
-position, the scale test with its measurements, and the measurements of §5.
+position, the list of everything that crosses Temporal with its test, the draw's lists, the scale test, and
+the measurements of §5.
 
 Replaces: the rows in the workflow's memory, the packed state, the pool read by each run, and the calls by
 position, which answer counts there. The fields this spec adds to recorded types stay in them unused.
+
+## 12. What the review of v0.1 found
+
+Each finding was checked against the code. Its measurements (§2) were not repeated.
+
+| Finding | Holds? | What v0.2 does |
+| --- | --- | --- |
+| Rows grouped by likeness have no upper bound: 10,000 datasets can have 10,000 different rows | yes | a short list of numbers for each position, at most 25 bytes whatever its values (§4.3) |
+| The floors accepted at the gate are kept by group name, and the default weighting makes a group of each dataset | yes (`Weighting.over` is `dataset`) | floors by group position (§4.3); every test with one group a dataset |
+| Signals sent in pieces are gathered into one state at a handover | yes | queued signals are kept by position, merged by kind and reason (§4.3) |
+| A `revoked` signal and `revoke_artifacts` carry volume ids; the gate's board lists every group | yes; the workflow reads no volume id | no volume ids, counts and positions, groups cut (§4.4) |
+| A waiting list written in pieces leaks a reservation: the first piece, sent as the whole list, drops the mark of a reservation given to a dataset of a later piece, and a close then leaves it open | yes (`Ledger.open_turns` deletes the list and keeps the mark only of the entries it is sent) | one write as today, positions through Temporal (§4.4), a test of the case (§7.6) |
+| A run that reads the pool first leaves its jobs unwatched while it reads | yes | jobs are held in full and watched first (§4.2) |
+| A draw costs time by the number of volumes; the bound of v0.1 fails at 2,500 | yes (`sampler.draw` makes both lists each time) | lists made once for a request (§4.6); the bound is a time, not a ratio (§5) |
+| An ask for a turn is at the bound at 10,000 | not repeated | the first release aims at 3,000 (§9.1) |
+| Keep the four fixtures and add new ones | the rule says so; its reason does not apply to them | the user's decision (§9.5) |
+
+The review's order is taken: this and the round history fix together, 10,000 where measurements allow it,
+then large pools, then stage retries.
