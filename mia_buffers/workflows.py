@@ -235,6 +235,11 @@ class RoundFailed(Exception):
     """A step of the round that ends it in `stopped` (raised by workflow code, never by an activity)."""
 
 
+class PassBroken(Exception):
+    """The pass's wait for a turn has ended for good (`MiaBuffer.broken`): a dataset that waits for its turn
+    fails with what ended it."""
+
+
 class SlotWait(Exception):
     """A job that was told to wait for a slot, a host's or its root's: nothing is reserved, and its text is the
     refusal's reason. `name`: the host that had no slot free, "" for the root's jobs at once."""
@@ -384,6 +389,7 @@ class MiaBuffer:
         self.joining: list[Waiter] = []  # the datasets the next `open_turns` names as joined
         self.leaving: list[Waiter] = []  # the datasets whose reservations it names as left
         self.refusals: dict[str, str] = {}  # record → why a cap of the root forbids its job, for its task to say
+        self.broken = ""  # why the pass's waiting list could not be written: nothing gives a turn from then on
         self.pumps: list[asyncio.Task] = []
         # the board rows the workflow decided (record, status, reason, job), until one board write takes them
         self.unposted: dict[str, list[str | None]] = {}
@@ -681,6 +687,7 @@ class MiaBuffer:
                 state.rows[dataset.position] = pack([dataset])[0]
             if held and state.buffer_id:
                 await self._mark_rows(state.buffer_id, [[dataset.record, "failed", NO_POOL, None] for dataset in held])
+            await self._close_turns()  # by name, and it names nobody: the plan is not read for it
             return await self._finish("stopped", f"{NO_POOL}: {error_message(error)}")
         self._loaded(unpack(state.rows, rows))
         for dataset in state.active:
@@ -995,7 +1002,8 @@ class MiaBuffer:
         if not self.state.steps:
             return "; ".join(f"{dataset.record}: {dataset.reason or dataset.status}" for dataset in rest)
         statuses = sorted({dataset.status for dataset in rest})
-        return ", ".join(f"{sum(dataset.status == status for dataset in rest)} {status}" for status in statuses)
+        counts = ", ".join(f"{sum(dataset.status == status for dataset in rest)} {status}" for status in statuses)
+        return f"{counts} ({self.broken})" if self.broken else counts
 
     def _slim(self) -> None:
         """The round works in steps from here: a row says what comes next and holds no text and no history
@@ -2837,6 +2845,7 @@ class MiaBuffer:
     def _start_steps(self) -> None:
         """Start what a pass in steps runs beside its datasets' tasks: the two activities that take many
         datasets at once, and the round's wait for a turn."""
+        self.broken = ""
         self.pumps = [
             asyncio.create_task(self._pump(self.reading, self._read)),
             asyncio.create_task(self._pump(self.reusing, self._reuse_all)),
@@ -2846,13 +2855,17 @@ class MiaBuffer:
     async def _stop_steps(self) -> None:
         """End them, and close the pass's waiting list: the ledger drops the round's wait notes, gives back
         every reservation it gave whose job was never started, and refuses whatever still asks for the list."""
-        state = self.state
         pumps, self.pumps = self.pumps, []
         for task in pumps:
             task.cancel()
         await asyncio.gather(*pumps, return_exceptions=True)
         self.reading, self.reusing = Batches(READ_AT_ONCE), Batches(REUSED_AT_ONCE)
         self.listed, self.joining, self.leaving, self.refusals = {}, [], [], {}
+        await self._close_turns()
+
+    async def _close_turns(self) -> None:
+        """Close the round's waiting list, if it has one."""
+        state = self.state
         turns, state.turns = state.turns, ""
         if not turns or not state.pins:
             return
@@ -2953,7 +2966,16 @@ class MiaBuffer:
                 state.generation += 1
                 written = self._turns_written(state.turns, joined, left, whole, False)
                 # a loop that is told to stop meanwhile stops once the list is written: the round closes it then
-                answer: TurnList = await self._to_its_answer(self._act(*written, seconds=300, result_type=TurnList))
+                try:
+                    answer: TurnList = await self._to_its_answer(self._act(*written, seconds=300, result_type=TurnList))
+                except ActivityError as error:
+                    if isinstance(error.cause, CancelledError):
+                        raise
+                    # Nothing gives a turn from here on: each dataset that waits for one fails with this, and
+                    # the round ends by its own rules, with what runs left to finish.
+                    self.broken = f"the round's waiting list could not be written: {error_message(error)}"
+                    workflow.logger.error("issue #%d: %s", state.issue, self.broken)
+                    return
                 whole = False
                 if answer.stale:  # never by this round's doing: the datasets wait in a list of a new name
                     whole = self._relist()
@@ -3089,6 +3111,8 @@ class MiaBuffer:
         except asyncio.CancelledError:
             await self._stopped(dataset)
             raise
+        except PassBroken:  # it holds nothing; its row has the words, and the round's last word repeats them
+            self._set(dataset, "failed", self.broken)
         except ActivityError as error:
             if isinstance(error.cause, CancelledError):  # the stop landed inside an activity
                 await self._stopped(dataset)
@@ -3160,6 +3184,8 @@ class MiaBuffer:
                 waited = dataset.status if dataset.status in WAITING else "waiting-slot"
                 await self._drop(dataset, f"still {waited} after {state.timeout_days:g} days", waited)
                 return True
+            if self.broken:
+                raise PassBroken
             self._join(dataset)  # its status is what it last waited for, until the wait for its turn says more
             await workflow.wait_condition(
                 lambda: (
@@ -3168,8 +3194,11 @@ class MiaBuffer:
                     or self.paused_round
                     or record in self.refusals
                     or (self.timed_out and dataset.status in WAITING)  # told what it waits for after the day limit
+                    or bool(self.broken)
                 )
             )
+            if self.broken and dataset.step == "wait" and dataset.status not in SETTLED:
+                raise PassBroken
             if (refused := self.refusals.pop(record, None)) is not None:
                 self._leave(dataset)
                 await self._fail(dataset, f"root budget: {refused}")

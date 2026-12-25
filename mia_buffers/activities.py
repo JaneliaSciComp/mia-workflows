@@ -1014,7 +1014,10 @@ class Activities:
         submitted. A buffer round that works in steps keeps no list of them: each dataset's row names its job
         until a result has linked it (`DatasetStatus.in_pass`)."""
         if isinstance(state, BufferState) and state.pool_size:
-            return self._jobs_line([str(workspace) for workspace in self._in_pass(state)])
+            try:
+                return self._jobs_line([str(workspace) for workspace in self._in_pass(state)])
+            except (OSError, ValueError):  # the plan is what failed: the result is written all the same
+                return "The pass's jobs are not listed: the round's plan could not be read.\n"
         if isinstance(state, BufferState) and state.steps:
             return self._jobs_line([dataset.jobs[-1] for dataset in state.datasets if dataset.in_pass and dataset.jobs])
         return self._jobs_line(state.pass_jobs)

@@ -4655,6 +4655,29 @@ async def test_a_dataset_that_waits_for_a_lock_past_the_day_limit_is_spared_by_t
     assert state.timed_out and (state.datasets[1].record, state.datasets[1].status) == ("b", "waiting-lock")
 
 
+async def test_a_waiting_list_that_cannot_be_written_fails_what_waits_and_stops_the_round(env):
+    """The write of the round's waiting list fails for good: nothing gives a turn from then on. Each dataset
+    that waits for one fails with that, and the round stops and says it."""
+
+    class Unwritten(Mocks):
+        def acts(self):
+            @activity.defn(name="write_turns")
+            async def unwritten(*args) -> None:
+                self.calls.append(("unwritten", ()))
+                raise ApplicationError("no hosts file", non_retryable=True)
+
+            return [unwritten if each.__name__ == "write_turns" else each for each in super().acts()]
+
+    m = Unwritten(plan=weights(a=0.6, b=0.4))
+    async with started(env, m, signal="go") as h:
+        await idle(h, m, "stopped")
+        state = await h.query(MiaBuffer.status)
+    why = "the round's waiting list could not be written: no hosts file"
+    assert m.of("unwritten") and not m.of("submit")
+    assert [row.status for row in state.datasets] == ["failed", "failed"]
+    assert {m.reason(row.record) for row in state.datasets} == {why} and why in m.of("set_stage")[-1][1]
+
+
 async def test_auto_approval_at_the_staged_gate_is_asked_by_the_run_that_takes_the_round_over(env, monkeypatch):
     """A buffer that approves itself waits at `staged` for a job when its run hands the round over. The next
     run asks at once whether the gate is open, as the run that wrote `staged` would: the buffer serves."""
@@ -4721,6 +4744,20 @@ async def test_a_job_submitted_while_its_run_hands_over_is_watched_at_once(env, 
         slow["b"].set()
         await next_run(h, old)
     assert watched == 1
+
+
+async def test_a_pool_that_cannot_be_read_closes_the_rounds_waiting_list(env, monkeypatch):
+    """A run takes over a round whose datasets wait for their turn and cannot read the round's pool: it stops
+    the round, and closes the waiting list the run before left, so the ledger gives no turn of it."""
+    due = hands_over(monkeypatch)
+    m = Mocks(plan=ONLY_U937, reservations={"stage": ZENODO_FULL})
+    async with started(env, m, runner=UnsandboxedWorkflowRunner(), signal="go") as h:
+        await waits_on_lock(h, "u937", "waiting-slot")
+        await settled(h, m)
+        m.pool_error = "round plan cannot be read"
+        await next_run(h, await hand(h, due))
+        await idle(h, m, "stopped")
+    assert m.lists and set(m.lists) <= m.closed_lists
 
 
 async def histories(h) -> list[list]:

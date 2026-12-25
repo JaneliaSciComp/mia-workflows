@@ -3297,6 +3297,21 @@ async def test_a_start_that_runs_again_gives_its_job_no_host_its_reservation_hol
     assert acts.registry.budget(root)["open"] == {}  # given back: the next try asks for the host of now
 
 
+async def test_a_stop_is_written_when_the_rounds_plan_cannot_be_read(acts, server, monkeypatch, tmp_path):
+    """A round stops because its plan is gone. The stage write that says so links no job, which it would read
+    the plan for, and is written."""
+    await stepping(acts, monkeypatch, tmp_path)
+    state = BufferState(
+        7, steps=True, pool_size=1, round_id=ROUND, buffer_id=ROUND, stage="stopped", pass_stage="sourcing", rows=[[]]
+    )
+    state.result = "the round's plan could not be read"
+    plan = acts._round_dir(ROUND) / "plan.json"
+    plan.rename(plan.with_suffix(".away"))
+    await acts.set_stage(7, "stopped", state, "no plan")
+    assert "The pass's jobs are not listed: the round's plan could not be read." in posted(acts)[-1]
+    assert acts.registry.timeline("buffer", 7)["subject"]["stage"] == "stopped"
+
+
 async def test_finish_stage_registers_settles_and_releases(acts, server, monkeypatch, tmp_path):
     _, root = await stepping(acts, monkeypatch, tmp_path)
     await acts.read_bindings(7, ROUND, ROUND, [U937])
