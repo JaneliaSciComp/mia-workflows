@@ -1220,7 +1220,9 @@ dataset as the plan left it is an empty list, and a row is at most 25 bytes.</li
 groups' first datasets. The records a rebuild stages again and the records whose files a person dropped are
 positions (<code>rebuilding_at</code>, <code>drops_at</code>).</li>
 <li>The result's <code>Jobs</code> line is made from the positions marked <code>in_pass</code>: a job ran in the
-workspace of its record and its rebuild.</li>
+workspace of its record and its rebuild. It links as many jobs as fit the entry (55,000 characters, about 400
+links), the heaviest datasets' first, and counts the rest. Every job stays linked from its dataset's row on the
+board.</li>
 <li>A run that takes a round over begins the wait for each job in <code>active</code> first, then reads the pool
 and makes the rows (<code>_load</code>). A job that ends meanwhile is finished once the rows are there. A pool that
 cannot be read ends the round in <code>stopped</code>, and the jobs and reservations the run was handed are given

@@ -1227,9 +1227,10 @@ async def test_a_datasets_entry_links_the_records_of_its_jobs(acts):
     assert "**Jobs:**" not in servable
 
 
-async def test_a_state_that_names_positions_links_the_jobs_its_pass_has_yet_to_link(acts):
+async def test_a_state_that_names_positions_links_the_jobs_its_pass_has_yet_to_link(acts, monkeypatch):
     """A round that reads its pool from its plan sends rows as numbers by position: the result's `Jobs` line
-    is made from the positions marked `in_pass`, each job in the workspace of its record and its rebuild."""
+    is made from the positions marked `in_pass`, each job in the workspace of its record and its rebuild. It
+    links as many jobs as fit an entry, the heaviest datasets' first, and counts the rest."""
     await acts.plan(7, ROUND, await admitted(acts))
     rows = acts._rows(ROUND)
     first, second = (row.record for row in rows)
@@ -1242,7 +1243,14 @@ async def test_a_state_that_names_positions_links_the_jobs_its_pass_has_yet_to_l
     rows[1].status, rows[1].step, rows[1].rebuilds, rows[1].in_pass = "staging", "job", 2, True
     state = BufferState(7, round_id=ROUND, steps=True, pool_size=2, rows=pack(rows), pass_stage="sourcing")
     line = acts._shown(state)
-    assert f"[stage-{first}](" in line and f"[stage-{second}-r2](" in line
+    assert f"[stage-{first}](" in line and f"[stage-{second}-r2](" in line and "Not listed" not in line
+    heavy, light = sorted(rows, key=lambda row: -row.weight)
+    assert heavy.weight > light.weight
+    monkeypatch.setattr(acts_module, "JOBS_ROOM", 250)  # room for one link
+    line = acts._shown(state)
+    assert f"[stage-{heavy.record}" in line and f"[stage-{light.record}" not in line
+    assert line.endswith("Not listed: up to 1 more job, each linked from its dataset's row on the board.\n")
+    monkeypatch.setattr(acts_module, "JOBS_ROOM", 55_000)
     rows[0].in_pass = False  # a result linked it
     line = acts._shown(dataclasses.replace(state, rows=pack(rows)))
     assert f"stage-{first}" not in line and f"[stage-{second}-r2](" in line

@@ -202,6 +202,7 @@ QUOTA_POLLS = 10  # the raw cache's quota is read with every so many asks: it mo
 LOCK_TTL_S = SourcingLimits.lock_ttl_s
 REASON_MAX = 1000  # the characters of a reason an activity writes and answers
 SAID = 200  # the characters of each reason in an answer about a page of datasets
+JOBS_ROOM = 55_000  # the characters of the job links under a pass's result, about 400 links: the rest are counted
 OVER_QUOTA = (
     "The {kind} root is over quota by {over_by} bytes and nothing is evictable (every asset is referenced, held or "
     "building). Raise `quota.{kind}_bytes`, retire a buffer, or wait for `quota.hold_hours`."
@@ -1024,9 +1025,8 @@ class Activities:
         and its rebuild."""
         assert state.round_id
         rows = unpack(state.rows, self._rows(state.round_id))
-        return [
-            self._stage_workspace(state.issue, state.round_id, row.record, row.rebuilds) for row in rows if row.in_pass
-        ]
+        heaviest = sorted((row for row in rows if row.in_pass), key=lambda row: -row.weight)  # they are listed first
+        return [self._stage_workspace(state.issue, state.round_id, row.record, row.rebuilds) for row in heaviest]
 
     def _rows(self, round_id: str) -> list[DatasetStatus]:
         """A row for each dataset of the round's pool, as its plan left it."""
@@ -1038,13 +1038,20 @@ class Activities:
 
     def _jobs_line(self, workspaces: list[str]) -> str:
         """`**Jobs:**` with a link to the record of each job run in `workspaces` (a job that left none is not
-        listed); empty when there is none."""
-        links = {}
-        for workspace in workspaces:
+        listed); empty when there is none. The line links as many as fit an entry (`JOBS_ROOM`), in the order
+        given, and counts the rest: each of those is linked from its dataset's entry and its row on the board."""
+        links: dict[str, str] = {}
+        room, rest = JOBS_ROOM, 0
+        for index, workspace in enumerate(workspaces):
             where = self.cfg.paths.address(workspace)
             if where and self.cfg.paths.record_file(where).is_file():
-                links[Path(workspace).name] = job_link(self.cfg.service.page_url, where)
-        return render_jobs(links)
+                name, link = Path(workspace).name, job_link(self.cfg.service.page_url, where)
+                if (room := room - len(name) - len(link) - 7) < 0:
+                    rest = len(workspaces) - index
+                    break
+                links[name] = link
+        more = f"Not listed: up to {counted(rest, 'more job')}, each linked from its dataset's row on the board.\n"
+        return render_jobs(links) + (more if rest else "")
 
     async def _result(self, kind: str, issue: int, state: BufferState | PrepState) -> None:
         """Write the result entry of the pass open in `state`, once, and no stage: for a buffer spec (`buffer`) or
