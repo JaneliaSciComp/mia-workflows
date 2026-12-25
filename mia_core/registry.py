@@ -454,6 +454,11 @@ class Registry:
         body = {"reservation_id": reservation_id}
         return self.request("POST", f"/budgets/{quote(root, safe='')}/reservation", json=body)["state"]
 
+    def held_hosts(self, root: str, reservation_id: str) -> list[str]:
+        """The hosts the reservation holds a slot on now."""
+        body = {"reservation_id": reservation_id}
+        return self.request("POST", f"/budgets/{quote(root, safe='')}/reservation", json=body)["hosts"]
+
     def budget(self, root: str) -> dict | None:
         return self._lookup(f"/budgets/{quote(root, safe='')}")
 

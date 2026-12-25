@@ -5520,10 +5520,13 @@ def test_the_turn_routes_give_a_waiting_lists_jobs_their_reservations_within_a_h
     assert s.ledger.budget("o/buffers#7")["open"]["job-4"]["record"] == "r/job-4"
     asked = {"reservation_id": "job-4"}
     assert call(s, "POST", f"{TURNS}/reservation", payload=asked)[0] == 401
-    assert worker(s, "POST", f"{TURNS}/reservation", asked)[1] == {"state": "open"}
+    assert worker(s, "POST", f"{TURNS}/reservation", asked)[1] == {"state": "open", "hosts": ["files.example.org"]}
     assert worker(s, "POST", f"{TURNS}/started", {"name": "round-1", "reservation_id": "job-4"})[0] == 200
     assert worker(s, "POST", f"{TURNS}/release", {"reservation_id": "job-3"})[1] == {"hosts": ["files.example.org"]}
-    assert worker(s, "POST", f"{TURNS}/reservation", {"reservation_id": "job-3"})[1] == {"state": "unknown"}
+    assert worker(s, "POST", f"{TURNS}/reservation", {"reservation_id": "job-3"})[1] == {
+        "state": "unknown",
+        "hosts": [],
+    }
     assert _listed(s, [], generation=2, left=["job-3"])["generation"] == 2
     assert _turn_of(s, generation=1)[0] == {"stale": True, "jobs": {}, "hosts": []}  # the run that handed over
     # job-4 was started and is the list's no longer; it still holds its slot

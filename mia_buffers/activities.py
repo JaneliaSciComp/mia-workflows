@@ -2293,7 +2293,10 @@ class Activities:
     async def _startable(self, stage: StageOf) -> Started | BindingInfo:
         """Under the record's lock: the dataset's binding as it is now, or what keeps its job from starting."""
         round_id, record = stage.round_id, stage.record
-        listed = set(self._slot_hosts(json.loads(self._hosts_path(round_id, record).read_text())))
+        # the hosts the reservation holds a slot on, as the ledger has them: the hosts the round last read are
+        # written anew by the read below, and an attempt that runs again would compare the binding with itself
+        reservation = turn_key(stage.issue, round_id, record, stage.rebuild, stage.tries)
+        held = set(await asyncio.to_thread(self.registry.held_hosts, self._pins(round_id).root, reservation))
         binding = await self.read_binding(round_id, record)
         if not binding.found:
             return Started(kept="failed", reason=await self._dataset_failed(stage, NOT_PREPARED))
@@ -2306,7 +2309,7 @@ class Activities:
         if not online and stage.rebuild and not await self.raw_ready(round_id, record):
             # dropped files exist nowhere else: gone from the cache, they cannot be staged
             return Started(kept="failed", reason=await self._dataset_failed(stage, RAW_GONE), why="raw-gone")
-        if online and set(self._slot_hosts(binding.hosts)) - listed:
+        if online and set(self._slot_hosts(binding.hosts)) - held:
             return Started(kept="hosts")  # the reservation holds no slot on a host the job would be given
         if online and not (quota := await self.check_quota(round_id, record)).ok:
             return Started(kept="quota", reason=OVER_QUOTA_BY.format(over_by=quota.over_by))

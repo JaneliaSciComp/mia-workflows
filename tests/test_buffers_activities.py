@@ -3254,9 +3254,10 @@ async def test_start_stage_is_kept_by_the_pause_the_quota_and_a_pyramid_on_disk(
     paused[0] = False
     acts.cfg.quota.raw_bytes = 100
     acts.registry.put_asset("raw", "other-record", {"bytes": 110, "state": "ready"})
-    acts.registry.open_turns(root, TURNS, 2, [{"reservation": turn_key(7, ROUND, U937, 0, 1), "dataset": U937}])
+    again = {"reservation": turn_key(7, ROUND, U937, 0, 1), "dataset": U937, "hosts": ["zenodo.org"]}
+    acts.registry.open_turns(root, TURNS, 2, [again])
     assert acts.registry.turn(root, TURNS, 2, {})["jobs"] == {  # the try that was given back is in no list
-        turn_key(7, ROUND, U937, 0, 1): {"state": "open", "reason": "", "host": "", "dataset": U937, "online": False}
+        turn_key(7, ROUND, U937, 0, 1): {"state": "open", "reason": "", "host": "", "dataset": U937, "online": True}
     }
     kept = await acts.start_stage(step_of(tries=1))
     assert kept == Started(kept="quota", reason="raw cache over its quota by 10 bytes")
@@ -3268,6 +3269,32 @@ async def test_start_stage_is_kept_by_the_pause_the_quota_and_a_pyramid_on_disk(
     assert await acts.start_stage(step_of(tries=2)) == Started(kept="reuse")
     assert fake.submitted == [] and locks.holder("raw", U937) is None  # kept, it holds nothing
     assert acts.registry.budget(root)["open"] == {} and acts.registry.budget(root)["jobs"] == 0
+
+
+async def test_a_start_that_runs_again_gives_its_job_no_host_its_reservation_holds_no_slot_on(
+    acts, server, monkeypatch, tmp_path
+):
+    """The binding names another host since the dataset was given its turn. A start that found so and was
+    stopped before it gave the reservation back runs again: it reads what the reservation holds from the
+    ledger, never from the hosts file its first run wrote anew, and submits nothing."""
+    fake, root = await stepping(acts, monkeypatch, tmp_path)
+    await acts.read_bindings(7, ROUND, ROUND, [U937])
+    await given(acts, root)
+    write_binding(acts, U937, ["https://mirror.zenodo.org/a.tif"])
+    acts.probe = lambda: ["zenodo.org", "*.zenodo.org", *acts.cfg.network.package_hosts]
+    release = acts.registry.release
+
+    def stopped(*args, **kwargs):
+        raise TimeoutError("the worker was stopped")
+
+    monkeypatch.setattr(acts.registry, "release", stopped)
+    with pytest.raises(TimeoutError):
+        await acts.start_stage(step_of())
+    monkeypatch.setattr(acts.registry, "release", release)
+    assert acts.registry.held_hosts(root, turn_key(7, ROUND, U937)) == ["zenodo.org"]
+    assert await acts.start_stage(step_of()) == Started(kept="hosts")
+    assert fake.submitted == [] and lock_dir(acts.cfg).holder("raw", U937) is None
+    assert acts.registry.budget(root)["open"] == {}  # given back: the next try asks for the host of now
 
 
 async def test_finish_stage_registers_settles_and_releases(acts, server, monkeypatch, tmp_path):

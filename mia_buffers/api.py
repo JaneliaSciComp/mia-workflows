@@ -3090,8 +3090,14 @@ class BufferService:
         return 200, {"hosts": hosts}, {}
 
     def _reservation(self, root: str, *, query: dict[str, str], body: bytes) -> Response:
-        """What a reservation is: `open`, `closed` or `unknown`. A POST only to carry the id; it writes nothing."""
-        return 200, {"state": self.ledger.reservation_state(root, _parse(ReservationBody, body).reservation_id)}, {}
+        """What a reservation is: `open`, `closed` or `unknown`, and the hosts it holds a slot on. A POST only
+        to carry the id; it writes nothing."""
+        reservation = _parse(ReservationBody, body).reservation_id
+        answer = {
+            "state": self.ledger.reservation_state(root, reservation),
+            "hosts": self.ledger.slot_hosts(root, reservation),
+        }
+        return 200, answer, {}
 
     def _settle(self, root: str, *, query: dict[str, str], body: bytes) -> Response:
         """Close a job's reservation and free its slots, then tell the round that comes next on each host it

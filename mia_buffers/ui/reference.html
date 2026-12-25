@@ -395,8 +395,8 @@ gives back an open reservation whose job was never started: its slot rows are re
 root's jobs launched, jobs running and reserved cost is undone. Its id is unknown afterwards. A closed or
 unknown reservation is a no-op.</li>
 <li><code>POST /budgets/&lt;root&gt;/reservation</code> is a worker route. It takes
-<code>{reservation_id}</code> and answers <code>{state}</code>: <code>open</code>, <code>closed</code> or
-<code>unknown</code>. It writes nothing.</li>
+<code>{reservation_id}</code> and answers <code>{state, hosts}</code>: <code>open</code>, <code>closed</code> or
+<code>unknown</code>, and the hosts the reservation holds a slot on. It writes nothing.</li>
 <li><code>GET /budgets/&lt;root&gt;</code> and <code>GET /budgets</code> are read routes.</li>
 </ul>
 <p>A budget row is
@@ -733,7 +733,9 @@ never gives back the reservation of a job that runs.</li>
 (<code>POST /budgets/&lt;root&gt;/reservation</code>). If it is not open, nothing is submitted, and the
 dataset takes its next try.</li>
 <li><b>May it start?</b> The operator's pause, the record's lock, the binding read under the lock, the raw cache's
-quota, and that the reservation holds a slot on every host the binding names now.</li>
+quota, and that the reservation holds a slot on every host the binding names now. The hosts it holds are the
+ledger's answer (<code>Registry.held_hosts</code>), never the hosts file of the round: the read of the binding
+writes that file anew, and a start that runs again would compare the binding with itself.</li>
 <li><b>Workspace and submit</b>, under the lock, and the board row <code>staging</code>.</li>
 </ol>
 <p>A dataset that is kept at step 3 holds nothing afterwards. The lock is released and the reservation is given back
@@ -3821,7 +3823,7 @@ last report and the budget of each root request.</p>
 <tr><td><code>POST /budgets/{root}/turn</code></td><td>worker</td><td>name, generation; caps, skip, give</td><td>each waiting job's reservation: open, waiting, closed or refused</td></tr>
 <tr><td><code>POST /budgets/{root}/started</code></td><td>worker</td><td>name, reservation_id</td><td>-</td></tr>
 <tr><td><code>POST /budgets/{root}/release</code></td><td>worker</td><td>reservation_id</td><td>the hosts whose slots were given back</td></tr>
-<tr><td><code>POST /budgets/{root}/reservation</code></td><td>worker</td><td>reservation_id</td><td>open, closed or unknown</td></tr>
+<tr><td><code>POST /budgets/{root}/reservation</code></td><td>worker</td><td>reservation_id</td><td>open, closed or unknown, and the hosts it holds a slot on</td></tr>
 </tbody></table>
 <h3 id="reference-api-health">Health, repair and page</h3>
 <p>These routes are about the installation itself: the health of Temporal and the queues, the workers, the open runs,
