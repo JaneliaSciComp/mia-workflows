@@ -1,7 +1,8 @@
 # MIA: a buffer round whose history follows its jobs and is renewed while it runs — Spec
 
-**Status:** v0.5 · 2026-12-24 · approved 2026-12-24 with the defaults of §10; steps 1 to 6 of §9 are built
-(§12), the check on dev (step 7) is owed. v0.3 took in a review of v0.2, whose five
+**Status:** v0.6 · 2026-12-24 · approved 2026-12-24 with the defaults of §10; steps 1 to 6 of §9 are built
+(§12), the check on dev (step 7) is owed. v0.6 took in a review of the build: the state says what comes next
+and holds no text and no history (§13). v0.3 took in a review of v0.2, whose five
 findings were each checked against the code and hold, and its rule that every round begins in a run of its
 own, whatever the history's length (§5.6). The findings: a start that runs again must find its job before it
 checks anything, and the ledger must say whether a reservation is open (§5.4); an `await_turn` that outlived
@@ -521,9 +522,8 @@ Where the build differs from §5:
   what a recorded history replays. The 10,000 events and 10 MB of §5.5 hold for a round that works in steps.
 - **`MAX_POOL` is 1,000, not the "about 2,000" of §5.10 and §10.** That figure was measured with the rows of
   the production buffer (583 bytes each). The limit has to hold for the longest rows the system writes: a
-  record name of 80 characters, a job's workspace of 180, every field set, and a reason of 200, which is where
-  a row now cuts a reason (`MAX_REASON`; the timeline entry keeps all of it). 1,000 such rows are 1,007 kB,
-  under half of 2 MiB. The buffer of §2 holds 299.
+  record name of 80 characters, a job's workspace of 180, every field set (§13 says what a row holds and
+  what 1,000 of them weigh). The buffer of §2 holds 299.
 - **What the timeline no longer says:** a dataset that begins to wait for the quota gets no entry of its own
   (its board row says it), datasets dropped together are one entry that names up to 50 of them, and a pyramid
   another buffer staged while this one waited is "staged earlier for this binding and reused" like any other
@@ -543,3 +543,48 @@ Tests of §8 that were built otherwise, or not at all:
 
 The code a round in flight replays (one coroutine a dataset, the stage slots, the round's looks) stays until
 no run from before the release is open; a buffer's run is replaced at its next `go`.
+
+## 13. The state says what comes next
+
+A review of the build (2026-12-24, read on the user's word) found that the state of §5.1 grew with what a
+round had done, and each finding held when measured:
+
+- A row kept the workspace of every job its dataset ran, and the state a list of the open pass's jobs. With
+  12 rebuilds of each of 1,000 datasets the state was 2,950 kB, over what Temporal takes as one payload.
+- The cap on a row's reason counted characters. Temporal's encoding writes up to 12 bytes for one, so 1,000
+  rows with reasons at the cap were 2,669 kB.
+- The workflow read reasons to decide: which datasets a round abandoned, which were lost with their raw
+  cache, what a dropped dataset had waited for. And the whole-board write sent each row's reason and job from
+  the state, so they could not simply leave it.
+
+What is built, for a round that works in steps:
+
+- **A row holds no text and no history.** `reason`, `artifact` and `voxel_size_nm` stay empty. A row keeps
+  what the next step needs: record, group, weight, status, volumes, the count of rebuilds, the step, the
+  tries and the job's id.
+- **What the round decides by is one word** (`DatasetStatus.why`): of a dropped dataset the wait it was
+  dropped from, of a failed one `go`, `cancelled` or `retired` (abandoned) or `raw-gone`. Nothing reads the
+  words of a reason.
+- **The board keeps the reason and the job.** A whole-board write names each row's status and no reason;
+  buffer-api keeps the reason and job of a row that has the status, and clears both where the status differs.
+  A row the board had lost is so written again without its words: the dataset's timeline entry has them.
+- **A row names one job, while it matters:** while the job runs, and until the result of its pass has linked
+  its record (`in_pass`). The result's `Jobs` line is made from those rows (`Activities._shown`), so the
+  state holds no list of a pass's jobs. The review proposed a table of jobs in the ledger; none was needed,
+  since a dataset runs one job in a pass. Stage retries will run several, and get the links of the earlier
+  tries from each try's own entry.
+- **The staged gate's entry takes each dataset's reason from the board** (`staged_summary`), 300 characters
+  of each.
+- **A round that stops counts:** "nothing to serve: 3 failed, 1 dropped". Each dataset's entry and board row
+  say why.
+
+Measured with Temporal's encoding: 1,000 rows with every field at its longest, in a state that also hands
+over a rebuild and queued signals naming every record, are 859 kB, under half of 2 MiB
+(`test_the_state_of_the_largest_pool_is_under_half_of_what_temporal_takes_as_one_payload`). A typical row is
+about 340 bytes. `MAX_POOL` stays 1,000. That no round puts more into a row is looked at with every stage write of
+the workflow tests (`fat` in `tests/test_buffers_workflows.py`).
+
+The commands a round issues are the same, so the four fixtures of §12 replay as they were recorded.
+
+Left as it was: the entry of a dataset that became servable is written once for a round, so a rebuild that
+succeeds is named by the round's "rebuilt" entry and its job by the board's row.
