@@ -416,14 +416,16 @@ class Activities:
     @mia_permanent_errors
     @heartbeats
     async def fail_positions(
-        self, issue: int, round_id: str, buffer_id: str, positions: list[int], reason: str
+        self, issue: int, round_id: str, buffer_id: str, positions: list[int], reason: str, unregister: bool = True
     ) -> None:
         """The datasets at `positions` leave the buffer's registration, and each fails for `reason` with its
         board row and its entry. Without a reason only the volumes leave: the row and the entry say why
-        already."""
+        already. Without `unregister` the volumes stay: the datasets were refused their jobs, and what a
+        buffer holds of them from before is as it was."""
         pool = self._pool(round_id).pool
         records = [pool[at].record for at in positions]
-        await self._unregister(buffer_id, set(records))
+        if unregister:
+            await self._unregister(buffer_id, set(records))
         for record in records if reason else []:
             await self._dataset_failed(StageOf(issue, round_id, buffer_id, "", record), reason)
 

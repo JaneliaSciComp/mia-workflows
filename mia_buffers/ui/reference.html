@@ -711,6 +711,9 @@ never over one for a slot, so the round has to know which it is.</li>
 closed its next try, fails one that is refused, and calls <code>await_turn</code> again.</li>
 </ol>
 <ul>
+<li>A cap refuses every dataset that waits, in one answer. A round that names positions fails them with one
+<code>fail_positions</code> for each reason, which writes each dataset's row and entry and leaves the volumes a
+buffer holds of them: Temporal ends a run that has 2,000 activities open.</li>
 <li>A write of the list that fails for good ends the pass's turns: nothing would give one. Each dataset that waits
 for a turn fails with the reason on its row, a job that runs finishes, and the round ends by its rules and says
 the reason where it stops.</li>

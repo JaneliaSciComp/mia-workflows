@@ -790,11 +790,15 @@ class Mocks(Held):
             return PoolAssessed(len(board.assessments), sorted(place(record) for record in board.refused))
 
         @activity.defn(name="fail_positions")
-        async def fail_positions(issue: int, round_id: str, buffer_id: str, positions: list[int], reason: str) -> None:
+        async def fail_positions(
+            issue: int, round_id: str, buffer_id: str, positions: list[int], reason: str, unregister: bool = True
+        ) -> None:
             """By position, as the worker's: recorded as the `unregister_volumes` and the entries it comes to."""
+            rec("fail_positions", len(positions), reason)
             for at in positions:
                 record = self.plan.pool[at].record
-                await unregister_volumes(buffer_id, record)
+                if unregister:
+                    await unregister_volumes(buffer_id, record)
                 if reason:
                     self.put_row(record, "failed", reason, None)
                     await comment(issue, f"`{record}` failed: {reason}", f"dataset {round_id} {record} failed")
@@ -4777,7 +4781,8 @@ def measured(runs: list[list]) -> dict:
     with), and the longest workflow task in seconds, by the server's clock, with what it answered."""
     payloads: dict[str, int] = {}
     longest, after = 0.0, ""
-    for events in runs:
+    at_once: dict[tuple[int, int], int] = {}  # the activities each workflow task scheduled
+    for at, events in enumerate(runs):
         names: dict[int, str] = {}
         begun = 0.0  # when the workflow task that is open started
         since: list[str] = []  # what reached the run since its last workflow task
@@ -4787,6 +4792,8 @@ def measured(runs: list[list]) -> dict:
                 scheduled = event.activity_task_scheduled_event_attributes
                 names[event.event_id] = scheduled.activity_type.name
                 kind, carried = f"{scheduled.activity_type.name}, arguments", scheduled.input
+                task = (at, scheduled.workflow_task_completed_event_id)
+                at_once[task] = at_once.get(task, 0) + 1
             elif event.event_type == EventType.EVENT_TYPE_ACTIVITY_TASK_COMPLETED:
                 completed = event.activity_task_completed_event_attributes
                 kind, carried = f"{names[completed.scheduled_event_id]}, answer", completed.result
@@ -4812,6 +4819,7 @@ def measured(runs: list[list]) -> dict:
         "payloads": dict(sorted(payloads.items(), key=lambda item: -item[1])),
         "longest_task_s": round(longest, 3),
         "longest_task_after": after,
+        "activities_at_once": max(at_once.values(), default=0),
     }
 
 
@@ -4901,6 +4909,10 @@ async def test_a_wait_a_refusal_and_the_day_limit_reach_3000_datasets_by_positio
     assert {m.reason(row.record) for row in state.datasets} == {f"root budget: {refused.reason}"}
     assert not m.of("submit")
     assert max(cap["payloads"].values()) < MIB, cap["payloads"]
+    # one activity says it of them all, and takes no volume a buffer holds of them: Temporal ends a run that
+    # has 2,000 activities open, which an activity a dataset would come to
+    assert m.of("fail_positions") == [(3000, f"root budget: {refused.reason}")] and not m.of("unregister_volumes")
+    assert cap["activities_at_once"] < 100 and quota["activities_at_once"] < 100
 
 
 @pytest.mark.skipif(not os.environ.get("MIA_BUFFERS_SCALE"), reason="run before MAX_POOL is raised and at a release")

@@ -3020,14 +3020,48 @@ class MiaBuffer:
             if not wait.done():  # the list changed: written, and waited for under its next generation
                 continue
             try:
-                turns = self._turns_named(wait.result())
+                said = wait.result()
             except ActivityError as error:  # it ran its week, or buffer-api did not answer for long: asked again
                 workflow.logger.info("issue #%d: the wait for a turn ended: %s", state.issue, error_message(error))
                 continue
+            turns = self._turns_named(said)
             if turns.stale:
                 whole = self._relist()
                 continue
+            if isinstance(said, TurnsAt) and said.refused:
+                await self._refused(said.refused)
+                turns.refused = {}
             self._turns_said(turns)
+
+    async def _refused(self, refused: dict[str, list[int]]) -> None:
+        """A cap of the root forbids the jobs of the datasets at these positions, under its reason: they fail,
+        and one activity a reason writes each one's row and entry. A cap refuses a whole pool in one answer,
+        and Temporal ends a run that has 2,000 activities open: a dataset's own task would say it in one
+        each."""
+        state = self.state
+        for reason, places in refused.items():
+            hit = [
+                dataset
+                for dataset in (state.datasets[at] for at in places)
+                if dataset.step == "wait"
+                and self.listed.get(dataset.record) == dataset.tries
+                and dataset.status not in SETTLED
+            ]
+            if not hit:
+                continue
+            why = f"root budget: {reason}"
+            asked = (state.issue, state.round_id, state.buffer_id, [dataset.position for dataset in hit], why, False)
+            told = True
+            try:
+                await self._to_its_answer(self._act("fail_positions", *asked, seconds=3600, beats=True))
+            except ActivityError as error:
+                if isinstance(error.cause, CancelledError):
+                    raise
+                told = False  # the board gets the rows with the round's next write, and no entry says it
+                workflow.logger.warning("issue #%d: refusals not written: %s", state.issue, error_message(error))
+            for dataset in hit:
+                self._leave(dataset)
+                self._set(dataset, "failed", why, told=told)
 
     def _turns_written(
         self, turns: str, joined: list[Waiter], left: list[Waiter], whole: bool, closed: bool
