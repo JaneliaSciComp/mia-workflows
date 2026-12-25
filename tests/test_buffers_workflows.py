@@ -4638,6 +4638,91 @@ def one_group_each(count: int) -> PlanResult:
     return PlanResult(True, [], pool, count, levels=[1], patch=64)
 
 
+async def test_a_dataset_that_waits_for_a_lock_past_the_day_limit_is_spared_by_the_next_run_too(env, monkeypatch):
+    """The day limit spares a dataset that waits for the record's lock: another buffer stages under it. A run
+    that takes the round over after the limit spares it as the run before did."""
+    due = hands_over(monkeypatch)
+    m = Mocks(plan=replace(weights(a=0.6, b=0.4), timeout_days=SHORT_DAYS), locks={"b": HELD})
+    async with started(env, m, runner=UnsandboxedWorkflowRunner(), signal="go") as h:
+        await idle(h, m, "staged")
+        await env.sleep(timedelta(seconds=SHORT_DAYS * 86400 + 1))
+        await settled(h, m)
+        spared = await h.query(MiaBuffer.status)
+        await next_run(h, await hand(h, due))
+        await settled(h, m)
+        state = await h.query(MiaBuffer.status)
+    assert spared.timed_out and spared.datasets[1].status == "waiting-lock"
+    assert state.timed_out and (state.datasets[1].record, state.datasets[1].status) == ("b", "waiting-lock")
+
+
+async def test_auto_approval_at_the_staged_gate_is_asked_by_the_run_that_takes_the_round_over(env, monkeypatch):
+    """A buffer that approves itself waits at `staged` for a job when its run hands the round over. The next
+    run asks at once whether the gate is open, as the run that wrote `staged` would: the buffer serves."""
+    due = hands_over(monkeypatch)
+    late = asyncio.Event()
+
+    class Late(Mocks):
+        def acts(self):
+            every = super().acts()
+            finish = next(each for each in every if each.__name__ == "finish_stage")
+
+            @activity.defn(name="finish_stage")
+            async def held(
+                stage: StageOf, job_id: str, state: str, exit_code: int | None, error: str, silent: bool
+            ) -> Finished:
+                if stage.record == "b":
+                    self.calls.append(("held_finish", ()))
+                    await self.hold(late)
+                return await finish(stage, job_id, state, exit_code, error, silent)
+
+            return [held if each is finish else each for each in every]
+
+    m = Late(plan=replace(weights(a=0.9, b=0.1), auto_approve=True), gates={"b": asyncio.Event()})
+    async with started(env, m, runner=UnsandboxedWorkflowRunner(), signal="go") as h:
+        await idle(h, m, "staged")
+        m.gates["b"].set()
+        await until(lambda: m.of("held_finish"))
+        old = await hand(h, due)
+        await settled(h, m)
+        late.set()  # the run hands over once the step in flight has answered: the gate is then open
+        await next_run(h, old)
+        await idle(h, m, "serving")
+
+
+async def test_a_job_submitted_while_its_run_hands_over_is_watched_at_once(env, monkeypatch):
+    """A start in flight when its run begins to hand over submits its job. The run waits for the other starts
+    before it hands over, and nothing but the wait for a job renews the record's lock: the wait begins with
+    the submission, in the run that hands over."""
+    due = hands_over(monkeypatch)
+    slow = {"a": asyncio.Event(), "b": asyncio.Event()}
+
+    class Slow(Mocks):
+        def acts(self):
+            every = super().acts()
+            start = next(each for each in every if each.__name__ == "start_stage")
+
+            @activity.defn(name="start_stage")
+            async def held(stage: StageOf) -> Started:
+                self.calls.append(("held_start", (stage.record,)))
+                await self.hold(slow[stage.record])
+                return await start(stage)
+
+            return [held if each is start else each for each in every]
+
+    m = Slow(plan=weights(a=0.5, b=0.5), gates={"a": asyncio.Event(), "b": asyncio.Event()})
+    async with started(env, m, runner=UnsandboxedWorkflowRunner(), signal="go") as h:
+        await until(lambda: len(m.of("held_start")) == 2)
+        old = await hand(h, due)
+        await settled(h, m)
+        slow["a"].set()
+        await until(lambda: m.of("submit"))
+        await settled(h, m)
+        watched = len(m.of("await"))  # while b's start keeps the run from handing over
+        slow["b"].set()
+        await next_run(h, old)
+    assert watched == 1
+
+
 async def histories(h) -> list[list]:
     """The events of every run of the workflow, from the run the test started."""
     runs, run = [], h.first_run_id

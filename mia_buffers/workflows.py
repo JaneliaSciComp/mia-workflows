@@ -175,7 +175,7 @@ NO_POOL = "the round's plan could not be read"
 LOST_VERSIONS = "lost-versions"  # the patch under which a round that holds no version retires what a lost run left
 OWN_RUN = "own-run"  # with a go's event id: the patch under which that go's round begins in a run of its own
 # the activities that begin or end a step of a dataset: a run that hands its round over issues none of them
-STEP_ACTIVITIES = ("read_bindings", "reuse_stages", "open_turns", "start_stage", "finish_stage")
+STEP_ACTIVITIES = ("read_bindings", "reuse_stages", "open_turns", "write_turns", "start_stage", "finish_stage")
 TURN_AGAIN = timedelta(seconds=30)  # a wait for a turn that failed (buffer-api did not answer) asks again this soon
 NAMED_DROPS = 50  # the datasets an entry about several names: the rest are counted
 
@@ -718,10 +718,11 @@ class MiaBuffer:
         )
 
     async def _hand_over(self) -> None:
-        """Hand the round to a new run. From here on this run begins no step of a dataset (`_act`, `_watch`,
-        the wait for a turn); the short activities in flight answer and their rows are written, and what the
-        round has to say is said. It waits for no job: each job's wait and the wait for a turn are left as they
-        are, and the new run takes both up from the rows. A cancel or a retire that arrives meanwhile ends the
+        """Hand the round to a new run. From here on this run begins no step of a dataset (`_act`, the wait
+        for a turn); the short activities in flight answer and their rows are written, and what the round has
+        to say is said. A job one of them started is watched from then on, so its record's lock is renewed
+        until the new run watches it. It waits for no job: each job's wait and the wait for a turn are left
+        as they are, and the new run takes both up from the rows. A cancel or a retire that arrives meanwhile ends the
         handover, and the round is ended here."""
         self.handing = True
         try:
@@ -1525,9 +1526,11 @@ class MiaBuffer:
         if state.stage != "staged":  # else the run before handed the round over at the gate: it stands there
             state.staged_at = workflow.now().isoformat()
             await self._stage("staged", STAGED_NEXT, extra=await self._staged_board(tasks))
-            if state.auto_approve and self._ready_now():
-                await self._approve_at_gate(limits)
-                return True
+        # also for a run that was handed the round here: a dataset may have completed the set while the run
+        # before handed over, and nothing would say so again
+        if state.auto_approve and self._ready_now():
+            await self._approve_at_gate(limits)
+            return True
         staged_at = _parse_time(state.staged_at) or workflow.now()
         self.gate_mark = self.progress  # the progress the board last showed
         finished = sum(dataset.status in SETTLED for dataset in state.datasets)  # as the board last showed them
@@ -3151,8 +3154,10 @@ class MiaBuffer:
             if self.paused_round:
                 self._set(dataset, "pending", PAUSED)
                 return False
-            if self.timed_out:  # the day limit has dropped the datasets that waited: nothing would drop this one
-                waited = dataset.status if dataset.status in GATE_WAITING else "waiting-slot"
+            # The day limit has dropped the datasets that waited, and nothing would drop this one. One that
+            # waits for a lock is spared as it was then: another buffer stages under that lock.
+            if self.timed_out and dataset.status != "waiting-lock":
+                waited = dataset.status if dataset.status in WAITING else "waiting-slot"
                 await self._drop(dataset, f"still {waited} after {state.timeout_days:g} days", waited)
                 return True
             self._join(dataset)  # its status is what it last waited for, until the wait for its turn says more
@@ -3224,9 +3229,9 @@ class MiaBuffer:
         the round over waits for the same job by its id, and has begun to before it read the pool (`_load`)."""
         if (begun := self.watches.pop(dataset.record, None)) is not None:
             return await begun
-        limits = await self._limits()
-        await self._unless_handing()
-        return await self._watching(dataset, limits)
+        # also while the run hands its round over: the handover waits for the starts in flight, and until the
+        # next run watches the job nothing else renews the record's lock
+        return await self._watching(dataset, await self._limits())
 
     def _watching(self, dataset: DatasetStatus, limits: SourcingLimits) -> asyncio.Future[JobDone]:
         """Begin the wait for the dataset's job, now: one activity, however long the job runs."""

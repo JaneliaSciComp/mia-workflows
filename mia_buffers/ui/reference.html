@@ -1281,16 +1281,21 @@ sources, at the staged gate, while stragglers finish after the approve, and whil
 pyramid again.</p>
 <ul>
 <li>The run issues no further step. The short activities in flight (<code>read_bindings</code>,
-<code>reuse_stages</code>, <code>open_turns</code>, <code>start_stage</code>, <code>finish_stage</code>, a board
-write) answer and their rows are written. Then the run continues as new with its state
-(<code>_hand_over</code>).</li>
-<li>It waits for no job. The wait for each running job and the wait for a turn are left as they are.</li>
+<code>reuse_stages</code>, <code>open_turns</code>, <code>write_turns</code>, <code>start_stage</code>,
+<code>finish_stage</code>, a board write) answer and their rows are written. Then the run continues as new with
+its state (<code>_hand_over</code>).</li>
+<li>It waits for no job to end. The wait for each running job and the wait for a turn are left as they are. A
+job that a start in flight submits is waited for from then on, in the run that hands over: only that wait renews
+the record's lock.</li>
 <li>The new run writes no stage and creates no version. It waits for each running job again, by the job's id,
 writes the waiting list whole under its next generation, and goes on at the stage the state names.</li>
 <li>A wait for a job that outlived its run leaves the job, the record's lock and the reservation as they are. The
 old wait renews the lock until Temporal tells it of the cancel, and the new one renews it from its first poll.</li>
 <li>The day limit is the round's: the state holds when the round began to source
-(<code>sourcing_since</code>), and that the limit has passed (<code>timed_out</code>).</li>
+(<code>sourcing_since</code>), and that the limit has passed (<code>timed_out</code>). A run that takes the round
+over after the limit spares a dataset that waits for a lock, as the run before did.</li>
+<li>A buffer that approves itself is asked at the staged gate by every run that waits there, so a job that ends
+as its run hands over still opens the gate.</li>
 </ul>
 <p><b>Every round begins in a run of its own.</b> A run that accepts a <code>go</code> or a <code>plan</code> while
 its state holds a round does not start the next one. It continues as new with the action in its state
