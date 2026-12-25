@@ -3,8 +3,10 @@
 import asyncio
 import contextlib
 import dataclasses
+import itertools
 import json
 import os
+import time
 import uuid
 from dataclasses import asdict, replace
 from datetime import datetime, timedelta
@@ -34,6 +36,7 @@ from mia_buffers.models import (
     RAW_GONE,
     REFUSED_ARTIFACT,
     REUSED,
+    SIGNAL_RECORDS,
     BindingInfo,
     BoardAssessed,
     BoardRows,
@@ -73,6 +76,7 @@ from mia_buffers.models import (
     turn_key,
     unpack,
 )
+from mia_buffers.plan import MAX_POOL
 from mia_buffers.workflows import BUSY, NO_KEEP, MiaBuffer
 from mia_data.models import JobDone, LabelEvent, LockTaken, Reservation
 
@@ -147,6 +151,7 @@ class Mocks(Held):
         locks=None,
         quotas=None,
         limits=None,
+        at_once=0,
         raw_ready=None,
         missing=None,
         paused=False,
@@ -201,6 +206,8 @@ class Mocks(Held):
         self.asking: set[tuple[str, str]] = set()  # the waits for a turn that found nothing and ask again
         self.hosts: dict[str, list[str]] = {}  # record → the hosts its binding named when the round read it
         self.pool_gate: asyncio.Event | None = None  # every read_pool waits for it
+        self.at_once = at_once  # the root's jobs at once (`max_concurrent_jobs`); 0: no such cap
+        self.freed = asyncio.Event()  # a reservation ended or was given back: a capped wait asks again
         self.pool_error = ""  # a message: every read_pool raises it, non-retryable
 
     def row(self, buffer, record, status, reason="", job=None):
@@ -223,8 +230,11 @@ class Mocks(Held):
     def give_turns(self, name, buffer, outside, known):
         """One ask for the turn of the waiting list `name`, as the ledger and `await_turn` answer it together: a
         dataset whose lock is held or whose quota is full is left out, the others are given their reservations
-        heaviest first (`reservations`, by `stage-<record>` or for every `stage`)."""
+        heaviest first (`reservations`, by `stage-<record>` or for every `stage`), at most `at_once` that have
+        not ended."""
         turns = Turns()
+        held = sum(state != "ended" for state in self.reserved.values())
+        full = Reservation(False, wait=True)
         manual = {d.record for d in self.plan.pool if d.manual}
         for key, waiter in sorted(self.lists.get(name, {}).items(), key=lambda item: (-item[1].weight, item[0])):
             record = waiter.record
@@ -245,8 +255,10 @@ class Mocks(Held):
                 answer = turn(self.reservations, f"stage-{record}", None) or turn(
                     self.reservations, "stage", Reservation(True)
                 )
+                answer = full if answer.ok and self.at_once and held >= self.at_once else answer
                 self.asked.append((key, None, f"stage-{record}"))
                 if answer.ok:
+                    held += 1
                     self.reserved[key] = "given"
                     turns.open.append(record)
                     continue
@@ -275,7 +287,9 @@ class Mocks(Held):
         ) -> Turns:
             """One ask per attempt. A wait that has nothing to say fails, and Temporal runs it again thirty
             seconds later by the server's clock: no activity is open while a test skips time (the test server
-            skips none while one runs), and nothing happens until it does. `held` counts such a wait."""
+            skips none while one runs), and nothing happens until it does. `held` counts such a wait. Under a
+            cap of jobs at once (`at_once`) the wait stays open as the worker's does, and asks again when a
+            reservation ended."""
             info = activity.info()
             mine = (info.workflow_run_id, info.activity_id)
             if mine in self.asking:
@@ -285,10 +299,17 @@ class Mocks(Held):
                 self.calls.append(("await_turn", (name, generation, dict(outside or {}), list(known or []))))
             if name in self.closed_lists or generation < self.generations.get(name, 0):
                 return Turns(stale=True)
-            turns = self.give_turns(name, buffer_id, outside or {}, set(known or []))
-            news = turns.waits and (info.attempt == 1 or info.attempt > 20)  # at once, then after ten minutes
-            if turns.open or turns.closed or turns.refused or news or not self.lists.get(name):
-                return turns
+            while True:
+                self.freed.clear()
+                turns = self.give_turns(name, buffer_id, outside or {}, set(known or []))
+                news = turns.waits and (info.attempt == 1 or info.attempt > 20)  # at once, then after ten minutes
+                if turns.open or turns.closed or turns.refused or news or not self.lists.get(name):
+                    return turns
+                if not self.at_once:
+                    break
+                await self.freed.wait()
+                if name in self.closed_lists or generation < self.generations.get(name, 0):
+                    return Turns(stale=True)
             self.asking.add(mine)
             self.keep()
             raise ApplicationError("no turn yet")
@@ -339,6 +360,7 @@ class Mocks(Held):
             if self.reserved.pop(reservation, None) == "given":
                 rec("release", reservation)
             self.lists.get(stage.turns, {}).pop(reservation, None)
+            self.freed.set()
 
         async def failed(stage, reason, workspace=""):
             self.row(stage.buffer_id, stage.record, "failed", reason, workspace or None)
@@ -474,6 +496,7 @@ class Mocks(Held):
                 rec("release", key)
             if closed:
                 self.closed_lists.add(name)
+            self.freed.set()
             return TurnList(False, len(released))
 
         @activity.defn(name="write_turns")
@@ -577,6 +600,7 @@ class Mocks(Held):
             staged = await inner["read_stage"](round_id, record, stage.rebuild) if ended else None
             await inner["settle"](PINS.root, reservation, None, staged.bytes_fetched if staged else 0)
             self.reserved[reservation] = "ended"
+            self.freed.set()
             if error:
                 done = Finished("failed", error if silent else await failed(stage, error, workspace))
             elif staged is None:
@@ -4600,3 +4624,178 @@ async def test_replay_buffer_history_handover(recorder, monkeypatch):
     monkeypatch.setattr(workflows, "HAND_EVENTS", limit)
     handed = WorkflowHistory.from_json("buffers-handed", HANDED_HISTORY.read_text())
     await Replayer(workflows=[MiaBuffer]).replay_workflow(handed)
+
+
+# --- scale (spec round-state-from-the-plan §4.7, §7.9) ---------------------------------------------------------
+
+MIB = 2**20
+
+
+def one_group_each(count: int) -> PlanResult:
+    """A plan of `count` datasets with names of 80 characters, each a weighting group of its own."""
+    names = [f"{at:05d}".ljust(80, "r") for at in range(count)]
+    pool = [DatasetPlan(name, name, 1 / count, False) for name in names]
+    return PlanResult(True, [], pool, count, levels=[1], patch=64)
+
+
+async def histories(h) -> list[list]:
+    """The events of every run of the workflow, from the run the test started."""
+    runs, run = [], h.first_run_id
+    while run:
+        events = (await h.handle._client.get_workflow_handle(h.id, run_id=run).fetch_history()).events
+        runs.append(events)
+        handed = events[-1].event_type == EventType.EVENT_TYPE_WORKFLOW_EXECUTION_CONTINUED_AS_NEW
+        run = events[-1].workflow_execution_continued_as_new_event_attributes.new_execution_run_id if handed else ""
+    return runs
+
+
+def measured(runs: list[list]) -> dict:
+    """What a workflow's runs came to: how many there were, the events and the bytes of the longest, the
+    largest payload of each kind (an activity's arguments, its answer, a signal, the state a run was started
+    with), and the longest workflow task in seconds, by the server's clock, with what it answered."""
+    payloads: dict[str, int] = {}
+    longest, after = 0.0, ""
+    for events in runs:
+        names: dict[int, str] = {}
+        begun = 0.0  # when the workflow task that is open started
+        since: list[str] = []  # what reached the run since its last workflow task
+        for event in events:
+            kind, carried = "", None
+            if event.event_type == EventType.EVENT_TYPE_ACTIVITY_TASK_SCHEDULED:
+                scheduled = event.activity_task_scheduled_event_attributes
+                names[event.event_id] = scheduled.activity_type.name
+                kind, carried = f"{scheduled.activity_type.name}, arguments", scheduled.input
+            elif event.event_type == EventType.EVENT_TYPE_ACTIVITY_TASK_COMPLETED:
+                completed = event.activity_task_completed_event_attributes
+                kind, carried = f"{names[completed.scheduled_event_id]}, answer", completed.result
+            elif event.event_type == EventType.EVENT_TYPE_WORKFLOW_EXECUTION_SIGNALED:
+                signalled = event.workflow_execution_signaled_event_attributes
+                kind, carried = f"signal {signalled.signal_name}", signalled.input
+            elif event.event_type == EventType.EVENT_TYPE_WORKFLOW_EXECUTION_STARTED:
+                kind, carried = "the state a run starts with", event.workflow_execution_started_event_attributes.input
+            elif event.event_type == EventType.EVENT_TYPE_WORKFLOW_TASK_STARTED:
+                begun = event.event_time.ToNanoseconds() / 1e9
+            elif event.event_type == EventType.EVENT_TYPE_WORKFLOW_TASK_COMPLETED:
+                took = event.event_time.ToNanoseconds() / 1e9 - begun
+                if took > longest:
+                    longest, after = took, "; ".join(sorted(set(since)))
+                since = []
+            if carried is not None:
+                since.append(kind)
+                payloads[kind] = max(payloads.get(kind, 0), sum(len(payload.data) for payload in carried.payloads))
+    return {
+        "runs": len(runs),
+        "events": max(len(events) for events in runs),
+        "bytes": max(sum(event.ByteSize() for event in events) for events in runs),
+        "payloads": dict(sorted(payloads.items(), key=lambda item: -item[1])),
+        "longest_task_s": round(longest, 3),
+        "longest_task_after": after,
+    }
+
+
+@contextlib.asynccontextmanager
+async def round_of(env, count: int, replayed: bool = False):
+    """A round of `count` datasets, each a weighting group, taken to the staged gate with twenty jobs at once:
+    the handle, the mocks and what the workflow's runs came to (`measured`), which is filled in when the
+    block ends. `replayed`: also the seconds a worker takes to replay the longest run, which is the longest
+    workflow task there can be: the one a worker that does not hold the run answers."""
+    m = Mocks(plan=one_group_each(count), limits=SourcingLimits(20, 120, "http://svc:8765"), at_once=20, missing=[LOST])
+    found: dict = {}
+    async with started(env, m, signal="go") as h:
+        await until(lambda: m.stages[-1:] == ["staged"], timeout=count / 2)
+        await settled(h, m, timeout=60)
+        yield h, m, found
+        runs = await histories(h)
+    found.update(measured(runs))
+    if replayed:
+        began = time.perf_counter()
+        await Replayer(workflows=[MiaBuffer]).replay_workflow(WorkflowHistory("wf", max(runs, key=len)))
+        found["replay_s"] = round(time.perf_counter() - began, 3)
+
+
+LOST = [f"{at:05d}".ljust(80, "r") for at in (5, 2100, 2999)]  # the datasets whose pyramids `round_of` finds gone
+
+
+def settled_once(m: Mocks, state: BufferState, count: int) -> bool:
+    """Every dataset is servable, and none was submitted, registered or settled twice."""
+    submitted = [args[1].record for args in m.of("submit")]
+    return (
+        {row.status for row in state.datasets} == {"servable"}
+        and len(state.datasets) == len(submitted) == len(set(submitted)) == count
+        and len(m.of("register_dataset")) == len(m.of("settle")) == len(m.reserved) == count
+        and set(m.reserved.values()) == {"ended"}
+        and len(m.of("create_buffer")) == 1
+    )
+
+
+async def test_a_round_of_3000_datasets_settles_each_once_and_no_payload_nears_temporals_limit(env):
+    """A round of 3,000 datasets with names of 80 characters, a weighting group each, goes through several
+    runs to the staged gate with every dataset servable and none worked twice. The approve assesses a group a
+    dataset, and a `degraded` signal that names every dataset, in the keeper's pieces, stages again the three
+    whose pyramids are gone. No payload of it all (an activity's arguments or answer, a signal, the state a
+    run starts with) reaches a MiB, and no run's history nears the 51,200 events Temporal ends a run at."""
+    count = 3000
+    async with round_of(env, count) as (h, m, found):
+        assert settled_once(m, await h.query(MiaBuffer.status), count)
+        await ready(h, m)
+        names = [dataset.record for dataset in m.plan.pool]
+        for piece in itertools.batched(names, SIGNAL_RECORDS):
+            await h.signal(MiaBuffer.degraded, DegradedSignal(list(piece), "pyramid missing", "i7-e11"))
+        await until(lambda: any(c[0] == "rebuilt 3 datasets" for c in m.of("comment")), m=m)
+        await settled(h, m)
+        state = await h.query(MiaBuffer.status)
+    assert {row.status for row in state.datasets} == {"servable"} and state.stage == "serving"
+    assert [row.record for row in state.datasets if row.rebuilds] == LOST and len(m.of("submit")) == count + 3
+    assert {"assess_pool, answer", "missing_places, answer", "signal degraded"} <= set(found["payloads"])
+    assert found["runs"] > 1 and found["events"] < 20_000
+    assert max(found["payloads"].values()) < MIB, found["payloads"]
+
+
+async def test_a_wait_a_refusal_and_the_day_limit_reach_3000_datasets_by_position(env):
+    """The raw cache's quota is full for 3,000 datasets at once: one answer says that each waits for it, and
+    the day limit then drops them all. A cap that ends work refuses them all in one answer. Each leaves every
+    dataset with its status, in payloads under a MiB."""
+    plan = dataclasses.replace(one_group_each(3000), timeout_days=SHORT_DAYS)
+    over = {dataset.record: QuotaCheck(False, over_by=5) for dataset in plan.pool}
+    m = Mocks(plan=plan, quotas=over)
+    async with started(env, m, signal="go") as h:
+        await until(lambda: len(m.rows) == 3000 and {row[0] for row in m.rows.values()} == {"blocked"}, m=m)
+        await settled(h, m)
+        waiting = await h.query(MiaBuffer.status)
+        await idle(h, m, "stopped")
+        dropped = await h.query(MiaBuffer.status)
+        quota = measured(await histories(h))
+    assert {row.status for row in waiting.datasets} == {"blocked"} and not m.asked
+    assert {row.status for row in dropped.datasets} == {"dropped"} and len(dropped.datasets) == 3000
+    assert max(quota["payloads"].values()) < MIB, quota["payloads"]
+
+    refused = Reservation(False, "root o/buffers#7: 200 jobs launched, max_jobs 200")
+    m = Mocks(plan=one_group_each(3000), reservations={"stage": refused})
+    async with started(env, m, signal="go") as h:
+        await idle(h, m, "stopped")
+        state = await h.query(MiaBuffer.status)
+        cap = measured(await histories(h))
+    assert {row.status for row in state.datasets} == {"failed"} and len(state.datasets) == 3000
+    assert {m.reason(row.record) for row in state.datasets} == {f"root budget: {refused.reason}"}
+    assert not m.of("submit")
+    assert max(cap["payloads"].values()) < MIB, cap["payloads"]
+
+
+@pytest.mark.skipif(not os.environ.get("MIA_BUFFERS_SCALE"), reason="run before MAX_POOL is raised and at a release")
+async def test_a_round_of_the_largest_pool(env):
+    """The round of `round_of` at `MAX_POOL` datasets, or at the number `MIA_BUFFERS_SCALE` names. Run before
+    the limit is raised and at a release, never with every change; with `MIA_BUFFERS_SCALE_OUT` it writes what
+    it measured to that file:
+    MIA_BUFFERS_SCALE=1 pixi run pytest tests/test_buffers_workflows.py::test_a_round_of_the_largest_pool
+
+    Temporal gives a workflow task ten seconds, and a run whose replay takes longer never goes on: the replay
+    of the longest run has to take under half of that."""
+    asked = int(os.environ["MIA_BUFFERS_SCALE"])
+    count = asked if asked > 1 else MAX_POOL
+    async with round_of(env, count, replayed=True) as (h, m, found):
+        state = await h.query(MiaBuffer.status)
+    if out := os.environ.get("MIA_BUFFERS_SCALE_OUT"):
+        Path(out).write_text(json.dumps({"datasets": count, **found}, indent=1))
+    assert settled_once(m, state, count)
+    assert max(found["payloads"].values()) < MIB and found["events"] < 20_000
+    assert found["replay_s"] < 5 and found["longest_task_s"] < 5
