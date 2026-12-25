@@ -1,6 +1,6 @@
 # MIA: a round's state holds what differs from its plan — Spec
 
-**Status:** v0.2 · 2026-12-25 · approved 2026-12-25 with the defaults of §9; built on `round-batches`, and `MAX_POOL` is 3,000 (§13, §14). The direction
+**Status:** v0.2 · 2026-12-25 · approved 2026-12-25 with the defaults of §9; built on `round-batches`, and `MAX_POOL` is 3,000 (§13, §14); a review of the build found eight defects, fixed there (§15). The direction
 is the user's (2026-12-25):
 a buffer must hold more than 1,000 datasets, and soon. This is the short way there. It changes the round of
 [buffer round history](2026-12-23-buffer-round-history.md) v0.6 (branch `round-batches`, not yet released)
@@ -430,3 +430,23 @@ for a turn takes 147 ms under the ledger's lock; a request for crops that reads 
 266 ms; a frozen list whose draws each use up a volume takes 152 ms. Each of the four is work for large
 pools, which holds no row and no coroutine for a dataset in a run and reads a dataset's volumes and waits
 by index.
+
+## 15. What the review of the build found
+
+A second review, of the branch as built (2026-12-25, read on the user's word), ran ten probes against it.
+Each failed as the review said, and each finding is fixed with a test named after it. None changes the
+design of §4.
+
+| | What was wrong | What holds now |
+|---|---|---|
+| 1 | A start that ran again compared the binding's hosts with the round's hosts file, which the read of the binding had just written anew: a job could be given a host its reservation holds no slot on. | The start asks buffer-api for the hosts the reservation holds (`POST /budgets/<root>/reservation` answers them with the state). |
+| 2 | A job submitted while its run handed over was not waited for until the next run began, so nothing renewed the record's lock while the run waited for other starts. | The wait for a job begins with its submission, also in a run that hands over. |
+| 3 | A write of the waiting list that failed for good ended the task that gives turns, and the round waited for ever at `sourcing`. | Each dataset that waits for a turn fails with the reason, what runs finishes, and the round stops and says it. |
+| 4 | A cap that refused a whole pool made each dataset's task write its own entry: 3,000 activities from one workflow task, over Temporal's 2,000 open activities a run. | One `fail_positions` a reason writes the rows and entries, and leaves the volumes a buffer holds. The test holds the activities of any one workflow task under 100. |
+| 5 | A run handed the round at `staged` did not ask whether a buffer that approves itself may serve: a job that ended as its run handed over left the buffer at the gate. | Every run that waits at the gate asks. |
+| 6 | A run that took the round over after the day limit dropped a dataset that waited for a lock, which the run before had spared. | The limit spares a wait for a lock in every run. |
+| 7 | A dataset whose start failed kept the step `start` and stayed in `active`: 3,000 failed starts were a state of 1.3 MB. | A failed start names no step. |
+| 8 | A run that could not read the round's pool stopped the round and left its waiting list open; and the stage write of a stop read the plan to link the pass's jobs, and failed when the plan was what was gone. | The list is closed, and the stage write says that the jobs are not listed. |
+
+The review asked to leave alone 10,000 datasets, scheduling state in the ledger, the sampler and stage
+retries. They are as §11 and §14 leave them.
