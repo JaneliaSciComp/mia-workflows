@@ -165,7 +165,9 @@ async def cmd_worker(cfg: Config, args: argparse.Namespace | None = None) -> int
         activities=activities.all(),
         watch=activities.await_job,
     )
-    turns = turn_worker(client, cfg.temporal, cfg.task_queue + "-turns", turns=activities.await_turn)
+    turns = turn_worker(
+        client, cfg.temporal, cfg.task_queue + "-turns", turns=[activities.await_turn, activities.await_turns]
+    )
     task = asyncio.current_task()
     assert task is not None  # we are inside the worker coroutine
     asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, task.cancel)

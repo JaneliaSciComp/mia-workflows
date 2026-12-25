@@ -12,6 +12,7 @@ import asyncio
 import dataclasses
 import functools
 import hashlib
+import itertools
 import json
 import logging
 import math
@@ -100,6 +101,7 @@ from .models import (
     LOCK_HELD,
     LOCK_LAPSED,
     MAX_POLL_MINUTES,
+    NAMED,
     NO_HOST_SLOT,
     NO_JOB_SLOT,
     NOT_PREPARED,
@@ -109,8 +111,10 @@ from .models import (
     RAW_GONE,
     REFUSED_ARTIFACT,
     REUSED,
+    SIGNAL_RECORDS,
     BindingInfo,
     BoardAssessed,
+    BoardRows,
     Bound,
     BufferPins,
     BufferState,
@@ -122,6 +126,7 @@ from .models import (
     Finished,
     KeeperReport,
     PlanResult,
+    PoolAssessed,
     PoolPage,
     PrepOutcome,
     PrepPins,
@@ -130,6 +135,7 @@ from .models import (
     RegisterResult,
     Reused,
     RevokedArtifacts,
+    RevokedAt,
     RevokedSignal,
     SourcingLimits,
     StagedSummary,
@@ -139,6 +145,7 @@ from .models import (
     Started,
     TurnList,
     Turns,
+    TurnsAt,
     Waiter,
     job_key,
     lock_owner,
@@ -163,7 +170,7 @@ from .repair import standing
 from .select import decide_all
 from .spec import SpecError, load_prep_text, load_spec
 from .specmap import facts
-from .status import COMMENT_LIMIT, counted, render_drop_comment, render_plan_comment
+from .status import COMMENT_LIMIT, counted, listed, render_drop_comment, render_plan_comment
 
 if TYPE_CHECKING:
     from temporalio.client import Client
@@ -194,6 +201,7 @@ TURN_NEWS_S = (
 QUOTA_POLLS = 10  # the raw cache's quota is read with every so many asks: it moves by the hour
 LOCK_TTL_S = SourcingLimits.lock_ttl_s
 REASON_MAX = 1000  # the characters of a reason an activity writes and answers
+SAID = 200  # the characters of each reason in an answer about a page of datasets
 OVER_QUOTA = (
     "The {kind} root is over quota by {over_by} bytes and nothing is evictable (every asset is referenced, held or "
     "building). Raise `quota.{kind}_bytes`, retire a buffer, or wait for `quota.hold_hours`."
@@ -329,6 +337,15 @@ class Activities:
             self.finish_stage,
             self.write_plan,
             self.read_pool,
+            self.mark_positions,
+            self.write_turns,
+            self.comment_plan_at,
+            self.assess_pool,
+            self.fail_positions,
+            self.fail_superseded,
+            self.revoke_places,
+            self.revoke_positions,
+            self.missing_places,
         ]
 
     # --- assessments at the staged gate (spec autonomous-gates §5) -----------------------------------
@@ -375,6 +392,50 @@ class Activities:
                 out.refused.update(dict.fromkeys(records[artifact], auth.reason))
         return out
 
+    @activity.defn(name="assess_pool")
+    @mia_permanent_errors
+    @heartbeats
+    async def assess_pool(self, issue: int, round_id: str, buffer_id: str, verdict: str, by: str) -> PoolAssessed:
+        """`assess_board` for a round that names its datasets by position. A dataset whose artifact the policy
+        does not authorize is `failed` here, with its board row and its entry; its volumes stay until the round
+        takes them out (`fail_positions`), so an attempt that runs again finds the same datasets."""
+        board = await self.assess_board(issue, round_id, buffer_id, verdict, by)
+        for record, reason in sorted(board.refused.items()):
+            await self._dataset_failed(StageOf(issue, round_id, buffer_id, "", record), f"refused: {reason}")
+        places = self._pool(round_id).places
+        return PoolAssessed(len(board.assessments), sorted(places[record] for record in board.refused))
+
+    async def _unregister(self, buffer_id: str, records: set[str]) -> None:
+        """Delete every volume of the records from the buffer's registration."""
+        for row in await asyncio.to_thread(self.registry.volumes, buffer_id):
+            if str(row["id"]).split("/", 1)[0] in records:
+                await asyncio.to_thread(self.registry.delete_volume, buffer_id, str(row["id"]))
+
+    @activity.defn(name="fail_positions")
+    @mia_permanent_errors
+    @heartbeats
+    async def fail_positions(
+        self, issue: int, round_id: str, buffer_id: str, positions: list[int], reason: str
+    ) -> None:
+        """The datasets at `positions` leave the buffer's registration, and each fails for `reason` with its
+        board row and its entry. Without a reason only the volumes leave: the row and the entry say why
+        already."""
+        pool = self._pool(round_id).pool
+        records = [pool[at].record for at in positions]
+        await self._unregister(buffer_id, set(records))
+        for record in records if reason else []:
+            await self._dataset_failed(StageOf(issue, round_id, buffer_id, "", record), reason)
+
+    @activity.defn(name="fail_superseded")
+    @mia_permanent_errors
+    @heartbeats
+    async def fail_superseded(self, buffer_id: str, records: list[str], reason: str) -> None:
+        """The records leave the registration of a buffer an earlier round left serving, and its board says why
+        of each: the page still shows that board."""
+        await self._unregister(buffer_id, set(records))
+        for record in records:
+            await self._board(buffer_id, record, "failed", _cut(reason))
+
     @activity.defn(name="unregister_volumes")
     @mia_permanent_errors
     async def unregister_volumes(self, buffer_id: str, record: str) -> list[str]:
@@ -399,6 +460,27 @@ class Activities:
             if action["action"] == "revoke" and action["at"] == until:
                 return [str(record) for record in action["payload"].get("records", [])]
         return []
+
+    @activity.defn(name="revoke_places")
+    @mia_permanent_errors
+    async def revoke_places(self, issue: int, round_id: str, actor: str, until: str) -> list[int]:
+        """`revoke_targets` by position: where the records a revoke names are in the round's pool. A record
+        that is not in the pool is left out."""
+        places = self._pool(round_id).places
+        targets = await self.revoke_targets(issue, actor, until)
+        return sorted({places[record] for record in targets if record in places})
+
+    @activity.defn(name="revoke_positions")
+    @mia_permanent_errors
+    async def revoke_positions(
+        self, round_id: str, buffer_id: str, positions: list[int], by: str, summary: str
+    ) -> RevokedAt:
+        """`revoke_artifacts` by position: the artifacts of the datasets at `positions` are rejected and
+        quarantined, and the answer counts what was written and says which datasets have a volume here."""
+        stored = self._pool(round_id)
+        records = [stored.pool[at].record for at in positions]
+        out = await self.revoke_artifacts(round_id, buffer_id, records, by, summary)
+        return RevokedAt(len(out.assessments), len(out.volumes), sorted(stored.places[r] for r in out.records))
 
     @activity.defn(name="revoke_artifacts")
     @mia_permanent_errors
@@ -1004,6 +1086,21 @@ class Activities:
         marker = self.cfg.marker(f"plan {round_id}{suffix}")
         link = self.cfg.paths.link(self._round_workspace(issue, round_id))
         body = render_plan_comment(self._plan(round_id), link, dropped)
+        await self._post("buffer", issue, f"{self._clean(body)}\n{marker}", marker, round_id=round_id)
+
+    @activity.defn(name="comment_plan_at")
+    @mia_permanent_errors
+    async def comment_plan_at(self, issue: int, round_id: str, dropped: dict[str, list[int]]) -> None:
+        """Re-post the round's plan without the datasets that were dropped from it, once per distinct dropped
+        set: `dropped` names them by position, under the wait each was dropped from. The entry lists the
+        first of them and counts the rest."""
+        pool = self._pool(round_id).pool
+        days = f"{self._spec(round_id).sourcing.dataset_timeout_days:g} days"
+        named = {pool[at].record: f"still {wait} after {days}" for wait, places in dropped.items() for at in places}
+        said = json.dumps({wait: sorted(places) for wait, places in sorted(dropped.items())})
+        marker = self.cfg.marker(f"plan {round_id} minus {hashlib.sha256(said.encode()).hexdigest()[:8]}")
+        link = self.cfg.paths.link(self._round_workspace(issue, round_id))
+        body = render_plan_comment(self._plan(round_id), link, named, NAMED)
         await self._post("buffer", issue, f"{self._clean(body)}\n{marker}", marker, round_id=round_id)
 
     @activity.defn(name="nudge_dataset")
@@ -1791,6 +1888,21 @@ class Activities:
 
         await asyncio.to_thread(put)
 
+    @activity.defn(name="mark_positions")
+    @mia_permanent_errors
+    async def mark_positions(self, issue: int, round_id: str, buffer: str, rows: list[BoardRows]) -> None:
+        """`mark_board` for a round that names its datasets by position: each of `rows` says a status, and a
+        reason or none, of the datasets at its positions; a row that links a job links the record's stage job
+        of the rebuild it names."""
+        pool = self._pool(round_id).pool
+        named: list[list[str | None]] = []
+        for group in rows:
+            for at in group.positions:
+                record = pool[at].record
+                job = str(self._stage_workspace(issue, round_id, record, group.rebuild)) if group.rebuild >= 0 else None
+                named.append([record, group.status, group.reason, job])
+        await self.mark_board(buffer, named)
+
     # --- a round's steps: one activity per step of a dataset (spec buffer-round-history §5.2) ----------
 
     async def _board(self, buffer: str, record: str, status: str, reason: str = "", job: str | None = None) -> None:
@@ -1844,6 +1956,8 @@ class Activities:
                 found.append(Bound(record, "drop", binding.artifact))
             else:
                 found.append(Bound(record, "stage", binding.artifact))
+        for bound in found:  # the row and the entry have the words: a page answers the first of them
+            bound.reason = bound.reason[:SAID]
         return found
 
     async def _register_staged(
@@ -2050,6 +2164,57 @@ class Activities:
             asks += 1
             await asyncio.sleep(TURN_POLL_S)
 
+    @activity.defn(name="write_turns")
+    @mia_permanent_errors
+    async def write_turns(
+        self,
+        root: str,
+        name: str,
+        generation: int,
+        issue: int,
+        round_id: str,
+        joined: list[list[int]],
+        left: list[list[int]] | None = None,
+        whole: bool = False,
+        closed: bool = False,
+    ) -> TurnList:
+        """`open_turns` for a round that names its datasets by position: each of `joined` and `left` is a
+        dataset's position, its try and its rebuild. The names, the weights and the reservations are made here
+        from the round's plan, and the list is written in the one request `open_turns` makes: a list written
+        in pieces would lose the mark of a reservation that was given."""
+        pool = self._pool(round_id).pool
+        waiters = [Waiter(pool[at].record, pool[at].weight, tries, rebuild) for at, tries, rebuild in joined]
+        gone = [turn_key(issue, round_id, pool[at].record, rebuild, tries) for at, tries, rebuild in left or []]
+        return await self.open_turns(root, name, generation, issue, round_id, waiters, gone, whole, closed)
+
+    @activity.defn(name="await_turns")
+    @mia_permanent_errors
+    async def await_turns(
+        self,
+        root: str,
+        name: str,
+        generation: int,
+        round_id: str,
+        buffer_id: str,
+        outside: dict[str, list[int]] | None = None,
+        known: list[int] | None = None,
+    ) -> TurnsAt:
+        """`await_turn` for a round that names its datasets by position: `outside` has the positions the round
+        holds in each status that is not a wait for a slot, `known` those it holds as started, and the answer
+        names positions (`TurnsAt`)."""
+        stored = self._pool(round_id)
+        named = {stored.pool[at].record: status for status, places in (outside or {}).items() for at in places}
+        held = [stored.pool[at].record for at in known or []]
+        turns = await self.await_turn(root, name, generation, round_id, buffer_id, named, held)
+        place = stored.places
+        answer = TurnsAt([place[r] for r in turns.open], [place[r] for r in turns.closed], stale=turns.stale)
+        for record, reason in turns.refused.items():
+            if reason in answer.refused or len(answer.refused) < NAMED:  # the next wait answers the others
+                answer.refused.setdefault(reason, []).append(place[record])
+        for record, (status, _) in turns.waits.items():
+            answer.waits.setdefault(status, []).append(place[record])
+        return answer
+
     async def _started(self, stage: StageOf, root: str, job_id: str, workspace: str) -> Started:
         """The dataset's job runs: its reservation is the waiting list's no longer, and its row says `staging`."""
         key = turn_key(stage.issue, stage.round_id, stage.record, stage.rebuild, stage.tries)
@@ -2201,6 +2366,14 @@ class Activities:
         missing = (await asyncio.to_thread(self.registry.status, buffer_id))["missing"]
         return sorted({str(volume).split("/", 1)[0] for volume in missing})
 
+    @activity.defn(name="missing_places")
+    @mia_permanent_errors
+    async def missing_places(self, round_id: str, buffer_id: str) -> list[int]:
+        """`missing_records` by position: where the datasets whose volumes are gone from disk now are in the
+        round's pool."""
+        places = self._pool(round_id).places
+        return sorted(places[record] for record in await self.missing_records(buffer_id) if record in places)
+
     @activity.defn(name="staged_summary")
     @mia_permanent_errors
     async def staged_summary(self, buffer_id: str, reasons: bool = False) -> StagedSummary:
@@ -2221,7 +2394,8 @@ class Activities:
         room = COMMENT_LIMIT  # more than the gate's entry shows
         for row in await asyncio.to_thread(registry.buffer_datasets, buffer_id) if reasons else []:
             reason = (row.get("reason") or "")[:300]
-            if reason and row["status"] != "servable" and (room := room - len(reason)) >= 0:
+            taken = len(reason) + len(row["record"])
+            if reason and row["status"] != "servable" and (room := room - taken) >= 0:
                 summary.reasons[row["record"]] = [row["status"], reason]
         return summary
 
@@ -2422,12 +2596,15 @@ class Activities:
         if quarantined:  # a revocation (spec autonomous-gates §6): the buffer unregisters these volumes
             records = sorted({str(volume).split("/", 1)[0] for volume in quarantined})
             reason = f"quarantined: {counted(len(quarantined), 'volume')} of {counted(len(records))}"
-            signal = RevokedSignal(records, [str(volume) for volume in quarantined], text(reason, 500), buffer_id)
-            signals.append(("revoked", [signal], ",".join(records)))
+            for part in itertools.batched(records, SIGNAL_RECORDS):  # the workflow reads no volume id
+                revoked = RevokedSignal(list(part), [], text(reason, 500), buffer_id)
+                signals.append(("revoked", [revoked], listed(part, by=",")))
         if missing:
             records = sorted({volume.split("/", 1)[0] for volume in missing})
             reason = f"pyramid missing: {counted(len(missing), 'volume')} of {counted(len(records))}"
-            signals.append(("degraded", [DegradedSignal(records, text(reason, 500), buffer_id)], ",".join(records)))
+            for part in itertools.batched(records, SIGNAL_RECORDS):
+                degraded = DegradedSignal(list(part), text(reason, 500), buffer_id)
+                signals.append(("degraded", [degraded], listed(part, by=",")))
         # unused since the later of its newest event and the last consumer seen: nothing is training on it
         used = max(float(latest["at"]), float(buffer.get("consumers_seen") or 0))
         if kind == "serving" and now - used > config.idle_hours * 3600 + config.retire_after_days * 86400:

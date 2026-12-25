@@ -287,15 +287,21 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   holds no text and no history. The board's row has the reason and the job (a whole-board write names statuses
   only, and buffer-api keeps the reason and job of a row that has the status), the timeline every entry, and
   what the round decides by is the typed `DatasetStatus.why`, never the words of a reason. A row names its one
-  job until the result of its pass linked it (`in_pass`). A field added to a row is measured by
-  `test_the_state_of_the_largest_pool_is_under_half_of_what_temporal_takes_as_one_payload`, and anything new
+  job until the result of its pass linked it (`in_pass`). Anything new
   that a row would keep per job, try or rebuild goes to the board or the timeline. A round that reads its pool
   from its plan (`write_plan`, `read_pool`) names no dataset where its state leaves the workflow (`_out`: a
   handover, a stage write, the status query): the rows are numbers by position (`pack`, `unpack`), only a
   dataset that holds a reservation or a job is there in full, and a run that takes the round over watches
   those jobs before it reads the pool (`_load`). A new field of a row gets a number at the end of the row, a
   new word the next number of its table, and anything new the state names datasets or groups by is a list of
-  positions. A round that holds no
+  positions. Such a round's activities take and answer positions wherever a call can name more than a page of
+  datasets (`mark_positions`, `write_turns`, `await_turns`, `assess_pool`, `fail_positions`, `revoke_positions`,
+  `missing_places`), and a text about many datasets or groups names the first 20 and counts the rest
+  (`status.listed`). Every collection that crosses Temporal (a field of the state, an argument or an answer of
+  an activity the round calls, a signal, the query) is in the list of `tests/test_buffers_state.py` with what
+  bounds it and is held under 1 MiB for 10,000 datasets: a new one is added there, by position or by page, and
+  an activity that a round from before still calls keeps its shape while the new shape gets a new name. A round
+  that holds no
   version retires the versions a lost run left at `sourcing` or `staged` before it plans.
 - **A buffer reads what its crops touch.** No job of a buffer round downloads a record or a file ahead of its reads: the
   stage job is online and its readers decide (`io.open` by range, `io.fetch` whole), within `limits.job_bytes`: what

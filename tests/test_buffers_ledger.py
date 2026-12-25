@@ -1384,6 +1384,24 @@ def test_a_turn_gives_the_lists_jobs_their_reservations_heaviest_first_each_all_
     assert led.budget("r#1")["waiting"]["job-light"] == 130.0  # and every ask renews the notes
 
 
+@pytest.mark.parametrize("waiting", [2, 3000])
+def test_a_list_written_whole_by_the_run_that_took_it_over_gives_back_what_was_given_when_it_closes(tmp_path, waiting):
+    """Datasets hold reservations whose jobs were not started, their run hands the round over, and the round
+    is cancelled before the new run's first wait: the new run wrote the whole list in one write, which keeps
+    the mark of every reservation that was given, and the close gives each back. The same with thousands
+    waiting behind them."""
+    led = Ledger(tmp_path / "l.sqlite")
+    entries = [_entry(f"job-{number:04d}", [], float(waiting - number)) for number in range(waiting)]
+    _listed(led, entries)
+    given = sorted(
+        name for name, state in _turn(led, 100.0, caps={"max_concurrent_jobs": 2})[1].items() if state == "open"
+    )
+    assert given == ["job-0000", "job-0001"] and sorted(led.budget("r#1")["open"]) == given
+    assert not _listed(led, entries, generation=2, whole=True)["stale"]  # the run that took the round over
+    closed = led.open_turns("r#1", "round-1", 3, closed=True)
+    assert sorted(closed["released"]) == given and led.budget("r#1")["open"] == {} and led.slots_held() == {}
+
+
 def test_a_turn_holds_the_roots_jobs_at_once_to_its_cap(tmp_path):
     led = Ledger(tmp_path / "l.sqlite")
     _listed(led, [_entry(f"job-{n}", [], float(n)) for n in range(4)])

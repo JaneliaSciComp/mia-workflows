@@ -52,6 +52,7 @@ with workflow.unsafe.imports_passed_through():
         REFUSED_ARTIFACT,
         BindingInfo,
         BoardAssessed,
+        BoardRows,
         Bound,
         BufferPins,
         BufferState,
@@ -61,6 +62,7 @@ with workflow.unsafe.imports_passed_through():
         Finished,
         KeeperReport,
         PlanResult,
+        PoolAssessed,
         PoolPage,
         PrepOutcome,
         PrepPins,
@@ -70,6 +72,7 @@ with workflow.unsafe.imports_passed_through():
         RegisterResult,
         Reused,
         RevokedArtifacts,
+        RevokedAt,
         RevokedSignal,
         SourcingLimits,
         StagedSummary,
@@ -79,6 +82,7 @@ with workflow.unsafe.imports_passed_through():
         Started,
         TurnList,
         Turns,
+        TurnsAt,
         Waiter,
         job_key,
         lock_owner,
@@ -87,7 +91,7 @@ with workflow.unsafe.imports_passed_through():
         turn_key,
         unpack,
     )
-    from .status import counted, render_ready, render_staged
+    from .status import counted, listed, render_ready, render_staged
 
 GO, APPROVE = "buffer:go", "buffer:approve"
 BUSY = "busy, ignored: a round is already running. Cancel it first, or ask again once it has ended."
@@ -324,7 +328,12 @@ class MiaBuffer:
         self.held: set[str] = set()  # owners of the raw-cache locks this run holds (c-cache)
         # (retire|degraded|revoke…, event or signal, buffer)
         self.lifecycle: list[tuple[str, Any, str]] = [
-            (queued.kind, queued.event or queued.degraded or queued.revoked, queued.buffer)
+            # one that names positions is given its records once the pool is read (`_load`)
+            (
+                queued.kind,
+                queued.event or queued.degraded or queued.revoked or (queued.positions and queued),
+                queued.buffer,
+            )
             for queued in state.queued_lifecycle
         ]
         self.lifecycle_on = False  # this run takes the d-lifecycle path, decided once at its start
@@ -373,7 +382,7 @@ class MiaBuffer:
         self.reading, self.reusing = Batches(READ_AT_ONCE), Batches(REUSED_AT_ONCE)
         self.listed: dict[str, int] = {}  # record → the try under which the ledger's waiting list may hold it
         self.joining: list[Waiter] = []  # the datasets the next `open_turns` names as joined
-        self.leaving: list[str] = []  # the reservations it names as left
+        self.leaving: list[Waiter] = []  # the datasets whose reservations it names as left
         self.refusals: dict[str, str] = {}  # record → why a cap of the root forbids its job, for its task to say
         self.pumps: list[asyncio.Task] = []
         # the board rows the workflow decided (record, status, reason, job), until one board write takes them
@@ -589,19 +598,39 @@ class MiaBuffer:
         state = self.state
         state.queued_gos, state.queued_approves = list(self.go_events), list(self.approve_events)
         state.queued_cancels, state.queued_retires = list(self.cancel_events), list(self.retire_events)
-        state.queued_lifecycle = [
-            Queued(
-                kind,
-                buffer,
-                payload if isinstance(payload, LabelEvent) else None,
-                payload if isinstance(payload, DegradedSignal) else None,
-                payload if isinstance(payload, RevokedSignal) else None,
-            )
-            for kind, payload, buffer in self.lifecycle
-        ]
+        state.queued_lifecycle = self._signals_queued()
         state.queued_drops = sorted(self.drops)
         state.rebuilding, state.rebuild_reason = sorted(self.degraded_records), self.degraded_reason
         workflow.continue_as_new(self._out())
+
+    def _signals_queued(self) -> list[Queued]:
+        """The lifecycle signals this run has not acted on, for the next run. A round that names its datasets
+        by position hands on the keeper's `degraded` and `revoked` signals about its own buffer as the
+        positions they name, those of one kind as one with the newest reason. One about another buffer is
+        left to the keeper, which says it again on its next pass."""
+        queued: list[Queued] = []
+        merged: dict[str, Queued] = {}
+        for kind, payload, buffer in self.lifecycle:
+            if isinstance(payload, Queued):  # as it was handed to this run, whose pool was never read
+                queued.append(payload)
+            elif not (self.loaded and isinstance(payload, (DegradedSignal, RevokedSignal))):
+                queued.append(
+                    Queued(
+                        kind,
+                        buffer,
+                        payload if isinstance(payload, LabelEvent) else None,
+                        payload if isinstance(payload, DegradedSignal) else None,
+                        payload if isinstance(payload, RevokedSignal) else None,
+                    )
+                )
+            elif buffer in ("", self.state.buffer_id):
+                if kind not in merged:
+                    merged[kind] = Queued(kind, buffer)
+                    queued.append(merged[kind])
+                places = {self.places[record] for record in payload.records if record in self.places}
+                merged[kind].reason = payload.reason
+                merged[kind].positions = sorted(places.union(merged[kind].positions))
+        return queued
 
     def _out(self) -> BufferState:
         """The state as it leaves the workflow: handed to the next run, carried by a stage write, answered to
@@ -661,6 +690,13 @@ class MiaBuffer:
         self.degraded_records = {rows[position].record for position in state.rebuilding_at}
         self.drops |= {rows[position].record for position in state.drops_at}
         state.rows, state.active, state.floors, state.rebuilding_at, state.drops_at = [], [], [], [], []
+        for index, (kind, queued, buffer) in enumerate(self.lifecycle):
+            if isinstance(queued, Queued):  # a keeper's signal the run before handed on by position
+                records = [rows[position].record for position in queued.positions]
+                named: DegradedSignal | RevokedSignal = RevokedSignal(records, [], queued.reason, buffer)
+                if kind == "degraded":
+                    named = DegradedSignal(records, queued.reason, buffer)
+                self.lifecycle[index] = (kind, named, buffer)
         if self.rewrite and state.buffer_id:
             self.board.append(asyncio.create_task(self._mark_all(state.buffer_id)))
 
@@ -972,6 +1008,19 @@ class MiaBuffer:
             if dataset.status in SETTLED:
                 dataset.jobs = []
 
+    async def _repost_plan(self) -> None:
+        """Post the plan again without the datasets dropped from it: by name with why, or in a round that
+        reads its pool from its plan by position, under the wait each was dropped from."""
+        state = self.state
+        if not self.loaded:
+            await self._act("comment_plan", state.issue, state.round_id, self._dropped(), seconds=300)
+            return
+        dropped: dict[str, list[int]] = {}
+        for dataset in state.datasets:
+            if dataset.status == "dropped":
+                dropped.setdefault(dataset.why, []).append(dataset.position)
+        await self._act("comment_plan_at", state.issue, state.round_id, dropped, seconds=300)
+
     def _dropped(self) -> dict[str, str]:
         """Each dropped dataset with why it was dropped, as the plan's entry lists them."""
         days = f"{self.state.timeout_days:g} days"
@@ -1040,6 +1089,15 @@ class MiaBuffer:
         if not buffer or buffer not in self.state.superseded:
             return False
         if kind == "revoked" and isinstance(payload, RevokedSignal):
+            if self.loaded:  # one call for the signal's records
+                failed = (buffer, payload.records, f"revoked: {payload.reason}")
+                try:
+                    await self._act("fail_superseded", *failed, seconds=1800, beats=True)
+                except ActivityError as error:  # the keeper says it again on its next pass
+                    workflow.logger.warning(
+                        "issue #%d: revoked on %s: %s", self.state.issue, buffer, error_message(error)
+                    )
+                return True
             for record in payload.records:
                 try:  # the volumes leave, and the old buffer's board says why (the page still shows that board)
                     await self._act("unregister_volumes", buffer, record, seconds=300, result_type=list[str])
@@ -1297,7 +1355,7 @@ class MiaBuffer:
                     await self._finish(
                         "stopped",
                         f"after {state.timeout_days:g} days these weighting groups are below ready.min_fraction "
-                        f"{state.min_fraction:g}: {', '.join(below)}",
+                        f"{state.min_fraction:g}: {listed(below)}",
                     )
                     return False
         if self._ready_now():
@@ -1308,7 +1366,7 @@ class MiaBuffer:
         await asyncio.gather(*tasks, return_exceptions=True)  # every task handles its own failure (_source)
         if not state.ready:
             reasons = self._why_not(state.datasets)
-            groups = ", ".join(self._below())
+            groups = listed(self._below())
             await self._finish(
                 "stopped", f"weighting groups below ready.min_fraction {state.min_fraction:g}: {groups}; {reasons}"
             )
@@ -1542,7 +1600,17 @@ class MiaBuffer:
         state = self.state
         assert state.round_id and state.buffer_id
         self._found(f"Approved by {state.approved_by or 'plan.auto_approve'}: the buffer serves what is staged.")
-        if workflow.patched("l-assess") and state.approved_by:  # the human's approve, per artifact, on record
+        if self.loaded and state.approved_by:  # the person's approve, per artifact, on record
+            asked = (state.issue, state.round_id, state.buffer_id, "approve", state.approved_by)
+            assessed = await self._act("assess_pool", *asked, seconds=3600, result_type=PoolAssessed, beats=True)
+            if assessed.refused:  # each has its row and its entry; its volumes leave here
+                failed = (state.issue, state.round_id, state.buffer_id, assessed.refused, "")
+                await self._act("fail_positions", *failed, seconds=1800, beats=True)
+            for at in assessed.refused:
+                self._set(state.datasets[at], "failed", told=True)
+            if assessed.refused and not self._ready_now():
+                raise RoundFailed(f"every artifact refused at the approve: {counted(len(assessed.refused))}")
+        elif workflow.patched("l-assess") and state.approved_by:  # the human's approve, per artifact, on record
             board = await self._act(
                 "assess_board",
                 state.issue,
@@ -1680,6 +1748,17 @@ class MiaBuffer:
         rejected and quarantined, then the buffer is degraded as the keeper's `revoked` signal would do it."""
         state = self.state
         assert state.round_id and state.buffer_id
+        by, why = f"human:{event.actor}", f"buffer:revoke by {event.actor}"
+        if self.loaded:
+            named = (state.issue, state.round_id, event.actor, event.at)
+            places = await self._act("revoke_places", *named, seconds=300, result_type=list[int])
+            if not places:
+                await self._refuse(REVOKE_LABEL, NO_REVOKE_LINES, event)
+                return True
+            asked = (state.round_id, state.buffer_id, places, by, why)
+            touched = await self._act("revoke_positions", *asked, seconds=600, result_type=RevokedAt)
+            hit = [state.datasets[at].record for at in touched.positions]
+            return await self._revoked(RevokedSignal(hit, [], why, state.buffer_id))
         targets = await self._act(
             "revoke_targets", state.issue, event.actor, event.at, seconds=300, result_type=list[str]
         )
@@ -1688,7 +1767,6 @@ class MiaBuffer:
         if not records:
             await self._refuse(REVOKE_LABEL, NO_REVOKE_LINES, event)
             return True
-        by, why = f"human:{event.actor}", f"buffer:revoke by {event.actor}"
         out = await self._act(
             "revoke_artifacts",
             state.round_id,
@@ -1711,18 +1789,27 @@ class MiaBuffer:
         hit = [dataset for dataset in state.datasets if dataset.record in named and dataset.status == "servable"]
         if not hit:
             return True
+        if self.loaded:  # one call for all of them: their volumes, their rows and their entries
+            places = [dataset.position for dataset in hit]
+            failed = (state.issue, state.round_id, state.buffer_id, places, f"revoked: {signal.reason}")
+            await self._act("fail_positions", *failed, seconds=1800, beats=True)
         for dataset in hit:
+            if self.loaded:
+                self._set(dataset, "failed", told=True)
+                continue
             await self._act("unregister_volumes", state.buffer_id, dataset.record, seconds=300, result_type=list[str])
             await self._fail(dataset, f"revoked: {signal.reason}")
         records = counted(len(hit))
         if not self._ready_now():
-            below = ", ".join(self._below())
+            below = listed(self._below())
             await self._finish(
                 "stopped",
                 f"revoked ({signal.reason}): {records}; these weighting groups are now below their floor: {below}",
             )
             return False
-        marker = f"revoked {state.round_id} {' '.join(dataset.record for dataset in hit)}"
+        # no dataset is revoked twice in a round, so the first of them and their count say which these are
+        said = f"{hit[0].position} {len(hit)}" if self.loaded else " ".join(dataset.record for dataset in hit)
+        marker = f"revoked {state.round_id} {said}"
         await self._comment(f"serving without {records}: revoked ({signal.reason})", marker)
         return True
 
@@ -1732,7 +1819,12 @@ class MiaBuffer:
         a record rebuilt since, being rebuilt or failed is left alone. False: the round is over."""
         state = self.state
         assert state.round_id and state.buffer_id
-        missing = set(await self._act("missing_records", state.buffer_id, seconds=300, result_type=list[str]))
+        if self.loaded:
+            asked = ("missing_places", state.round_id, state.buffer_id)
+            gone = await self._act(*asked, seconds=300, result_type=list[int])
+            missing = {state.datasets[at].record for at in gone}
+        else:
+            missing = set(await self._act("missing_records", state.buffer_id, seconds=300, result_type=list[str]))
         named = set(signal.records) & missing
         hit = [dataset for dataset in state.datasets if dataset.record in named and dataset.status == "servable"]
         if not hit:
@@ -1797,13 +1889,15 @@ class MiaBuffer:
             await self._finish(
                 "stopped",
                 f"pyramids missing ({self.degraded_reason}): {records}; these weighting groups are now below "
-                f"ready.min_fraction {state.min_fraction:g}: {', '.join(self._below())}",
+                f"ready.min_fraction {state.min_fraction:g}: {listed(self._below())}",
             )
             return False
-        if rebuilt := sorted(d.record for d in datasets if d.status == "servable"):
-            await self._comment(
-                f"rebuilt {counted(len(rebuilt))}", f"rebuilt {state.round_id} {' '.join(rebuilt)} {self.progress}"
-            )
+        if rebuilt := sorted((d for d in datasets if d.status == "servable"), key=lambda d: d.record):
+            said = " ".join(d.record for d in rebuilt)
+            if self.loaded:  # a dataset's count of rebuilds says which rebuild of the round this was
+                first = min(rebuilt, key=lambda d: d.position)
+                said = f"{first.position} {first.rebuilds} {len(rebuilt)}"
+            await self._comment(f"rebuilt {counted(len(rebuilt))}", f"rebuilt {state.round_id} {said} {self.progress}")
         return True
 
     # --- the status board and the shared ticker ------------------------------------------------
@@ -1872,9 +1966,19 @@ class MiaBuffer:
         await self._mark_rows(buffer_id, [[dataset.record, dataset.status, None, None] for dataset in listed])
 
     async def _mark_rows(self, buffer_id: str, rows: list[list[str | None]]) -> None:
-        """Write these rows on the status board in one activity, best effort as a single row is."""
+        """Write these rows (record, status, reason, job) on the status board in one activity, best effort as
+        a single row is. A round that reads its pool from its plan names them by position, those of one
+        status and reason together (`BoardRows`)."""
+        written: tuple[Any, ...] = ("mark_board", buffer_id, rows)
+        if self.loaded:
+            groups: dict[tuple[Any, ...], list[int]] = {}
+            for record, status, reason, job in rows:
+                dataset = self.state.datasets[self.places[str(record)]]
+                groups.setdefault((status, reason, dataset.rebuilds if job else -1), []).append(dataset.position)
+            by_place = [BoardRows(places, *said) for said, places in groups.items()]
+            written = ("mark_positions", self.state.issue, self.state.round_id, buffer_id, by_place)
         try:
-            await self._act("mark_board", buffer_id, rows, seconds=300, budget=timedelta(minutes=10), cleanup=True)
+            await self._act(*written, seconds=300, budget=timedelta(minutes=10), cleanup=True)
         except ActivityError as error:
             workflow.logger.warning("issue #%d: board of %s: %s", self.state.issue, buffer_id, error_message(error))
 
@@ -2507,7 +2611,7 @@ class MiaBuffer:
         await self._comment(
             f"`{dataset.record}` dropped from the plan: {reason}", f"dataset {state.round_id} {dataset.record} dropped"
         )
-        await self._act("comment_plan", state.issue, state.round_id, self._dropped(), seconds=300)
+        await self._repost_plan()
 
     async def _drop_waiting(self, tasks: list[asyncio.Task], reason: str) -> None:
         """At the timeout: cancel the datasets still waiting on a human or mia-data and drop them; `reason` may
@@ -2523,7 +2627,7 @@ class MiaBuffer:
         if not dropped:
             return
         await self._say_dropped(dropped)
-        await self._act("comment_plan", state.issue, state.round_id, self._dropped(), seconds=300)
+        await self._repost_plan()
 
     async def _say_dropped(self, dropped: dict[str, str]) -> None:
         """Say which datasets were dropped from the plan, each with its reason: an entry each, or in a round
@@ -2750,9 +2854,9 @@ class MiaBuffer:
         if not turns or not state.pins:
             return
         state.generation += 1
-        closed = (state.pins.root, turns, state.generation, state.issue, state.round_id)
         try:
-            await self._act("open_turns", *closed, [], [], False, True, seconds=300, result_type=TurnList, cleanup=True)
+            closed = self._turns_written(turns, [], [], False, True)
+            await self._act(*closed, seconds=300, result_type=TurnList, cleanup=True)
         except ActivityError as error:  # the notes lapse, and the repair agent closes a reservation with no job
             workflow.logger.warning("issue #%d: waiting list not closed: %s", state.issue, error_message(error))
 
@@ -2824,10 +2928,7 @@ class MiaBuffer:
         if unsent:
             self.joining.remove(unsent[0])
         else:
-            assert self.state.round_id
-            self.leaving.append(
-                turn_key(self.state.issue, self.state.round_id, dataset.record, dataset.rebuilds, tries)
-            )
+            self.leaving.append(Waiter(dataset.record, 0.0, tries, dataset.rebuilds))
 
     async def _turn_forever(self) -> None:
         """Keep the pass's waiting list in the ledger and wait for the turn of its datasets: one activity that
@@ -2847,12 +2948,9 @@ class MiaBuffer:
                 joined, self.joining = self.joining, []
                 left, self.leaving = self.leaving, []
                 state.generation += 1
-                # every parameter is given: the SDK converts by type hint only then
-                written = (root, state.turns, state.generation, state.issue, state.round_id, joined, left, whole)
+                written = self._turns_written(state.turns, joined, left, whole, False)
                 # a loop that is told to stop meanwhile stops once the list is written: the round closes it then
-                answer: TurnList = await self._to_its_answer(
-                    self._act("open_turns", *written, False, seconds=300, result_type=TurnList)
-                )
+                answer: TurnList = await self._to_its_answer(self._act(*written, seconds=300, result_type=TurnList))
                 whole = False
                 if answer.stale:  # never by this round's doing: the datasets wait in a list of a new name
                     whole = self._relist()
@@ -2868,12 +2966,17 @@ class MiaBuffer:
             outside = {d.record: d.status for d in waiting if d.step == "wait" and d.status != "waiting-slot"}
             known = [dataset.record for dataset in waiting if dataset.step == "start"]
             await self._unless_handing()
-            asked = (root, state.turns, state.generation, state.round_id, state.buffer_id, outside, known)
+            asked: list[Any] = [root, state.turns, state.generation, state.round_id, state.buffer_id, outside, known]
+            if self.loaded:  # by position: the positions in each status, and those that are started
+                outside_at: dict[str, list[int]] = {}
+                for record, status in outside.items():
+                    outside_at.setdefault(status, []).append(self.places[record])
+                asked[5:] = [outside_at, [self.places[record] for record in known]]
             wait = asyncio.ensure_future(
                 workflow.execute_activity(
-                    "await_turn",
-                    args=list(asked),
-                    result_type=Turns,
+                    "await_turns" if self.loaded else "await_turn",
+                    args=asked,
+                    result_type=TurnsAt if self.loaded else Turns,
                     task_queue=queue,
                     start_to_close_timeout=TURN_WAIT,
                     heartbeat_timeout=BEAT_SLACK,
@@ -2892,7 +2995,7 @@ class MiaBuffer:
             if not wait.done():  # the list changed: written, and waited for under its next generation
                 continue
             try:
-                turns = wait.result()
+                turns = self._turns_named(wait.result())
             except ActivityError as error:  # it ran its week, or buffer-api did not answer for long: asked again
                 workflow.logger.info("issue #%d: the wait for a turn ended: %s", state.issue, error_message(error))
                 continue
@@ -2900,6 +3003,37 @@ class MiaBuffer:
                 whole = self._relist()
                 continue
             self._turns_said(turns)
+
+    def _turns_written(
+        self, turns: str, joined: list[Waiter], left: list[Waiter], whole: bool, closed: bool
+    ) -> tuple[Any, ...]:
+        """The activity that writes the round's waiting list `turns` under the state's generation, with what
+        it is given: who joined and who left, each by name and reservation, or in a round that reads its pool
+        from its plan by position, try and rebuild. Every parameter is given: the SDK converts by type hint
+        only then."""
+        state = self.state
+        assert state.pins and state.round_id
+        head = (state.pins.root, turns, state.generation, state.issue, state.round_id)
+        if self.loaded:
+            at = self.places
+            placed = [[[at[w.record], w.tries, w.rebuild] for w in waiters] for waiters in (joined, left)]
+            return ("write_turns", *head, *placed, whole, closed)
+        gone = [turn_key(state.issue, state.round_id, w.record, w.rebuild, w.tries) for w in left]
+        return ("open_turns", *head, joined, gone, whole, closed)
+
+    def _turns_named(self, turns: Turns | TurnsAt) -> Turns:
+        """What a wait for a turn came back with, by name: an answer by position names the round's rows. Why
+        a wait changed kind is the board's: the round takes the status."""
+        if isinstance(turns, Turns):
+            return turns
+        rows = self.state.datasets
+        return Turns(
+            [rows[at].record for at in turns.open],
+            [rows[at].record for at in turns.closed],
+            {rows[at].record: reason for reason, places in turns.refused.items() for at in places},
+            {rows[at].record: [status, ""] for status, places in turns.waits.items() for at in places},
+            turns.stale,
+        )
 
     def _relist(self) -> bool:
         """The ledger called the round's own list stale: every dataset that waits joins a list of a new name.

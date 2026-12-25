@@ -109,7 +109,7 @@ async def test_a_services_workers_run_as_many_at_once_as_the_temporal_settings_s
         assert (main.task_queue, main.config()["max_concurrent_activities"]) == ("tq", 3)
         assert (awaits.task_queue, awaits.config()["max_concurrent_activities"]) == ("tq-await", 5)
         assert main.config()["graceful_shutdown_timeout"] == awaits.config()["graceful_shutdown_timeout"] == DRAIN
-        turns = turn_worker(env.client, settings, "tq-turns", turns=await_turn)  # a wait takes no watcher's place
+        turns = turn_worker(env.client, settings, "tq-turns", turns=[await_turn])  # a wait takes no watcher's place
         assert (turns.task_queue, turns.config()["max_concurrent_activities"]) == ("tq-turns", 7)
         assert turns.config()["graceful_shutdown_timeout"] == DRAIN
     finally:

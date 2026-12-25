@@ -36,6 +36,7 @@ from mia_buffers.models import (
     REUSED,
     BindingInfo,
     BoardAssessed,
+    BoardRows,
     Bound,
     BufferPins,
     BufferState,
@@ -46,6 +47,7 @@ from mia_buffers.models import (
     DropResult,
     Finished,
     PlanResult,
+    PoolAssessed,
     PoolPage,
     PrepOutcome,
     PrepPins,
@@ -54,6 +56,7 @@ from mia_buffers.models import (
     RegisterResult,
     Reused,
     RevokedArtifacts,
+    RevokedAt,
     RevokedSignal,
     SourcingLimits,
     StagedSummary,
@@ -63,6 +66,7 @@ from mia_buffers.models import (
     Started,
     TurnList,
     Turns,
+    TurnsAt,
     Waiter,
     job_key,
     lock_owner,
@@ -289,7 +293,32 @@ class Mocks(Held):
             self.keep()
             raise ApplicationError("no turn yet")
 
-        return [await_turn]
+        @activity.defn(name="await_turns")
+        async def await_turns(
+            root: str,
+            name: str,
+            generation: int,
+            round_id: str,
+            buffer_id: str,
+            outside: dict[str, list[int]] | None = None,
+            known: list[int] | None = None,
+        ) -> TurnsAt:
+            """By position, as the worker's: asked and recorded as the `await_turn` it comes to."""
+            pool = [dataset.record for dataset in self.plan.pool]
+            named = {pool[at]: status for status, places in (outside or {}).items() for at in places}
+            turns = await await_turn(
+                root, name, generation, round_id, buffer_id, named, [pool[at] for at in known or []]
+            )
+            answer = TurnsAt(
+                [pool.index(r) for r in turns.open], [pool.index(r) for r in turns.closed], stale=turns.stale
+            )
+            for record, reason in turns.refused.items():
+                answer.refused.setdefault(reason, []).append(pool.index(record))
+            for record, (status, _) in turns.waits.items():
+                answer.waits.setdefault(status, []).append(pool.index(record))
+            return answer
+
+        return [await_turn, await_turns]
 
     def step_acts(self, inner):
         """The activities of a round's steps, composed as the worker composes them (`mia_buffers/activities.py`)
@@ -447,6 +476,24 @@ class Mocks(Held):
                 self.closed_lists.add(name)
             return TurnList(False, len(released))
 
+        @activity.defn(name="write_turns")
+        async def write_turns(
+            root: str,
+            name: str,
+            generation: int,
+            issue: int,
+            round_id: str,
+            joined: list[list[int]],
+            left: list[list[int]] | None = None,
+            whole: bool = False,
+            closed: bool = False,
+        ) -> TurnList:
+            """By position, as the worker's: written and recorded as the `open_turns` it comes to."""
+            pool = self.plan.pool
+            waiters = [Waiter(pool[at].record, pool[at].weight, tries, rebuild) for at, tries, rebuild in joined]
+            gone = [turn_key(issue, round_id, pool[at].record, rebuild, tries) for at, tries, rebuild in left or []]
+            return await open_turns(root, name, generation, issue, round_id, waiters, gone, whole, closed)
+
         async def may_start(stage):
             """The dataset's binding, with the record's lock taken, or what keeps its job, with the lock released."""
             record, round_id = stage.record, stage.round_id
@@ -543,7 +590,7 @@ class Mocks(Held):
             await inner["release_lock"](*lock)
             return done
 
-        return [read_bindings, reuse_stages, open_turns, start_stage, finish_stage]
+        return [read_bindings, reuse_stages, open_turns, write_turns, start_stage, finish_stage]
 
     def acts(self):
         rec = lambda name, *a: self.calls.append((name, a))  # noqa: E731
@@ -605,6 +652,17 @@ class Mocks(Held):
         @activity.defn(name="comment_plan")
         async def comment_plan(issue: int, round_id: str, dropped: dict[str, str] | None = None) -> None:
             rec("comment_plan", round_id, dropped)
+
+        @activity.defn(name="comment_plan_at")
+        async def comment_plan_at(issue: int, round_id: str, dropped: dict[str, list[int]]) -> None:
+            """By position, as the worker's: recorded as the `comment_plan` it comes to."""
+            days = f"{self.plan.timeout_days:g} days"
+            pool = self.plan.pool
+            rec(
+                "comment_plan",
+                round_id,
+                {pool[at].record: f"still {wait} after {days}" for wait in dropped for at in dropped[wait]},
+            )
 
         @activity.defn(name="nudge_dataset")
         async def nudge_dataset(round_id: str, record: str) -> DatasetIssue:
@@ -697,6 +755,51 @@ class Mocks(Held):
             rec("revoke_artifacts", buffer_id, list(records), by)
             return RevokedArtifacts(["as-r"], [f"{record}/v0.zarr" for record in records], list(records))
 
+        @activity.defn(name="assess_pool")
+        async def assess_pool(issue: int, round_id: str, buffer_id: str, verdict: str, by: str) -> PoolAssessed:
+            """By position, as the worker's: asked and recorded as the `assess_board` it comes to, with the row
+            and the entry of each refused dataset."""
+            board = await assess_board(issue, round_id, buffer_id, verdict, by)
+            for record, reason in sorted(board.refused.items()):
+                self.put_row(record, "failed", f"refused: {reason}", None)
+                await comment(issue, f"`{record}` failed: refused: {reason}", f"dataset {round_id} {record} failed")
+            return PoolAssessed(len(board.assessments), sorted(place(record) for record in board.refused))
+
+        @activity.defn(name="fail_positions")
+        async def fail_positions(issue: int, round_id: str, buffer_id: str, positions: list[int], reason: str) -> None:
+            """By position, as the worker's: recorded as the `unregister_volumes` and the entries it comes to."""
+            for at in positions:
+                record = self.plan.pool[at].record
+                await unregister_volumes(buffer_id, record)
+                if reason:
+                    self.put_row(record, "failed", reason, None)
+                    await comment(issue, f"`{record}` failed: {reason}", f"dataset {round_id} {record} failed")
+
+        @activity.defn(name="fail_superseded")
+        async def fail_superseded(buffer_id: str, records: list[str], reason: str) -> None:
+            """Recorded as the `unregister_volumes` and the `mark_dataset` of each record it comes to."""
+            for record in records:
+                await unregister_volumes(buffer_id, record)
+                rec("mark_dataset", buffer_id, record, "failed", reason, None)
+
+        @activity.defn(name="revoke_places")
+        async def revoke_places(issue: int, round_id: str, actor: str, until: str) -> list[int]:
+            """By position, as the worker's: asked and recorded as the `revoke_targets` it comes to."""
+            pool = [dataset.record for dataset in self.plan.pool]
+            return sorted({place(record) for record in await revoke_targets(issue, actor, until) if record in pool})
+
+        @activity.defn(name="revoke_positions")
+        async def revoke_positions(
+            round_id: str, buffer_id: str, positions: list[int], by: str, summary: str
+        ) -> RevokedAt:
+            """By position, as the worker's: asked and recorded as the `revoke_artifacts` it comes to."""
+            records = [self.plan.pool[at].record for at in positions]
+            out = await revoke_artifacts(round_id, buffer_id, records, by, summary)
+            return RevokedAt(len(out.assessments), len(out.volumes), sorted(place(record) for record in out.records))
+
+        def place(record: str) -> int:
+            return [dataset.record for dataset in self.plan.pool].index(record)
+
         own = [
             admit,
             plan,
@@ -707,6 +810,7 @@ class Mocks(Held):
             stage_result,
             comment,
             comment_plan,
+            comment_plan_at,
             nudge_dataset,
             comment_drop,
             refuse_label,
@@ -721,6 +825,11 @@ class Mocks(Held):
             unregister_volumes,
             revoke_targets,
             revoke_artifacts,
+            assess_pool,
+            fail_positions,
+            fail_superseded,
+            revoke_places,
+            revoke_positions,
             *self.cache_acts(),
         ]
         return [*own, *self.step_acts({mock.__name__: mock for mock in own})]
@@ -757,6 +866,17 @@ class Mocks(Held):
             for row in rows:
                 self.put_row(*row)
 
+        @activity.defn(name="mark_positions")
+        async def mark_positions(issue: int, round_id: str, buffer: str, rows: list[BoardRows]) -> None:
+            """By position, as the worker's: recorded as the `mark_board` it comes to."""
+            named = []
+            for group in rows:
+                for at in group.positions:
+                    record = self.plan.pool[at].record
+                    job = f"/w/{round_id}/stage-{record}" + (f"-r{group.rebuild}" if group.rebuild else "")
+                    named.append([record, group.status, group.reason, job if group.rebuild >= 0 else None])
+            await mark_board(buffer, named)
+
         @activity.defn(name="buffer_event")
         async def buffer_event(buffer_id: str, kind: str, detail: str = "") -> None:
             rec("buffer_event", buffer_id, kind, detail)
@@ -780,6 +900,12 @@ class Mocks(Held):
             if self.missing is None:
                 return [d.record for d in self.plan.pool]
             return self.missing.pop(0) if len(self.missing) > 1 else self.missing[0]
+
+        @activity.defn(name="missing_places")
+        async def missing_places(round_id: str, buffer_id: str) -> list[int]:
+            """By position, as the worker's: asked and recorded as the `missing_records` it comes to."""
+            pool = [dataset.record for dataset in self.plan.pool]
+            return sorted(pool.index(record) for record in await missing_records(buffer_id) if record in pool)
 
         @activity.defn(name="paused")
         async def paused() -> bool:
@@ -815,11 +941,13 @@ class Mocks(Held):
             mark_asset,
             mark_dataset,
             mark_board,
+            mark_positions,
             staged_summary,
             buffer_event,
             retire_buffer,
             raw_ready,
             missing_records,
+            missing_places,
             paused,
             settle,
             kill_job,
@@ -4241,6 +4369,39 @@ async def test_a_rebuild_is_taken_over_like_a_pass(env, monkeypatch):
         state = await h.query(MiaBuffer.status)
     assert len(m.of("submit")) == 2 and dataset(state, "u937").status == "servable" and state.rebuilding == []
     assert m.stages == ["planning", "plan-review", "sourcing", "staged", "serving"]
+
+
+async def test_keeper_signals_that_wait_for_the_next_run_are_handed_on_by_position(env, monkeypatch):
+    """A run that hands over while keeper signals wait hands on those about its own buffer as positions:
+    the `degraded` signals as one, with the newest reason. One about a buffer an earlier round left serving
+    is left to the keeper's next pass. The next run names the records again and stages them."""
+    due = hands_over(monkeypatch)
+    m = Mocks(plan=weights(a=0.4, b=0.3, c=0.3))
+    async with started(env, m, runner=UnsandboxedWorkflowRunner()) as h:
+        await approve(h, m)
+        await ready(h, m)
+        m.submit_gate = asyncio.Event()
+        await h.signal(MiaBuffer.degraded, DegradedSignal(["a"], "pyramid missing: 1 volume of 1 dataset", "i7-e11"))
+        await until(lambda: len(m.of("submit")) == 4, m=m)  # the start of its rebuild is in flight
+        run = await hand(h, due)
+        await h.signal(MiaBuffer.degraded, DegradedSignal(["c"], "pyramid missing: 2 volumes of 2 datasets", "i7-e11"))
+        await h.signal(MiaBuffer.revoked, RevokedSignal(["a"], [], "quarantined: 1 volume of 1 dataset", "i7-e3"))
+        newest = "pyramid missing: 3 volumes of 3 datasets"
+        await h.signal(MiaBuffer.degraded, DegradedSignal(["b", "c", "not-in-the-pool"], newest, "i7-e11"))
+        await settled(h, m)
+        assert await run_of(h) == run  # it waits for the start to answer
+        m.submit_gate.set()
+        await next_run(h, run)
+        queued = [
+            {key: value for key, value in signal.items() if value} for signal in (await handed(h))["queued_lifecycle"]
+        ]
+        assert queued == [{"kind": "degraded", "buffer": "i7-e11", "reason": newest, "positions": [1, 2]}]
+        await until(lambda: len(m.of("submit")) == 6, m=m)
+        await until(lambda: sum(c[0].startswith("rebuilt ") for c in m.of("comment")), m=m)
+        await settled(h, m)
+        state = await h.query(MiaBuffer.status)
+    assert {row.record: (row.status, row.rebuilds) for row in state.datasets} == dict.fromkeys("abc", ("servable", 1))
+    assert not m.of("unregister_volumes") and state.rebuilding == [] and state.stage == "serving"
 
 
 async def test_a_large_round_runs_over_several_runs_and_settles_every_dataset_once(env, monkeypatch):

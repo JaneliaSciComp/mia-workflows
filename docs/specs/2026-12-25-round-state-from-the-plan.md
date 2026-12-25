@@ -1,6 +1,6 @@
 # MIA: a round's state holds what differs from its plan — Spec
 
-**Status:** v0.2 · 2026-12-25 · approved 2026-12-25 with the defaults of §9; nothing built yet. The direction
+**Status:** v0.2 · 2026-12-25 · approved 2026-12-25 with the defaults of §9; steps 1 to 3 of §8 are built on `round-batches` (§13). The direction
 is the user's (2026-12-25):
 a buffer must hold more than 1,000 datasets, and soon. This is the short way there. It changes the round of
 [buffer round history](2026-12-23-buffer-round-history.md) v0.6 (branch `round-batches`, not yet released)
@@ -134,9 +134,11 @@ the answer of the status query.
   stages again, the records whose files a person dropped, and the floors a person accepted at the gate, which
   are one number for each group in the order of the groups' positions.
 - **A signal that waits for the next run waits by position.** A run that hands over keeps of each queued
-  `degraded` or `revoked` signal its kind, its reason and the positions it names. Signals of one kind and
-  one reason for one buffer are one entry. The volume ids of a `revoked` signal are not kept: the workflow
-  reads none of them.
+  `degraded` or `revoked` signal about its own buffer its kind, its reason and the positions it names.
+  Signals of one kind are one entry, with the newest reason, so the state holds two such entries at most. A
+  signal about a version an earlier round left serving is not handed on: its records are not positions of
+  this round's pool, and the keeper says it again on its next pass. The volume ids of a `revoked` signal are
+  not kept: the workflow reads none of them.
 
 Two functions, `pack` and `unpack` in `mia_buffers/models.py`, are the whole encoding: `unpack(pack(rows))`
 gives the rows back for every list of rows, which a property test holds them to.
@@ -153,9 +155,11 @@ of them. The activity reads the names from the plan's index.
 | `mark_board`, the whole board | record and status of each | positions by status |
 | `open_turns`: who joined, who left | a `Waiter` by name, a reservation id | position, try and rebuild of each, in one call |
 | `await_turn`, what it is told (`outside`, `known`) | names | positions by status |
-| `await_turn`, answer (`waits`, `refused`, `open`, `closed`) | names, each with its reason | positions by status or by reason |
+| `await_turn`, answer (`waits`, `refused`, `open`, `closed`) | names, each with its reason | positions by status or by reason, the refused under at most 20 reasons an answer: the next wait answers the others |
 | The plan's entry with the dropped datasets | name and reason of each | positions by the wait they were dropped from |
-| `assess_board`, answer | an assessment id for each artifact, the refused by name | a count, and the refused as positions by reason |
+| `assess_board`, answer | an assessment id for each artifact, the refused by name with the reason | a count, and the refused as positions; the activity writes each refused dataset's row and entry |
+| The datasets an approve refuses or a revocation fails | two activities a dataset: its volumes, its entry | one call with their positions and the reason |
+| The keeper's `revoked` about a version an earlier round left serving | two activities a record | one call with the signal's records |
 | `revoke_artifacts` | records in; volume ids, assessment ids and records out | positions in; counts and positions out |
 | The records a person's revoke names, the records whose volumes are missing | names | positions |
 | The keeper's `degraded` and `revoked` signals | every record and volume in one signal | at most 2,000 records a signal, no volume ids |
@@ -166,7 +170,8 @@ of them. The activity reads the names from the plan's index.
   buffer-api, which takes the whole list in one transaction. Only what passes through Temporal is small:
   the activity makes the names, weights, hosts and reservation ids from the plan and the round's files. A
   list written in several pieces would lose the mark of a reservation that was given (§12).
-- `read_bindings` (200 datasets) and `reuse_stages` (50) keep their pages and their names.
+- `read_bindings` (200 datasets) and `reuse_stages` (50) keep their pages and their names. A page of bindings
+  answers the first 200 characters of each reason; the row and the entry have it whole.
 - An activity that a round from before this change still calls keeps what it takes and answers. Where a
   round in steps needs another shape, it calls an activity of another name.
 - The whole-board write is still one board row a dataset inside the activity. §5 measures it.
@@ -324,3 +329,22 @@ Each finding was checked against the code. Its measurements (§2) were not repea
 
 The review's order is taken: this and the round history fix together, 10,000 where measurements allow it,
 then large pools, then stage retries.
+
+## 13. What the build changed
+
+The list of §4.5 was built for 10,000 datasets with reasons of 1,000 characters that Temporal writes at
+twelve bytes each. Four things in §4 are as they are because of it:
+
+- **Reasons are not a bound.** A refusal's reason differs from dataset to dataset (it names who rejected an
+  artifact and when), so positions under each reason have no upper bound. The approve's answer is positions
+  alone and the activity writes the words (§4.4); a wait's answer has at most 20 reasons.
+- **Events are a bound too.** A revocation of 2,000 datasets was two activities a dataset, 12,000 events in
+  a serving run that hands over only between signals. It is one activity a signal.
+- **Signals of one kind are one entry,** whatever their reasons (§4.3): the keeper's reason counts the
+  volumes of a pass and changes from pass to pass.
+- **Three answers were larger than their page.** A page of 200 bindings with reasons, the staged summary's
+  reasons with their datasets' names, and the notice that a buffer serves, which listed every dataset.
+
+What the list measures at 10,000 datasets: the state 732 kB with every field at its largest; the largest
+arguments 652 kB (`mark_positions`, 50 reasons of 1,000 characters), the largest answer 607 kB
+(`reuse_stages`, 50 reasons).

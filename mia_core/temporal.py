@@ -62,15 +62,15 @@ def job_workers(
     return main, awaits
 
 
-def turn_worker(client: Client, settings: TemporalCfg, turn_queue: str, *, turns: Callable) -> Worker:
-    """The worker of `turns`, the activity in which a round waits for its turn, on a queue of its own with
+def turn_worker(client: Client, settings: TemporalCfg, turn_queue: str, *, turns: Sequence[Callable]) -> Worker:
+    """The worker of `turns`, the activities in which a round waits for its turn, on a queue of its own with
     `max_turns` places: however many rounds wait, none takes the place of an activity that watches a job."""
     from temporalio.worker import Worker
 
     return Worker(
         client,
         task_queue=turn_queue,
-        activities=[turns],
+        activities=list(turns),
         max_concurrent_activities=settings.max_turns,
         graceful_shutdown_timeout=DRAIN,
     )

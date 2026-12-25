@@ -38,6 +38,7 @@ from mia_buffers.models import (
     NOT_PREPARED,
     PAUSED,
     REUSED,
+    BoardRows,
     Bound,
     BufferPins,
     BufferState,
@@ -45,18 +46,21 @@ from mia_buffers.models import (
     DegradedSignal,
     Finished,
     KeeperReport,
+    PoolAssessed,
     PoolPage,
     PrepOutcome,
     PrepPins,
     PrepState,
     QuotaCheck,
     Reused,
+    RevokedAt,
     RevokedSignal,
     StagedSummary,
     StageOf,
     Started,
     TurnList,
     Turns,
+    TurnsAt,
     Waiter,
     job_key,
     lock_owner,
@@ -66,7 +70,7 @@ from mia_buffers.models import (
 from mia_buffers.plan import load_records, plan_hash
 from mia_buffers.register import volume_bodies
 from mia_buffers.spec import load_spec
-from mia_buffers.status import render_plan_comment, render_ready, render_staged
+from mia_buffers.status import listed, render_plan_comment, render_ready, render_staged
 from mia_core.jobrecord import write_submitted
 from mia_core.registry import Registry, RegistryError
 from mia_core.untrusted import texts
@@ -510,6 +514,34 @@ async def test_staged_summary_reads_servable_and_bytes(acts, server):
     board = {row["record"]: row for row in acts.registry.buffer_datasets("i7-e11")}
     assert len(board["rec"]["reason"]) == 414 and board["late"]["reason"] == ""  # the second write kept the words
     assert not (await acts.staged_summary("i7-e11")).reasons
+
+
+async def test_board_rows_and_a_plans_dropped_datasets_are_named_by_position(acts):
+    """A round that reads its pool from its plan says many datasets at once by position: a board write takes
+    the positions of each status and reason, and the plan is posted again without the positions dropped from
+    it, the first of them listed and the rest counted."""
+    await acts.plan(7, ROUND, await admitted(acts))
+    await acts.create_buffer(ROUND, ROUND)
+    first, second = (row.record for row in acts._rows(ROUND))
+    cancelled = "abandoned: the round was cancelled"
+    job = acts._stage_workspace(7, ROUND, second, 2)  # the job of its second rebuild left a record
+    write_submitted(layout_of(acts.cfg.paths.work_root), job, service="mia-buffers", key="k", job_id="5", request={})
+    await acts.mark_positions(7, ROUND, ROUND, [BoardRows([0, 1], "staging", "")])
+    await acts.mark_positions(7, ROUND, ROUND, [BoardRows([0], "staging"), BoardRows([1], "failed", cancelled, 2)])
+    board = {row["record"]: row for row in acts.registry.buffer_datasets(ROUND)}
+    assert (board[first]["status"], board[second]["status"], board[second]["reason"]) == (
+        "staging",
+        "failed",
+        cancelled,
+    )
+    assert board[second]["job"] == acts.cfg.paths.address(str(job)) and not board[first]["job"]
+    await acts.comment_plan_at(7, ROUND, {"waiting-slot": [1], "blocked": [0]})
+    await acts.comment_plan_at(7, ROUND, {"blocked": [0], "waiting-slot": [1]})  # the same set: once
+    (body,) = posted(acts)
+    assert "0 in the pool" in body and f"- `{second}`: still waiting-slot after 14 days" in body
+    many = {f"r{number}": "still blocked after 14 days" for number in range(30)}
+    listed = render_plan_comment(acts._plan(ROUND), None, many, 20)
+    assert listed.count("still blocked") == 20 and "- … and 10 datasets more" in listed
 
 
 def test_render_plan_comment_truncates():
@@ -2317,7 +2349,7 @@ async def test_keeper_signals_degraded_revoked_and_retire(acts, keeper_server, m
         (
             acts.cfg.workflow_id(16),
             "revoked",
-            [RevokedSignal(["rec-h"], ["rec-h/v0"], "quarantined: 1 volume of 1 dataset", "i16-e17")],
+            [RevokedSignal(["rec-h"], [], "quarantined: 1 volume of 1 dataset", "i16-e17")],  # no volume ids
         ),
         (
             acts.cfg.workflow_id(2),
@@ -2331,6 +2363,12 @@ async def test_keeper_signals_degraded_revoked_and_retire(acts, keeper_server, m
     report = KeeperReport()
     await acts._keeper_buffers(report, now, dry_run=False)
     assert report.signalled == expected
+    # a signal names at most so many records, and what is missing beyond them is a signal of its own
+    monkeypatch.setattr(acts_module, "SIGNAL_RECORDS", 1)
+    report = KeeperReport()
+    await acts._keeper_buffers(report, now, dry_run=True)
+    assert report.signalled[2:4] == ["degraded i2-e3 rec-a", "degraded i2-e3 rec-b"]
+    assert listed([f"r{n}" for n in range(25)], by=",").endswith("r19 and 5 more")  # a report line names twenty
 
 
 async def test_publish_reraises_a_failed_rename_when_nothing_was_published(acts, server, monkeypatch):
@@ -2828,6 +2866,68 @@ async def test_assess_board_writes_one_assessment_per_artifact_and_names_the_ref
     )
 
 
+async def test_an_approve_a_revoke_and_missing_volumes_are_said_by_position(acts, server, monkeypatch):
+    """A round that reads its pool from its plan asks by position. The gate's approve answers how many
+    assessments it wrote and where the refused datasets are, each with its row and its entry, and leaves their
+    volumes, so that an attempt that runs again finds the same; a revoke takes and answers positions; the
+    datasets leave the registration in one call."""
+    import time
+
+    from mia_core.judge.policy import new_assessment
+
+    art_u, art_b = await two_registered(acts)
+    u937, bcss = (acts._pool(ROUND).places[record] for record in (U937, BCSS))
+    reject = new_assessment(
+        gate="staged",
+        subject_kind="artifact",
+        subject_ref=art_b,
+        verdict="reject",
+        by="human:bob",
+        at=time.time() - 60,
+        summary="revoked",
+    )
+    acts.registry.put_assessment(reject)
+    for _ in range(2):  # an attempt that ran again
+        assert await acts.assess_pool(7, ROUND, ROUND, "approve", "human:alice") == PoolAssessed(1, [bcss])
+    board = {row["record"]: row for row in acts.registry.buffer_datasets(ROUND)}
+    assert board[BCSS]["status"] == "failed" and board[BCSS]["reason"].startswith("refused: rejected by human:bob")
+    assert sum(body.startswith(f"`{BCSS}` failed: refused: rejected by human:bob") for body in posted(acts)) == 1
+    assert len(acts.registry.volumes(ROUND)) == 2
+    await acts.fail_positions(7, ROUND, ROUND, [bcss], "")  # only its volumes: the row and the entry are written
+    assert [row["id"] for row in acts.registry.volumes(ROUND)] == [f"{U937}/v0.zarr"]
+    assert len(posted(acts)) == 1
+
+    acts.registry.adopt_subject("buffer", 7, SPEC_NAME, stage="serving")
+    asked = {"action": "revoke", "records": [U937, "not-in-the-pool", U937]}
+    revoke = acts.registry.request("POST", f"/specs/{SPEC_NAME}/actions", json=asked)
+    assert await acts.revoke_places(7, ROUND, "page", revoke["at"]) == [u937]
+    why = "buffer:revoke by alice"
+    assert await acts.revoke_positions(ROUND, ROUND, [u937, bcss], "human:alice", why) == RevokedAt(1, 1, [u937])
+    assert acts.registry.asset("staged", art_u)["quarantined"] is True
+    assert await acts.missing_places(ROUND, ROUND) == []  # this service has no view of the disk
+
+    async def missing(buffer_id: str) -> list[str]:
+        return ["not-in-the-pool", U937]
+
+    monkeypatch.setattr(acts, "missing_records", missing)
+    assert await acts.missing_places(ROUND, ROUND) == [u937]
+    await acts.fail_positions(7, ROUND, ROUND, [u937], f"revoked: {why}")
+    board = {row["record"]: row for row in acts.registry.buffer_datasets(ROUND)}
+    assert acts.registry.volumes(ROUND) == [] and board[U937]["reason"] == f"revoked: {why}"
+    assert posted(acts)[-1].startswith(f"`{U937}` failed: revoked: {why}")
+
+
+async def test_a_revocation_about_a_buffer_left_serving_is_one_call(acts, server):
+    """The keeper's `revoked` about a buffer an earlier round left serving: the named records leave its
+    registration and its board says why, in one call for the signal's records."""
+    await two_registered(acts)
+    await acts.fail_superseded(ROUND, [U937, "not-registered"], "revoked: quarantined: 1 volume of 1 dataset")
+    assert [row["id"] for row in acts.registry.volumes(ROUND)] == [f"{BCSS}/v0.zarr"]
+    board = {row["record"]: row for row in acts.registry.buffer_datasets(ROUND)}
+    assert (board[U937]["status"], board[U937]["reason"]) == ("failed", "revoked: quarantined: 1 volume of 1 dataset")
+    assert posted(acts) == []  # the round that left it serving wrote its entries
+
+
 async def test_unregister_volumes_deletes_a_records_volumes_only(acts, server):
     await two_registered(acts)
     assert await acts.unregister_volumes(ROUND, U937) == [f"{U937}/v0.zarr"]
@@ -3014,6 +3114,26 @@ async def test_open_turns_lists_each_dataset_with_its_hosts_and_its_records_addr
     assert look["jobs"] == {key: {"state": "waiting", "reason": "", "host": "", "dataset": U937, "online": True}}
     assert Ledger(acts.ledger_path).turn_hosts(root, TURNS) == ["zenodo.org"]  # the package hosts count for none
     assert (await acts.open_turns(root, TURNS, 0, 7, ROUND, [])).stale  # a run that was taken over writes nothing
+
+
+async def test_a_waiting_list_by_position_is_one_write_and_is_answered_by_position(acts, server, monkeypatch, tmp_path):
+    """A round that names its datasets by position sends each one's position, try and rebuild: the worker
+    makes the names and the reservations from the round's plan, writes the list in one request, and answers
+    whose turn it is by position."""
+    _, root = await stepping(acts, monkeypatch, tmp_path)
+    await acts.read_bindings(7, ROUND, ROUND, [U937])
+    at, written, write = acts._pool(ROUND).places[U937], [], acts.registry.open_turns
+    monkeypatch.setattr(acts.registry, "open_turns", lambda *args: written.append(args) or write(*args))
+    assert await acts.write_turns(root, TURNS, 1, 7, ROUND, [[at, 1, 0]], [], True, False) == TurnList()
+    key = turn_key(7, ROUND, U937, 0, 1)
+    assert len(written) == 1 and list(acts.registry.turn(root, TURNS, 1, {}, give=False)["jobs"]) == [key]
+    assert await acts.await_turns(root, TURNS, 1, ROUND, ROUND) == TurnsAt(open=[at])
+    assert acts.registry.reservation(root, key) == "open"
+    assert await acts.write_turns(root, TURNS, 2, 7, ROUND, [], [[at, 1, 0]]) == TurnList(False, 1)  # given back
+    locks = lock_dir(acts.cfg)
+    assert locks.take("raw", U937, "the keeper", 900)
+    await acts.write_turns(root, TURNS, 3, 7, ROUND, [[at, 2, 0]])
+    assert await acts.await_turns(root, TURNS, 3, ROUND, ROUND) == TurnsAt(waits={"waiting-lock": [at]})
 
 
 async def test_await_turn_gives_a_dataset_its_reservation_and_ends_on_a_stale_list(acts, server, monkeypatch, tmp_path):

@@ -1225,6 +1225,49 @@ workspace of its record and its rebuild.</li>
 and makes the rows (<code>_load</code>). A job that ends meanwhile is finished once the rows are there. A pool that
 cannot be read ends the round in <code>stopped</code>, and the jobs and reservations the run was handed are given
 up.</li>
+<li>A <code>degraded</code> or <code>revoked</code> signal of the keeper that waits for the next run waits as the
+positions it names: those of one kind are one entry, with the newest reason. One about a version an earlier round
+left serving is not handed on: the keeper says it again on its next pass.</li>
+</ul>
+<p><b>A call that can name many datasets names positions.</b> Such a round's activities take and answer
+positions, grouped by what is said of them, and the worker reads the names from the plan. An activity that a round
+from before still calls keeps what it takes and answers; the round that names positions calls one of another
+name.</p>
+<table>
+<thead><tr><th>What is said</th><th>Activity</th><th>What crosses</th></tr></thead>
+<tbody>
+<tr><td>Rows of the board the round decided</td><td><code>mark_positions</code></td><td>positions under each
+status and reason</td></tr>
+<tr><td>Who joined and who left the waiting list</td><td><code>write_turns</code></td><td>position, try and
+rebuild of each; the list is still one write to buffer-api</td></tr>
+<tr><td>The wait for a turn</td><td><code>await_turns</code></td><td>positions by status in; positions that are
+open, closed, refused (under at most 20 reasons an answer) or wait for something else out</td></tr>
+<tr><td>The plan without the datasets dropped from it</td><td><code>comment_plan_at</code></td><td>positions
+under the wait each was dropped from; the entry lists 20 and counts the rest</td></tr>
+<tr><td>The approve at the staged gate</td><td><code>assess_pool</code></td><td>a count of assessments and the
+positions refused; the activity writes each refused dataset's row and entry</td></tr>
+<tr><td>Datasets that leave the registration</td><td><code>fail_positions</code>,
+<code>fail_superseded</code></td><td>positions and one reason, in one call; for a version an earlier round left
+serving the signal's records</td></tr>
+<tr><td>A person's revoke</td><td><code>revoke_places</code>, <code>revoke_positions</code></td><td>positions in;
+counts and positions out</td></tr>
+<tr><td>Datasets whose volumes are gone from disk</td><td><code>missing_places</code></td><td>positions</td></tr>
+</tbody>
+</table>
+<ul>
+<li>The keeper names at most 2,000 records in one <code>degraded</code> or <code>revoked</code> signal and no volume
+ids; what is beyond them is a signal of its own (<code>SIGNAL_RECORDS</code>).</li>
+<li><code>read_bindings</code> takes 200 datasets and <code>reuse_stages</code> 50, by name. A page of bindings
+answers the first 200 characters of each reason: the row and the entry have it whole.</li>
+<li>A text that lists datasets or weighting groups names the first 20 and counts the rest (<code>listed</code> in
+<code>mia_buffers/status.py</code>). The staged gate's board and the notice that a buffer serves list as many as
+fit an entry and count the rest. A marker of an entry about many datasets names the round, the first position
+and the count.</li>
+<li>Every collection that crosses Temporal is in one list in <code>tests/test_buffers_state.py</code>
+(<code>STATE</code>, <code>CROSSES</code>) with what bounds it: every field of the state, every argument and answer
+of an activity the round calls, every signal and the query. The test builds each for 10,000 datasets with names of
+80 characters and a weighting group a dataset, and holds the state, an activity's arguments and its answer under
+1 MiB each. A field or a call that is not in the list fails the test.</li>
 </ul>
 <p><b>A round goes on in a new run when its history is long.</b> A run hands its round over once its history holds
 10,000 events or 10 MB, or Temporal suggests it (<code>_hand_due</code>, <code>HAND_EVENTS</code> and

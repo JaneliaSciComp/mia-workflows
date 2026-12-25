@@ -77,6 +77,7 @@ class PlanResult:
 
 
 POOL_PAGE = 2000  # the datasets one `read_pool` answers at most
+SIGNAL_RECORDS = 2000  # the records one `degraded` or `revoked` signal of the keeper names at most
 
 
 @dataclass
@@ -92,7 +93,7 @@ class PoolPage:
 @dataclass
 class RevokedSignal:
     """The keeper's `revoked` signal: records of `buffer` whose staged volumes are quarantined (a revocation,
-    spec autonomous-gates §6), the volume ids, and why."""
+    spec autonomous-gates §6), and why. `volumes` is read by nothing, and the keeper names none."""
 
     records: list[str]
     volumes: list[str]
@@ -334,16 +335,54 @@ def unpack(packed: list[list[int]], rows: list[DatasetStatus]) -> list[DatasetSt
     return rows
 
 
+NAMED = 20  # the datasets or groups a text about many names: the rest are counted
+
+
+@dataclass
+class BoardRows:
+    """Rows of a buffer's board the workflow decided, by position (`mark_positions`): the datasets at
+    `positions` have `status`, for `reason` (None: the board's own reason and job stay). `rebuild`: a settled
+    row links the record's stage job of that rebuild; -1, none."""
+
+    positions: list[int]
+    status: str
+    reason: str | None = None
+    rebuild: int = -1
+
+
+@dataclass
+class PoolAssessed:
+    """`assess_pool`'s answer: how many assessments the gate's verdict wrote, and the positions of the datasets
+    whose artifact the policy does not authorize. The activity wrote each of those its row and its entry."""
+
+    assessments: int = 0
+    refused: list[int] = field(default_factory=list)
+
+
+@dataclass
+class RevokedAt:
+    """What a `revoke` touched, by position (`revoke_positions`): how many reject assessments it wrote, how
+    many volumes they cover, and the datasets that have one."""
+
+    assessments: int = 0
+    volumes: int = 0
+    positions: list[int] = field(default_factory=list)
+
+
 @dataclass
 class Queued:
     """A lifecycle signal a run had not acted on when it handed its state to the next: its kind, the buffer
-    the sender meant ("" for the one that serves), and what it carried."""
+    the sender meant ("" for the one that serves), and what it carried. A round that names its datasets by
+    position hands on the keeper's `degraded` and `revoked` signals about its own buffer as `reason` and
+    `positions`, those of one kind and one reason as one."""
 
     kind: str
     buffer: str = ""
     event: LabelEvent | None = None
     degraded: DegradedSignal | None = None
     revoked: RevokedSignal | None = None
+    reason: str = ""
+    positions: list[int] = field(default_factory=list)
 
 
 @dataclass
@@ -528,6 +567,19 @@ class Waiter:
     weight: float = 0.0
     tries: int = 0
     rebuild: int = 0
+
+
+@dataclass
+class TurnsAt:
+    """`Turns` by position, as `await_turns` answers a round that reads its pool from its plan. `refused`: the
+    positions a cap forbids, under each reason, of at most `NAMED` reasons an answer. `waits`: the positions whose wait is of another kind than the
+    round held it to be, under the status that says it; the board's row has the reason."""
+
+    open: list[int] = field(default_factory=list)
+    closed: list[int] = field(default_factory=list)
+    refused: dict[str, list[int]] = field(default_factory=dict)
+    waits: dict[str, list[int]] = field(default_factory=dict)
+    stale: bool = False
 
 
 @dataclass
