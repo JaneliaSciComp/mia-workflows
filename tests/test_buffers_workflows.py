@@ -4642,6 +4642,17 @@ def one_group_each(count: int) -> PlanResult:
     return PlanResult(True, [], pool, count, levels=[1], patch=64)
 
 
+async def test_a_start_that_failed_leaves_its_dataset_holding_nothing(env):
+    """A dataset whose start found it unprepared has failed with nothing in hand: its row names no step, so
+    the state a run hands on carries no row of it (`BufferState.active`)."""
+    m = Mocks(plan=ONLY_U937, bindings={"u937": [BindingInfo(True, hosts=["zenodo.org"]), BindingInfo(False)]})
+    async with started(env, m, signal="go") as h:
+        await idle(h, m, "stopped")
+        carried = await h.handle.query(MiaBuffer.status)
+        state = await h.query(MiaBuffer.status)
+    assert [(row.status, row.step) for row in state.datasets] == [("failed", "")] and carried.active == []
+
+
 async def test_a_dataset_that_waits_for_a_lock_past_the_day_limit_is_spared_by_the_next_run_too(env, monkeypatch):
     """The day limit spares a dataset that waits for the record's lock: another buffer stages under it. A run
     that takes the round over after the limit spares it as the run before did."""

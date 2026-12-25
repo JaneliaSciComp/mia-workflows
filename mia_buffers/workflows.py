@@ -3279,7 +3279,8 @@ class MiaBuffer:
         else:
             self.listed.pop(dataset.record, None)  # it was given back, and no list holds it
         dataset.tries += 1
-        if started.kept == "failed":
+        if started.kept == "failed":  # it holds nothing, so its row names no step
+            dataset.step = ""
             return self._set(dataset, "failed", started.reason, told=True, why=started.why)
         if started.kept == "paused":  # the round stops once nothing runs, and no dataset is at fault
             self.paused_round = True

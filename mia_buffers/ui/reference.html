@@ -1224,7 +1224,8 @@ holds for a round that reads its pool from its plan (<code>pool_size</code> in t
 (<code>ROW_STATUSES</code>, <code>ROW_STEPS</code>, <code>ROW_WHYS</code>). Zeros at the end are left out: a
 dataset as the plan left it is an empty list, and a row is at most 25 bytes.</li>
 <li><code>active</code> holds in full the datasets that have a reservation or a job (step <code>start</code> or
-<code>job</code>).</li>
+<code>job</code>). A dataset whose start failed holds neither and names no step, so the list is as long as the
+jobs the root may run at once, never as the pool.</li>
 <li><code>floors</code> has the floor a person accepted at the gate for each weighting group, in the order of the
 groups' first datasets. The records a rebuild stages again and the records whose files a person dropped are
 positions (<code>rebuilding_at</code>, <code>drops_at</code>).</li>
