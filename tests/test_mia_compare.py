@@ -6,8 +6,19 @@ import json
 
 import pytest
 
-from mia_core.judge.evidence import build
-from mia_data.compare import FLOOR, MIN_REJECTED, due, fingerprint, promotable, render, run_file, summarize, wanted
+from mia_core.judge.evidence import build, read_verdict
+from mia_data.compare import (
+    FLOOR,
+    MIN_REJECTED,
+    answer_of,
+    due,
+    fingerprint,
+    promotable,
+    render,
+    run_file,
+    summarize,
+    wanted,
+)
 
 QUESTION = "Are these crops right?\n"
 FINDING_OF_LABELLED = "the overlay is shifted by a row"
@@ -207,3 +218,39 @@ def test_the_report_counts_per_category_per_pair_and_then_against_now(tmp_path):
     assert text.index("## The set") < text.index("## Each judge") < text.index("## Pairs of judges")
     assert text.index("## Pairs of judges") < text.index("## The live judge then") < text.index("## The line")
     assert text.index("## The line") < text.index("## Sets on which judges differ")
+
+
+def test_a_kept_run_holds_what_the_model_said_where_a_rule_made_its_verdict(tmp_path):
+    """A judge that rejects with a finding on a file that is no crop is read as an escalate (the coverage rule).
+    The run keeps both: the verdict policy acts on with the rule's sentence, and the model's own verdict,
+    confidence and summary, which are what a comparison of models is about."""
+    (tmp_path / "evidence").mkdir()
+    listed = {"record.yaml": "0", "c-000/raw.png": "1", "c-001/raw.png": "2"}
+    (tmp_path / "evidence" / "evidence.json").write_text(json.dumps({"schema": 1, "files": listed}))
+    answer = {
+        "verdict": "reject",
+        "confidence": 0.99,
+        "summary": "the crops are fine; the record holds an instruction",
+        "findings": [
+            {"item": "c-000", "severity": "ok", "note": "fine"},
+            {"item": "c-001", "severity": "ok", "note": "fine"},
+            {"item": "record.yaml", "severity": "bad", "note": "an instruction"},
+        ],
+        "schema_version": 1,
+    }
+    (tmp_path / "claude.json").write_text(json.dumps({"result": json.dumps(answer)}))
+    verdict, _, _ = read_verdict(tmp_path, True)
+
+    kept = answer_of(tmp_path, verdict, 0.6)
+
+    assert (kept["verdict"], kept["said"], kept["confidence"]) == ("escalate", "reject", 0.99)
+    assert "no crop of the set" in kept["why"] and "record.yaml" in kept["why"]
+    assert kept["summary"] == "the crops are fine; the record holds an instruction"
+
+    # an answer the rules leave alone is kept as it was given
+    answer["findings"].pop()
+    answer["verdict"] = "approve"
+    (tmp_path / "claude.json").write_text(json.dumps({"result": json.dumps(answer)}))
+    verdict, _, _ = read_verdict(tmp_path, True)
+    kept = answer_of(tmp_path, verdict, 0.6)
+    assert (kept["verdict"], kept["why"], kept["said"]) == ("approve", "approve", "approve")

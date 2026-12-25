@@ -27,10 +27,11 @@ from mia_core.judge.evidence import (
     PROGRAM_SOURCE,
     QUESTION_FILE,
     evidence_digest,
+    read_claude_json,
     read_verdict,
 )
 from mia_core.judge.request import PROGRAM_VERSION, presented_digest
-from mia_core.judge.schema import effective_verdict
+from mia_core.judge.schema import MAX_FINDINGS, Verdict, effective_verdict, parse_verdict
 from mia_core.registry import Registry
 
 from .config import Config
@@ -150,15 +151,10 @@ async def run_pair(
         failed_file(item, judge).write_text(json.dumps({"fingerprint": target, "failures": failures + 1}))
         return {"failed": f"its job ended {outcome.state} ({address})"}
     failed_file(item, judge).unlink(missing_ok=True)
-    effective, why = effective_verdict(verdict, cfg.judge.min_confidence, suspect_rejects=True)
     kept = {
         "judge": judge,
         "fingerprint": target,
-        "verdict": effective,
-        "why": why,
-        "said": verdict.verdict,
-        "confidence": verdict.confidence,
-        "summary": verdict.summary,
+        **answer_of(workspace, verdict, cfg.judge.min_confidence),
         "findings": [asdict(finding) for finding in verdict.findings],
         "cost_usd": cost,
         "seconds": _seconds(read_record(cfg.paths, address), time.monotonic() - started),
@@ -168,6 +164,25 @@ async def run_pair(
     }
     run_file(item, judge).write_text(json.dumps(kept, indent=1))
     return kept
+
+
+def answer_of(workspace: Path, verdict: Verdict, min_confidence: float) -> dict:
+    """What a kept run says of the judge's answer. `verdict` is the answer as the worker reads it
+    (`read_verdict`), and the run's verdict is what policy makes of that. Where the worker's coverage rule made
+    an `escalate` of the answer, `why` is the rule's sentence, and `said`, the confidence and the summary are
+    still the model's own: a comparison of models is about what each of them answered."""
+    try:
+        own = parse_verdict(read_claude_json(workspace)[0], max(MAX_FINDINGS, len(verdict.findings)))
+    except ValueError:
+        own = verdict  # no answer that can be read: the worker's escalate says so
+    effective, why = effective_verdict(verdict, min_confidence, suspect_rejects=True)
+    return {
+        "verdict": effective,
+        "why": verdict.summary if own.verdict != verdict.verdict else why,
+        "said": own.verdict,
+        "confidence": own.confidence,
+        "summary": own.summary,
+    }
 
 
 async def run_due(
