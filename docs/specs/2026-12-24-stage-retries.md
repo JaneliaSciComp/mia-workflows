@@ -661,4 +661,66 @@ second that `GET /hosts` takes today.
 
 ## 12. What the build settled
 
-Nothing yet.
+Steps 1 to 6 of §9 are built on the branch `stage-retries` (the harness on the branch of the same name of
+mia-snippets). Step 7, the check on dev, needs the harness on the fork's `main` and this branch on `dev`.
+
+**The rule of §5.3 over the stored rows (§8).** Run over 978 slot rows and 131,798 transfer rows of 55 hosts,
+2026-12-13 to 2026-12-23:
+
+- The rule rests two hosts and no other. `ftp.ebi.ac.uk` rests 11 times, for 5 minutes to 4.5 hours each;
+  112 of its 274 jobs gave up. `opara.zih.tu-dresden.de` rests once and does not stop: 19 of its 19 jobs gave
+  up.
+- No host that mostly serves rests. The defaults of decision 2 stand: three jobs, 15 minutes, 24 hours.
+
+**The harness (§5.1, §5.2).**
+
+- Blocks are kept only of a file whose host sent an ETag or a Last-Modified. A file with neither is read from
+  its start by every job: nothing says that a kept block is still a part of it.
+- A round learns that its harness keeps blocks from a file of the harness (`STAGE_ATTEMPTS`), read into the
+  pin (`BufferPins.retries`).
+
+**The round (§5.4, §5.5, §5.9, §5.10).**
+
+- One flag decides both that a round's datasets retry and that it knows the two board words:
+  `BufferState.retries`, which is true when the round works in steps and its pinned harness keeps blocks. It
+  follows from the recorded pin, so no patch marker asks it and the existing replay fixtures replay unchanged.
+- The attempts of a dataset are counted through the round, across its rebuilds, and never set back. So no
+  two jobs of a dataset in a round share a key, a workspace or an entry.
+- An attempt that is followed by another has the entry `dataset <round> <record> attempt <n>`, which links
+  its job; the pass's result does not link it again. The attempt that fails the dataset has
+  `dataset <round> <record> failed a<n>`.
+- The time of the next attempt is kept twice, for two readers. The waiting list goes by the workflow's clock,
+  in whole minutes since the round began to source. The board row's text names the worker's clock, to the
+  minute. They differ by seconds.
+- The waiting list is closed at the approve and opened again by the serving loop. The tasks of the datasets
+  that wait for a host or an attempt end after the stragglers, and the serving loop works each from its row.
+- A run that takes a version over at `serving` works every dataset of the round that is not settled, not only
+  a rebuild's.
+- A round that has nothing servable at its day limit and only datasets of the two words left stops ("nothing
+  to serve"), and their rows are `failed` with the reason that the version stopped.
+- A pyramid that is reused is read from the saved directory. The build directory of a failed attempt is never
+  read as what a round staged.
+- A later attempt of a rebuild compares its binding with the copy the rebuild read, not with the round's
+  first.
+- A board row names the host its dataset waits for as a field (`host`), also for a wait for a slot. The page
+  links the host from the field. Nothing reads the host out of the reason.
+
+**The `retry` action (§5.5).**
+
+- It names the dataset and the job that failed by the address of the job's record, which is what the board's
+  row holds and what the repair agent's case holds.
+- buffer-api checks it against the board of the buffer's round: the row is `failed` and its job is the one
+  named. The workflow checks its own row again (the version, the status, and the workspace name of the row's
+  rebuild and attempt) and writes a timeline entry when it carries a retry out for none of them.
+- A row that failed without a job (a binding that was refused, a dataset bound again, a cap on a first
+  attempt) has nothing to name and cannot be sent back. It is staged by the buffer's next round.
+- The cause `service` ended a case `dropped` before, with what it would take. It now sends a `retry`, as
+  `passing` does.
+- A round that stages no dataset again (it began on a harness that keeps no blocks) says so in the timeline
+  when it is sent a `retry`. The page offers the button on such a round too.
+- A dataset that was sent back, staged and later revoked fails under an entry that names its attempt, so the
+  entry of the attempt that failed first stays.
+
+**The checks.** The harness suite: 487 passed. This repository: 202 workflow tests passed and 1 skipped, with
+every existing replay fixture unchanged and one new fixture (`buffer_history_retry.json`); 2,721 other tests
+passed; ruff, mypy and Biome clean.
