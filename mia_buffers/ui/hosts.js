@@ -1,9 +1,24 @@
 // The hosts jobs may download from: on a dataset's page how each it needs stands, with the buttons that approve it
 // for the dataset or for all datasets or take an approval back; the Hosts page, which lists every host the
 // installation knows with what it carried; a host's own page; and the one call to the route that approves them.
-import { $, card, datasetLink, el, fmtBytes, helpLink, KIND_WORDS, num, pct, plural, statePill, when } from "./dom.js";
+import {
+  $,
+  card,
+  datasetLink,
+  el,
+  fmtBytes,
+  helpLink,
+  KIND_WORDS,
+  num,
+  pct,
+  plural,
+  RELIABLE_HELP,
+  reliableHelp,
+  reliableWords,
+  statePill,
+  when,
+} from "./dom.js";
 import { api, banner, JSON_HEADERS, load, S } from "./api.js";
-import { failedAnswer } from "./job.js";
 
 // why a dataset needs a host, by the words of `needs`
 const WHY_WORDS = { record: "record URL", refused: "refused by job" };
@@ -144,6 +159,7 @@ export function hostsCard(record, answer, reload) {
       el("td", {}, hostLink(entry.host)),
       el("td", {}, whyWords(entry.why)),
       el("td", {}, standingWords(entry), madeOn(entry.approval)),
+      reliableCell(entry.reliability),
       el("td", {}, jobsWords(entry.slots), entry.slots?.waiting ? " · this dataset waits for a slot" : null),
       el("td", {}, ...cardButtons(entry).map(word => hostButton(word, HOST_HELP[word], body[word](entry), reload))),
     );
@@ -154,6 +170,7 @@ export function hostsCard(record, answer, reload) {
       "record URL: the dataset's catalog record names a file there. A job was refused it: csub refused one of its jobs a download from there.",
     ],
     ["status", "Whether the dataset's jobs may download from it, and who approved that and when."],
+    ["reliable", RELIABLE_HELP, true],
     ["jobs", JOBS_HELP + " A job of this dataset that finds no slot free waits for one."],
     ["", "What can be done about it here."],
   ];
@@ -213,36 +230,29 @@ const by = value => (one, other, dir) => {
 
 // Bytes per second over the minutes in which something was downloaded; null without a minute.
 export const speed = summary => (summary?.minutes ? summary.bytes / (summary.minutes * 60) : null);
-// The share of answers that were neither a 2xx nor a 3xx status; null without an answer.
-export function failedShare(summary) {
-  const answers = Object.entries(summary?.answers || {});
-  const total = answers.reduce((sum, [, times]) => sum + times, 0);
-  return total ? answers.reduce((sum, [outcome, times]) => sum + (failedAnswer(outcome) ? times : 0), 0) / total : null;
-}
-// The window of a host's levels as one summary: its minutes, bytes, answers and requests given up added.
+// The window of a host's levels as one summary: its minutes, bytes and requests given up added.
 function levelsTotal(levels) {
-  const total = { minutes: 0, bytes: 0, answers: {}, final: {} };
+  const total = { minutes: 0, bytes: 0, final: {} };
   for (const level of levels) {
     total.minutes += level.minutes;
     total.bytes += level.bytes;
-    for (const name of ["answers", "final"])
-      for (const [outcome, times] of Object.entries(level[name] || {}))
-        total[name][outcome] = (total[name][outcome] || 0) + times;
+    for (const [outcome, times] of Object.entries(level.final || {}))
+      total.final[outcome] = (total.final[outcome] || 0) + times;
   }
   return total;
 }
 const givenUp = summary => Object.values(summary?.final || {}).reduce((sum, times) => sum + times, 0);
-// the failed share with the requests given up beside it, or a dash without an answer
-function failedWords(summary) {
-  const share = failedShare(summary),
-    lost = givenUp(summary);
-  return share == null ? "—" : pct(share) + (lost ? ` · ${num(lost)} given up` : "");
+// A table cell with a host's reliability figure; hovering it gives the numbers behind it, and `lost` (the requests
+// given up in the same window) is said beside it.
+export function reliableCell(figure, lost = 0) {
+  const words = reliableWords(figure) + (lost ? ` · ${num(lost)} given up` : "");
+  return el("td", { class: "num", title: reliableHelp(figure) || null }, words);
 }
-// fetched, speed, failed and last used, as the cells of a row
+// fetched, speed, reliable and last used, as the cells of a row
 const carriedCells = summary => [
   el("td", { class: "num" }, summary ? fmtBytes(summary.bytes) : "—"),
   el("td", { class: "num" }, speed(summary) == null ? "—" : fmtBytes(Math.round(speed(summary))) + "/s"),
-  el("td", { class: "num" }, failedWords(summary)),
+  reliableCell(summary?.reliability, givenUp(summary)),
   el("td", {}, summary?.last_minute != null ? when(summary.last_minute * 60) : "—"),
 ];
 const CARRIED_HEADS = [
@@ -254,10 +264,10 @@ const CARRIED_HEADS = [
     by(entry => speed(entry.summary)),
   ],
   [
-    "failed",
-    "The share of its answers that were neither a 2xx nor a 3xx status, with the requests that were given up beside it.",
+    "reliable",
+    RELIABLE_HELP + " The requests that were given up are beside it.",
     true,
-    by(entry => failedShare(entry.summary)),
+    by(entry => entry.summary?.reliability?.percent),
   ],
   ["last used", "The last minute in which a job downloaded from it.", false, by(entry => entry.summary?.last_minute)],
 ];
@@ -567,9 +577,13 @@ function hostPage(answer, reload, unread) {
       el("td", { class: "num" }, num(level.minutes)),
       el("td", { class: "num" }, fmtBytes(level.bytes)),
       el("td", { class: "num" }, fmtBytes(Math.round(level.bytes_per_second)) + "/s"),
-      el("td", { class: "num" }, failedWords(level)),
+      reliableCell(level.reliability, givenUp(level)),
     ),
   );
+  const figure = answer.reliability,
+    days = (answer.daily || []).map(
+      day => `${new Date(day.day * 60000).toISOString().slice(5, 10)} ${reliableWords(day)}`,
+    );
   const datasetRows = (answer.datasets || []).map(dataset =>
     el(
       "tr",
@@ -598,9 +612,19 @@ function hostPage(answer, reload, unread) {
         ? el(
             "p",
             {},
-            `${fmtBytes(total.bytes)} in ${plural(total.minutes, "minute")}, ${fmtBytes(Math.round(speed(total)))}/s; failed ${failedWords(total)}.`,
+            `${fmtBytes(total.bytes)} in ${plural(total.minutes, "minute")}, ${fmtBytes(Math.round(speed(total)))}/s` +
+              (givenUp(total) ? `; ${plural(givenUp(total), "request")} given up.` : "."),
           )
         : el("div", { class: "empty" }, "Nothing was downloaded from it in this window."),
+      figure?.attempts
+        ? el(
+            "p",
+            { title: RELIABLE_HELP },
+            figure.percent == null ? "No reliability figure: " : `${figure.percent}% reliable: `,
+            reliableHelp(figure) + ".",
+            days.length ? ` By day: ${days.join(" · ")}.` : null,
+          )
+        : null,
       levels.length
         ? table(
             [
@@ -633,4 +657,39 @@ function hostPage(answer, reload, unread) {
         : el("div", { class: "empty" }, "No dataset needs it."),
     ),
   ];
+}
+
+// The hosts a pool reads, from `POST /hosts/pool`: each with its datasets, their share of the sampling weight and
+// how reliable it is, the least reliable first. It informs: no plan leaves a dataset out for its host. An empty
+// node when the answer holds no host.
+export function poolHosts(answer) {
+  const hosts = answer?.hosts || [];
+  if (!hosts.length) return el("div", { class: "empty" }, "No host to list.");
+  return table(
+    [
+      ["host", "A host the catalog records of the pool's datasets name."],
+      ["datasets", "How many datasets of the pool name it.", true],
+      ["weight", "The share of the pool's sampling weight those datasets hold.", true],
+      ["reliable", RELIABLE_HELP, true],
+    ],
+    hosts.map(entry =>
+      el(
+        "tr",
+        {},
+        el("td", {}, hostLink(entry.host)),
+        el("td", { class: "num" }, num(entry.datasets)),
+        el("td", { class: "num" }, pct(entry.share)),
+        reliableCell(entry.reliability),
+      ),
+    ),
+  );
+}
+// The pool's hosts of a definition (`{definition}`: its text) or of a buffer's plan under review (`{spec}`: its
+// key), or null when the service could not say: the plan's own messages say what is wrong with a definition.
+export async function loadPoolHosts(pool) {
+  try {
+    return await api("/hosts/pool", { method: "POST", headers: JSON_HEADERS, body: JSON.stringify(pool) });
+  } catch {
+    return null;
+  }
 }

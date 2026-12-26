@@ -3651,6 +3651,7 @@ HOSTS_ANSWER = {
                 "minutes": 10,
                 "bytes": 6e9,
                 "answers": {"200": 999, "503": 1},
+                "reliability": {"attempts": 1000, "unanswered": 1, "percent": 99},
                 "final": {},
                 "last_minute": 29000000,
             },
@@ -3696,13 +3697,49 @@ def test_the_hosts_page_sorts_hosts_into_four_tables() -> None:
     }
 
 
-def test_speed_and_failures_are_computed_from_the_counts() -> None:
+def test_speed_is_computed_from_the_counts_and_a_figure_is_worded_in_one_place() -> None:
+    """Spec stage-retries §5.6: the page formats the service's reliability figure in one place; under 20
+    attempts there is no figure, and the page says how many there were."""
+    figures = [
+        {"attempts": 922000, "unanswered": 63800, "percent": 93},
+        {"attempts": 19, "unanswered": 0, "percent": None},
+    ]
     out = run_js(
-        "print([speed({ bytes: 6e9, minutes: 10 }), failedShare({ answers: { 200: 98, 503: 1, timeout: 1 } }),"
-        " speed(null), failedShare(null), failedShare({ answers: {} })]);",
-        {"hosts.js": "speed, failedShare"},
+        "print([speed({ bytes: 6e9, minutes: 10 }), speed(null), ...input.map(reliableWords),"
+        " ...input.map(reliableHelp), reliableWords(undefined), reliableHelp(undefined)]);",
+        {"hosts.js": "speed", "dom.js": "reliableWords, reliableHelp"},
+        figures,
     )
-    assert out == [1e7, 0.02, None, None, None]
+    assert out == [
+        1e7,
+        None,
+        "93%",
+        "—",
+        "63,800 of 922,000 attempts in seven days got no answer",
+        "19 attempts in seven days: too few for a figure",
+        "—",
+        "",
+    ]
+
+
+def test_the_hosts_of_a_pool_are_a_table_with_each_hosts_figure() -> None:
+    """Spec stage-retries §5.7: where a buffer is defined and where its plan waits, the pool's hosts with their
+    datasets, weight share and reliability; a pool that names no host says so."""
+    hosts = [
+        {"host": "ftp.example.org", "datasets": 20, "share": 0.25, "reliability": {"attempts": 100, "unanswered": 7, "percent": 93}},
+        {"host": "zenodo.org", "datasets": 3, "share": 0.75, "reliability": {"attempts": 0, "unanswered": 0, "percent": None}},
+    ]  # fmt: skip
+    out = run_js(
+        """
+        const made = poolHosts({ hosts: input });
+        print({ rows: walk(made).filter(n => n.tag === "tr").map(textOf), none: textOf(poolHosts(null)),
+                links: walk(made).filter(n => n.tag === "a").map(a => a.attrs.href) });
+        """,
+        {"hosts.js": "poolHosts"},
+        hosts,
+    )
+    assert out["rows"][1:] == ["ftp.example.org2025.0%93%", "zenodo.org375.0%—"]
+    assert out["links"] == ["#hosts/ftp.example.org", "#hosts/zenodo.org"] and out["none"] == "No host to list."
 
 
 def test_the_page_has_a_hosts_tab() -> None:
@@ -3764,7 +3801,7 @@ def test_the_hosts_pages_buttons_post_what_each_row_is_for() -> None:
     )
     assert "Hosts a dataset needs are approved automatically for that dataset." in out["text"]
     for words in ("Waiting for approval", "Approved for all datasets", "Approved for single datasets", "Withdrawn",
-                  "Approve a host for all datasets", "base policy", "6.0 GB", "10.0 MB/s", "0.1%"):  # fmt: skip
+                  "Approve a host for all datasets", "base policy", "6.0 GB", "10.0 MB/s", "99%", "reliable"):  # fmt: skip
         assert words in out["text"], words
     assert "#hosts/objectstore.example.nl" in out["links"] and "#datasets/rec-c" in out["links"]
     assert out["posts"] == [
@@ -3856,8 +3893,11 @@ def test_a_hosts_page_shows_its_approval_its_window_and_its_datasets() -> None:
                 "final": {"503": 1},
                 "jobs_per_minute": 1.0,
                 "failed_share": 0.25,
+                "reliability": {"attempts": 4, "unanswered": 1, "percent": None},
             },  # fmt: skip
         ],
+        "reliability": {"attempts": 40, "unanswered": 10, "percent": 75},
+        "daily": [{"day": 28800, "attempts": 40, "unanswered": 10, "percent": 75}],
         "approval": {k: v for k, v in HOSTS_ANSWER["hosts"][3].items() if k != "summary"},
         "datasets": [
             {"record": "rec-a", "why": ["refused"], "state": "waiting", "status": "needs human"},
@@ -3867,7 +3907,8 @@ def test_a_hosts_page_shows_its_approval_its_window_and_its_datasets() -> None:
     out = hosts_page("objectstore.example.nl", answer, False, [[None, "For its datasets"]])
     assert out["gets"][0] == "/hosts/objectstore.example.nl"
     assert "The csub base policy cannot be read." in out["text"]
-    for words in ("1.2 KB", "25.0%", "1 given up", "refused by job", "needs human", "for this dataset"):
+    for words in ("1.2 KB", "1 given up", "refused by job", "needs human", "for this dataset",
+                  "75% reliable: 10 of 40 attempts in seven days got no answer.", "By day: 01-21 75%."):  # fmt: skip
         assert words in out["text"], words
     assert "#datasets/rec-a" in out["links"] and "#datasets/rec-z" in out["links"] and "#hosts" in out["links"]
     assert out["posts"] == [{"action": "approve", "hosts": ["objectstore.example.nl"], "records": ["rec-a", "rec-b"]}]

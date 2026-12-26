@@ -1,7 +1,7 @@
 // Asking the service for something: what each button says and does, the dialogs before a send, a subject's
 // action bar, and the Prepare button.
 import { toPrepYaml } from "./spec.js";
-import { el, num, toEpoch } from "./dom.js";
+import { el, num, reliableHelp, reliableWords, toEpoch } from "./dom.js";
 import { api, banner, JSON_HEADERS, newKey, S } from "./api.js";
 
 // ---- a subject's actions (spec webapp-actions §8). The server decides what a stage accepts (`subject.actions`)
@@ -343,7 +343,12 @@ export async function askHosts(run, send) {
       " ",
       el("span", { class: "mono" }, m.host),
       " ",
-      el("span", { class: "small" }, `${m.records.length} ${m.records.length === 1 ? "dataset" : "datasets"}`),
+      el(
+        "span",
+        { class: "small", title: reliableHelp(m.reliability) || null },
+        `${m.records.length} ${m.records.length === 1 ? "dataset" : "datasets"}` +
+          (m.reliability?.percent == null ? "" : ` · ${reliableWords(m.reliability)} reliable`),
+      ),
     ),
   );
   const box = el(

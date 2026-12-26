@@ -440,8 +440,9 @@ cannot be read. Each host says:</p>
 <li>its approved and withdrawn rows;</li>
 <li>how many datasets of the newest catalog need it;</li>
 <li>which datasets that were run wait for it, and why;</li>
-<li>its <code>summary</code> over the window: minutes with load, bytes, bytes per second, requests, the answers and
-the last minute seen. A pattern's summary adds up the hosts under its domain;</li>
+<li>its <code>summary</code> over the window: minutes with load, bytes, bytes per second, requests, the answers,
+its <code>reliability</code> (How reliable a host is, below) and the last minute seen. A pattern's summary adds up
+the hosts under its domain;</li>
 <li>its <code>slots</code>: how many jobs hold one now (<code>held</code>), the <code>limit</code> that holds and
 the limit <code>learned</code> (A host's limit, below).</li>
 </ul>
@@ -449,8 +450,9 @@ the limit <code>learned</code> (A host's limit, below).</li>
 <p>A single host has two read routes of its own.</p>
 <p><code>GET /hosts/&lt;host&gt;?days=7</code> gives one host over the same window:</p>
 <ul>
-<li>what the host carried by load level, as <code>levels</code>. For a pattern, the levels add up the hosts under its
-domain;</li>
+<li>what the host carried by load level, as <code>levels</code>, each with its <code>reliability</code>. For a
+pattern, the levels add up the hosts under its domain;</li>
+<li>its <code>reliability</code> over the window, and one figure for each UTC day of it as <code>daily</code>;</li>
 <li>the entry the list has for the host, as <code>approval</code>;</li>
 <li>its <code>slots</code>: <code>held</code>, <code>limit</code>, the limit <code>learned</code> with
 <code>why</code> and <code>levels</code> (A host's limit, below), and <code>waiting</code>, the jobs that were refused
@@ -464,13 +466,42 @@ for that dataset, and the dataset's status.</li>
 <code>from</code> and <code>to</code> are in unix seconds. By default <code>to</code> is now and <code>from</code> is a
 day before <code>to</code>. The span is at most 7 days.</p>
 <p>The three <code>GET</code> routes are read routes. The arithmetic is in <code>mia_buffers/throughput.py</code>.
-The routes compute and label nothing.</p>
+The routes label nothing but the reliability figure.</p>
 <h3 id="reference-load-levels">Load levels</h3>
 <p>A load level says how many connections the installation's jobs hold open to a host during one minute.</p>
 <p>A minute's level is its mean connections open, which is <code>connection_seconds / 60</code>, rounded. So three
 connections open for twenty seconds and one open for the whole minute are both level 1. The <code>peak</code> added
 over jobs is only an upper bound.</p>
 <p>The levels are the loads that rounds ran at.</p>
+<h3 id="reference-how-reliable-a-host-is">How reliable a host is</h3>
+<p>One figure says how a host has answered: the share of the attempts sent to it that it answered, over the last
+seven days. It is for people. Nothing in the system decides by it.</p>
+<p>The figure is read from the <code>answers</code> of the host's transfer rows, where each attempt is counted
+under its outcome:</p>
+<ul>
+<li>not answered: an outcome that is no status (<code>dropped</code>, <code>connect</code>, <code>timeout</code>,
+<code>truncated</code>) and a <code>5xx</code>;</li>
+<li>answered: every other status. A <code>429</code> asks the job to wait, and a <code>403</code>,
+<code>404</code> or <code>416</code> is about the request.</li>
+</ul>
+<p>buffer-api gives it as <code>{attempts, unanswered, percent}</code>. <code>percent</code> is a whole number,
+rounded down, so 100 means that every attempt was answered. It is null under 20 attempts. One function computes
+it (<code>reliability</code> in <code>throughput.py</code>), and <code>unanswered</code> there is the one place
+that says which outcomes count against a host.</p>
+<p>Every summary of a host carries the figure:</p>
+<ul>
+<li><code>GET /hosts</code> and <code>GET /hosts/&lt;host&gt;</code>, over their window, which is seven days unless
+<code>days</code> says otherwise;</li>
+<li>each entry of <code>needs</code> in <code>GET /datasets/&lt;record&gt;/hosts</code>, and each host of
+<code>POST /hosts/missing</code>, over the last seven days;</li>
+<li><code>POST /hosts/pool</code>, which lists the hosts of a pool: each with how many of the pool's datasets name
+it in their catalog record, their share of the pool's sampling weight and its reliability, the least reliable
+first. Its body names a definition's text (<code>definition</code>: the pool <code>POST /plan</code> plans for it)
+or a buffer (<code>spec</code>: the pool of its newest plan under review). The list informs: no plan leaves a
+dataset out for its host.</li>
+</ul>
+<p>A pattern's figure is over the hosts under its domain. The page words the figure in one place
+(<code>reliableWords</code> and <code>reliableHelp</code> in <code>dom.js</code>).</p>
 <h3 id="reference-jobs-that-leave-no-rows">Jobs that leave no rows</h3>
 <p>A host's figures add up the transfer rows that jobs deliver to the ledger. A job that delivers none is missing from
 them.</p>
@@ -3807,7 +3838,8 @@ assessments of its gates.</p>
 <p>Jobs read source data from hosts that must be approved, and they record what each host answered. These routes
 approve and withdraw hosts, tell a worker which hosts a dataset's jobs may use, and show a host's load.</p>
 <table class="routes"><thead><tr><th>Route</th><th>Access</th><th>Input</th><th>Returns</th></tr></thead><tbody>
-<tr><td><code>POST /hosts/missing</code></td><td>read</td><td>records, prep number or spec key</td><td>hosts awaiting approval</td></tr>
+<tr><td><code>POST /hosts/missing</code></td><td>read</td><td>records, prep number or spec key</td><td>hosts awaiting approval, each with its reliability</td></tr>
+<tr><td><code>POST /hosts/pool</code></td><td>read</td><td>a definition's text or a spec key</td><td>the hosts of the pool: datasets, weight share, reliability</td></tr>
 <tr><td><code>POST /hosts/actions</code></td><td>action</td><td>action, hosts and records or all</td><td>approved or withdrawn</td></tr>
 <tr><td><code>GET /datasets/{record}/hosts</code></td><td>read</td><td>?ask (comma separated)</td><td>hosts, approved, usable, needs</td></tr>
 <tr><td><code>PUT /datasets/{record}/hosts</code></td><td>worker</td><td>hosts; optional round</td><td>refusals and usable hosts</td></tr>

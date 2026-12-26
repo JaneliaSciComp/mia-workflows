@@ -3911,6 +3911,9 @@ def _checking(tmp_path, auto=False):
     return s
 
 
+NO_FIGURE = {"attempts": 0, "unanswered": 0, "percent": None}  # the reliability of a host nothing was read from
+
+
 def _missing(s, payload):
     return act(s, "/hosts/missing", payload)
 
@@ -3918,7 +3921,10 @@ def _missing(s, payload):
 def test_hosts_missing_lists_what_the_named_records_need_and_the_policy_lacks(tmp_path, _home):
     s = _checking(tmp_path)
     status, out, _ = _missing(s, {"records": ["rec-a", "rec-b"]})
-    assert (status, out) == (200, {"hosts": [{"host": "data.example.org", "records": ["rec-a"]}]})
+    assert (status, out) == (
+        200,
+        {"hosts": [{"host": "data.example.org", "records": ["rec-a"], "reliability": NO_FIGURE}]},
+    )
     assert _missing(s, {"records": ["rec-b"]})[:2] == (200, {"hosts": []})
     assert _missing(s, {"records": ["nope"]})[0] == 404
     assert _missing(s, {})[0] == 422
@@ -3929,7 +3935,10 @@ def test_hosts_missing_for_a_request_reads_its_records(tmp_path, _home):
     s = _checking(tmp_path)
     number = s.ledger.create_subject("prep", None, data={"spec": PREP_TEXT})["number"]
     status, out, _ = _missing(s, {"prep": number})
-    assert (status, out) == (200, {"hosts": [{"host": "data.example.org", "records": ["rec-a"]}]})
+    assert (status, out) == (
+        200,
+        {"hosts": [{"host": "data.example.org", "records": ["rec-a"], "reliability": NO_FIGURE}]},
+    )
     assert _missing(s, {"prep": 5})[0] == 404
 
 
@@ -3946,7 +3955,10 @@ def test_hosts_missing_for_a_buffer_reads_the_rounds_plan_and_its_bindings(tmp_p
     folder.mkdir(parents=True)
     (folder / "binding.yaml").write_text(yaml.safe_dump({"raw": [{"urls": ["https://data.example.org/x"]}]}))
     status, out, _ = _missing(s, {"spec": "spec-x"})
-    assert (status, out) == (200, {"hosts": [{"host": "data.example.org", "records": ["rec-a"]}]})
+    assert (status, out) == (
+        200,
+        {"hosts": [{"host": "data.example.org", "records": ["rec-a"], "reliability": NO_FIGURE}]},
+    )
     plan.unlink()
     assert _missing(s, {"spec": "spec-x"})[0] == 409
     assert _missing(s, {"spec": "other"})[0] == 404
@@ -3957,7 +3969,10 @@ def test_hosts_missing_for_a_request_skips_a_record_no_synced_catalog_holds(tmp_
     text = PREP_TEXT.replace("- rec-a", "- rec-a\n- rec-gone")
     number = s.ledger.create_subject("prep", None, data={"spec": text})["number"]
     status, out, _ = _missing(s, {"prep": number})
-    assert (status, out) == (200, {"hosts": [{"host": "data.example.org", "records": ["rec-a"]}]})
+    assert (status, out) == (
+        200,
+        {"hosts": [{"host": "data.example.org", "records": ["rec-a"], "reliability": NO_FIGURE}]},
+    )
     assert _missing(s, {"records": ["rec-a", "rec-gone"]})[0] == 404
     s.dispatcher = Gateway()
     go = {"action": "go", "approve_hosts": ["data.example.org"]}
@@ -3979,7 +3994,7 @@ def test_hosts_missing_for_a_buffer_reads_the_newest_plan_review_round(tmp_path,
     s.hosts.base_policy.write_text("[broker]\nallowed_hosts = []\n")
     generate_policy(s.hosts.base_policy, s.hosts.policy_dir)
     status, out, _ = _missing(s, {"spec": SPEC_NAME})
-    assert (status, out) == (200, {"hosts": [{"host": "zenodo.org", "records": ["rec-b"]}]})
+    assert (status, out) == (200, {"hosts": [{"host": "zenodo.org", "records": ["rec-b"], "reliability": NO_FIGURE}]})
 
 
 @pytest.mark.parametrize("policy", [None, "not = = toml"])
@@ -4073,7 +4088,9 @@ def test_a_host_a_datasets_job_was_refused_is_offered_at_its_next_start(tmp_path
     out = call(s, "GET", "/datasets/rec-b/hosts")[1]
     assert (out["hosts"], out["approved"], out["usable"]) == (["cdn.example.net"], [], [])
     assert s.handle("PUT", "/datasets/rec-b/hosts", {}, b'{"hosts": ["x.example.net"]}', JSON)[0] == 401  # no token
-    assert _missing(s, {"records": ["rec-b"]})[1] == {"hosts": [{"host": "cdn.example.net", "records": ["rec-b"]}]}
+    assert _missing(s, {"records": ["rec-b"]})[1] == {
+        "hosts": [{"host": "cdn.example.net", "records": ["rec-b"], "reliability": NO_FIGURE}]
+    }
     assert act(s, "/datasets/rec-b/actions", {"action": "go", "approve_hosts": ["cdn.example.net"]})[0] == 202
     assert _missing(s, {"records": ["rec-b"]})[1] == {"hosts": []} and len(gateway.sent) == 1
     worker(s, "PUT", "/datasets/rec-b/hosts", {"hosts": ["files.example.net"]})
@@ -4113,7 +4130,9 @@ def test_a_host_family_is_asked_for_and_approved_once(tmp_path, _home):
     _note(s, [UC1])
     _note(s, [UC2, PATTERN])  # the debugger's `blocked` answer
     worker(s, "POST", f"/timeline/dataset/{number}", {"stage": "blocked"})
-    assert _missing(s, {"records": ["rec-b"]})[1] == {"hosts": [{"host": PATTERN, "records": ["rec-b"]}]}
+    assert _missing(s, {"records": ["rec-b"]})[1] == {
+        "hosts": [{"host": PATTERN, "records": ["rec-b"], "reliability": NO_FIGURE}]
+    }
     view = call(s, "GET", "/subjects/dataset/rec-b")[1]
     assert (view["hosts"], view["hosts_approved"]) == ([PATTERN], [])  # the names wait with their pattern
     wide = {"action": "go", "approve_hosts": ["*.dropboxusercontent.com"]}
@@ -4311,7 +4330,7 @@ def test_a_buffers_hosts_are_those_its_bindings_name_that_its_catalog_records_al
     (tmp_path / "storage" / "rec-z" / "binding.yaml").write_text(yaml.safe_dump(binding))
     assert _missing(s, {"spec": SPEC_NAME})[:2] == (
         200,
-        {"hosts": [{"host": "data.example.org", "records": ["rec-a"]}]},
+        {"hosts": [{"host": "data.example.org", "records": ["rec-a"], "reliability": NO_FIGURE}]},
     )
     revision = s.ledger.subject("buffer", SPEC_NAME)["revision"]
     status, out, _ = act(
@@ -4344,7 +4363,7 @@ def test_an_ip_literal_and_the_deployments_own_hosts_are_never_offered_or_approv
     assert worker(s, "PUT", f"/records/{REF_A}", {"records": [{"path": "rec-x.yaml", "record": record}]})[0] == 200
     assert _missing(s, {"records": ["rec-x"]})[:2] == (
         200,
-        {"hosts": [{"host": "x.example.org", "records": ["rec-x"]}]},
+        {"hosts": [{"host": "x.example.org", "records": ["rec-x"], "reliability": NO_FIGURE}]},
     )
     status, out, _ = act(s, "/datasets/rec-x/actions", {"action": "go", "approve_hosts": [host]})
     assert status == 422 and host in out["error"]
@@ -4358,7 +4377,7 @@ def test_a_host_that_cannot_be_approved_is_never_offered(tmp_path, _home, host):
     assert worker(s, "PUT", f"/records/{REF_A}", {"records": [{"path": "rec-x.yaml", "record": record}]})[0] == 200
     assert _missing(s, {"records": ["rec-x"]})[:2] == (
         200,
-        {"hosts": [{"host": "x.example.org", "records": ["rec-x"]}]},
+        {"hosts": [{"host": "x.example.org", "records": ["rec-x"], "reliability": NO_FIGURE}]},
     )
 
 
@@ -4419,7 +4438,9 @@ def test_a_host_approved_at_a_start_is_approved_for_the_runs_datasets(tmp_path, 
     s, _ = _sharing(tmp_path)
     status, action, _ = act(s, "/datasets/rec-a/actions", {"action": "go", "approve_hosts": ["data.example.org"]})
     assert status == 202 and _pairs(s) == [("data.example.org", "rec-a")]
-    assert _missing(s, {"records": ["rec-b"]})[1] == {"hosts": [{"host": "data.example.org", "records": ["rec-b"]}]}
+    assert _missing(s, {"records": ["rec-b"]})[1] == {
+        "hosts": [{"host": "data.example.org", "records": ["rec-b"], "reliability": NO_FIGURE}]
+    }
     assert "data.example.org" in allowed_patterns(s.hosts.policy_dir)
     s.ledger.create_subject("dataset", "rec-b")
     worker(s, "PUT", "/datasets/rec-b/hosts", {"hosts": ["data.example.org"]})
@@ -5158,6 +5179,57 @@ def test_the_hosts_list_says_how_each_host_is_approved_and_what_it_carried(tmp_p
     assert (pattern["scope"], pattern["summary"]["bytes"], pattern["summary"]["answers"]) == (
         "system", 150, {"200": 1, "503": 1})  # fmt: skip
     assert "a.fam.example.org" not in hosts
+
+
+def test_every_summary_of_a_host_says_how_reliable_it_is(tmp_path, _home):
+    """Spec stage-retries §5.6: the Hosts list, a host's page (in total and for each day), a dataset's Hosts card
+    and the dialog of a start carry one figure, over the last seven days; a pattern's is over the hosts under it."""
+    s, _ = _sharing(tmp_path)
+    s.ledger.create_subject("dataset", "rec-g")
+    _carried(s, "zenodo.org", 6000, {"200": 30, "429": 60, "503": 10})
+    _carried(s, "a.fam.example.org", 100, {"200": 10})
+    _carried(s, "b.fam.example.org", 50, {"dropped": 10})
+    _carried(s, "g.example.org", 1, {"200": 19})
+    assert _hosts_action(s, {"action": "approve", "hosts": ["*.fam.example.org"], "all": True})[0] == 200
+    hosts = {entry["host"]: entry for entry in call(s, "GET", "/hosts")[1]["hosts"]}
+    assert hosts["zenodo.org"]["summary"]["reliability"] == {"attempts": 100, "unanswered": 10, "percent": 90}
+    assert hosts["*.fam.example.org"]["summary"]["reliability"]["percent"] == 50
+    page = call(s, "GET", "/hosts/zenodo.org")[1]
+    assert page["reliability"]["percent"] == 90 and [day["percent"] for day in page["daily"]] == [90]
+    needs = {entry["host"]: entry for entry in call(s, "GET", "/datasets/rec-g/hosts")[1]["needs"]}
+    assert needs["g.example.org"]["reliability"] == {"attempts": 19, "unanswered": 0, "percent": None}
+    asked = {entry["host"]: entry for entry in _missing(s, {"records": ["rec-g"]})[1]["hosts"]}
+    assert asked["g.example.org"]["reliability"]["attempts"] == 19
+
+
+def test_the_hosts_of_a_pool_are_listed_least_reliable_first(tmp_path, _home, monkeypatch):
+    """Spec stage-retries §5.7: where a buffer is defined and where its plan waits for the approve, each host of
+    the pool with its datasets, their share of the sampling weight and its reliability."""
+    s = _checking(tmp_path)
+    _carried(s, "zenodo.org", 1, {"200": 99, "503": 1})
+    _carried(s, "data.example.org", 1, {"200": 10, "timeout": 30})
+    number = s.ledger.create_subject("buffer", "spec-x", data={"spec": SPEC_TEXT})["number"]
+    assert act(s, "/hosts/pool", {"spec": "spec-x"})[0] == 409
+    s.ledger.append_entry("buffer", number, body="plan", marker="m1", round_id="i7-e1", stage="plan-review")
+    plan = tmp_path / "rounds" / "i7-e1" / "plan.json"
+    plan.parent.mkdir(parents=True)
+    rows = [{"id": name, "admitted": True, "fit": {"ok": True}, "weight": weight}
+            for name, weight in (("rec-a", 0.25), ("rec-b", 0.75))]  # fmt: skip
+    plan.write_text(json.dumps({"rows": rows}))
+    status, out, _ = act(s, "/hosts/pool", {"spec": "spec-x"})
+    assert status == 200 and [
+        (e["host"], e["datasets"], e["share"], e["reliability"]["percent"]) for e in out["hosts"]
+    ] == [
+        ("data.example.org", 1, 0.25, 25),
+        ("zenodo.org", 1, 0.75, 99),
+    ]
+    assert act(s, "/hosts/pool", {})[0] == 422 and act(s, "/hosts/pool", {"spec": "other"})[0] == 404
+    assert act(s, "/hosts/pool", {"definition": "not: a spec"})[0] == 422
+    # a definition's pool is the one `POST /plan` plans for its text
+    monkeypatch.setattr(
+        s, "_plan", lambda *, query, body: (200, {"rows": [*rows, {"id": "rec-c", "admitted": False}]}, {})
+    )
+    assert act(s, "/hosts/pool", {"definition": "the text"})[1] == out
 
 
 def test_a_host_is_checked_against_the_rows_that_can_approve_it(tmp_path, _home, monkeypatch):

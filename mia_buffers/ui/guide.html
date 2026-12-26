@@ -849,7 +849,7 @@ current versions. On a request this also repeats work for prepared records.</li>
   about ten minutes later. Where the repair agent is set not to act, press <b>Resume</b>.
 </p>
 <p>
-  On <a href="#hosts">Hosts</a>, check the approval scope, recent transfers and failures. Select a host to see
+  On <a href="#hosts">Hosts</a>, check the approval scope, recent transfers and reliability. Select a host to see
   which datasets need it. If automatic approval is enabled, some names still require a decision, including
   patterns and hosts that were withdrawn. Check the
   <a href="#docs/reference/automatic-approval">approval rules and exceptions</a> before acting.
@@ -861,6 +861,15 @@ current versions. On a request this also repeats work for prepared records.</li>
   the host this dataset waits for, and the host's page lists the waiting jobs. Nothing needs to be done: the job
   goes on when another job ends. The host's page also says which limit the host has learned from how long its
   jobs had to wait, and why.
+</p>
+<p>
+  The <b>reliable</b> column says how a host has answered over the last seven days, as one percentage: the share
+  of the requests sent to it that it answered. A request the host dropped, refused, timed out on or answered with
+  a server error counts against it. A request it answered with "try again later" or "not found" does not: the
+  host was there. A host with fewer than 20 requests in the week has no figure. The same figure is on the Hosts
+  page, on a host's own page with one figure for each day, in the dialog that asks which hosts to approve, and
+  under a buffer's plan, where the hosts of the plan's datasets are listed with the least reliable first. The
+  figure informs you. Nothing is planned, started or held back by it.
 </p>
 <p>
   Approval is a security decision. Every dataset's jobs can reach a host approved for all datasets, so

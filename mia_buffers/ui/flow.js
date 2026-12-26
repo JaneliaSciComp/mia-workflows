@@ -44,6 +44,7 @@ import {
   unsavedFor,
 } from "./designer.js";
 import { latestLine, shelvedNotice, timelineCard } from "./subjects.js";
+import { loadPoolHosts, poolHosts } from "./hosts.js";
 
 let turn = 0; // the newest load of the page: one that started earlier never paints over it
 
@@ -749,6 +750,9 @@ function planStep(pane, subject, redraw, _wanted, entries) {
   const here = shown.live && stepOf(subject.stage) === "plan",
     planning = here && subject.stage === "planning";
   const plan = planning ? null : roundPlan(entries, shown.version?.id);
+  // the hosts of the plan a round waits at for its approve, filled in once the service answered
+  const hosts = here && subject.stage === "plan-review" ? el("div", { class: "empty" }, "loading…") : null;
+  if (hosts) loadPoolHosts({ spec: subject.key }).then(answer => hosts.replaceChildren(poolHosts(answer)));
   pane.replaceChildren(
     planning
       ? el(
@@ -764,6 +768,14 @@ function planStep(pane, subject, redraw, _wanted, entries) {
             el("div", { class: "md" }, ...markdown(plan.body, cropsOf(plan.body, {}))),
           )
         : el("div", { class: "empty" }, "This version's plan is not in the timeline."),
+    hosts
+      ? card(
+          "Hosts",
+          "The hosts the plan's datasets are read from, the least reliable first. It informs: the plan leaves no dataset out for its host.",
+          helpLink("#docs/guide/hosts", "Which hosts should I approve?"),
+          hosts,
+        )
+      : "",
   );
   let checking = false; // a click while the host check or its dialog is open starts nothing
   foot(

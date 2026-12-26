@@ -89,10 +89,10 @@ from .repair import CATALOG, WORK_DIR
 from .sampler import Draws, FrozenDraws, Level, Volume, capacity, draw, fits, misplaced, of_dims, servable
 from .spec import DIMS, SpecError, load_prep_text, load_spec_text, shape_errors, spec_text_hash
 from .specmap import facts
-from .status import counted
+from .status import _in_pool, counted
 from .stream import Changes
 from .sync import scan_assets, scan_storage
-from .throughput import by_level, by_minute, summary
+from .throughput import by_day, by_level, by_minute, reliability, summary
 
 RETRY_AFTER_S = 30
 DISK_READ_S = 30  # the share's free space is read this often at most
@@ -258,6 +258,13 @@ class PlanBody(_Strict):
 class MissingBody(_Strict):
     records: list[str] | None = None  # catalog record ids
     prep: int | None = None  # a preparation request's number
+    spec: str | None = None  # a buffer spec's key
+
+
+class PoolHostsBody(_Strict):
+    """The pool whose hosts are asked for: a definition's (its YAML text) or that of a buffer's plan under review."""
+
+    definition: str | None = None
     spec: str | None = None  # a buffer spec's key
 
 
@@ -458,6 +465,15 @@ def status_of(phase: str, shelved: bool, repair: dict | None, acting: bool, busy
 REPAIR_REPORT = "repair"  # the ledger's key of the repair agent's last sweep (`PUT /repair`)
 REPORT_STALE = 3  # a sweep's report is overdue once this many of its periods passed with none after it
 REPORT_EVERY_S = 600.0  # the period of a report that names none
+
+
+RELIABLE_DAYS = 7  # a host's reliability figure is over this many days
+
+
+def _least_reliable(figure: dict) -> int:
+    """The place of a reliability figure in a list that names the least reliable host first: one with no figure
+    is last."""
+    return 101 if figure["percent"] is None else figure["percent"]
 
 
 def _under(name: str, host: str) -> bool:
@@ -838,6 +854,7 @@ ROUTES = [
     ("GET", re.compile(r"^/health$"), "health", "read"),
     ("GET", re.compile(r"^/run/([a-z]+)/(\d+)$"), "run_status", "read"),
     ("POST", re.compile(r"^/hosts/missing$"), "hosts_missing", "read"),
+    ("POST", re.compile(r"^/hosts/pool$"), "pool_hosts", "read"),  # a POST only to carry a definition's text
     ("POST", re.compile(r"^/hosts/actions$"), "hosts_action", "action"),
     ("GET", re.compile(r"^/hosts$"), "host_summaries", "read"),
     ("GET", re.compile(r"^/hosts/([^/]+)/minutes$"), "host_minutes", "read"),
@@ -1119,6 +1136,15 @@ class BufferService:
         until = int(time.time() // 60)
         return days, until - int(days * 1440), until
 
+    def _reliable(self) -> Callable[[str], dict]:
+        """How reliable each host was over the last RELIABLE_DAYS (`throughput.reliability`), read once: the
+        answer gives a host's figure, a pattern's over the hosts under its domain."""
+        until = int(time.time() // 60)
+        answers = {
+            host: [counted] for host, counted in self.ledger.host_answers(until - RELIABLE_DAYS * 1440, until).items()
+        }
+        return lambda host: reliability(*_held_under(answers, host))
+
     def _host_facts(self) -> HostFacts:
         """What every host's entry is read from: the approval rows, the base policy, which datasets of the newest
         catalog need each host, and the datasets that have been run."""
@@ -1251,8 +1277,10 @@ class BufferService:
             }
             for record in sorted(records)
         ]
-        levels = by_level(by_minute(transfers))
+        minutes = by_minute(transfers)
+        levels = by_level(minutes)
         answer = {"host": host, "days": days, "levels": levels, "approval": approval, "datasets": datasets}
+        answer |= {"reliability": reliability(*(minute["answers"] for minute in minutes)), "daily": by_day(minutes)}
         answer["slots"] = slots
         return 200, {**answer, "base_read": facts.base is not None}, {}
 
@@ -1384,6 +1412,9 @@ class BufferService:
                 needs = self.hosts.needs(record, record_hosts, refused, rows, base)
         if needs:
             self._with_slots(record, needs, rows)
+            reliable = self._reliable()
+            for entry in needs:
+                entry["reliability"] = reliable(entry["host"])
         return 200, {"hosts": refused, "approved": approved, "usable": usable, "needs": needs}, {}
 
     def _with_slots(self, record: str, needs: list[dict], rows: list[dict]) -> None:
@@ -2014,7 +2045,50 @@ class BufferService:
         auto = {record: self._auto_hosts(record) for record in {record for ids in absent.values() for record in ids}}
         absent = {host: [record for record in ids if host not in auto[record]] for host, ids in absent.items()}
         absent = {host: ids for host, ids in absent.items() if ids}
-        return 200, {"hosts": [{"host": host, "records": ids} for host, ids in absent.items()]}, {}
+        reliable = self._reliable()
+        hosts = [{"host": host, "records": ids, "reliability": reliable(host)} for host, ids in absent.items()]
+        return 200, {"hosts": hosts}, {}
+
+    def _pool_hosts(self, *, query: dict[str, str], body: bytes) -> Response:
+        """The hosts a pool reads: each with how many of the pool's datasets name it in their catalog record,
+        their share of the pool's sampling weight and its reliability, least reliable first (a host with no
+        figure last). The pool is a definition's as `POST /plan` plans it, or that of a buffer's newest plan
+        under review. It informs: no plan leaves a dataset out for its host."""
+        parsed = _parse(PoolHostsBody, body)
+        if (parsed.definition is None) == (parsed.spec is None):
+            raise HttpError(422, "give exactly one of definition or spec")
+        if self.hosts is None:
+            raise HttpError(503, "this service has no csub policy to check hosts against")
+        if parsed.definition is not None:
+            plan = self._plan(query={}, body=json.dumps({"spec": parsed.definition}).encode())[1]
+            assert isinstance(plan, dict)
+            weights: dict[str, float] = {row["id"]: row["weight"] for row in plan["rows"] if _in_pool(row)}
+        elif parsed.spec is not None:
+            subject = self.ledger.subject("buffer", parsed.spec)
+            if subject is None:
+                raise HttpError(404, f"no buffer {parsed.spec!r}")
+            rounds = [
+                entry["round"]
+                for entry in self.ledger.timeline("buffer", subject["number"])
+                if entry["stage"] == "plan-review" and entry["round"]
+            ]
+            try:
+                if not rounds:
+                    raise ValueError("no round at plan-review")
+                weights = {record: row.get("weight") or 0.0 for record, row in self.hosts.plan_rows(rounds[-1]).items()}
+            except (OSError, ValueError):
+                raise HttpError(409, f"buffer {parsed.spec!r} has no plan to read") from None
+        total, reliable = sum(weights.values()), self._reliable()
+        found = [
+            (reliable(host), sum(weights[record] for record in records) / total if total else 0.0, host, len(records))
+            for host, records in self.hosts.for_records(self._catalog_records(list(weights))).items()
+        ]
+        found.sort(key=lambda entry: (_least_reliable(entry[0]), -entry[1], entry[2]))
+        hosts = [
+            {"host": host, "datasets": datasets, "share": share, "reliability": figure}
+            for figure, share, host, datasets in found
+        ]
+        return 200, {"hosts": hosts}, {}
 
     def _hosts_action(self, *, query: dict[str, str], body: bytes, headers: dict[str, str]) -> Response:
         """Approve or withdraw hosts for the named datasets or for all, starting nothing. The page's buttons call

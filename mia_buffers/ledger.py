@@ -664,6 +664,19 @@ class Ledger:
                 row[name] = json.loads(row[name])
         return rows
 
+    def host_answers(self, since_minute: int, until_minute: int) -> dict[str, dict[str, int]]:
+        """What each host answered in the minutes since..until, added over its jobs: host -> outcome -> attempts."""
+        with self._lock:
+            found = self._db.execute(
+                "SELECT host, key, SUM(value) FROM transfers, json_each(transfers.answers)"
+                " WHERE minute BETWEEN ? AND ? GROUP BY host, key",
+                (since_minute, until_minute),
+            ).fetchall()
+        answers: dict[str, dict[str, int]] = {}
+        for host, outcome, attempts in found:
+            answers.setdefault(host, {})[outcome] = attempts
+        return answers
+
     # --- catalogs and records: the parsed dataset records of a git ref ---------------------------
 
     def put_records(self, ref: str, records: list[tuple[str, dict]]) -> int:

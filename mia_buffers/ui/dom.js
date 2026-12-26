@@ -24,6 +24,18 @@ export const fmtBytes = b => {
 };
 export const short = (s, n) => (s ? String(s).slice(0, n || 8) : "");
 export const pct = x => (x * 100).toFixed(x && x < 0.001 ? 3 : 1) + "%";
+// How reliable a host is, from the figure buffer-api gives with a host ({attempts, unanswered, percent}: the share
+// of its attempts in seven days that it answered, rounded down; no percent under 20 attempts). The one place the
+// page words it: the figure, and the numbers behind it as a sentence.
+export const reliableWords = figure => (figure?.percent == null ? "—" : `${figure.percent}%`);
+export const reliableHelp = figure =>
+  !figure
+    ? ""
+    : figure.percent == null
+      ? `${plural(figure.attempts, "attempt")} in seven days: too few for a figure`
+      : `${num(figure.unanswered)} of ${plural(figure.attempts, "attempt")} in seven days got no answer`;
+export const RELIABLE_HELP =
+  "The share of its attempts in the last seven days that the host answered, rounded down. An attempt with no complete answer and a 5xx count against it; a 429 and every other status do not. No figure under 20 attempts.";
 export const el = (tag, attrs, ...kids) => {
   const n = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) {
