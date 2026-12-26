@@ -1,6 +1,10 @@
 # MIA: a buffer keeps trying for its data, and a host that fails is left alone — Spec
 
-**Status:** v0.3 · 2026-12-25 · draft, not approved, nothing built. v0.3 takes in the round that was built
+**Status:** v0.4 · 2026-12-25 · draft, not approved, nothing built. v0.4 takes in a second reading against
+the code, read on the user's word: a row that waited for a host or a retry and the day limit (§5.4), the
+binding an attempt stages and what a `retry` names (§5.5), which blocks are kept (§5.2), who gets a resting
+host's one job (§5.3), and `max_fetch_bytes` (§5.10). It takes back the timer of v0.3: a row waits for its
+time as it waits for a turn (§5.5). v0.3 took in the round that was built
 since. The [buffer round history](2026-12-23-buffer-round-history.md) spec (v0.6) and
 [round state from the plan](2026-12-25-round-state-from-the-plan.md) (v0.2) are on `dev` since 2026-12-25, a
 pool holds up to 3,000 datasets, and a review of that build found eight defects whose fixes are rules for every
@@ -86,7 +90,7 @@ What was measured, from the ledger's transfer rows and from plain requests sent 
 
 Goals:
 
-1. A stage job outlasts an outage of half an hour without failing and without pressing the host.
+1. A stage job outlasts an outage of 28 minutes without failing and without pressing the host.
 2. A host whose jobs keep giving up gets one job at a time, at growing intervals, until one is served. This
    holds for every job that reads the host: staging, preparation and snippet jobs.
 3. A dataset whose stage job gave up on a host is staged again without a person and without an agent job, for
@@ -176,6 +180,12 @@ errors. When the command ended because a request was given up that the host neve
 - **Bytes read from kept blocks count toward the job's byte cap** as fetched bytes do, and are not counted as
   transferred. So a stage that is run again keeps the crops a first attempt would have kept, and the meter says
   what the host was really asked for. *call*, decision 7.
+- **The report keeps the two numbers apart:** what counted toward the cap, and what the host was asked for.
+  Only the second is charged to the root's `max_fetch_bytes` (§5.10).
+- **Blocks are kept only for a file whose host named a version of it:** an ETag or a Last-Modified. The
+  harness tells a file's blocks apart by its address, those two and its size, and a host may send neither.
+  Such a file could be replaced by one of the same size between two attempts, and the artifact would hold
+  blocks of both. It is read again from its start, as today.
 - **The blocks stay while an attempt may still come,** so also under a `failed` row, which a diagnosis or a
   person may send back (§5.5). The keeper removes a round's blocks when its version is retired, and a
   dataset's when no attempt used them for 30 days. The Cache tab counts them.
@@ -211,6 +221,10 @@ nowhere.
   with a longer wait.
 - **A job that is refused a slot is told why:** "`opara.zih.tu-dresden.de` rests until 14:20: its jobs gave up
   on it since 11:05. One job at a time."
+- **While a host rests, its one job goes to the dataset that was tried least.** The ledger gives turns by
+  weight. A host that serves some files and not others would give every job to the same heavy datasets that
+  fail: its rest would never end, and a lighter dataset it could serve would never be tried. Among the rows
+  that may start, the fewest attempts come first, then the weight. *call*.
 - **The refusal says the rest as data too:** the host, since when and until when, in the answer of a
   reservation and of a turn. A round tells `waiting-host` from `waiting-slot` by it, never by the reason's
   words.
@@ -246,6 +260,10 @@ For the round, both are as a dataset that waits for a lock:
   round can end. These do not keep it from ending. Two places apply the limit: the drop when it passes, and
   the step of a dataset that comes to wait after it. Both read one list of the words the limit spares, and a
   run that takes the round over spares them as the run before did.
+- **A row the limit spared is never dropped by it.** A host that takes jobs again after the limit gives a
+  slot to ten of its thousand rows. The others then wait for a slot, and the limit drops a row that waits
+  for a slot. So a row that has waited for a host or a retry says so in its numbers, and the limit passes
+  over it whatever it waits for next. While it waits for a slot it is in play at the gate, as any row is.
 - **They are not stragglers.** After the approve a round waits for the datasets that are in play, and answers
   no lifecycle signal until they are done. It does not wait for these: with only such rows left the version
   is in its serving loop, which answers the keeper and a person as it does today.
@@ -283,10 +301,16 @@ The repair agent sights `failed` rows only, so it looks at neither.
   round that runs again takes the next attempt. The row gets a count `attempt` beside `rebuilds`, which
   goes on counting pyramids that were lost and says that a job is a rebuild. A job is named by both. All
   attempts share the blocks of §5.2.
-- **Four places name a stage job today,** by the round, the record, the rebuild and the try: the job's key
+- **Five places name a stage job today,** by the round, the record, the rebuild and the try: the job's key
   and its reservation (`turn_key`), its workspace (`stage-<record>-r<n>`), what the activities are told
-  (`StageOf`), and the workspaces a pass's result links, which it computes from the rows (`_in_pass`). The
-  attempt enters all four.
+  (`StageOf`), the workspaces a pass's result links, which it computes from the rows (`_in_pass`), and the
+  marker of the entry that says it failed. The attempt enters all five: the ledger keeps one body for a
+  marker, so two failed attempts under one marker would be one entry.
+- **An attempt stages the binding its round read.** A start reads the dataset's prepared binding again and
+  takes it as it is now. A dataset that was reworked while it waited a week would be staged into a version
+  that never planned it (§3). So an attempt that finds another binding than the round read first ends
+  `failed` and says so; a dataset that was revoked fails as not prepared, as today. Neither is tried again,
+  and the dataset joins at the next Start.
 - **An attempt is not what the round history spec calls a try.** A try there is one reservation for the same
   job: a start that was kept takes its next try under the same key and workspace. An attempt has tries.
 - Each attempt that fails writes one timeline entry with its job's record, and the board row links the
@@ -303,7 +327,10 @@ looks at it as today. One thing changes in what follows the diagnosis:
 | `definition`, and every other | the case ends, nothing is run | the same |
 
 - `retry` is an action of the buffer's stage table at `sourcing`, `staged` and `serving`. It names a record
-  whose row is `failed`. The workflow makes the row `waiting-retry`, due at once.
+  whose row is `failed` and the job that failed. The workflow makes the row `waiting-retry`, due at once, and
+  refuses a `retry` whose job is not the row's: a diagnosis of the first attempt may arrive after a person
+  sent the dataset back and the second failed for another reason. A board row does not move the buffer's
+  revision, so the revision cannot say it.
 - It counts as a step that starts work, so the repair agent's limit of remedies a dataset in seven days holds.
 - The page offers a person the same on a failed row of the board, as *Try again*. *call*, decision 6.
 
@@ -311,29 +338,29 @@ looks at it as today. One thing changes in what follows the diagnosis:
 a dataset by its position in the round's plan, keeps its waiting list in the ledger and waits with one
 activity that asks (`await_turns`). A retry is one more row that waits. What it needs there:
 
-- **Two numbers a row.** `DatasetStatus` holds the count of attempts and the time of the next, with defaults.
+- **Three numbers a row.** `DatasetStatus` holds the count of attempts and the time of the next, with defaults.
   A row leaves the workflow packed: numbers in a fixed order, with the zeros at its end left out (`pack`).
-  The two are added at the end, so a dataset that never failed costs nothing. The two words are added at
+  They are added at the end, so a dataset that never failed costs nothing. The two words are added at
   the end of `ROW_STATUSES`, which a packed row names by index. The time is whole minutes from the moment
-  the round began to source, which the state holds.
+  the round began to source, which the state holds. The mark of a row the day limit spared (§5.4) is a
+  third number after them: a row that waited for a host has no attempt to tell it by.
 - **A row that waits holds nothing and names the step `wait`.** `finish_stage` answers `waiting-retry`
   beside `servable`, `failed` and `lost`. The workflow counts the attempt, computes the time from its own
   clock and the table above, and the row joins the waiting list. It is never among the rows a run hands on
   in full (`active`): those have a reservation or a job.
-- **The list's entry carries the time.** `write_turns` sends it and the ledger's turn passes over the entry
-  until then. Such an entry gets no wait note on its hosts: a note holds other roots back from a host
-  (`Ledger._slots_for`), and this row does not ask for the host yet.
+- **The list's entry carries the time and the attempt.** `write_turns` sends them and the ledger's turn
+  passes over the entry until then. Such an entry gets no wait note on its hosts: a note holds other roots
+  back from a host (`Ledger._slots_for`), and this row does not ask for the host yet.
 - **A resting host reaches the row as a word.** `await_turns` writes the rows that buffer-api refused with a
   rest (§5.3) as `waiting-host` and answers their positions under that word (`TurnsAt.waits`), as it does
   for a lock and the quota. So the gate can open.
-- **No activity polls for a time.** `await_turns` asks every 30 seconds and holds one of the worker's
-  `max_turns` places (100 by default) for as long as it runs. A version that serves with rows due next week
-  would hold a place for months. So an ask that finds nothing able to start before some time returns that
-  time, and the round waits on one timer until then, or until its list changes or buffer-api says that a
-  slot was freed (`slot_freed`). A run that takes the round over computes the earliest time from its rows.
-  *call*; the large pools draft asks the same of its scheduler (§5.8 there).
+- **A row waits for its time as it waits for a turn.** The round's one `await_turns` asks every 30 seconds
+  for as long as a row is listed. It writes nothing to the run's history while nothing changes, and the
+  repair agent sees an activity in flight, so a round that only waits is not taken for one that is stuck.
+  It holds one of the worker's `max_turns` places (100 by default) for as long as it runs (§5.8).
 - **A round decides at its start whether its datasets retry,** as it decides whether it works in steps, and
-  keeps the choice in its state. `finish_stage` is told, and a round in flight at the release ends as it
+  keeps the choice in its state. It retries only when the harness it pinned keeps blocks and reports a
+  failure (§11). `finish_stage` is told, and a round in flight at the release ends as it
   began (§11).
 - The rows are worked by the same steps in every place a round waits, the serving loop among them (§5.4).
 
@@ -389,8 +416,12 @@ One figure for each host, from the transfer rows the ledger holds:
 - A job that is killed loses the piece it was fetching by range, at most 8 MiB a connection, and the whole
   file it was fetching, whatever its size.
 - A host that serves wrong sizes is not seen as failing (§3).
-- Blocks of a dataset that is tried every week stay on disk until its version is retired: at most
-  `limits.job_bytes` a dataset, which is 50 GB by default.
+- Blocks of a dataset that is tried every week stay on disk until its version is retired. One attempt reads
+  at most `limits.job_bytes`, which is 50 GB by default. Blocks of a file that changed between two attempts
+  stay beside the new ones, so a dataset may hold more than that.
+- A buffer with rows that wait holds one of a worker's `max_turns` places for as long as they do. One timer
+  for the earliest time would free it. It would need a wake when a resting host takes jobs again, and the
+  waiting list's notes name no round to wake today.
 - The blocks of a pool are under no quota. A thousand datasets on one host that each failed after reading
   keep a thousand times what each had read, in the work root. The Cache tab counts them (§5.2), and the
   keeper removes those no attempt used for 30 days; a cap on them would be a rule of its own.
@@ -432,8 +463,9 @@ What the review's fixes ask of every new step, and so of these:
 
 ### 5.10 The root's caps over months
 
-A buffer is one root of the budget, and every attempt is a job of it. Two caps end a root's work and do not
-pace it: `max_jobs`, the jobs launched in the root's epoch, and `max_days`, the epoch's age. An epoch begins
+A buffer is one root of the budget, and every attempt is a job of it. Three caps end a root's work and do not
+pace it: `max_jobs`, the jobs launched in the root's epoch, `max_fetch_bytes`, the bytes those jobs fetched
+(500 GB by default, a failed job's too), and `max_days`, the epoch's age. An epoch begins
 anew only when nothing of the root is open and it is older than `max_days` (`Ledger._epoch`). A cap that ends
 work refuses every dataset that waits, and they fail.
 
@@ -444,6 +476,8 @@ its fifteenth day one open job is enough for every waiting row to be `failed` be
 - **A row with an attempt behind it is not failed by a cap.** Refused, it stays `waiting-retry`, its reason
   names the cap, and it asks again after its next wait. A row on its first attempt fails as today. *call*,
   decision 8.
+- **Bytes read from kept blocks are not charged to the root again** (§5.2). An attempt adds what it asked a
+  host for.
 - **The epoch's rule stays.** A version whose attempts are days apart has nothing open between them, so its
   epoch begins anew by the rule there is, and `max_jobs` counts the attempts since.
 - **`max_jobs` has to hold a round and its retries.** By the waits of §5.5 a dataset that keeps failing
@@ -473,8 +507,8 @@ its fifteenth day one open job is enough for every waiting row to be `failed` be
   kept blocks). None knows a host, a format or a dataset. The harness deploys first.
 - **Activity results are wire format.** New fields of `StageResult` and `DatasetStatus` have defaults.
   `Finished.status` gets a word, which only a round that decided to retry is answered (§5.5).
-- **Everything that crosses Temporal is listed and bounded.** The two numbers of a row, the positions under
-  the two words and the time an ask returns go into the list of `tests/test_buffers_state.py` with what
+- **Everything that crosses Temporal is listed and bounded.** The three numbers of a row and the positions
+  under the two words go into the list of `tests/test_buffers_state.py` with what
   bounds each. That test holds the state of 10,000 rows under 1 MiB.
 - **A run that hands over begins no step.** A new activity that begins or ends one is in `STEP_ACTIVITIES`.
 - **The stage tables are the state machine.** `retry` goes into `STAGE_ACTIONS` first, and `waiting-host` and
@@ -507,14 +541,17 @@ Tests, each named after what it holds or the incident it comes from:
 - A stage that ends on a request never served reports the host and the outcome; one that ends on a `404`, on
   a reader's error, or on another error after a reader caught such a request reports none.
 - **A job that read 34 GB and gave up fetches only what it lacks on its next attempt** (2026-12-23): the blocks
-  are there, the host is asked for the rest, and the crops kept are those of a job that never failed.
+  are there, the host is asked for the rest, the root is charged for the rest alone, and the crops kept are
+  those of a job that never failed.
+- Two attempts at a file whose host names no version of it: the second reads the file from its start.
 - A stage that ends well leaves no blocks; a `failed` row keeps them; the keeper removes those of a retired
   version and those no attempt used for 30 days.
 - **A host that answers `503` to everything gets one job at a time** (2026-12-23): after three jobs gave up,
   the fourth waits 15 minutes and the wait grows to a day.
 - **Ten jobs that give up in one outage rest their host for 15 minutes, not a day.**
 - A job that ends without giving up ends the rest; so does one that holds its slot for an hour; a job that
-  never asked the host does neither.
+  ended and never asked the host does neither.
+- On a resting host a dataset that was never tried goes before a heavier one on its fifth attempt.
 - Properties of the rest, over any sequence of job endings: no job starts before the wait is over, at most
   one runs while the host rests, and no wait is longer than 24 hours.
 - A dataset whose job gave up is `waiting-retry` with the waits of §5.5, and the fifth and every later wait is
@@ -534,8 +571,13 @@ Tests, each named after what it holds or the incident it comes from:
   again and when a retire abandons them.
 - A run that takes the round over after the day limit spares the rows of both words, opens the gate over
   them and starts the attempt that is due.
-- A version that serves with rows due in a week holds no `await_turns` and one timer, and its history does
-  not grow until the time.
+- A version that serves with rows due in a week adds nothing to its history until the time, and the repair
+  agent opens no case about it.
+- **A host takes jobs again after the day limit, with more datasets than slots:** none of its rows is
+  dropped.
+- A dataset that was reworked while it waited is not staged: its row is `failed` and says why.
+- A `retry` that names another job than the row's failed one is refused.
+- Two attempts that fail leave two entries.
 - A cap that ends the root's work fails a first attempt and leaves a row with an attempt behind it
   `waiting-retry`.
 - The state of 10,000 rows that each wait for their fifth attempt is under 1 MiB.
@@ -563,8 +605,10 @@ buffer that holds datasets on it and on hosts that serve:
    retry and its waits, the gate, the day limit, the serving loop, many rows at once and the root's caps
    (§5.4, §5.5, §5.9, §5.10).
 6. The `retry` action, the repair agent's step and the button (§5.5).
-7. The Reference, the guides and `AGENTS.md`.
-8. The check on dev.
+7. The check on dev.
+
+The Reference, the guides and `AGENTS.md` change in the commits of steps 1 to 6 that change what they
+describe.
 
 Steps 1 and 2 wait for nothing. Steps 3 to 6 are released together. The round they need is on `dev` since
 2026-12-25 and reaches production with its own release.
@@ -589,7 +633,7 @@ second that `GET /hosts` takes today.
    large pools, on its scheduler row. The second is the order approved on 2026-12-25 (round state spec §9,
    decision 4), when large pools was the next piece of work. Large pools has since been filed as a later
    upgrade (issue #145), and a pool of 3,000 holds every dataset an installation has prepared today. The
-   first costs two numbers in a packed row, which large pools turns into columns (§5.5). The proposal
+   first costs three numbers in a packed row, which large pools turns into columns (§5.5). The proposal
    changes an approved order, so it is the user's to say. Steps 1 and 2 of §9 wait for nothing either way.
 5. The figure counts **no answer and `5xx` as not answered, and `429` and every `4xx` as answered**, over
    **seven days**, from **20 attempts**, and **takes the place of the Hosts page's `failed` column**. Thirty
@@ -597,9 +641,9 @@ second that `GET /hosts` takes today.
 6. A person gets *Try again* on a failed row of the board: **yes**.
 7. Bytes read from kept blocks count toward a job's byte cap: **yes**. Otherwise a stage that is run again
    keeps more crops than a first attempt, and an artifact depends on how often its job failed.
-8. A cap that ends the root's work (`max_jobs`, `max_days`) and a row with an attempt behind it: **the row
-   stays `waiting-retry` and asks again after its next wait** / it fails as a first attempt does, and a
-   person or the repair agent sends it back (§5.10).
+8. A cap that ends the root's work (`max_jobs`, `max_fetch_bytes`, `max_days`) and a row with an attempt
+   behind it: **the row stays `waiting-retry` and asks again after its next wait** / it fails as a first
+   attempt does, and a person or the repair agent sends it back (§5.10).
 
 ## 11. Rollout
 
@@ -609,6 +653,9 @@ second that `GET /hosts` takes today.
   began: its failed datasets stay `failed`. A buffer's next round stages them, and from then on its rows wait
   and retry.
 - An installation sets `autonomy.root.max_jobs` for its largest pool and that pool's retries (§5.10).
+- A round pins its harness. One whose harness keeps no blocks or reports no failure does not retry, as a
+  round pinned to a harness that reads no time axis plans no series (`jobspec`): deploying the harness first
+  does not change the harness of a round that began before.
 - A host rests from the first reservation after the release of step 4, by the rows already stored.
 
 ## 12. What the build settled
