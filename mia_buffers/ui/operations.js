@@ -139,6 +139,13 @@ export async function viewCache() {
               ["removed building", list(k.removed_building)],
               ["removed empty", list(k.removed_empty)],
               ["removed copies", k.removed_copies?.length > 20 ? num(k.removed_copies.length) : list(k.removed_copies)],
+              ["removed blocks", k.removed_blocks?.length > 20 ? num(k.removed_blocks.length) : list(k.removed_blocks)],
+              [
+                "kept blocks",
+                k.kept_blocks?.datasets
+                  ? `${fmtBytes(k.kept_blocks.bytes)} of ${num(k.kept_blocks.datasets)} dataset(s), for their next attempt`
+                  : "none",
+              ],
               ["spared (locked)", list(k.locked)],
               [
                 "over quota",

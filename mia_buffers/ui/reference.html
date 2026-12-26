@@ -232,7 +232,7 @@ it has no pass open. It writes plain stage entries until its next pass starts.</
 directory by its name or by the id that names it, and no other module joins a name onto a root. A setting that is
 left out has the default of this table.</p>
 <table><thead><tr><th>Setting (<code>paths.</code>)</th><th>Holds</th><th>Default</th></tr></thead><tbody>
-<tr><td><code>work_root</code></td><td>job workspaces: <code>issue-&lt;n&gt;/&lt;round&gt;/&lt;job&gt;/</code>, <code>repair/case-&lt;id&gt;/&lt;job&gt;/</code>, <code>test-pr/&lt;pr&gt;/&lt;commit&gt;/</code>, the crop judge's evaluation sets <code>judge-sets/&lt;set&gt;/&lt;item&gt;/</code> and their runs <code>judge-runs/&lt;set&gt;/&lt;item&gt;/&lt;judge&gt;/</code>, and autodev's <code>&lt;owner&gt;__&lt;repo&gt;/issue-&lt;n&gt;/&lt;key&gt;/round-&lt;n&gt;/</code></td><td>required</td></tr>
+<tr><td><code>work_root</code></td><td>job workspaces: <code>issue-&lt;n&gt;/&lt;round&gt;/&lt;job&gt;/</code>, the blocks a buffer round's stage jobs keep <code>issue-&lt;n&gt;/&lt;round&gt;/blocks/&lt;record&gt;/</code>, <code>repair/case-&lt;id&gt;/&lt;job&gt;/</code>, <code>test-pr/&lt;pr&gt;/&lt;commit&gt;/</code>, the crop judge's evaluation sets <code>judge-sets/&lt;set&gt;/&lt;item&gt;/</code> and their runs <code>judge-runs/&lt;set&gt;/&lt;item&gt;/&lt;judge&gt;/</code>, and autodev's <code>&lt;owner&gt;__&lt;repo&gt;/issue-&lt;n&gt;/&lt;key&gt;/round-&lt;n&gt;/</code></td><td>required</td></tr>
 <tr><td><code>records_root</code></td><td>job records, <code>&lt;address&gt;.json.gz</code></td><td><code>&lt;work_root&gt;/_jobs</code></td></tr>
 <tr><td><code>raw_root</code></td><td>the raw cache, <code>&lt;record&gt;/</code></td><td><code>&lt;work_root&gt;/_cache</code></td></tr>
 <tr><td><code>staged_root</code></td><td>the staged pyramids</td><td>required by mia-buffers</td></tr>
@@ -1900,10 +1900,12 @@ pyramid in the meantime, the round registers that pyramid as it is.</p>
 <p>Once the round has the lock, it keeps the lock until the volumes are registered.</p></li>
 <li><p><b>Stage job.</b> The job runs <code>harness stage</code>, then <code>harness check-stage</code>. It gets the
 binding's hosts and the record's raw cache, read-write. The job opens the binding's arrays and reads the planned
-regions. Each read goes where its reader sends it (the table below).</p></li>
+regions. Each read goes where its reader sends it (the table below).</p>
+<p>In a round whose harness keeps blocks, the job also gets the dataset's blocks directory, read-write
+(<a href="#reference-the-blocks-a-stage-job-keeps">The blocks a stage job keeps</a>).</p></li>
 <li><p><b>Report.</b> <code>finish_stage</code> saves the pyramid by rename (<code>read_stage</code>). It writes the
-raw row from the cache as the job left it, and settles the job's reservation with the <code>bytes_fetched</code> of
-the job's <code>stage.json</code>.</p></li>
+raw row from the cache as the job left it, and settles the job's reservation with what the job asked its hosts
+for: the <code>bytes_fetched</code> of the job's <code>stage.json</code> less its <code>bytes_kept</code>.</p></li>
 <li><p><b>Register</b>, in the same activity, then release the lock. The registration renews the lease before and
 after it writes the volumes (<code>register_dataset</code>). If it finds the lock gone, or held by another owner, it
 registers nothing. The pyramid is saved by then, so the round registers it as one that is on disk
@@ -1964,9 +1966,37 @@ is not a ceiling.</p>
 <p>A stage job writes the raw cache only when a reader takes a file whole. So jobs that passed the check together can
 each take the cache past the quota by up to <code>limits.job_bytes</code>. So can mia-data's crop jobs, which ask
 nothing. The keeper brings the cache back under the quota on its next pass, as far as rows are free.</p></li>
-<li><p><b>The round's budget: <code>max_fetch_bytes</code></b> of its root. The budget counts what stage jobs reported
-as <code>bytes_fetched</code>, and a failed stage's report counts too. A job that left no report counts as 0.</p></li>
+<li><p><b>The round's budget: <code>max_fetch_bytes</code></b> of its root. The budget counts what stage jobs asked
+their hosts for: the <code>bytes_fetched</code> a job reported less its <code>bytes_kept</code>, which it read from
+blocks an earlier job kept. A failed stage's report counts too. A job that left no report counts as 0.</p></li>
 </ul>
+<h3 id="reference-the-blocks-a-stage-job-keeps">The blocks a stage job keeps</h3>
+<p>A stage job reads a file by range in blocks of 1 MiB. A job that fails after it read for hours would lose them
+all. So a stage job keeps its blocks in a directory that outlasts it, and the dataset's next job in the round
+finds them there.</p>
+<ul>
+<li>The directory is <code>&lt;work root&gt;/issue-&lt;buffer&gt;/&lt;round&gt;/blocks/&lt;record&gt;/</code>
+(<code>Layout.blocks</code>). It is the same for every stage job of the record in the round, and the job is given
+it as <code>harness stage --blocks</code>.</li>
+<li><code>harness stage</code> removes the directory when it ends well. It leaves the directory when it fails or
+is killed.</li>
+<li>A later job asks its host only for the blocks that are not there. A block that is there counts toward the
+job's byte cap as a fetched one, so the job draws the crops a first job would have drawn. The job reports such
+bytes as <code>bytes_kept</code>, and the root is not charged for them again.</li>
+<li>Only blocks of a file whose host sent an ETag or a Last-Modified are kept. Any other file is read from its
+start by every job.</li>
+<li>A file its reader takes whole is in the raw cache, as for any job.</li>
+<li>A round keeps blocks only when the harness it pinned does (<code>BufferPins.retries</code>, from the
+harness's <code>STAGE_ATTEMPTS</code> file).</li>
+<li>The keeper removes the blocks of a version that is retired, and a dataset's blocks once no job was given
+them for 30 days. The Cache tab says how much stays.</li>
+<li>The blocks are under no quota.</li>
+</ul>
+<p>A stage job that fails also says what ended it. When the command ended on a request that its host never
+served, <code>stage.json</code> names the host and the outcome of the last attempt
+(<code>unserved</code>): a dropped connection, a timeout, a <code>5xx</code>, or a <code>429</code> after the
+patience for a rate limit ran out. A <code>403</code>, a <code>404</code>, a host that is not allowed and a
+reader's own error name none.</p>
 <h3 id="reference-a-record-whose-files-a-person-dropped">A record whose files a person dropped</h3>
 <p>No job may download the files of some records. A person places them for the worker, which moves them into the
 record's raw cache. That is a drop.</p>
@@ -2071,7 +2101,8 @@ where, is under <a href="#docs/reference/5">Sourcing on demand</a>.</p>
 touch. The Zarr's attributes record the pyramid's derivation. <code>check-stage</code> verifies the pyramid against
 the 0.6 schemas.</p>
 <p>The round settles the job's reservation once, after it reads the job's report. It settles with the report's
-<code>bytes_fetched</code>, and with a failed report's too. When there is no report, it settles with 0.</p>
+<code>bytes_fetched</code> less its <code>bytes_kept</code>, and with a failed report's too. When there is no
+report, it settles with 0.</p>
 <h3 id="reference-the-byte-cap-of-a-stage-job">The byte cap of a stage job</h3>
 <p>A stage job may transfer only a limited number of bytes from the source.</p>
 <p>One byte cap reaches the job. It is <code>MIA_HARNESS_JOB_BYTES</code> (<code>limits.job_bytes</code>). The cap is

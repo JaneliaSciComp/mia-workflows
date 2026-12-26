@@ -356,6 +356,10 @@ one again makes it, so nothing is lost with a removal but the time to make it.</
 <p>A copy's time says when it was last given out. The keeper's first pass writes down since when that holds
 (<code>&lt;state_dir&gt;/keeper/copies-noted-since</code>), and no pass removes a copy until 30 days later.</p>
 <p>A pass starts no removal after ten minutes. What is left goes with the next passes.</p></li>
+<li>It removes the blocks that stage jobs kept for a dataset's next attempt
+(<code>&lt;work root&gt;/issue-&lt;buffer&gt;/&lt;round&gt;/blocks/&lt;record&gt;/</code>): those of a version that
+is retired, and a dataset's once no job was given them for 30 days. The report counts what stays. The blocks are
+under no quota.</li>
 <li>It syncs the catalog of <code>main</code> when the last sync is older than
 <code>keeper.catalog_sync_hours</code>. The mark file is <code>&lt;state_dir&gt;/keeper/catalog-synced-at</code>.</li>
 </ol>

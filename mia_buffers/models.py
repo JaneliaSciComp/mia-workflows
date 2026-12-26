@@ -39,6 +39,9 @@ class BufferPins:
     stage_version: str = ""  # what the pinned harness names its staged output; "" when it names none
     axes: str = ""  # the axes a reader may present to the pinned harness (`jobspec.harness_axes`); "" in a pin without
     reads_scales: bool = False  # whether the pinned harness reads a coarse level from a scale of the source
+    # whether the pinned harness keeps the blocks of a stage that failed and says what ended it
+    # (`jobspec.keeps_blocks`): only such a round runs a failed stage job again
+    retries: bool = False
 
 
 @dataclass
@@ -151,6 +154,7 @@ class StageJobArgs:
     voxel_size_nm: dict[str, float] | None = None
     cache_writable: bool = True  # False: a stage of files a person dropped reads the raw cache only
     rebuild: int = 0  # the dataset's rebuilds: a re-stage of a degraded pyramid gets its own job key and build dir
+    blocks: str = ""  # where the job keeps the blocks it reads by range for the dataset's next attempt; "": nowhere
 
 
 @dataclass
@@ -181,6 +185,9 @@ class KeeperReport:
     locked: list[str] = field(default_factory=list)  # "<kind> <key> (<lock owner>)": free, but a job holds its raw lock
     signalled: list[str] = field(default_factory=list)  # "<signal> <buffer>[ <records>]" sent to a buffer's workflow
     removed_copies: list[str] = field(default_factory=list)  # "<kind> <commit>": copies jobs read, long unused
+    # "<buffer> <record>": blocks kept for a dataset's next attempt, of a retired version or long unused
+    removed_blocks: list[str] = field(default_factory=list)
+    kept_blocks: dict[str, int] = field(default_factory=dict)  # {bytes, datasets}: the blocks that stay
 
 
 @dataclass
@@ -192,6 +199,9 @@ class StageResult:
     errors: list[str] = field(default_factory=list)
     bytes_fetched: int = 0
     host_not_allowed: str | None = None
+    # [host, outcome] of the request the command ended on, when its host never served it; else empty
+    unserved: list[str] = field(default_factory=list)
+    bytes_kept: int = 0  # of bytes_fetched, what the job read from blocks an earlier attempt kept: no host was asked
 
 
 @dataclass

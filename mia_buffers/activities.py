@@ -86,6 +86,7 @@ from .jobspec import (
     artifact_id,
     catalog_snapshot,
     harness_axes,
+    keeps_blocks,
     levels_key,
     parts_round,
     plane_round,
@@ -95,7 +96,7 @@ from .jobspec import (
     stage_version,
     time_round,
 )
-from .keeper import evict_path, free_assets, live_bytes, plan_evictions, stale_builds
+from .keeper import BLOCK_DAYS, evict_path, free_assets, kept_blocks, live_bytes, plan_evictions, stale_builds
 from .models import (
     BACK_ON_DISK,
     LOCK_HELD,
@@ -705,6 +706,17 @@ class Activities:
         """The workspace of the record's stage job in the round; a rebuild has its own (`stage-<record>-r<n>`)."""
         return self._round_workspace(issue, round_id) / (f"stage-{record}" + (f"-r{rebuild}" if rebuild else ""))
 
+    def _blocks(self, issue: int, round_id: str, record: str) -> str:
+        """The directory a stage job of the record keeps its blocks in, the same for every attempt in the
+        round, made and marked as given to a job now (the keeper removes one no job was given for BLOCK_DAYS);
+        "" in a round whose harness keeps none."""
+        if not self._pins(round_id).retries:
+            return ""
+        held = self.cfg.paths.blocks(issue, round_id, record)
+        held.mkdir(parents=True, exist_ok=True)
+        os.utime(held)
+        return str(held)
+
     def _levels_key(self, round_id: str, record: str) -> str:
         """The record's levels key, from its row's rule in the round's plan: a record's crop is its own, so a
         plane record of a buffer that also holds deeper crops shares its pyramid with a buffer of planes."""
@@ -821,6 +833,7 @@ class Activities:
             stage_version=stage_version(snapshot),
             axes=harness_axes(snapshot),
             reads_scales=reads_scales(snapshot),
+            retries=keeps_blocks(snapshot),
         )
         write_atomic(round_dir / "pins.json", json.dumps(dataclasses.asdict(pins)))  # last: marks the round admitted
         return pins
@@ -1603,14 +1616,19 @@ class Activities:
         if not isinstance(report, dict):
             return StageResult(False, errors=["stage.json is missing, unreadable or not a JSON object"])
         fetched = report.get("bytes_fetched")
-        blocked = report.get("host_not_allowed")
+        fetched = fetched if type(fetched) is int and fetched >= 0 else 0
+        blocked, gave_up, kept = report.get("host_not_allowed"), report.get("unserved"), report.get("bytes_kept")
         volumes = report.get("volumes")
         result = StageResult(
             report.get("ok") is True,
             len(volumes) if isinstance(volumes, list) else 0,
             texts(report.get("errors")),
-            fetched if type(fetched) is int and fetched >= 0 else 0,
+            fetched,
             text(blocked.get("host"), 300) if isinstance(blocked, dict) and blocked.get("host") else None,
+            [text(gave_up.get("host"), 300), text(gave_up.get("outcome"), 40)]
+            if isinstance(gave_up, dict) and gave_up.get("host")
+            else [],
+            kept if type(kept) is int and 0 <= kept <= fetched else 0,
         )
         await self._record_assets(round_id, record, result, rebuild > 0)
         return result
@@ -2270,7 +2288,16 @@ class Activities:
         online = not binding.manual  # files a person dropped are read from the cache alone, and add nothing to it
         hosts = list(binding.hosts) if online else []
         args = StageJobArgs(
-            workspace, round_id, self._pins(round_id), record, hosts, [], 0, cache_writable=online, rebuild=rebuild
+            workspace,
+            round_id,
+            self._pins(round_id),
+            record,
+            hosts,
+            [],
+            0,
+            cache_writable=online,
+            rebuild=rebuild,
+            blocks=await asyncio.to_thread(self._blocks, issue, round_id, record),
         )
         # ponytail: between the take of the lock and the first poll of the wait for the job nothing renews it
         # (a submit that is retried for longer than the lease loses it); a renewal in submit is the upgrade
@@ -2333,7 +2360,8 @@ class Activities:
         silent: bool = False,
     ) -> Finished:
         """End a dataset's stage (`Finished`): read the report of the job that ended, close the reservation with
-        what the job transferred, register the volumes under the record's lock, release the lock, and write
+        what the job asked its hosts for (what it read from blocks an earlier attempt kept is not charged to
+        the root again), register the volumes under the record's lock, release the lock, and write
         the board row and the entry. `error`: the start or the wait for the job failed with it, and the
         dataset fails; a job that still runs under the dataset's key is killed first, and a reservation no
         job used is given back. `silent`: the round has said why itself (it was cancelled, or the dataset
@@ -2359,7 +2387,7 @@ class Activities:
             why = error or "no job was started"
             return Finished("failed", why if silent else await self._dataset_failed(stage, why))
         staged = await self.read_stage(round_id, record, rebuild) if state in ("DONE", "EXIT") and not error else None
-        await self.settle(root, reservation, None, staged.bytes_fetched if staged else 0)
+        await self.settle(root, reservation, None, staged.bytes_fetched - staged.bytes_kept if staged else 0)
         if error:
             done = Finished("failed", error if silent else await self._dataset_failed(stage, error, workspace))
         elif staged is None:
@@ -2478,8 +2506,9 @@ class Activities:
         the catalog when `keeper.catalog_sync_hours` have passed; rows building under an ended job reset;
         `.building-*` directories and empty raw directories older than `quota.hold_hours` removed; free assets
         evicted per kind until under quota, and the report says by how much a kind stays over; the copies jobs
-        read that none was given for COPY_DAYS removed. With `dry_run` the resets, removals and evictions are
-        only reported. The catalog sync runs last, so a slow one never
+        read that none was given for COPY_DAYS removed; the blocks stage jobs kept for a next attempt removed
+        once their version is retired or no job was given them for BLOCK_DAYS. With `dry_run` the resets,
+        removals and evictions are only reported. The catalog sync runs last, so a slow one never
         holds up an eviction; a background task heartbeats through any single long step."""
         report, registry, quota, now = KeeperReport(), self.registry, self.cfg.quota, time.time()
         roots = (self.cfg.paths.raw_root, self.cfg.paths.staged_root)
@@ -2517,6 +2546,7 @@ class Activities:
             for kind in ("staged", "raw"):
                 await step(f"evict {kind}", self._keeper_evict(report, kind, roots, hold_s, now, dry_run))
             await step("copies", self._keeper_copies(report, now, dry_run))
+            await step("blocks", self._keeper_blocks(report, now, dry_run))
             await step("catalog sync", self._keeper_catalog(report, now))
         finally:
             beating.cancel()
@@ -2562,6 +2592,30 @@ class Activities:
                     continue
                 log.info("keeper: removed the %s copy %s, given to nothing for %d days", kind, copy.name, COPY_DAYS)
             report.removed_copies.append(f"{kind} {copy.name}")
+
+    async def _keeper_blocks(self, report: KeeperReport, now: float, dry_run: bool) -> None:
+        """The blocks stage jobs kept for a dataset's next attempt (`Layout.blocks`): those of a retired version
+        are removed, and a dataset's once no job was given them for BLOCK_DAYS. The report counts what stays.
+        A directory that fails is an error entry, and the next is still tried."""
+        stay_bytes = stay = 0
+        for buffer in await asyncio.to_thread(self.registry.buffers):
+            if not ROUND_RE.fullmatch(buffer["id"]):
+                continue
+            held = self.cfg.paths.blocks(_issue_of(buffer["id"]), buffer["id"])
+            retired = (buffer.get("latest_event") or {}).get("kind") == "retired"
+            for directory, size, given in await asyncio.to_thread(kept_blocks, held):
+                if not retired and now - given < BLOCK_DAYS * 86400:
+                    stay_bytes, stay = stay_bytes + size, stay + 1
+                    continue
+                if not dry_run:
+                    try:
+                        await asyncio.to_thread(shutil.rmtree, directory)
+                    except OSError as error:
+                        log.warning("keeper: blocks %s not removed: %s", directory, error)
+                        report.errors.append(text(f"blocks: {buffer['id']} {directory.name}: {error}", 500))
+                        continue
+                report.removed_blocks.append(f"{buffer['id']} {directory.name}")
+        report.kept_blocks = {"bytes": stay_bytes, "datasets": stay}
 
     async def _keeper_catalog(self, report: KeeperReport, now: float) -> None:
         """Sync the catalog's main head when the last sync is `keeper.catalog_sync_hours` old (or never ran)."""

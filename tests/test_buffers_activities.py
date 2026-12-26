@@ -1976,10 +1976,19 @@ async def test_keep_reports_failed_steps_without_raising(acts):
         "evict staged",
         "evict raw",
         "copies",
+        "blocks",
         "catalog sync",
     ]
     steps = [error.split(":")[0] for error in report.errors]
-    assert steps == ["sync datasets", "sync assets", "buffers", "stale builds", "evict staged", "catalog sync"]
+    assert steps == [
+        "sync datasets",
+        "sync assets",
+        "buffers",
+        "stale builds",
+        "evict staged",
+        "blocks",
+        "catalog sync",
+    ]
     assert report.scanned == 0 and report.evicted == []
 
 
@@ -3372,3 +3381,94 @@ async def test_finish_stage_fails_a_dataset_whose_job_or_start_failed(acts, serv
     assert done == Finished("failed", "no snippets commit") and board(acts)[BCSS] == ("failed", "no snippets commit")
     assert acts.registry.budget(root)["jobs"] == 1 and lock_dir(acts.cfg).holder("raw", BCSS) is None
     assert fake.killed == []
+
+
+def harness_keeps_blocks(tmp_path) -> None:
+    """The harness the round is about to pin keeps a failed stage's blocks and says what ended it."""
+    named = tmp_path / "hsnap" / "src" / "mia_harness" / "STAGE_ATTEMPTS"  # the snapshot of the pinned commit
+    named.parent.mkdir(parents=True, exist_ok=True)
+    named.write_text("1\n")
+
+
+async def test_a_stage_job_is_given_the_datasets_blocks_only_under_a_pinned_harness_that_keeps_them(
+    acts, server, monkeypatch, tmp_path
+):
+    from autodev.jobs import JobSpec
+
+    _, root = await stepping(acts, monkeypatch, tmp_path)
+    assert not acts._pins(ROUND).retries
+    given_blocks = []
+
+    def job(cfg_, args, snap):
+        given_blocks.append(args.blocks)
+        return JobSpec("job", "true", args.workspace, 1, allow_hosts=args.hosts)
+
+    monkeypatch.setattr(acts_module, "stage_job", job)
+    await acts.read_bindings(7, ROUND, ROUND, [U937])
+    await given(acts, root)
+    assert (await acts.start_stage(step_of())).job_id and given_blocks == [""]
+    assert not acts.cfg.paths.blocks(7, ROUND).exists()
+    harness_keeps_blocks(tmp_path)
+    (acts._round_dir(ROUND) / "pins.json").unlink()
+    assert (await admitted(acts)).retries  # the round as one admitted under such a harness
+    write_binding(acts, BCSS, ["https://zenodo.org/b.tif"], snippet="png-pairs")
+    await acts.read_bindings(7, ROUND, ROUND, [BCSS])
+    await given(acts, root, BCSS, generation=2)
+    held = acts.cfg.paths.blocks(7, ROUND, BCSS)
+    os.utime(held.parent.parent, (0, 0))
+    assert (await acts.start_stage(step_of(BCSS))).job_id and given_blocks == ["", str(held)]
+    assert held.is_dir() and time.time() - held.stat().st_mtime < 60  # given to a job now: the keeper leaves it
+
+
+async def test_a_stage_that_gave_up_on_a_host_says_which_and_the_root_is_charged_what_its_hosts_were_asked_for(
+    acts, server, monkeypatch, tmp_path
+):
+    """A job that read 34 GB and gave up fetches only what it lacks on its next attempt (2026-12-23): the root
+    is charged for the rest alone."""
+    _, root = await stepping(acts, monkeypatch, tmp_path)
+    await acts.read_bindings(7, ROUND, ROUND, [U937])
+    await given(acts, root)
+    started = await acts.start_stage(step_of())
+    gave_up = {"host": "ftp.ebi.ac.uk", "outcome": "503", "more": "x" * 999}
+    report = {"ok": False, "errors": ["HTTPStatusError: 503"], "bytes_fetched": 4096, "bytes_kept": 1024}
+    staged_into(acts._building_dir(ROUND, U937), **report, unserved=gave_up)
+    staged = await acts.read_stage(ROUND, U937)
+    assert not staged.ok and staged.unserved == ["ftp.ebi.ac.uk", "503"] and staged.bytes_kept == 1024
+    done = await acts.finish_stage(step_of(), started.job_id, "EXIT", 1)
+    assert done.status == "failed" and acts.registry.budget(root)["fetched_bytes"] == 4096 - 1024
+    # what a job's file says is not taken on trust: more kept than fetched is none kept, and a host is a name
+    shutil.rmtree(acts._building_dir(ROUND, U937))
+    staged_into(acts._building_dir(ROUND, U937), **{**report, "bytes_kept": 9999}, unserved="ftp.ebi.ac.uk")
+    staged = await acts.read_stage(ROUND, U937)
+    assert staged.unserved == [] and staged.bytes_kept == 0 and staged.bytes_fetched == 4096
+
+
+async def test_keep_removes_the_blocks_of_a_retired_version_and_those_no_job_was_given_for_thirty_days(
+    acts, keeper_server
+):
+    from test_buffers_api import CFG
+
+    catalog_not_due(acts)
+    registry, paths = keeper_server, acts.cfg.paths
+
+    def blocks(buffer_id: str, record: str, days: float) -> Path:
+        held = paths.blocks(int(buffer_id[1:].split("-")[0]), buffer_id, record) / "key"
+        held.mkdir(parents=True)
+        (held / "0").write_bytes(b"x" * 100)
+        stamp = time.time() - days * 86400
+        os.utime(held.parent, (stamp, stamp))
+        return held.parent
+
+    for buffer_id, kinds in (("i2-e3", ["serving"]), ("i4-e5", ["serving", "retired"])):
+        registry.request("PUT", f"/buffers/{buffer_id}", json=CFG)
+        for kind in kinds:
+            registry.event(buffer_id, kind)
+    young, old = blocks("i2-e3", "rec-a", 29), blocks("i2-e3", "rec-b", 31)
+    retired = blocks("i4-e5", "rec-c", 1)
+    named = ["i2-e3 rec-b", "i4-e5 rec-c"]
+    dry = await acts.keep(dry_run=True)
+    assert dry.removed_blocks == named and old.is_dir() and retired.is_dir()
+    report = await acts.keep()
+    assert report.errors == [] and report.removed_blocks == named
+    assert report.kept_blocks == {"bytes": 100, "datasets": 1}
+    assert young.is_dir() and not old.exists() and not retired.exists()
