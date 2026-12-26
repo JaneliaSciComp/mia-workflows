@@ -1,7 +1,8 @@
 # MIA: a buffer keeps trying for its data, and a host that fails is left alone — Spec
 
-**Status:** v0.4 · 2026-12-25 · draft, not approved, nothing built. v0.4 takes in a second reading against
-the code, read on the user's word: a row that waited for a host or a retry and the day limit (§5.4), the
+**Status:** v0.4 · 2026-12-25 · approved by the user on 2026-12-25 with every default of §10 ("build it with
+defaults"), so stage retries are built next, on the round as it is on `dev`. v0.4 takes in a second reading
+against the code, read on the user's word: a row that waited for a host or a retry and the day limit (§5.4), the
 binding an attempt stages and what a `retry` names (§5.5), which blocks are kept (§5.2), who gets a resting
 host's one job (§5.3), and `max_fetch_bytes` (§5.10). It takes back the timer of v0.3: a row waits for its
 time as it waits for a turn (§5.5). v0.3 took in the round that was built
