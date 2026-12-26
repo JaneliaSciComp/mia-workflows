@@ -237,7 +237,11 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   one earlier, and the look answers what the reservation would (`Ledger._slots_for`, the one place that decides
   who may have a slot). A job is given no host its reservation holds no slot on (`JobArgs.slot_hosts`). A host's
   limit is `network.host_slots.start` until `adaptive` is on; the learned limit (`mia_buffers/hostlimits.py`) is
-  computed from the slots and the transfers and stored nowhere. The repair agent closes a reservation left open
+  computed from the slots and the transfers and stored nowhere. So is a host's rest (`mia_buffers/hostrest.py`):
+  a host whose three newest jobs that asked it each gave up on it takes one job at a time and none before a
+  wait, with `adaptive` on or off, and the refusal says the rest as data (`rest`, a turn's `rests`), which is
+  what a round tells such a wait by. Anything new that holds a host's jobs back goes into `_slots_for` and
+  says itself as data in the refusal. The repair agent closes a reservation left open
   by the record it names, and one whose record has no end once the cluster no longer knows its job
   (`_left_slots`).
 - **A dataset round and a snippet round reserve last, look before they ask again, and are woken.** A known

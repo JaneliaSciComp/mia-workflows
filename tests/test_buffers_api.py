@@ -1541,6 +1541,65 @@ def _settle(s, name, root="o/buffers#7"):
     return worker(s, "POST", f"/budgets/{quote(root, safe='')}/settle", {"reservation_id": name})
 
 
+def _gave_up(s, name, host="files.example.org", final=None):
+    """A stage job that took a slot on the host, asked it, gave up on a request the host answered 503 (or ended
+    as `final` says) and ended: its reservation settled and its transfers delivered."""
+    assert _reserve_on(s, name, [host], f"r/{name}")[1]["ok"], name
+    row = {**ROW, "host": host, "minute": int(time.time() // 60), "answers": {"503": 6}}
+    row["final"] = {"503": 1} if final is None else final
+    assert worker(s, "PUT", f"/transfers/r/{name}", {"service": "mia-buffers", "rows": [row]})[0] == 200
+    assert _settle(s, name)[0] == 200
+
+
+def test_a_host_whose_jobs_keep_giving_up_takes_no_job_and_then_one_at_a_time(tmp_path, monkeypatch):
+    """Incident 2026-12-23 (spec stage-retries §5.3): six jobs were started on a host that answered nothing but
+    503, each failed, and the pool held 13 datasets on it. After three jobs gave up the host rests: the next job
+    waits, the refusal says the rest in words and as data, and once the wait is over one job is given a slot and
+    a second one none. A job that ends without giving up ends the rest. No setting turns it on."""
+    s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t")
+    for name in ("job-1", "job-2", "job-3"):
+        _gave_up(s, name)
+    refused = _reserve_on(s, "job-4", ["files.example.org"])[1]
+    assert (refused["ok"], refused["wait"], refused["host"]) == (False, True, "files.example.org")
+    assert refused["reason"].startswith("files.example.org rests until ")
+    assert "its jobs gave up on it since " in refused["reason"] and refused["reason"].endswith("One job at a time.")
+    rest = refused["rest"]
+    assert rest["host"] == "files.example.org" and rest["jobs"] == 3
+    assert rest["until"] - rest["since"] == pytest.approx(900, abs=5)  # one outage: 15 minutes, not a day
+    assert _reserve_on(s, "elsewhere", ["other.example.org"])[1]["ok"]  # no other host is held back
+    shown = call(s, "GET", "/hosts/files.example.org")[1]["slots"]["rest"]  # the host's page says it too
+    assert shown == {key: rest[key] for key in ("since", "until", "jobs")}
+    # the wait is over: one job at a time
+    clock = time.time
+    monkeypatch.setattr(time, "time", lambda: clock() + 901)
+    assert _reserve_on(s, "job-4", ["files.example.org"], "r/job-4")[1]["ok"]
+    second = _reserve_on(s, "job-5", ["files.example.org"])[1]
+    assert second["wait"] and second["rest"]["host"] == "files.example.org"
+    assert second["reason"].endswith("One job at a time, and one holds its slot.")
+    # the one job is served: the host has its limit again
+    row = {**ROW, "host": "files.example.org", "minute": int(time.time() // 60)}
+    assert worker(s, "PUT", "/transfers/r/job-4", {"service": "mia-buffers", "rows": [row]})[0] == 200
+    assert _settle(s, "job-4")[0] == 200
+    for name in ("job-5", "job-6", "job-7"):
+        assert (got := _reserve_on(s, name, ["files.example.org"])[1])["ok"], (name, got["reason"])
+    assert _reserve_on(s, "job-8", ["files.example.org"])[1]["rest"] is None  # full, as any host is
+
+
+def test_a_waiting_lists_jobs_on_a_host_that_rests_wait_and_the_turn_says_which_host_rests(tmp_path):
+    """Spec stage-retries §5.3, §5.9: a round tells a wait for a host that rests from a wait for a slot by the
+    turn's `rests`, never by a reason's words, and a thousand datasets on the host are one answer."""
+    s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t")
+    for name in ("job-1", "job-2", "job-3"):
+        _gave_up(s, name)
+    jobs = [_waiting_job(f"w-{n}", float(n)) for n in range(1000)]
+    jobs.append(_waiting_job("fine", 0.5, hosts=("other.example.org",)))
+    assert not _listed(s, jobs)["stale"]
+    answer, states = _turn_of(s)
+    assert states["fine"] == "open" and {states[f"w-{n}"] for n in range(1000)} == {"waiting"}
+    assert list(answer["rests"]) == ["files.example.org"] and answer["rests"]["files.example.org"]["jobs"] == 3
+    assert {answer["jobs"][f"w-{n}"]["host"] for n in range(1000)} == {"files.example.org"}
+
+
 def test_a_settle_wakes_the_round_that_comes_next_on_the_host_it_freed(tmp_path):
     """Spec host-slots §5.3: a waiting round looked every 5 to 20 minutes, and on dev a third of a host's slots
     stood empty while jobs waited. buffer-api frees the slot and knows who waits, so it tells that round."""
@@ -1787,7 +1846,7 @@ def test_the_hosts_routes_say_slots_held_and_the_limit(tmp_path):
     _reserve_on(s, "job-4", ["files.example.org"])
     listed = {entry["host"]: entry for entry in call(s, "GET", "/hosts")[1]["hosts"]}
     # listed though it carried nothing yet
-    assert listed["files.example.org"]["slots"] == {"held": 3, "limit": 3, "learned": 3}
+    assert listed["files.example.org"]["slots"] == {"held": 3, "limit": 3, "learned": 3, "rest": None}
     one = call(s, "GET", "/hosts/files.example.org")[1]
     assert (one["slots"]["held"], one["slots"]["limit"]) == (3, 3)
     assert [(wait["reservation"], wait["root"]) for wait in one["slots"]["waiting"]] == [("job-4", "o/buffers#7")]
@@ -1822,7 +1881,7 @@ def test_the_learned_limit_is_shown_and_holds_only_where_limits_are_adaptive(tmp
     level = {"level": 3, "minutes": 30, "wait_share": pytest.approx(0.1), "full": False, "again": False}
     assert slots["levels"] == [level]
     listed = {entry["host"]: entry["slots"] for entry in call(s, "GET", "/hosts")[1]["hosts"]}
-    assert listed[host] == {"held": 3, "limit": 3, "learned": 4}
+    assert listed[host] == {"held": 3, "limit": 3, "learned": 4, "rest": None}
     monkeypatch.setattr(s, "_host_slots", lambda: HostSlotsCfg(adaptive=True))
     assert _reserve_on(s, "job-4", [host])[1]["ok"]
     assert call(s, "GET", f"/hosts/{host}")[1]["slots"]["limit"] == 4
@@ -4500,11 +4559,11 @@ def test_a_datasets_hosts_say_slots_and_whether_it_waits(tmp_path, _home):
     for name in ("job-1", "job-2", "job-3"):
         _reserve_on(s, name, ["data.example.org"])
     slots = lambda record: call(s, "GET", f"/datasets/{record}/hosts")[1]["needs"][0]["slots"]  # noqa: E731
-    assert slots("rec-a") == {"held": 3, "limit": 3, "waiting": False}
+    assert slots("rec-a") == {"held": 3, "limit": 3, "waiting": False, "rest": None}
     assert _reserve_on(s, job_key(number, f"i{number}-e1", "crop", 1), ["data.example.org"])[1]["wait"]
     assert slots("rec-a")["waiting"] and not slots("rec-b")["waiting"]
     assert _reserve_on(s, stage_key(7, "i7-e2", "rec-b"), ["data.example.org"])[1]["wait"]
-    assert slots("rec-b") == {"held": 3, "limit": 3, "waiting": True}
+    assert slots("rec-b") == {"held": 3, "limit": 3, "waiting": True, "rest": None}
     waits = call(s, "GET", "/hosts/data.example.org")[1]["slots"]["waiting"]
     assert [wait["number"] for wait in waits] == [number, 7]  # the dataset, and the buffer whose round stages rec-b
 
@@ -4525,7 +4584,7 @@ def test_a_datasets_host_under_an_approved_pattern_says_the_patterns_slots(tmp_p
     assert _reserve_on(s, job_key(number, f"i{number}-e1", "crop", 1), given)[1]["wait"]
     needs = call(s, "GET", "/datasets/rec-a/hosts")[1]["needs"]
     (entry,) = [entry for entry in needs if entry["host"] == "abc.dl.files.example"]
-    assert entry["slots"] == {"held": 3, "limit": 3, "waiting": True}
+    assert entry["slots"] == {"held": 3, "limit": 3, "waiting": True, "rest": None}
 
 
 @pytest.mark.parametrize(
@@ -5600,7 +5659,12 @@ def test_the_turn_routes_give_a_waiting_lists_jobs_their_reservations_within_a_h
         "hosts": [],
     }
     assert _listed(s, [], generation=2, left=["job-3"])["generation"] == 2
-    assert _turn_of(s, generation=1)[0] == {"stale": True, "jobs": {}, "hosts": []}  # the run that handed over
+    assert _turn_of(s, generation=1)[0] == {
+        "stale": True,
+        "jobs": {},
+        "hosts": [],
+        "rests": {},
+    }  # the run that handed over
     # job-4 was started and is the list's no longer; it still holds its slot
     assert _turn_of(s, generation=2)[1] == {"job-2": "open", "job-1": "open", "job-0": "waiting"}
 

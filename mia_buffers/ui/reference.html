@@ -605,6 +605,38 @@ each host's learned limit as <code>slots.learned</code>. <code>GET /hosts/&lt;ho
 why (<code>slots.why</code>) and the levels it was read from (<code>slots.levels</code>: per level the minutes of
 evidence, the wait share of the newest 30 or, of a level on trial, the one it was full by, whether it is full,
 which is null under 30 minutes, and as <code>again</code> whether a full level is on trial).</p>
+<h3 id="reference-a-host-that-rests">A host that rests</h3>
+<p>A host whose jobs keep giving up on it is left alone: it takes one job at a time, at growing intervals, until a
+job is served. Without this a host that is down gets a job for every dataset on it, and each fails in turn.</p>
+<p>The rest is read from the same rows as the limit, when it is asked for, and stored nowhere. The arithmetic is in
+<code>mia_buffers/hostrest.py</code>, and it has no setting: it holds with <code>adaptive</code> on or off, for every
+job that reads the host.</p>
+<ul>
+<li><b>Evidence is a job that asked the host and has ended.</b> A job with no transfer row for the host says
+nothing of it: one that failed first on another host, read from the raw cache, was killed, or is an agent that
+never fetched.</li>
+<li><b>A job gave up on a host</b> when its transfer rows for the host count a request that was never served
+(<code>final</code>) under an outcome that is no status, a <code>5xx</code> or a <code>429</code>.</li>
+<li><b>A host rests</b> when its three newest ended jobs that asked it each gave up on it. It stops resting when
+such a job ends that did not give up.</li>
+<li><b>While it rests</b> it takes one job at a time whatever its limit, and none before a wait is over. The wait
+is as long as the host has been failing: from the end of the first job of the run of failures to the end of the
+newest, at least 15 minutes and at most 24 hours. Jobs that give up together are one outage and make a wait of 15
+minutes; each job that gives up after a wait makes the next wait longer.</li>
+<li><b>A job that has held its slot for an hour was served.</b> No host that is down keeps a job that long, so
+the host has its limit again before a long job has ended.</li>
+</ul>
+<p>The rest is part of the one place that decides who may have a slot (<code>Ledger._slots_for</code>). A
+reservation that a resting host refuses is told to wait, with a reason such as "<code>files.example.org</code>
+rests until 14:20: its jobs gave up on it since 11:05. One job at a time." The answer says the same as data
+(<code>rest</code>: the host, <code>since</code> and <code>until</code>), and the answer of a turn names every host
+that made a job wait and rests (<code>rests</code>), so a round tells a wait for a host that rests from a wait for
+a slot without reading a reason. What was kept of a host's limit and rest is dropped when a job of the host ends
+or delivers its transfers, so a rest begins and ends with the job that decides it.</p>
+<p><code>GET /hosts</code>, <code>GET /hosts/&lt;host&gt;</code> and a dataset's <code>needs</code> give a host's
+rest as <code>slots.rest</code> (<code>since</code>, <code>until</code> and the <code>jobs</code> in the run of
+failures, null for a host that does not rest), and <code>POST /hosts/pool</code> as <code>rest</code>. The page
+says it in the host's jobs cell and on the host's page.</p>
 <h3 id="reference-room-on-the-share">Room on the share</h3>
 <p>No job is started while the share has less than <code>quota.headroom_bytes</code> free. buffer-api reads the
 free space of the roots that jobs fill: work, records, raw, staged, storage, inputs and evidence

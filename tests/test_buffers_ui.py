@@ -3726,7 +3726,8 @@ def test_the_hosts_of_a_pool_are_a_table_with_each_hosts_figure() -> None:
     """Spec stage-retries §5.7: where a buffer is defined and where its plan waits, the pool's hosts with their
     datasets, weight share and reliability; a pool that names no host says so."""
     hosts = [
-        {"host": "ftp.example.org", "datasets": 20, "share": 0.25, "reliability": {"attempts": 100, "unanswered": 7, "percent": 93}},
+        {"host": "ftp.example.org", "datasets": 20, "share": 0.25, "reliability": {"attempts": 100, "unanswered": 7, "percent": 93},
+         "rest": {"since": 1000, "until": 2000, "jobs": 3}},
         {"host": "zenodo.org", "datasets": 3, "share": 0.75, "reliability": {"attempts": 0, "unanswered": 0, "percent": None}},
     ]  # fmt: skip
     out = run_js(
@@ -3738,7 +3739,7 @@ def test_the_hosts_of_a_pool_are_a_table_with_each_hosts_figure() -> None:
         {"hosts.js": "poolHosts"},
         hosts,
     )
-    assert out["rows"][1:] == ["ftp.example.org2025.0%93%", "zenodo.org375.0%—"]
+    assert out["rows"][1:] == ["ftp.example.org · rests, one job at a time2025.0%93%", "zenodo.org375.0%—"]
     assert out["links"] == ["#hosts/ftp.example.org", "#hosts/zenodo.org"] and out["none"] == "No host to list."
 
 
@@ -3967,6 +3968,31 @@ def test_a_hosts_page_gives_the_learned_limit_its_reason_and_its_levels() -> Non
     held = hosts_page("zenodo.org", {**answer, "slots": {**slots, "limit": 7, "levels": [], "waiting": []}}, False, [])
     assert "The limit that holds" not in held["text"] and "3 of 7 jobs hold a slot now." in held["text"]
     assert "No minute of the last seven days says how the host took its jobs." in held["text"]
+
+
+def test_a_host_that_rests_says_so_where_its_jobs_are_counted() -> None:
+    """Spec stage-retries §5.7: a host that rests says so in its jobs cell, and its page says since when, why and
+    when its next job may start."""
+    rest = {"since": 1_000_000.0, "until": 4_000_000_000.0, "jobs": 3}
+    slots = {
+        "held": 0,
+        "limit": 3,
+        "learned": 3,
+        "why": "3: no host gets more",
+        "levels": [],
+        "waiting": [],
+        "rest": rest,
+    }
+    entry = {k: v for k, v in HOSTS_ANSWER["hosts"][0].items() if k != "summary"}
+    answer = {"host": "zenodo.org", "days": 7.0, "base_read": True, "levels": [], "approval": entry, "datasets": []}
+    page = hosts_page("zenodo.org", {**answer, "slots": slots}, False, [])["text"]
+    assert "This host rests: its last 3 jobs that asked it gave up on it, the first of them " in page
+    assert "It takes one job at a time until a job is served, and the next may start in " in page
+    over = hosts_page("zenodo.org", {**answer, "slots": {**slots, "rest": {**rest, "until": 2_000_000.0}}}, False, [])
+    assert "It takes one job at a time until a job is served." in over["text"]
+    listed = {**HOSTS_ANSWER, "hosts": [{**HOSTS_ANSWER["hosts"][0], "slots": {"held": 0, "limit": 3, "rest": rest}}]}
+    (row,) = [row for row in hosts_page("", listed, False, [])["rows"] if row.startswith("zenodo.org")]
+    assert "0 of 3 · rests, next job in " in row
 
 
 def test_the_hosts_card_says_which_host_the_dataset_waits_for() -> None:

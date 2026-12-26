@@ -22,7 +22,7 @@ import shutil
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from functools import lru_cache, partial
@@ -58,7 +58,7 @@ from mia_core.untrusted import neutralize, read_untrusted
 from mia_data import config as mia_data_config
 from mia_data.models import LabelEvent
 
-from . import hostlimits
+from . import hostlimits, hostrest
 from .config import PREP_STAGE_ACTIONS, STAGE_ACTIONS, Config, stage_word
 from .dispatch import DispatchError, dispatcher_for
 from .explore import (
@@ -1220,6 +1220,7 @@ class BufferService:
                 "held": held.get(host, 0),
                 "limit": self._slot_limit(host),
                 "learned": self._learned(host)["learned"],
+                "rest": self._learned(host)["rest"],
             },
         }
 
@@ -1320,7 +1321,9 @@ class BufferService:
             if row is None:
                 raise HttpError(422, "a row is not a transfer row")
             rows.append(row)
-        return 200, {"job": job, "rows": self.ledger.put_transfers(job, data["service"], rows)}, {}
+        stored = self.ledger.put_transfers(job, data["service"], rows)
+        self._forget_limits({row["host"] for row in rows})  # what the job met may begin or end a host's rest
+        return 200, {"job": job, "rows": stored}, {}
 
     def _records(self, *, query: dict[str, str], body: bytes) -> Response:
         ref = query.get("ref") or self.ledger.latest_catalog()
@@ -1435,6 +1438,7 @@ class BufferService:
             over = sorted((name for name in patterns if covered(entry["host"], name)), key=len)
             host = over[0] if over else entry["host"]  # the widest: a pattern under another takes the other's slot
             entry["slots"] = {"held": held.get(host, 0), "limit": self._slot_limit(host), "waiting": host in waits}
+            entry["slots"]["rest"] = self._learned(host)["rest"]
 
     def _auto_hosts(self, record: str) -> list[str]:
         """The hosts automatic approval would approve for the dataset now (`HostCheck.auto_hosts`): none with the
@@ -2086,6 +2090,7 @@ class BufferService:
         found.sort(key=lambda entry: (_least_reliable(entry[0]), -entry[1], entry[2]))
         hosts = [
             {"host": host, "datasets": datasets, "share": share, "reliability": figure}
+            | {"rest": self._learned(host)["rest"]}
             for figure, share, host, datasets in found
         ]
         return 200, {"hosts": hosts}, {}
@@ -3013,10 +3018,25 @@ class BufferService:
         slots = self._host_slots()
         return self._learned(host)["learned"] if slots.adaptive else slots.start
 
+    def _forget_limits(self, hosts: Iterable[str]) -> None:
+        """Drop what was kept of `_learned` for the hosts and for every pattern over one of them: a job of theirs
+        ended or delivered its transfers, which is what a rest is read from."""
+        names = set(hosts)
+        for kept in [kept for kept in self._limits if any(_under(name, kept) for name in names)]:
+            self._limits.pop(kept, None)
+
+    def _rests(self, hosts: Iterable[str]) -> dict[str, dict]:
+        """Of `hosts`, those that rest, each with its rest (`hostrest.rest`: since, until, jobs): what the
+        ledger's slot decision is given beside the limits. It holds with `network.host_slots.adaptive` on or
+        off."""
+        return {host: rest for host in hosts if (rest := self._learned(host)["rest"]) is not None}
+
     def _learned(self, host: str) -> dict:
-        """The limit the host's slots and transfers of the last seven days give it (`hostlimits`): {learned, why,
-        levels}. It is computed when asked for and written nowhere; an answer is kept for the minute it was
-        computed in. A pattern's transfers are those of the hosts under its domain."""
+        """The limit the host's slots and transfers of the last seven days give it (`hostlimits`) and whether
+        those say that it rests (`hostrest`): {learned, why, levels, rest}. It is computed when asked for and
+        written nowhere; an answer is kept for the minute it was computed in, and until a job that read the host
+        delivers its transfers (`_put_transfers`). A pattern's transfers are those of the hosts under its
+        domain."""
         now = time.time()
         minute = int(now // 60)
         kept = self._limits.get(host)
@@ -3031,7 +3051,8 @@ class BufferService:
         found = hostlimits.levels(slots, rows, now)
         cfg = self._host_slots()
         limit, why = hostlimits.learned(found, cfg.start, cfg.max)
-        self._limits[host] = (minute, {"learned": limit, "why": why, "levels": found})
+        rest = hostrest.rest(slots, rows, now)
+        self._limits[host] = (minute, {"learned": limit, "why": why, "levels": found, "rest": rest})
         return self._limits[host][1]
 
     def _disk(self) -> Room:
@@ -3066,13 +3087,16 @@ class BufferService:
         share is short of room nothing is free: a reservation would be told to wait."""
         parsed = _parse(RoomBody, body)
         limits = {host: self._slot_limit(host) for host in sorted({host.lower() for host in parsed.hosts})}
+        rests = self._rests(limits)
         waiting = {
             name: [host.lower() for host in hosts if is_host_or_pattern(host.lower())]
             for name, hosts in parsed.waiting.items()
         }
         waiter = (parsed.namespace, parsed.workflow)
         left = self.ledger.waited_hosts(root, parsed.gone)
-        free = self.ledger.room(root, parsed.caps, limits, waiting, renew=parsed.renew, gone=parsed.gone, waiter=waiter)
+        free = self.ledger.room(
+            root, parsed.caps, limits, waiting, renew=parsed.renew, gone=parsed.gone, waiter=waiter, rests=rests
+        )
         self._wake(left)
         if self._short():
             free = {
@@ -3098,6 +3122,7 @@ class BufferService:
             limits=limits,
             short=self._short(parsed.kind),
             waiter=(parsed.namespace, parsed.workflow),
+            rests=self._rests(limits),
         )
         self._wake(answer["hosts"])
         return 200, answer, {}
@@ -3146,6 +3171,7 @@ class BufferService:
             skip=parsed.skip,
             give=parsed.give,
             short=self._short("stage"),
+            rests=self._rests(limits),
         )
         self._wake(answer["hosts"])
         return 200, answer, {}
@@ -3198,11 +3224,13 @@ class BufferService:
         other; nothing is kept for it. Choosing the round reads the ledger alone, never the share, and the
         signal is sent apart from the request. A wake that fails is logged: the round's timed look finds the
         slot."""
+        self._forget_limits(hosts)
         if self.dispatcher is None or not hosts:
             return
         try:
             for host in hosts:
-                if rounds := self.ledger.next_waiters(host, self._slot_limit(host)):
+                rest = self._learned(host)["rest"]
+                if rounds := self.ledger.next_waiters(host, self._slot_limit(host), rest=rest):
                     self.dispatcher.wake(rounds, SLOT_FREED)
         except Exception as error:  # the request is an accounting write: it never fails for a wake
             log.warning("no wake on %s: %s", ", ".join(hosts), error, exc_info=True)

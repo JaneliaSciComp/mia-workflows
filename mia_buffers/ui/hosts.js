@@ -3,6 +3,7 @@
 // installation knows with what it carried; a host's own page; and the one call to the route that approves them.
 import {
   $,
+  ago,
   card,
   datasetLink,
   el,
@@ -98,7 +99,12 @@ const NO_BASE = "The csub base policy cannot be read.";
 // a host's name, linked to its page (`#hosts/<host>`)
 const hostLink = host => el("a", { class: "mono", href: "#hosts/" + encodeURIComponent(host) }, host);
 // "2 of 3": the jobs that hold a slot on a host now and the most that may, from an entry's `slots`
-const jobsWords = slots => (slots ? `${num(slots.held)} of ${num(slots.limit)}` : "—");
+// A host that rests (`slots.rest`: {since, until, jobs}, unix seconds): until when no job may start, when that is
+// still ahead. It takes one job at a time whatever its limit.
+const restWords = rest =>
+  !rest ? "" : rest.until * 1000 > Date.now() ? `rests, next job ${ago(rest.until)}` : "rests, one job at a time";
+const jobsWords = slots =>
+  slots ? `${num(slots.held)} of ${num(slots.limit)}` + (slots.rest ? ` · ${restWords(slots.rest)}` : "") : "—";
 const JOBS_HELP =
   "How many jobs read from it now, of how many may at once. The limit is the installation's for every dataset and round; the host's page says how it was learned.";
 
@@ -528,7 +534,19 @@ function slotsCard(slots) {
     "Jobs at once",
     "How many jobs may read from this host at the same time, counted over every dataset and round.",
     helpLink("#docs/reference/a-hosts-limit", "How a host's limit is set"),
-    el("p", {}, `${jobsWords(slots)} jobs hold a slot now.`),
+    el("p", {}, `${num(slots.held)} of ${num(slots.limit)} jobs hold a slot now.`),
+    slots.rest
+      ? el(
+          "p",
+          { class: "notice" },
+          `This host rests: its last ${plural(slots.rest.jobs, "job")} that asked it gave up on it, the first of them `,
+          when(slots.rest.since),
+          ". It takes one job at a time until a job is served",
+          ...(slots.rest.until * 1000 > Date.now()
+            ? [", and the next may start ", when(slots.rest.until), "."]
+            : ["."]),
+        )
+      : null,
     el(
       "p",
       {},
@@ -676,7 +694,7 @@ export function poolHosts(answer) {
       el(
         "tr",
         {},
-        el("td", {}, hostLink(entry.host)),
+        el("td", {}, hostLink(entry.host), entry.rest ? ` · ${restWords(entry.rest)}` : null),
         el("td", { class: "num" }, num(entry.datasets)),
         el("td", { class: "num" }, pct(entry.share)),
         reliableCell(entry.reliability),

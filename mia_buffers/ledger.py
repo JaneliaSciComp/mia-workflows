@@ -65,6 +65,28 @@ def head_of(subject: dict) -> str | None:
 
 SLOT_ROW_DAYS = 30  # how long a freed host slot's row is kept; removed when the ledger is opened
 WAIT_VALUES = "(host, reservation, root, at, namespace, workflow) VALUES (?, ?, ?, ?, ?, ?)"  # a wait note's row
+Rests = Mapping[str, Mapping[str, float]]  # host -> its rest (`hostrest.rest`: since, until), of the hosts that rest
+
+
+def _clock(at: float, now: float) -> str:
+    """A time as a refusal says it: the hour and minute, with the day when it is not today's."""
+    day = time.strftime("%Y-%m-%d", time.localtime(at))
+    return time.strftime(
+        "%H:%M" if day == time.strftime("%Y-%m-%d", time.localtime(now)) else "%m-%d %H:%M", time.localtime(at)
+    )
+
+
+def resting(host: str, rest: Mapping[str, float], now: float) -> str:
+    """One sentence on a host that rests: until when a job must wait, when that is still ahead, and since when its
+    jobs give up on it."""
+    since = f"its jobs gave up on it since {_clock(rest['since'], now)}"
+    return (
+        f"{host} rests until {_clock(rest['until'], now)}: {since}."
+        if now < rest["until"]
+        else f"{host} rests: {since}."
+    )
+
+
 WAIT_FRESH_S = 25 * 60  # a noted wait counts for this long: more than the longest time between two looks
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS buffers (id TEXT PRIMARY KEY, config TEXT NOT NULL);
@@ -1265,19 +1287,28 @@ class Ledger:
         return "", False
 
     @staticmethod
-    def _slots_for(db: sqlite3.Connection, root: str, host: str, limit: int, now: float) -> tuple[int, str]:
+    def _slots_for(
+        db: sqlite3.Connection, root: str, host: str, limit: int, now: float, rest: Mapping[str, float] | None = None
+    ) -> tuple[int, str]:
         """How many slots of `host` the root could take now, and why none: what the limit leaves, and none while
         another root that waits there comes before it. A root comes before one that holds more slots on the
         host, and of two that hold the same before the one that was given a slot there later. So the roots
         that want a host take turns at it, whichever asks first or most often, and the root that comes first
         among those that wait always may take one. A root waits while a job of it was noted on the host
-        within `WAIT_FRESH_S`."""
+        within `WAIT_FRESH_S`. A host that rests (`rest`: {since, until}, from `hostrest.rest`) takes one job at
+        a time whatever its limit, and none before `until`."""
+        if rest is not None:
+            limit = 1
+            if now < rest["until"]:
+                return 0, f"{resting(host, rest, now)} One job at a time."
         # ponytail: reads the host's slot rows of SLOT_ROW_DAYS at every ask; a table of each root's last
         # slot per host when a busy host makes that slow
         query = "SELECT root, COUNT(CASE WHEN freed IS NULL THEN 1 END), MAX(taken) FROM host_slots WHERE host = ?"
         rows = db.execute(f"{query} GROUP BY root", (host,)).fetchall()
         places = {name: (held, given or 0.0) for name, held, given in rows}  # (slots held, last given one)
         taken, (mine, given) = sum(held for held, _ in places.values()), places.get(root, (0, 0.0))
+        if taken >= limit and rest is not None:
+            return limit - taken, f"{resting(host, rest, now)} One job at a time, and one holds its slot."
         if taken >= limit:
             jobs = "1 job holds" if taken == 1 else f"{taken} jobs hold"
             return limit - taken, f"{host}: {jobs} a slot, its limit is {limit}"
@@ -1296,14 +1327,20 @@ class Ledger:
 
     @classmethod
     def _full_host(
-        cls, db: sqlite3.Connection, root: str, hosts: list[str], limits: Mapping[str, int], now: float
+        cls,
+        db: sqlite3.Connection,
+        root: str,
+        hosts: list[str],
+        limits: Mapping[str, int],
+        now: float,
+        rests: Rests,
     ) -> tuple[str, str]:
         """The first of `hosts` that has no slot for `root` (`_slots_for`), as (host, reason); ('', '') when each
         has one. A host that `limits` does not name has no limit."""
         for host in hosts:
             if host not in limits:
                 continue
-            free, why = cls._slots_for(db, root, host, limits[host], now)
+            free, why = cls._slots_for(db, root, host, limits[host], now, rests.get(host))
             if free <= 0:
                 return host, why
         return "", ""
@@ -1322,16 +1359,18 @@ class Ledger:
         limits: Mapping[str, int] | None = None,
         short: str = "",
         waiter: tuple[str, str] = ("", ""),
+        rests: Rests | None = None,
     ) -> dict:
         """Charge a job to its root before it launches and take its slot on each of `hosts`, the hosts the job is
-        given for its dataset: {ok, reason, wait, usage, host, hosts}. The checks and the adds are one transaction:
+        given for its dataset: {ok, reason, wait, usage, host, hosts, rest}. The checks and the adds are one transaction:
         a job gets its place in the budget and every slot, or nothing. A known reservation id (a repeated call)
         answers ok without charging or taking again. `hosts` are those the reservation has a slot on, as it was
         taken: none of a refusal. A root with nothing running
         whose epoch is older than `max_days` starts a fresh one (counters reset): the caps bound an episode of work,
         and a request busy for `max_days` straight is the runaway they stop. A host that holds as many slots as
         `limits` gives it refuses with `wait`, as the concurrency cap does, and `host` names it; so does a host
-        on which another root that holds fewer slots waits for one (`_slots_for`). A job told to wait
+        on which another root that holds fewer slots waits for one (`_slots_for`), and so does a host that rests
+        (`rests`: host -> its rest), which `rest` then says as data: {host, since, until}. A job told to wait
         is noted in the row's `waiting` with the time, and for a host in `host_waits`, until it is reserved or
         refused for good: its round has nothing else to show for the wait. `record` is the address its job's
         record will have, kept with the reservation and its slots. `short` is why no job may start now (the
@@ -1347,13 +1386,16 @@ class Ledger:
             if reservation_id in row["open"] or reservation_id in row["closed"]:
                 slots = "SELECT host FROM host_slots WHERE root = ? AND reservation = ? ORDER BY host"
                 took = [host for (host,) in db.execute(slots, (root, reservation_id)).fetchall()]
-                return {"ok": True, "reason": "", "wait": False, "usage": row, "host": "", "hosts": took}
+                answer = {"ok": True, "reason": "", "wait": False, "usage": row, "host": "", "hosts": took}
+                return {**answer, "rest": None}
             row = self._epoch(row, root, caps, now)
             job = (reservation_id, kind, usd, record, named)
-            reason, wait, full = self._take(db, row, root, job, caps, limits or {}, now, short, waiter)
+            reason, wait, full = self._take(db, row, root, job, caps, limits or {}, now, short, waiter, rests or {})
             db.execute("INSERT OR REPLACE INTO budgets VALUES (?, ?, ?)", (root, json.dumps(row), now))
         took = [] if reason else named
-        return {"ok": not reason, "reason": reason, "wait": wait, "usage": row, "host": full, "hosts": took}
+        rest = {"host": full, **(rests or {})[full]} if full in (rests or {}) else None
+        answer = {"ok": not reason, "reason": reason, "wait": wait, "usage": row, "host": full, "hosts": took}
+        return {**answer, "rest": rest}
 
     def _epoch(self, row: dict, root: str, caps: Mapping[str, float], now: float) -> dict:
         """The budget row a reservation is checked against: a fresh one, counters reset, for a root with nothing
@@ -1373,6 +1415,7 @@ class Ledger:
         now: float,
         short: str,
         waiter: tuple[str, str],
+        rests: Rests,
     ) -> tuple[str, bool, str]:
         """Within a transaction, give `job` (reservation id, kind, usd, record address, hosts) its place in the
         root's budget row and a slot on each of its hosts, or nothing: (why not, whether it is told to wait, the
@@ -1384,7 +1427,7 @@ class Ledger:
         if not reason and short:
             reason, wait = short, True
         elif not reason:
-            full, reason = self._full_host(db, root, named, limits, now)
+            full, reason = self._full_host(db, root, named, limits, now, rests)
             wait = bool(full)
         waiting = row.setdefault("waiting", {})  # a row may hold none
         waiting.pop(reservation_id, None)
@@ -1582,14 +1625,17 @@ class Ledger:
         skip: Sequence[str] = (),
         give: bool = True,
         short: str = "",
+        rests: Rests | None = None,
     ) -> dict:
         """Give the jobs of the waiting list `name` their reservations, the heaviest dataset's first, each as
         `reserve` would: its place in the root's budget and a slot on each of its hosts, or nothing, all in one
-        transaction. {stale, jobs, hosts}: `jobs` says of each job of the list its `state` (`open`: it holds
+        transaction. {stale, jobs, hosts, rests}: `jobs` says of each job of the list its `state` (`open`: it holds
         its reservation, given now or before; `waiting`; `closed`: its reservation was given and has ended;
         `refused`: a cap that ends work forbids it), with the `reason` and the `host` of a wait, the `dataset`
         it stages and whether it is `online` (it takes a slot on a host); `hosts` are
-        those a slot was taken on now. A job that waits is noted at the time of the ask, as a look notes it,
+        those a slot was taken on now; `rests` are the hosts that made a job wait and rest (`rests` as given:
+        host -> its rest), so that a round tells a wait for a host that rests from a wait for a slot by data. A
+        job that waits is noted at the time of the ask, as a look notes it,
         and names no round to tell. `skip` are the jobs that could not start now whatever is free (a lock, the
         quota): they are asked for nothing and hold their root no turn at a host; an ask that does not `give` asks for
         none, and says what the list holds. An ask of a generation below
@@ -1600,7 +1646,7 @@ class Ledger:
             mine = (root, name)
             held = db.execute("SELECT generation, closed FROM turn_lists WHERE root = ? AND name = ?", mine).fetchone()
             if held is None or held[1] or generation < held[0]:
-                return {"stale": True, "jobs": {}, "hosts": []}
+                return {"stale": True, "jobs": {}, "hosts": [], "rests": {}}
             query = "SELECT reservation, kind, hosts, record, dataset FROM turn_jobs WHERE root = ? AND name = ?"
             entries = db.execute(f"{query} ORDER BY weight DESC, reservation", mine).fetchall()
             stored = db.execute("SELECT data FROM budgets WHERE root = ?", (root,)).fetchone()
@@ -1642,7 +1688,7 @@ class Ledger:
                     jobs[reservation_id] = {"state": "waiting", "reason": reason, "host": full, **about}
                     continue
                 job = (reservation_id, kind, 0.0, record, named)
-                reason, wait, full = self._take(db, row, root, job, caps, limits, now, short, ("", ""))
+                reason, wait, full = self._take(db, row, root, job, caps, limits, now, short, ("", ""), rests or {})
                 if not reason:
                     took.update(named)
                     db.execute(
@@ -1657,7 +1703,8 @@ class Ledger:
                 jobs[reservation_id] = {"state": state, "reason": reason, "host": full, **about}
             if stored or row["open"] or notes:
                 db.execute("INSERT OR REPLACE INTO budgets VALUES (?, ?, ?)", (root, json.dumps(row), now))
-        return {"stale": False, "jobs": jobs, "hosts": sorted(took)}
+        rested = {host: rest for host, rest in (rests or {}).items() if host in full_hosts}
+        return {"stale": False, "jobs": jobs, "hosts": sorted(took), "rests": rested}
 
     # --- host slots: one per job and host it is given, open while the job's reservation is ---------
 
@@ -1672,6 +1719,7 @@ class Ledger:
         renew: str = "",
         gone: Sequence[str] = (),
         waiter: tuple[str, str] = ("", ""),
+        rests: Rests | None = None,
     ) -> dict:
         """What is free now, for a round that was told to wait and looks before it asks again: {jobs, hosts}.
         `jobs` is how many more jobs `root` may run at once under `caps` (None with no such cap), `hosts` how
@@ -1704,7 +1752,10 @@ class Ledger:
                     kept = (now, root, len(renew), renew)
                     db.execute("UPDATE host_waits SET at = ? WHERE root = ? AND substr(reservation, 1, ?) = ?", kept)
                 db.execute("INSERT OR REPLACE INTO budgets VALUES (?, ?, ?)", (root, json.dumps(row), now))
-            free = {host: self._slots_for(db, root, host, limit, now)[0] for host, limit in limits.items()}
+            free = {
+                host: self._slots_for(db, root, host, limit, now, (rests or {}).get(host))[0]
+                for host, limit in limits.items()
+            }
         cap = caps.get("max_concurrent_jobs")
         jobs = None if cap is None else int(cap) - int(row.get("running", 0))
         return {"jobs": jobs, "hosts": free}
@@ -1730,7 +1781,9 @@ class Ledger:
         with self._lock:
             return [host for (host,) in self._db.execute(query, (root, *reservations)).fetchall()]
 
-    def next_waiters(self, host: str, limit: int, now: float | None = None) -> list[tuple[str, str]]:
+    def next_waiters(
+        self, host: str, limit: int, now: float | None = None, rest: Mapping[str, float] | None = None
+    ) -> list[tuple[str, str]]:
         """The rounds to tell that a slot of `host` was freed, the one to try first first, each as (Temporal
         namespace, workflow id): those of the waits noted there within `WAIT_FRESH_S` whose root could take a
         slot now (`_slots_for`: the share between roots decides, as it does for a reservation), the wait noted
@@ -1740,7 +1793,7 @@ class Ledger:
         with self._lock:
             waits = self._db.execute(query, (host, now - WAIT_FRESH_S)).fetchall()
             roots = {root for root, _, _ in waits}
-            may = {root for root in roots if self._slots_for(self._db, root, host, limit, now)[0] > 0}
+            may = {root for root in roots if self._slots_for(self._db, root, host, limit, now, rest)[0] > 0}
         rounds = [(namespace, workflow) for root, namespace, workflow in waits if root in may and workflow]
         return list(dict.fromkeys(rounds))
 
