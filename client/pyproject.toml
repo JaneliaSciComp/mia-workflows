@@ -2,7 +2,7 @@
 # Built as a wheel only (`pixi run pypi-build`): the files are outside this directory.
 [project]
 name = "mia-buffers"
-version = "2026.12.22"  # the release it is uploaded with: its tag without the v
+version = "2026.12.26"  # the release it is uploaded with: its tag without the v
 description = "Training data from MIA buffers: a PyTorch dataset of multi-scale microscopy crops"
 readme = "README.md"
 license = "BSD-3-Clause"
