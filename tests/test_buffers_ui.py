@@ -384,6 +384,43 @@ def test_the_overview_keeps_its_cases_a_minute_for_the_stream_and_never_for_a_pe
     assert seen == {"opened": 1, "stream": 1, "person": 2, "held": [1, 2], "minute": 3, "old": 4}
 
 
+def test_an_action_on_the_overview_redraws_its_table_also_under_an_open_fold() -> None:
+    """A table with a fold open (a case under "why") is left alone by a background refresh, never by the redraw
+    after a person's action: the row that was acted on shows what it accepts now, and no button stays as sent."""
+    body = (
+        OVERVIEW_SETUP
+        + """
+    const row = { kind: "dataset", number: 7, key: "d-1", stage: "blocked", updated: 1, actions: ["shelve"],
+                  repair: { id: 3, state: "gave-up", needs: "its resume was refused" } };
+    let shelved = false;
+    globalThis.fetch = async (path, options) => {
+        const asks = decodeURIComponent(String(path)).replaceAll("+", " ");
+        asked.push(asks);
+        if (options?.method === "POST") shelved = true;
+        const rows = asks.includes("status=needs human") && !shelved ? [row] : [];
+        return { ok: true, text: async () => JSON.stringify({ subjects: rows, total: rows.length }) };
+    };
+    const root = document.getElementById("overviewBody");
+    const needs = () => asked.filter(path => path.includes("status=needs human")).length;
+    await viewOverview("");
+    await settle();
+    walk(root).find(node => node.tag === "details" && node.attrs.class === "why").open = true;  // a person reads why
+    onScreen.streams.overview();                   // the stream's refresh leaves the open fold as it is
+    await settle();
+    const stream = [needs(), !!byText(root, "Shelve…")];
+    byText(root, "Shelve…").fire("click");
+    const dialog = walk(document.body).find(node => node.tag === "dialog");
+    walk(dialog).find(node => node.tag === "textarea").value = "it can wait";
+    dialog.close("send");
+    await settle();
+    print({ stream, posted: asked.filter(path => path.endsWith("/actions")), after: [needs(), !!byText(root, "Shelve…")] });
+    """
+    )
+    seen = run_js(body, OVERVIEW_IMPORTS)
+    assert seen["stream"] == [1, True] and seen["posted"] == ["/datasets/d-1/actions"]
+    assert seen["after"] == [2, False]
+
+
 def test_a_health_answer_draws_the_system_section_and_asks_for_nothing() -> None:
     """The Overview says what is away from what it holds: a health check that answers after the view was drawn
     costs no request, and System never says all is well beside a banner that names a worker."""
@@ -730,7 +767,12 @@ class FakeNode {
   remove() { if (this.parent) this.parent.kids = this.parent.kids.filter(kid => kid !== this); }
   get children() { return this.kids.filter(kid => kid instanceof FakeNode); }
   get firstChild() { return this.kids[0]; }
-  querySelector(selector) { return walk(this).slice(1).find(node => (node.attrs.class || "").split(" ").includes(selector.slice(1))) || null; }
+  querySelector(selector) {
+    // `details[open]`, `details.case[open]`: a fold that is open (a test sets `open`); any other selector is a class
+    const fold = selector.startsWith("details") && selector.endsWith("[open]"), name = fold ? selector.slice(8, -6) : selector.slice(1);
+    const named = node => !name || (node.attrs.class || "").split(" ").includes(name);
+    return walk(this).slice(1).find(node => (fold ? node.tag === "details" && node.open : name) && named(node)) || null;
+  }
   querySelectorAll(selector) {
     const is = selector.startsWith(".") ? node => (node.attrs.class || "").split(" ").includes(selector.slice(1)) : node => node.tag === selector;
     return walk(this).slice(1).filter(is);
