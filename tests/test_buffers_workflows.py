@@ -5340,7 +5340,8 @@ async def test_a_host_with_1000_datasets_of_a_pool_rests_and_takes_jobs_again_in
         resting = await h.query(MiaBuffer.status)
         rested = names_scheduled((await h.fetch_history()).events)
         m.resting.clear()
-        await env.sleep(timedelta(minutes=1))
+        # to the round's next ask and no further: the test server skips no time while the jobs that follow run
+        await env.sleep(timedelta(seconds=31))
         await until(lambda: m.stages[-1:] == ["staged"], timeout=count / 2, m=m)
         await settled(h, m, timeout=60)
         state = await h.query(MiaBuffer.status)
