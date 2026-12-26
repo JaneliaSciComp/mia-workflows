@@ -23,7 +23,7 @@ import { cropsLine } from "./spec.js";
 import { api, banner, JSON_HEADERS, load, newKey, S } from "./api.js";
 import { pagedTable, pageOf } from "./table.js";
 import { cropsOf, markdown } from "./markdown.js";
-import { actionBar, askHosts, BUTTON_HELP, onScreen, sendAction, undelivered } from "./actions.js";
+import { actionBar, askHosts, askSure, BUTTON_HELP, onScreen, sendAction, undelivered } from "./actions.js";
 import { poolTable, stateOf } from "./buffers.js";
 import { chosenBox, datasetCols } from "./datasets.js";
 import { peekPanel } from "./peek.js";
@@ -314,16 +314,13 @@ function includedCard(subject, version, redraw) {
       title: BUTTON_HELP.revokeTicked,
       disabled: !!subject.asked,
       onclick: e => {
-        if (
-          !confirm(
-            `Revoke the ${plural(chosen.size, "checked dataset")}? Their staged pyramids are quarantined. All versions sharing them lose those samples and may stop serving. Nothing is deleted.`,
-          )
-        )
-          return;
-        e.target.disabled = true;
-        const records = [...chosen];
-        chosen.clear();
-        sendAction(subject, { action: "revoke", records, key: newKey() }, redraw);
+        const text = `Revoke the ${plural(chosen.size, "checked dataset")}? Their staged pyramids are quarantined. All versions sharing them lose those samples and may stop serving. Nothing is deleted.`;
+        askSure({ text, word: "Revoke", help: BUTTON_HELP.revokeTicked }, () => {
+          e.target.disabled = true;
+          const records = [...chosen];
+          chosen.clear();
+          sendAction(subject, { action: "revoke", records, key: newKey() }, redraw);
+        });
       },
     },
     "Revoke",
@@ -501,14 +498,12 @@ const cancelBack = (subject, redraw) =>
       title: BUTTON_HELP.back,
       disabled: !subject.actions.includes("cancel") || !!subject.asked,
       onclick: e => {
-        if (
-          !confirm(
-            "Go back to change the buffer? The round in progress is cancelled: its cluster jobs are killed and the work so far is not kept.",
-          )
-        )
-          return;
-        e.target.disabled = true;
-        sendAction(subject, { action: "cancel", key: newKey() }, redraw);
+        const text =
+          "Go back to change the buffer? The round in progress is cancelled: its cluster jobs are killed and the work so far is not kept.";
+        askSure({ text, word: "Cancel the round", help: BUTTON_HELP.back, stay: "Keep the round" }, () => {
+          e.target.disabled = true;
+          sendAction(subject, { action: "cancel", key: newKey() }, redraw);
+        });
       },
     },
     "← Change the buffer (cancels this round)",
@@ -1049,10 +1044,13 @@ function serveStep(pane, subject, redraw, wanted) {
             title: BUTTON_HELP.planAgain,
             disabled: !!subject.asked,
             onclick: e => {
-              if (!confirm("Plan a new version of this buffer over the datasets that are prepared now?")) return;
-              e.target.disabled = true;
-              e.target.textContent = "Planning…";
-              planRound(subject);
+              const text =
+                "Plan a new version of this buffer? It is planned over the datasets that are prepared now. Existing versions can keep serving alongside the new one.";
+              askSure({ text, word: "Plan a new version", help: BUTTON_HELP.planAgain, look: "btn primary" }, () => {
+                e.target.disabled = true;
+                e.target.textContent = "Planning…";
+                planRound(subject);
+              });
             },
           },
           subject.asked?.action === "go" ? "Planning…" : "Plan a new version",

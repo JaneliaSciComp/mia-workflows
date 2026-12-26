@@ -124,12 +124,16 @@ pre.snippet{white-space:pre-wrap;overflow-wrap:anywhere;font-family:var(--mono);
 .chosen b{font-weight:600}
 .chosen .btn{background:var(--surface)}
 .btn.danger:disabled{border-color:var(--axis);color:var(--muted)}
-dialog.ask{width:min(560px,calc(100vw - 32px));border:1px solid var(--ring);border-radius:8px;background:var(--surface);color:var(--fg);padding:16px 16px 6px}
+dialog.ask{width:min(560px,calc(100vw - 32px));border:1px solid var(--ring);border-radius:10px;background:var(--surface);color:var(--fg);padding:18px 20px 8px;box-shadow:0 12px 40px rgba(11,11,11,.28)}
+dialog.ask.sure{width:min(460px,calc(100vw - 32px))}
+dialog.ask.sure h2{margin-bottom:10px}
+dialog.ask.sure p{margin:0 0 8px;font-size:13.5px;line-height:1.5;color:var(--fg2)}
+dialog.ask.sure .actions{justify-content:flex-end;margin:16px 0 10px}
 dialog.ask.hosts{width:min(720px,calc(100vw - 32px))}
 dialog.ask .approvefor{margin:8px 0}
 dialog.ask .approvefor label{display:inline;margin:0 0 0 12px}
 table.hosts td .btn{margin-right:4px}
-dialog.ask::backdrop{background:rgba(11,11,11,.4)}
+dialog.ask::backdrop{background:rgba(11,11,11,.4);backdrop-filter:blur(2px)}
 dialog.ask h2{margin:0 0 4px;font-size:16px;font-weight:600}
 dialog.ask label{display:block;margin:4px 0}
 dialog.ask .mono{overflow-wrap:anywhere;margin-bottom:8px}
