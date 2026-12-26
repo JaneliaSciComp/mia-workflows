@@ -58,7 +58,7 @@ def _finding(raw: object) -> Finding:
     return Finding(raw["item"][:200], raw["severity"], note[:2000])
 
 
-def _verdict(data: object) -> Verdict:
+def _verdict(data: object, max_findings: int = MAX_FINDINGS) -> Verdict:
     if not isinstance(data, dict):
         raise ValueError("the verdict is not a JSON object")
     if data.get("schema_version", SCHEMA_VERSION) != SCHEMA_VERSION:
@@ -69,24 +69,48 @@ def _verdict(data: object) -> Verdict:
     if not isinstance(confidence, (int, float)) or isinstance(confidence, bool) or not 0 <= confidence <= 1:
         raise ValueError(f"confidence {confidence!r} is not a number in [0, 1]")
     findings = data.get("findings", [])
-    if not isinstance(findings, list) or len(findings) > MAX_FINDINGS:
-        raise ValueError(f"findings must be a list of at most {MAX_FINDINGS}")
+    if not isinstance(findings, list) or len(findings) > max_findings:
+        raise ValueError(f"findings must be a list of at most {max_findings}")
     summary = data.get("summary", "")
     if not isinstance(summary, str):
         raise ValueError("summary must be text")
     return Verdict(data["verdict"], float(confidence), tuple(_finding(raw) for raw in findings), summary[:4000])
 
 
-def parse_verdict(text: str) -> Verdict:
+def parse_verdict(text: str, max_findings: int = MAX_FINDINGS) -> Verdict:
     """The one verdict object in an agent's final message. Raises ValueError when there is none, or it does not
-    fit the schema: the caller records an `escalate`."""
+    fit the schema: the caller records an `escalate`. `max_findings` is how many findings it may hold: the size
+    of a set that is larger than `MAX_FINDINGS`."""
     errors = []
     for candidate in _candidates(text):
         try:
-            return _verdict(json.loads(candidate))
+            return _verdict(json.loads(candidate), max_findings)
         except (ValueError, RecursionError) as error:  # JSONDecodeError is a ValueError
             errors.append(str(error))
     raise ValueError(errors[-1] if errors else "empty message")
+
+
+def _named(items: Sequence[str]) -> str:
+    """Up to five of the items, and how many there are when there are more."""
+    shown = ", ".join(f"`{item[:80]}`" for item in items[:5])
+    return shown if len(items) <= 5 else f"{shown} ({len(items)} in all)"
+
+
+def uncovered(verdict: Verdict, crops: Sequence[str]) -> str:
+    """What keeps a crop verdict from being about its set: "" when its findings are exactly the set's crops, one
+    finding each; else a sentence that names the crops with no finding, the items that are no crop of the set and
+    the crops with more than one. A set with no crop is covered by nothing. The worker checks this, outside the
+    model: a judge that looked at part of a set, or at something else, has not judged the set."""
+    if not crops:
+        return "the evidence lists no crop, so no verdict is about this set"
+    items = [finding.item for finding in verdict.findings]
+    found = (
+        ("no finding for", [crop for crop in crops if crop not in items]),
+        ("a finding for what is no crop of the set:", list(dict.fromkeys(item for item in items if item not in crops))),
+        ("more than one finding for", [crop for crop in crops if items.count(crop) > 1]),
+    )
+    gaps = [f"{what} {_named(which)}" for what, which in found if which]
+    return "the verdict does not cover the set's crops, each once: " + "; ".join(gaps) if gaps else ""
 
 
 def worst_finding(findings: Sequence[Finding]) -> str:

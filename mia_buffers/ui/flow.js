@@ -23,7 +23,7 @@ import { cropsLine } from "./spec.js";
 import { api, banner, JSON_HEADERS, load, newKey, S } from "./api.js";
 import { pagedTable, pageOf } from "./table.js";
 import { cropsOf, markdown } from "./markdown.js";
-import { actionBar, askHosts, BUTTON_HELP, onScreen, sendAction, undelivered } from "./actions.js";
+import { actionBar, askHosts, askSure, BUTTON_HELP, onScreen, sendAction, undelivered } from "./actions.js";
 import { poolTable, stateOf } from "./buffers.js";
 import { chosenBox, datasetCols } from "./datasets.js";
 import { peekPanel } from "./peek.js";
@@ -44,6 +44,7 @@ import {
   unsavedFor,
 } from "./designer.js";
 import { latestLine, shelvedNotice, timelineCard } from "./subjects.js";
+import { loadPoolHosts, poolHosts } from "./hosts.js";
 
 let turn = 0; // the newest load of the page: one that started earlier never paints over it
 
@@ -313,16 +314,13 @@ function includedCard(subject, version, redraw) {
       title: BUTTON_HELP.revokeTicked,
       disabled: !!subject.asked,
       onclick: e => {
-        if (
-          !confirm(
-            `Revoke the ${plural(chosen.size, "checked dataset")}? Their staged pyramids are quarantined. All versions sharing them lose those samples and may stop serving. Nothing is deleted.`,
-          )
-        )
-          return;
-        e.target.disabled = true;
-        const records = [...chosen];
-        chosen.clear();
-        sendAction(subject, { action: "revoke", records, key: newKey() }, redraw);
+        const text = `Revoke the ${plural(chosen.size, "checked dataset")}? Their staged pyramids are quarantined. All versions sharing them lose those samples and may stop serving. Nothing is deleted.`;
+        askSure({ text, word: "Revoke", help: BUTTON_HELP.revokeTicked }, () => {
+          e.target.disabled = true;
+          const records = [...chosen];
+          chosen.clear();
+          sendAction(subject, { action: "revoke", records, key: newKey() }, redraw);
+        });
       },
     },
     "Revoke",
@@ -500,14 +498,12 @@ const cancelBack = (subject, redraw) =>
       title: BUTTON_HELP.back,
       disabled: !subject.actions.includes("cancel") || !!subject.asked,
       onclick: e => {
-        if (
-          !confirm(
-            "Go back to change the buffer? The round in progress is cancelled: its cluster jobs are killed and the work so far is not kept.",
-          )
-        )
-          return;
-        e.target.disabled = true;
-        sendAction(subject, { action: "cancel", key: newKey() }, redraw);
+        const text =
+          "Go back to change the buffer? The round in progress is cancelled: its cluster jobs are killed and the work so far is not kept.";
+        askSure({ text, word: "Cancel the round", help: BUTTON_HELP.back, stay: "Keep the round" }, () => {
+          e.target.disabled = true;
+          sendAction(subject, { action: "cancel", key: newKey() }, redraw);
+        });
       },
     },
     "← Change the buffer (cancels this round)",
@@ -749,6 +745,9 @@ function planStep(pane, subject, redraw, _wanted, entries) {
   const here = shown.live && stepOf(subject.stage) === "plan",
     planning = here && subject.stage === "planning";
   const plan = planning ? null : roundPlan(entries, shown.version?.id);
+  // the hosts of the plan a round waits at for its approve, filled in once the service answered
+  const hosts = here && subject.stage === "plan-review" ? el("div", { class: "empty" }, "loading…") : null;
+  if (hosts) loadPoolHosts({ spec: subject.key }).then(answer => hosts.replaceChildren(poolHosts(answer)));
   pane.replaceChildren(
     planning
       ? el(
@@ -764,6 +763,14 @@ function planStep(pane, subject, redraw, _wanted, entries) {
             el("div", { class: "md" }, ...markdown(plan.body, cropsOf(plan.body, {}))),
           )
         : el("div", { class: "empty" }, "This version's plan is not in the timeline."),
+    hosts
+      ? card(
+          "Hosts",
+          "The hosts the plan's datasets are read from, the least reliable first. It informs: the plan leaves no dataset out for its host.",
+          helpLink("#docs/guide/hosts", "Which hosts should I approve?"),
+          hosts,
+        )
+      : "",
   );
   let checking = false; // a click while the host check or its dialog is open starts nothing
   foot(
@@ -803,8 +810,10 @@ function planStep(pane, subject, redraw, _wanted, entries) {
 // What a dataset that is not on disk does, by its status on the board and in the order a round passes them.
 const DOING = {
   staging: "being staged",
-  pending: "waiting for a stage slot",
+  pending: "waiting for their turn",
   "waiting-slot": "waiting for a slot on their host",
+  "waiting-host": "waiting for a host that rests",
+  "waiting-retry": "waiting for their next attempt",
   "waiting-lock": "waiting for a lock on the raw cache",
   blocked: "waiting for room in the raw cache",
   "waiting-drop": "waiting for their files",
@@ -813,7 +822,7 @@ const DOING = {
   dropped: "left out",
 };
 // The datasets of a board that are not on disk, counted by what they do: with those on disk they add up to the
-// board. `limits`: the stage jobs a round runs at once (`sourcing` of /meta), named where datasets wait for one.
+// board. `limits`: the jobs a round runs at once (`sourcing` of /meta), named where datasets wait for their turn.
 export function restLine(board, limits) {
   const rest = board.filter(dataset => dataset.status !== "servable"),
     counts = {};
@@ -826,9 +835,11 @@ export function restLine(board, limits) {
 }
 // At the staged gate a round may still have datasets to stage: enough of the sampling weight in play has
 // finished, and the rest joins the version as it lands. In play is a dataset that waits for nothing outside the
-// round; one that waits for a slot on a host is still to be staged, as one with a job is.
+// round; one that waits for a slot on a host is still to be staged, as one with a job is. One that waits for a
+// host that rests or for its next attempt (`AGAIN`) is outside too, and is staged whatever the round does next.
 const RUNNING = new Set(["staging", "pending", "waiting-slot"]),
-  OUTSIDE = new Set(["blocked", "waiting-lock", "waiting-drop", "waiting-dataset"]);
+  AGAIN = new Set(["waiting-host", "waiting-retry"]),
+  OUTSIDE = new Set(["blocked", "waiting-lock", "waiting-drop", "waiting-dataset", ...AGAIN]);
 const stillRunning = board => board.filter(dataset => RUNNING.has(dataset.status));
 const weightOf = rows => rows.reduce((sum, dataset) => sum + (dataset.weight || 0), 0);
 // `rows`' share of the board's weight in play as a percentage, or "" for a board whose plan gives no weights
@@ -842,7 +853,11 @@ const WEIGHT_PARTS = [
   ["failed", dataset => dataset.status === "failed"],
   ["was left out", dataset => dataset.status === "dropped"],
   ["is still to be staged", dataset => RUNNING.has(dataset.status)],
-  ["waits for files, a lock or room in the raw cache", dataset => OUTSIDE.has(dataset.status)],
+  [
+    "waits for files, a lock or room in the raw cache",
+    dataset => OUTSIDE.has(dataset.status) && !AGAIN.has(dataset.status),
+  ],
+  ["waits for a host that rests or for its next attempt", dataset => AGAIN.has(dataset.status)],
 ];
 // What an approve at the gate serves: how the version's sampling weight is split (a few datasets may hold most
 // of it, so the shares are not those of the counts before them), and how many datasets are still to be staged.
@@ -909,8 +924,15 @@ async function sourceStep(pane, subject, redraw, wanted) {
     version
       ? card(
           "The datasets of this version",
-          "One row per dataset of the plan: on disk (servable), staging, blocked by quota, waiting for its files, or failed with the reason and its job.",
-          poolTable(version.id, levelsKeyOf(version)),
+          "One row per dataset of the plan: on disk (servable), staging, blocked by quota, waiting for its files, its host or its next attempt, or failed with the reason and its job.",
+          poolTable(
+            version.id,
+            levelsKeyOf(version),
+            // the round's own version: a failed dataset can be sent back to be staged again
+            shown.live && subject.actions.includes("retry")
+              ? row => sendAction(subject, { action: "retry", record: row.record, job: row.job, key: newKey() }, redraw)
+              : null,
+          ),
         )
       : el("div", { class: "empty" }, "Sourcing has not started."),
   );
@@ -1022,10 +1044,13 @@ function serveStep(pane, subject, redraw, wanted) {
             title: BUTTON_HELP.planAgain,
             disabled: !!subject.asked,
             onclick: e => {
-              if (!confirm("Plan a new version of this buffer over the datasets that are prepared now?")) return;
-              e.target.disabled = true;
-              e.target.textContent = "Planning…";
-              planRound(subject);
+              const text =
+                "Plan a new version of this buffer? It is planned over the datasets that are prepared now. Existing versions can keep serving alongside the new one.";
+              askSure({ text, word: "Plan a new version", help: BUTTON_HELP.planAgain, look: "btn primary" }, () => {
+                e.target.disabled = true;
+                e.target.textContent = "Planning…";
+                planRound(subject);
+              });
             },
           },
           subject.asked?.action === "go" ? "Planning…" : "Plan a new version",

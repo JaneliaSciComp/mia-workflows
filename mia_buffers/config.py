@@ -57,14 +57,16 @@ PREP_HUMAN_LABELS = (  # a request's actions
 # that carries a round out, and two things a stage does not say stay its refusal: a `staged` buffer whose late
 # datasets still have a job running refuses a go, and a `serving` buffer rebuilding a lost volume abandons the
 # rebuild on a go or retire. `edit` replaces the definition text where the buffer rests: no round is open and it
-# does not serve. buffer-api settles it itself, so the workflow hears of none.
+# does not serve. buffer-api settles it itself, so the workflow hears of none. `retry` sends one dataset whose
+# stage job failed back to be staged again, wherever a round's datasets are staged: it names the dataset and the
+# job that failed, and buffer-api refuses one whose job is not the failed row's.
 STAGE_ACTIONS: dict[str, tuple[str, frozenset[str]]] = {
     "new": ("not started", frozenset({"edit", "go", "retire"})),
     "planning": ("working", frozenset({"cancel", "retire", "stop"})),
     "plan-review": ("waiting", frozenset({"approve", "go", "cancel", "retire", "stop"})),
-    "sourcing": ("working", frozenset({"cancel", "dropped", "retire", "stop"})),
-    "staged": ("waiting", frozenset({"approve", "go", "dropped", "cancel", "retire", "stop"})),
-    "serving": ("done", frozenset({"go", "revoke", "retire", "dropped", "stop"})),
+    "sourcing": ("working", frozenset({"cancel", "dropped", "retry", "retire", "stop"})),
+    "staged": ("waiting", frozenset({"approve", "go", "dropped", "retry", "cancel", "retire", "stop"})),
+    "serving": ("done", frozenset({"go", "revoke", "retire", "dropped", "retry", "stop"})),
     "retired": ("done", frozenset({"edit", "go"})),
     "stopped": ("stopped", frozenset({"edit", "go", "retire"})),
     "cancelled": ("done", frozenset({"edit", "go", "retire"})),
@@ -159,7 +161,9 @@ class PathsCfg(mia_data_config.PathsCfg):
 
 
 class SourcingCfg(BaseModel):
-    parallel: int = Field(default=20, ge=1)  # stage jobs in flight per buffer
+    # stage jobs in flight for a round that takes a stage slot per dataset; a round that works its datasets
+    # from their rows runs as many as its root may run jobs (`max_concurrent_jobs`)
+    parallel: int = Field(default=20, ge=1)
     # must exist under <harness.dir>/tensorizers/; a round whose harness stages plane crops only gets muvit-2d
     tensorizer: str = "muvit-nd"
 

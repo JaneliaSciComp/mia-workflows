@@ -23,6 +23,7 @@ import {
 } from "./dom.js";
 import { api, banner, JSON_HEADERS, S } from "./api.js";
 import { pagedTable } from "./table.js";
+import { loadPoolHosts, poolHosts } from "./hosts.js";
 
 const NOT_PREPARED = "not prepared"; // mia_buffers.plan.NOT_PREPARED
 const EMPTY_POOL = "no dataset admitted"; // mia_buffers.plan: what the planner says of a pool that holds no dataset
@@ -394,8 +395,18 @@ async function planPage(state) {
     S.planError = error;
     $("planStatus").textContent = "";
     renderDesigner();
+    showPoolHosts(out ? definition() : null);
   }
   return { rows: out?.rows || [], total: out?.total || 0, out };
+}
+// The hosts of the plan's pool, asked for once for each definition that has a plan (not for each page of its
+// table); a definition with no plan shows none.
+let hostsOf; // the definition whose pool's hosts are shown, null for none
+async function showPoolHosts(text) {
+  if (text === hostsOf) return;
+  hostsOf = text;
+  const answer = text == null ? null : await loadPoolHosts({ definition: text });
+  if (hostsOf === text) $("poolHosts").replaceChildren(poolHosts(answer));
 }
 export function bindControls() {
   const drawChips = () => {

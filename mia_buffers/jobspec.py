@@ -80,6 +80,14 @@ def reads_scales(snapshot: Path) -> bool:
     return (snapshot / "src" / "mia_harness" / "scales.py").is_file()
 
 
+def keeps_blocks(snapshot: Path) -> bool:
+    """Whether `harness stage` at `snapshot` (`harness_snapshot`) takes a directory for the blocks it reads by
+    range (`--blocks`) and reports the request that ended it (`unserved`): it holds the file that says so. A
+    round asks this through its pin before it gives a stage job that directory and before it runs a failed
+    one again."""
+    return (snapshot / "src" / "mia_harness" / "STAGE_ATTEMPTS").is_file()
+
+
 def levels_key(patch: int, levels: list[int], size: dict[str, int] | None = None) -> str:
     """The staged layout's directory key of a record: a pyramid depends on its crop's edge, its size along the
     axes beyond y and x (`p256-z32-l1-2-4`; none for a plane crop) and the levels."""
@@ -144,19 +152,23 @@ def stage_job(cfg: Config, args: StageJobArgs, snapshot: Path) -> JobSpec:
     """`harness stage` on the workspace's binding, then `harness check-stage` on its output (spec §6: one job, one
     lock, one read_stage; a failed check leaves stage.json `ok: false` and fails the job): hosts exactly as given
     (none for a dropped dataset or an offline stage), the raw cache read-write unless `args.cache_writable` is
-    False, the staged directory read-write."""
+    False, the staged directory read-write. With `args.blocks` the blocks the job reads by range are kept in
+    that directory, read-write, for the dataset's next attempt."""
     if not args.out:
         raise ValueError("StageJobArgs.out is empty: the submit activity sets it to the staged directory")
     # args.levels/patch/voxel_size_nm stay on StageJobArgs for recorded histories; the plan and voxel files carry them.
     body = (
         f"harness stage {BINDING_FILE} --snippets {quote(str(snapshot))} --record {RECORD_FILE} "
-        f"--plan {PLAN_FILE} --voxel-size {VOXEL_FILE} --out {quote(args.out)} && "
-        f"harness check-stage {quote(args.out)}"
+        f"--plan {PLAN_FILE} --voxel-size {VOXEL_FILE} --out {quote(args.out)}"
+        + (f" --blocks {quote(args.blocks)}" if args.blocks else "")
+        + f" && harness check-stage {quote(args.out)}"
     )
     spec = _spec(cfg, "stage", Path(args.workspace), args.pins, body, list(args.hosts), [snapshot])
     cache = str(cfg.paths.raw_root / args.record)
     (spec.rw_mounts if args.cache_writable else spec.ro_mounts).append(cache)
     spec.rw_mounts.append(args.out)
+    if args.blocks:
+        spec.rw_mounts.append(args.blocks)
     spec.env.update(
         MIA_HARNESS_CACHE_DIR=cache,
         MIA_HARNESS_CACHE_WRITABLE="1" if args.cache_writable else "0",

@@ -42,8 +42,8 @@ BINDING = {
 }
 
 
-def _cfg(tmp_path):
-    cfg = make_cfg(tmp_path, limits={"job_bytes": 1e6})
+def _cfg(tmp_path, **more):
+    cfg = make_cfg(tmp_path, limits={"job_bytes": 1e6}, **more)
     h = cfg.harness.dir
     (h / "harness").mkdir()
     (h / "harness" / "pixi.lock").write_text("lock v1\n")
@@ -412,6 +412,26 @@ def test_judge_job_is_read_only_and_short(tmp_path):
     assert f"--model {cfg.judge.model}" in s.command and f"--max-budget-usd {cfg.judge.max_budget_usd}" in s.command
     assert "harness smoke" not in s.command and "Bash" not in s.command.split("claude -p", 1)[1]
     assert s.env["MIA_HARNESS_CACHE_DIR"] == "" and "_snapshots" not in s.command
+
+
+def test_a_named_judges_job_runs_the_program_its_workspace_holds(tmp_path):
+    gateway = {"url": "https://gateway.example.org", "key_file": "/k/key", "claude_code": "/c/claude"}
+    judge = {"judges": {"astra": {"model": "vendor/gpt 6"}}, "crops": {"mode": "shadow", "by": "astra"}}
+    cfg, ws = _cfg(tmp_path, gateway=gateway, judge=judge), _ws(tmp_path)
+    pins = _pins(cfg)
+    plain = judge_job(cfg, _args(ws, pins))  # prepared before the setting: today's judge
+    assert "claude -p" in plain.command and "judge_request.py" not in plain.command
+    (ws / "judge_request.py").write_text("")
+    s = judge_job(cfg, _args(ws, pins))
+    assert (
+        "\npython3 judge_request.py --name astra --model 'vendor/gpt 6' --max-tokens 8000 > claude.jsonl" in s.command
+    )
+    assert "claude -p" not in s.command and "tail -n 1 claude.jsonl > claude.json" in s.command
+    # the same job in every other respect: the job runner gives it the gateway and no other host
+    assert s.agent == "claude" and s.allow_hosts == [] and s.rw_mounts == [] and s.ro_mounts == plain.ro_mounts
+    assert s.walltime_min == cfg.judge.walltime_min and s.env["MIA_HARNESS_CACHE_DIR"] == ""
+    off = make_cfg(tmp_path, gateway=gateway, judge={"judges": judge["judges"]})
+    assert "claude -p" in judge_job(off, _args(ws, pins)).command  # the setting was taken back: today's judge
 
 
 COMMIT = "a" * 40

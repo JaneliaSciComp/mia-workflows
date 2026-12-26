@@ -16,6 +16,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from fnmatch import fnmatchcase
@@ -28,6 +29,7 @@ from autodev.auth import bot_login, repo_token_fn, token_fn
 from autodev.cli import _client, _setup_logging, apply_schedule, run_checks
 from autodev.github import GitHub
 from mia_core.fs import require_local_dir, require_secret_file
+from mia_core.gateway import route_problems
 from mia_core.layout import mounts
 from mia_core.registry import report_worker
 from mia_core.temporal import job_workers, until_stopped
@@ -65,11 +67,7 @@ def _csub_problems(cfg: Config, probe: Any, lsf_queues: set[str] | None) -> list
         f"package host not allowed: {host} (add it to the base policy)"
         for host in missing_hosts(cfg.network.package_hosts, list(probe.allowed_hosts))
     ]
-    if "claude" not in probe.agents:
-        problems.append(
-            'agent "claude" not permitted (broker.toml: add [agents] claude = ["api.anthropic.com", '
-            '"claude.ai", "platform.claude.com"])'
-        )
+    problems += route_problems(cfg.gateway, probe)
     every_job_env = (*HARNESS_ENV, TRANSFERS_ENV)  # the job runner sets TRANSFERS_ENV for every job
     if missing := [var for var in every_job_env if not any(fnmatchcase(var, pattern) for pattern in probe.env_allow)]:
         problems.append(
@@ -343,7 +341,7 @@ async def cmd_test_pr(cfg: Config, args: argparse.Namespace) -> int:
         activities = Activities(
             cfg,
             *clients,
-            jobs=CsubJobs(cfg.deployment, cfg.paths.state("jobs"), paths=cfg.paths),
+            jobs=CsubJobs(cfg.deployment, cfg.paths.state("jobs"), paths=cfg.paths, gateway=cfg.gateway),
             bot=await bot_login(cfg),
         )
         return await run_test_pr(activities, args.pr, Path(args.binding), args.record)
@@ -367,7 +365,7 @@ async def cmd_worker(cfg: Config, args: argparse.Namespace) -> int:
     activities = Activities(
         cfg,
         *clients,
-        jobs=CsubJobs(cfg.deployment, cfg.paths.state("jobs"), paths=cfg.paths),
+        jobs=CsubJobs(cfg.deployment, cfg.paths.state("jobs"), paths=cfg.paths, gateway=cfg.gateway),
         bot=bot,
         client=client,
         catalog_writer=writer,
@@ -431,37 +429,69 @@ async def cmd_schedule(cfg: Config, args: argparse.Namespace) -> int:
 
 
 async def cmd_collect_judge_set(cfg: Config, args: argparse.Namespace) -> int:
-    """Build a crop-judge evaluation set (spec autonomous-gates §9) from the rounds a human already labelled: for
-    the newest human verdict on each crop set in the registry, the round's crop and verify workspaces still on disk
-    become `<dir>/<item>/evidence/` through the worker's own builder, and expected.json carries the human verdict and
-    the category `<modality family>/<label kind>`. Rounds whose workspaces are gone are listed as skipped."""
+    """Build a crop-judge evaluation set, `Layout.judge_set(<set>)`, from rounds whose crop and verify workspaces
+    are still on disk: the crop sets a person gave a verdict on, or with `--judged <n>` the newest n the live crop
+    judge judged, with a person's verdict or none. A person's verdict on a snippet PR head is the verdict on the
+    crop set made from that head. An item is `<set>/<item>/evidence/`, built by the function a
+    round builds its judge's evidence with, and `expected.json`: the person's newest verdict (`verdict`, null
+    where there is none), the category `<modality family>/<label kind>`, the dataset, the evidence's digest, the
+    presented one (what a judge program sends of it) and, where an assessment of the live judge has that
+    evidence's digest, what it said then (`judged_then`). A set that is collected again keeps a verdict a person
+    gave an item. Rounds whose workspaces are gone are listed as skipped."""
     from mia_core.judge.evidence import build as build_evidence
     from mia_core.judge.policy import set_commit
+    from mia_core.judge.request import presented_digest
     from mia_core.judge.schema import prompt_text
     from mia_core.registry import Registry
     from mia_core.untrusted import read_untrusted
 
-    from .gallery import gallery_files
+    from .activities import installation_words
+    from .gallery import crop_evidence
 
     if cfg.service is None:
-        print("service.url is not set: no registry to read the human verdicts from", file=sys.stderr)
+        print("service.url is not set: no registry to read the verdicts from", file=sys.stderr)
         return 1
-    out = Path(args.dir)
+    out = cfg.paths.judge_set(args.set)
     out.mkdir(parents=True, exist_ok=True)
-    rows = Registry.from_config(cfg.service).assessments(subject_kind="crop_set", gate="crops", limit=1000)
-    newest: dict[str, dict] = {}
-    for row in rows:  # newest first
-        if str(row.get("by", "")).startswith("human:") and row.get("verdict") in ("approve", "reject"):
-            newest.setdefault(row["subject"]["ref"], row)
-    made = 0
-    for ref, row in list(newest.items())[: args.limit]:
+    registry = Registry.from_config(cfg.service)
+    rows: list[dict] = []
+    while True:  # the newest first, a thousand at a time, which is the most the route gives
+        page = registry.assessments(gate="crops", limit=1000, before=rows[-1]["id"] if rows else None)
+        rows += page
+        if len(page) < 1000 or len(rows) >= 50_000:
+            break
+    person: dict[str, dict] = {}  # the newest verdict a person gave each crop set
+    on_head: dict[str, dict] = {}  # snippets commit (12 hex digits) -> the newest a person gave that PR head
+    judged: dict[str, list[dict]] = {}  # what the live judge said of each set, the newest first
+    for row in rows:
+        subject = row.get("subject") or {}
+        kind, ref, by = subject.get("kind"), str(subject.get("ref") or ""), str(row.get("by", ""))
+        human = by.startswith("human:") and row.get("verdict") in ("approve", "reject")
+        if kind == "crop_set" and human:
+            person.setdefault(ref, row)
+        elif kind == "crop_set" and by == "judge":
+            judged.setdefault(ref, []).append(row)
+        elif kind == "pr_head" and human:
+            on_head.setdefault(ref[:12], row)
+
+    def said_by_a_person(ref: str) -> dict | None:
+        """A person's verdict on the set: one given the set, else one given the snippet PR head it was made
+        from, where the verdict on a new snippet's crops is recorded."""
+        return person.get(ref) or on_head.get((set_commit(ref) or ("",))[0])
+
+    with_verdict = [ref for ref in dict.fromkeys([*person, *judged]) if said_by_a_person(ref)]
+    chosen = list(judged)[: args.judged] if args.judged is not None else with_verdict[: args.limit]
+    made, rejected, verdicts = 0, 0, 0
+    datasets: set[int] = set()
+    for ref in chosen:
         round_id, _, test_id = ref.partition(":")
         issue_match, commit = re.match(r"i(\d+)-", round_id), set_commit(test_id)
         if not issue_match or not commit:
             print(f"skipped {ref}: not a round's crop set")
             continue
         sha12, attempt = commit  # a job's workspace is <kind>-<attempt>, and the kind ends with the whole commit
-        round_ws = cfg.paths.round(int(issue_match.group(1)), round_id)
+        dataset = int(issue_match.group(1))
+        round_ws = cfg.paths.round(dataset, round_id)
         crop_ws = next(iter(sorted(round_ws.glob(f"crop-{sha12}*-{attempt}"))), None)
         verify_ws = next(iter(sorted(round_ws.glob(f"verify-{sha12}*-{attempt}"))), None)
         record_file = cfg.paths.state("rounds") / round_id / "record.yaml"
@@ -475,33 +505,105 @@ async def cmd_collect_judge_set(cfg: Config, args: argparse.Namespace) -> int:
                 for crop in verify.get("crops") or []
                 if crop.get("ok")
             ]
-            files = gallery_files(crop_ws, verify_ws, verified)
+            crops, items = crop_evidence(crop_ws, verify_ws, verified, record_file, installation_words(cfg))
         except (OSError, ValueError, KeyError) as error:
             print(f"skipped {ref}: {type(error).__name__}: {error}")
             continue
-        binding = yaml.safe_load(files.pop("binding.yaml")) or {}
-        binding.pop("reasons", None)
+        binding = yaml.safe_load(items["binding.yaml"]) or {}  # bytes the builder dumped
         record = yaml.safe_load(record_file.read_text()) or {}
         family = ((record.get("imaging") or {}).get("modality") or ["unknown"])[0]
         kinds = sorted({str(label.get("segmentation_type") or "unknown") for label in binding.get("labels") or []})
         category = f"{family}/{'+'.join(kinds) or 'none'}"
-        crops = "\n".join(f"- `{crop['crop_id']}`" for crop in verified) or "(no verified crop)"
         item = out / ref.replace(":", "_").replace("/", "_")
-        build_evidence(
-            item,
-            f"{prompt_text('crops')}\n# The crops in this set\n\n{crops}\n",
-            {**files, "binding.yaml": yaml.safe_dump(binding, sort_keys=False).encode(), "record.yaml": record_file},
-            author_workspace=round_ws / "match-1",
-        )
-        (item / "expected.json").write_text(
-            json.dumps(
-                {"verdict": row["verdict"], "category": category, "by": row["by"], "subject": ref, "at": row["at"]}
-            )
-        )
-        print(f"{item.name}\t{category}\t{row['verdict']}\t{len(verified)} crops")
-        made += 1
-    print(f"{made} items in {out}")
+        try:
+            before = json.loads((item / "expected.json").read_text())
+        except (OSError, ValueError):
+            before = {}
+        built = build_evidence(item, f"{prompt_text('crops')}\n{crops}", items, author_workspace=round_ws / "match-1")
+        said = said_by_a_person(ref) or (before if before.get("verdict") else {})  # a verdict given here stays
+        expected = {
+            "verdict": said.get("verdict"),
+            "category": category,
+            "by": said.get("by"),
+            "subject": ref,
+            "at": said.get("at"),
+            "dataset": dataset,
+            "evidence_digest": built.digest,
+            "presented_digest": presented_digest(built.dir),
+        }
+        then = next((row for row in judged.get(ref, []) if row.get("evidence_digest") == built.digest), None)
+        if then is not None:  # the live judge's answer on exactly this evidence
+            expected["judged_then"] = {key: then.get(key) for key in ("verdict", "confidence", "model", "at")}
+        (item / "expected.json").write_text(json.dumps(expected))
+        print(f"{item.name}\t{category}\t{expected['verdict'] or 'no verdict'}\t{len(verified)} crops")
+        made, datasets = made + 1, datasets | {dataset}
+        rejected, verdicts = rejected + (expected["verdict"] == "reject"), verdicts + bool(expected["verdict"])
+    print(
+        f"{made} items in {out}: {rejected} rejected by a person, {verdicts} with a person's verdict, "
+        f"of {len(datasets)} datasets"
+    )
     return 0
+
+
+async def cmd_judge_compare(cfg: Config, args: argparse.Namespace) -> int:
+    """Run each named judge over each item of an evaluation set and report them against a person's verdict
+    (`mia_data.compare`). `current` is the judge of the `judge` block, any other name one of `judge.judges`.
+    Every run is a job of this service, charged to the budget root `judge-set:<set>`; a run that is kept and
+    whose model, question, presented evidence and program are the same is not made again, unless `--again`.
+    `--expect <item> approve|reject` writes a person's verdict on an item instead, names the item's evidence and
+    no judge's answer, and makes the report again. The report is `report.md` in the set."""
+    from autodev.jobs import CsubJobs
+    from mia_core.registry import Registry
+
+    from . import compare
+
+    set_dir = cfg.paths.judge_set(args.set)
+    report = set_dir / "report.md"
+    # each judge's model as it is set now: a kept run of another model is in no figure of the report
+    configured = {compare.CURRENT: cfg.judge.model, **{name: judge.model for name, judge in cfg.judge.judges.items()}}
+    if not compare.items(set_dir):
+        print(f"{set_dir} holds no item: `collect-judge-set {args.set}` makes the set", file=sys.stderr)
+        return 1
+    if args.expect:
+        item, verdict = args.expect
+        try:
+            if verdict not in ("approve", "reject"):
+                raise ValueError(f"a person's verdict is approve or reject, not {verdict!r}")
+            evidence = compare.expect(set_dir, item, verdict)
+        except ValueError as error:
+            print(error, file=sys.stderr)
+            return 1
+        report.write_text(compare.render(compare.summarize(set_dir, configured)))
+        print(f"{item}: a person's {verdict}\nits evidence: {evidence}\nthe report was made again: {report}")
+        return 0
+    unknown = [name for name in args.judge if name != compare.CURRENT and name not in cfg.judge.judges]
+    if unknown or not args.judge or cfg.service is None:
+        said = (
+            f"no judge of judge.judges is named {', '.join(unknown)}"
+            if unknown
+            else "name the judges to run: --judge current, --judge <a name of judge.judges>"
+            if not args.judge
+            else "service.url is not set: no budget to charge the runs to"
+        )
+        print(said, file=sys.stderr)
+        return 1
+    judges = {name: configured[name] for name in args.judge}
+    pairs = compare.due(set_dir, judges, args.again)
+    print(f"{len(pairs)} runs due of {len(compare.items(set_dir)) * len(judges)}")
+    jobs = CsubJobs(cfg.deployment, cfg.paths.state("jobs"), paths=cfg.paths, gateway=cfg.gateway)
+    nonce = str(time.time()) if args.again else ""  # a run made anew is another job than the one kept
+    missed = await compare.run_due(cfg, jobs, Registry.from_config(cfg.service), args.set, pairs, judges, nonce)
+    text = compare.render(compare.summarize(set_dir, configured))
+    report.write_text(text)
+    print(text, end="")
+    return 1 if missed else 0
+
+
+def _set_name(name: str) -> str:
+    """An evaluation set's name as an argument: one name, which the layout places."""
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name):
+        raise argparse.ArgumentTypeError(f"{name!r} is no set's name: letters, digits, . _ - (a set is no path)")
+    return name
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -521,10 +623,20 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("schedule", help="manage the poll Schedule").add_argument("action", choices=["apply"])
     collect = sub.add_parser(
         "collect-judge-set",
-        help="build a crop-judge evaluation set from the rounds a human labelled (`mia judge eval`)",
+        help="build a crop-judge evaluation set from the crop sets a person or the live judge gave a verdict on",
     )
-    collect.add_argument("dir")
-    collect.add_argument("--limit", type=int, help="at most N crop sets")
+    collect.add_argument("set", type=_set_name, help="the set's name: it lies under the work root")
+    collect.add_argument("--limit", type=int, help="at most N crop sets with a person's verdict")
+    collect.add_argument("--judged", type=int, help="the newest N crop sets the live judge judged, in their place")
+    compare = sub.add_parser(
+        "judge-compare", help="run named judges over an evaluation set, as jobs, and report them against a person"
+    )
+    compare.add_argument("set", type=_set_name, help="the set's name, as `collect-judge-set` was given it")
+    compare.add_argument("--judge", action="append", default=[], help="`current` or a name of judge.judges; repeat")
+    compare.add_argument("--again", action="store_true", help="run the named judges anew, whatever is kept")
+    compare.add_argument(
+        "--expect", nargs=2, metavar=("ITEM", "VERDICT"), help="write a person's verdict (approve or reject) on an item"
+    )
     args = parser.parse_args(argv)
     cfg = load_config(args.config)
     _setup_logging(cfg, args.cmd if args.cmd == "worker" else None)
@@ -536,6 +648,7 @@ def main(argv: list[str] | None = None) -> int:
         "test-pr": cmd_test_pr,
         "schedule": cmd_schedule,
         "collect-judge-set": cmd_collect_judge_set,
+        "judge-compare": cmd_judge_compare,
     }
     return asyncio.run(commands[args.cmd](cfg, args))
 

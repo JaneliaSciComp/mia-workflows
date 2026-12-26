@@ -4,7 +4,7 @@ import json
 from datetime import UTC, datetime
 
 from mia_buffers.config import RepairCfg
-from mia_buffers.models import MAX_POLL_MINUTES
+from mia_buffers.models import MAX_POLL_MINUTES, PARKED
 from mia_buffers.repair import (
     ALL_KINDS,
     SNIPPETS,
@@ -741,6 +741,12 @@ def test_a_row_that_failed_for_another_reason_than_its_job_is_not_sighted():
     assert sighted(row={"status": "servable"}) is None
 
 
+def test_a_dataset_that_waits_for_a_host_or_for_its_next_attempt_is_not_sighted():
+    """The row of a dataset that is staged again links the job that gave up, and calls for nobody."""
+    for status in PARKED:
+        assert sighted(row={"status": status}) is None
+
+
 def test_only_the_newest_version_is_read_once_it_went_on():
     for kind in ("sourcing", "planning", "retired"):
         assert sighted(version={"latest_event": {"kind": kind}}) is None
@@ -892,3 +898,10 @@ def test_a_record_stop_with_a_pull_request_waits_for_the_catalog_then_runs_again
     )
     assert stopped("no class is named", waits_for="record")[1][0]["do"] == "needs"
     assert stopped("no class is named", waits_for="record", fix_pr="12")[1][0]["do"] == "needs"  # no number
+
+
+def test_a_gateway_that_does_not_take_the_key_is_a_finding_that_holds_every_subject():
+    text = "the model gateway refuses the installation's key"
+    found = service_findings(HEALTHY, {}, [], "b" * 40, False, QUEUES, NOW, gateway=text)
+    assert found == [{"id": "gateway", "text": text, "kinds": [*ALL_KINDS, SNIPPETS]}]
+    assert service_findings(HEALTHY, {}, [], "b" * 40, False, QUEUES, NOW, gateway=None) == []

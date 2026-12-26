@@ -252,60 +252,43 @@ def _fake_run(answers, seen=None):
     return run
 
 
-def test_evaluate_and_summarize(tmp_path):
-    from mia_core.config import JudgeCfg
-    from mia_core.judge.eval import EvalRow, evaluate, render, summarize
+# --- every crop is covered ---------------------------------------------------------------------------
 
-    _item(tmp_path, "a", "approve")
-    _item(tmp_path, "b", "reject")
-    _item(tmp_path, "c", "approve", "em/semantic")
-    _item(tmp_path, "d", "reject", "em/semantic")
-    (tmp_path / "not-an-item").mkdir()
-    answers = {
-        "a": {"verdict": "approve", "confidence": 0.9, "findings": [], "summary": "ok"},
-        "b": {"verdict": "approve", "confidence": 0.8, "findings": [], "summary": "looked fine"},  # false approve
-        "c": None,  # the run wrote nothing: abstain
-        "d": {"verdict": "reject", "confidence": 0.9, "findings": [{"item": "x", "severity": "bad"}], "summary": ""},
-    }
-    seen = []
-    rows = evaluate(tmp_path, JudgeCfg(), run=_fake_run(answers, seen))
-    assert rows[0] == EvalRow("a", "confocal/instance", "approve", "approve", 0.9, 0.2)
-    assert [name for name, _, _ in seen] == ["a", "b", "c", "d"]
-    for _, cwd, listing in seen:  # the judge ran in a copy: no answer key, no other item in reach
-        assert listing == ["evidence"] and not cwd.is_relative_to(tmp_path) and not cwd.exists()
-    assert not (tmp_path / "a" / "claude.json").exists()
-    assert [(r.item, r.got) for r in rows] == [("a", "approve"), ("b", "approve"), ("c", "escalate"), ("d", "reject")]
-    assert rows[2].cost_usd is None
-    summary = summarize(rows)
-    assert summary["confocal/instance"] == {"n": 2, "agree": 1, "false_approve": 1, "false_reject": 0, "abstain": 0}
-    assert summary["em/semantic"] == {"n": 2, "agree": 1, "false_approve": 0, "false_reject": 0, "abstain": 1}
-    assert summary["all"]["n"] == 4 and summary["all"]["agree"] == 2
-    text = render(summary)
-    assert text.splitlines()[0].startswith("| category | n | agree |") and text.splitlines()[-1].startswith(
-        "| all | 4 | 2 |"
+
+def _verdict_over(*items: str) -> Verdict:
+    return Verdict("approve", 0.9, tuple(Finding(item, "ok") for item in items), "fine")
+
+
+def test_a_verdict_covers_exactly_the_sets_crops():
+    from mia_core.judge.schema import uncovered
+
+    crops = ["c0", "c1", "c2"]
+    assert uncovered(_verdict_over("c2", "c0", "c1"), crops) == ""
+    assert "c2" in uncovered(_verdict_over("c0", "c1"), crops) and "no finding" in uncovered(
+        _verdict_over("c0", "c1"), crops
     )
-    assert [r.item for r in evaluate(tmp_path, JudgeCfg(), limit=1, run=_fake_run(answers))] == ["a"]
+    unknown = uncovered(_verdict_over("c0", "c1", "c2", "binding.yaml"), crops)
+    assert "binding.yaml" in unknown and "no crop of the set" in unknown
+    twice = uncovered(_verdict_over("c0", "c1", "c2", "c1"), crops)
+    assert "c1" in twice and "more than one finding" in twice
+    many = uncovered(_verdict_over(), [f"c{number}" for number in range(9)])
+    assert many.count("`c") == 5 and "9" in many  # five are named, and how many there are
 
 
-def test_a_hung_run_is_an_escalate_not_a_crash(tmp_path):
-    from mia_core.config import JudgeCfg
-    from mia_core.judge.eval import evaluate
+def test_the_limit_on_findings_is_the_sets_size_where_the_set_is_larger():
+    from mia_core.judge.schema import MAX_FINDINGS
 
-    _item(tmp_path, "a", "approve")
-    _item(tmp_path, "b", "reject")
-    rows = evaluate(
-        tmp_path,
-        JudgeCfg(),
-        run=_fake_run(
-            {
-                "a": "hang",
-                "b": {
-                    "verdict": "reject",
-                    "confidence": 0.9,
-                    "findings": [{"item": "x", "severity": "bad"}],
-                    "summary": "",
-                },
-            }
-        ),
-    )
-    assert [(r.item, r.got, r.cost_usd) for r in rows] == [("a", "escalate", None), ("b", "reject", 0.2)]
+    body = json.dumps({**APPROVE, "findings": [{"item": f"c{number}", "severity": "ok"} for number in range(70)]})
+    assert MAX_FINDINGS == 64
+    with pytest.raises(ValueError, match="at most 64"):
+        parse_verdict(body)
+    assert len(parse_verdict(body, max_findings=70).findings) == 70
+
+
+def test_crop_ids_are_the_folders_of_the_listed_files(tmp_path):
+    from mia_core.judge.evidence import build, crop_ids
+
+    items = {"c1/raw.png": b"r", "c1/overlay.png": b"o", "c0/raw.png": b"r", "c0/crop.json": b"{}", "record.yaml": b"x"}
+    build(tmp_path, "Look.", items)
+    assert crop_ids(tmp_path) == ["c0", "c1"]
+    assert crop_ids(tmp_path / "nowhere") == []

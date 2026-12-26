@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 import re
 import shlex
 from collections.abc import Callable, Sequence
@@ -303,6 +302,7 @@ class AgentJobs:
             sleep,
             poll_s,
             paths=cfg.paths,
+            gateway=cfg.gateway,
         )
 
     async def submit(
@@ -313,7 +313,7 @@ class AgentJobs:
         agent_cfg = self.cfg.agent
         job_key = f"issue-{issue}-{check_key(key)}-r{round_number}"
 
-        # built lazily: the broker is probed and the API key read only when no id file exists
+        # built lazily: the broker is probed only when no id file exists
         async def build_spec() -> jobs.JobSpec:
             policy_hosts = (await asyncio.to_thread(self.jobs.client.probe)).allowed_hosts
             return jobs.JobSpec(
@@ -329,10 +329,7 @@ class AgentJobs:
                     *(mount.removesuffix(":ro") for mount in agent_cfg.extra_mounts),  # Config guarantees ":ro"
                     *([str(evidence)] if (evidence := evidence_folder(self.cfg, issue)) is not None else []),
                 ],
-                env={
-                    USER_AGENT_ENV: self.cfg.network.user_agent,  # for the `harness` commands the agent runs
-                    **({"ANTHROPIC_API_KEY": os.environ[agent_cfg.api_key_env]} if agent_cfg.api_key_env else {}),
-                },
+                env={USER_AGENT_ENV: self.cfg.network.user_agent},  # for the `harness` commands the agent runs
                 prompt_file="prompt.md",
                 transcript_file=TRANSCRIPT_FILE,
             )
@@ -356,7 +353,6 @@ class AgentJobs:
                 allow_hosts=[],
                 agent="claude",
                 ro_mounts=[],
-                env={"ANTHROPIC_API_KEY": os.environ[agent_cfg.api_key_env]} if agent_cfg.api_key_env else {},
                 prompt_file=f"{EVIDENCE_DIR}/{QUESTION_FILE}",
                 transcript_file=TRANSCRIPT_FILE,
             )

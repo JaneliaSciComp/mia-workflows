@@ -453,6 +453,16 @@ def test_no_dataset_admitted(spec):
     assert plan.errors == ["no dataset admitted"]
 
 
+def test_a_pool_over_the_limit_is_refused_with_the_number(spec_2d, monkeypatch):
+    """A round's state holds every dataset's row and is one Temporal payload: a pool it could not hold is
+    refused where it is planned, before a round exists."""
+    monkeypatch.setattr("mia_buffers.plan.MAX_POOL", 1)
+    plan = build_plan(spec_2d, "h", None, records())
+    assert plan.errors == ["the pool holds 2 datasets and a round holds at most 1: narrow the selection"]
+    monkeypatch.setattr("mia_buffers.plan.MAX_POOL", 2)
+    assert build_plan(spec_2d, "h", None, records()).valid
+
+
 def test_markdown_has_one_row_per_admitted_record_and_errors_first(spec, spec_2d):
     plan = build_plan(spec_with(spec, **{"select.where.annotations.source": "any"}), "h", "abc", records())
     text = plan.render_markdown()

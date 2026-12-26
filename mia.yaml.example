@@ -22,8 +22,9 @@ sandbox_dir: ../agentic-sandbox/scripts
 # Temporal, the workflow engine. On a dev host `managed: true` makes `mia up` run a local dev server from
 # `state_dir` (SQLite: host-local disk, refused on a network fs; logs/ and bin/temporal live there too). For an
 # external Temporal, omit `managed` and `state_dir`. $TEMPORAL_ADDRESS overrides `address`. Each service names its
-# own namespace under `services`. `poll_minutes` is a round's first wait for a lock or quota someone else holds
-# (it doubles each try, up to 30 minutes) and how often mia-data looks at the snippet pull requests.
+# own namespace under `services`. `poll_minutes` is the first wait of a round's timed looks, such as a dataset round's
+# for a lock someone else holds (it doubles each try, up to 30 minutes), and how often mia-data looks at the snippet
+# pull requests. A dataset of a buffer round that waits for its turn is looked at every 30 seconds.
 temporal:
   managed: true
   state_dir: /scratch/mia/temporal
@@ -31,6 +32,7 @@ temporal:
   poll_minutes: 2
   # max_activities: 32   # activities a worker runs at once; one that publishes or submits holds a place meanwhile
   # max_awaits: 100      # cluster jobs a worker waits for at once: at least the jobs its requests may run together
+  # max_turns: 100       # buffer rounds the buffers worker waits with for their turn: at least the rounds that source
   # ui_url: https://host.example.org:8443   # the Temporal web UI; the buffers page links each dataset's workflow
 
 # GitHub: who the services act as, and the repos every service reads. `auth: token` runs as you with
@@ -144,6 +146,15 @@ csub:
   # ssh_key: ~/.ssh/csub_ed25519
   # run_dir: /scratch/<user>
 
+# A model gateway (LiteLLM or another that speaks Anthropic's API), for agent jobs that run on a key of the gateway
+# and not on the account's Claude login. `url` is https, a host name and optionally a port, with no path. `key_file` holds the key
+# (chmod 600, alone in its directory). `claude_code` is Claude Code's program, a file named `claude`, alone in its
+# directory. Both directories are outside the home directory and under a root csub lets a job mount.
+# gateway:
+#   url: https://gateway.example.org
+#   key_file: /srv/mia/gateway-key/key
+#   claude_code: /srv/mia/claude-code/claude
+
 # buffer-api (`mia-buffers serve`) and its clients. The port is required in `url`. `token_file` holds the worker
 # token its write routes need (chmod 600; `mia init-token` creates it). buffer-api also reaches Temporal (the
 # `temporal.address` above), on mia-buffers' namespace and on that of the service whose app is mia-data: an action
@@ -155,8 +166,9 @@ service:
   token_file: ~/.config/mia/service-token
 
 # Per disk root: how much the shared caches may hold. The buffers worker's keeper evicts free assets (unreferenced,
-# unused for `hold_hours`) until a root is under its quota minus `headroom_bytes`; 0 = unlimited. `raw_bytes` is
-# paths.raw_root, `staged_bytes` is paths.staged_root. Older .building-* directories are removed on the same pass.
+# unused for `hold_hours`; a raw cache also as soon as its record has a staged pyramid) until a root is under its
+# quota minus `headroom_bytes`; 0 = unlimited. `raw_bytes` is paths.raw_root, `staged_bytes` is paths.staged_root.
+# Older .building-* directories are removed on the same pass.
 # `headroom_bytes` is also the room the share itself keeps: no dataset job and no stage job is started while the
 # filesystem of a root that jobs fill has less free, whatever the quotas are (0 turns this off).
 # The raw quota is where staging waits and the keeper evicts, not a ceiling: a dataset is `blocked` while the raw
@@ -211,6 +223,11 @@ judge:
   min_confidence: 0.6
   crops: {mode: "off", max_reworks: 1}
   review: {mode: "off"}
+  # With a `gateway` block, a named judge: one request to a model with the whole evidence. `crops.by` gives the
+  # crops gate of live rounds to one; left out, the judge above looks at the crops.
+  # crops: {mode: shadow, max_reworks: 1, by: candidate}
+  # judges:
+  #   candidate: {model: <a name the gateway lists>}
 
 # Per request, and the operator's switches (autonomous-gates spec). `pause`: `mia pause` and `mia resume` flip it;
 # every worker re-reads it before each job and a paused round stops at its next job. `quarantine_days`: a revoked
@@ -223,7 +240,7 @@ judge:
 autonomy:
   pause: false
   quarantine_days: 30
-  price_factor: 0.1
+  price_factor: 1.0
   root:
     max_usd: 100
     max_fetch_bytes: 500e9
@@ -239,9 +256,8 @@ services:
   # check-run names that must be present and green before a merge; `trusted_bots` are GitHub App slugs whose `go`,
   # `/approve` and `/revise` count. Under `agent`: the model, the job's shape (walltime <= 60 lands in the short
   # queue; mem_mb under one slot keeps the job at 1 slot), the hosts it may reach, extra read-only mounts and PATH
-  # entries for its tests, how many revisions it gets, an optional `max_budget_usd` passed to claude -p, and
-  # `api_key_env` to bill an API key instead of a login (`mia up` refuses a service that sets it: give the account
-  # a Claude login).
+  # entries for its tests, how many revisions it gets, and `max_budget_usd` passed to claude -p (required with a
+  # `gateway` block).
   autodev:
     app: autodev
     temporal: {namespace: default}
@@ -264,7 +280,6 @@ services:
       path_prepend: []
       max_revisions: 3
       # max_budget_usd: 5
-      api_key_env: null
 
   # autodev on mia-snippets: the same app writing reader snippets.
   snippets:
@@ -285,7 +300,7 @@ services:
   # round's crop pictures from its workspace under paths.work_root). `crops`: the round's set
   # (`per_round`, reviewed and, approved, saved) and the hand-run `test-pr` command's `test_per_round`.
   # `agent` is the match agent: its walltime is
-  # limits.job_walltime_min, and autodev's allow_hosts, extra_mounts and api_key_env are not accepted here. `evaluate` is a switch for the evaluate job after cropping; nothing runs behind it yet.
+  # limits.job_walltime_min, and autodev's allow_hosts and extra_mounts are not accepted here. `evaluate` is a switch for the evaluate job after cropping; nothing runs behind it yet.
   mia-data:
     app: mia-data
     temporal: {namespace: mia-data}
@@ -304,7 +319,8 @@ services:
   # mia-buffers: training buffers. `buffers_repo` names the buffer and request workflows (its name is in their ids
   # and budget roots; they are created and run on the page, and no issue is written); `datasets_repo` is mia-data's
   # `data_repo`.
-  # `sourcing`: stage jobs in flight per buffer (`parallel`), and the tensorizer under <harness.dir>/tensorizers/.
+  # `sourcing`: the tensorizer under <harness.dir>/tensorizers/. A buffer runs as many stage jobs at once as its
+  # root may run jobs (`autonomy.root.max_concurrent_jobs`).
   mia-buffers:
     app: mia-buffers
     temporal: {namespace: mia-buffers}
@@ -312,5 +328,4 @@ services:
       buffers_repo: JaneliaSciComp/mia-buffers
       datasets_repo: JaneliaSciComp/mia-workflow-data
     sourcing:
-      parallel: 20
       tensorizer: muvit-nd

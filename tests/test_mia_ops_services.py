@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from mia_core.gateway import GatewayDown, GatewayRefused
 from mia_core.hosts import allowed_patterns
 from mia_ops import services
 from mia_ops.manifest import load_manifest
@@ -19,9 +20,18 @@ API_URL = "http://buffer-host.example.org:8765"
 
 
 def write_mia_yaml(
-    tmp_path, address="localhost:7233", managed=True, token_mode=0o600, local_root=None, csub=None, url=API_URL
+    tmp_path,
+    address="localhost:7233",
+    managed=True,
+    token_mode=0o600,
+    local_root=None,
+    csub=None,
+    url=API_URL,
+    gateway=None,
 ):
-    """A mia.yaml; `local_root=""` leaves the key out; `csub` is the text of a csub block."""
+    """A mia.yaml; `local_root=""` leaves the key out; `csub` is the text of a csub block, `gateway` that of a
+    gateway block, with which each autodev has the budget a gateway requires."""
+    budget = ", agent: {max_budget_usd: 5}" if gateway else ""
     (tmp_path / "token").write_text("t" * 64)
     (tmp_path / "token").chmod(token_mode)
     (tmp_path / "harness").mkdir(exist_ok=True)
@@ -36,11 +46,13 @@ def write_mia_yaml(
         f"paths: {{{paths}}}\nharness: {{dir: {tmp_path}/harness}}\n"
         f"service: {{url: {url}, token_file: {tmp_path}/token}}\n"
         "services:\n"
-        "  autodev: {app: autodev, github: {repo: o/r}, temporal: {namespace: autodev}}\n"
-        "  snippets: {app: autodev, github: {repo: o/s2}}\n"
+        f"  autodev: {{app: autodev, github: {{repo: o/r}}, temporal: {{namespace: autodev}}{budget}}}\n"
+        f"  snippets: {{app: autodev, github: {{repo: o/s2}}{budget}}}\n"
         "  mia-data: {app: mia-data, github: {data_repo: o/d}, temporal: {namespace: mia-data}}\n"
         "  mia-buffers: {app: mia-buffers, github: {buffers_repo: o/b, datasets_repo: o/d}, "
-        "temporal: {namespace: mia-buffers}}\n" + (f"csub: {csub}\n" if csub else "")
+        "temporal: {namespace: mia-buffers}}\n"
+        + (f"csub: {csub}\n" if csub else "")
+        + (f"gateway: {gateway}\n" if gateway else "")
     )
     return tmp_path / "mia.yaml"
 
@@ -329,13 +341,9 @@ def test_up_refuses_without_prerequisites(tmp_path, fake, missing):
     assert not tmux_calls(fake, "new-session")
 
 
-def test_up_refuses_api_key_env_and_missing_secret(tmp_path, fake):
+def test_up_refuses_missing_secret(tmp_path, fake):
     s = make_stack(tmp_path)
     svc = s.services["autodev"]
-    svc.cfg.agent.api_key_env = "KEY"
-    with pytest.raises(SystemExit, match="api_key_env"):
-        services.service_up(svc, s, Temporal(s))
-    svc.cfg.agent.api_key_env = None
     svc.cfg.github.token_file = None
     with pytest.raises(SystemExit, match="token_file"):
         services.service_up(svc, s, Temporal(s))
@@ -762,3 +770,150 @@ def test_run_dir_is_host_local(tmp_path, fake, monkeypatch):
     s = make_stack(tmp_path, csub=f"{{run_dir: {tmp_path}/run}}")
     with pytest.raises(SystemExit, match="csub.run_dir"):
         services.service_up(s.services["autodev"], s, Temporal(s))
+
+
+GATEWAY = "{url: 'https://gateway.example.org', key_file: /keys/mia/key, claude_code: /programs/cc/claude}"
+MODELS = ["sonnet", "opus"]  # what the services of `write_mia_yaml` name
+
+
+@pytest.fixture
+def gated(tmp_path, tmp_path_factory, fake):
+    """A stack with a gateway that `mia up` accepts: the key and Claude Code's program, each alone in a directory
+    of a share that is outside home and that the base policy lets a job mount."""
+    share = tmp_path_factory.mktemp("share")
+    key, program = share / "gateway-key" / "key", share / "claude-code" / "claude"
+    for path, mode in ((key, 0o600), (program, 0o755)):
+        path.parent.mkdir()
+        path.write_text("#!/bin/sh\n")
+        path.chmod(mode)
+    key.parent.chmod(0o700)
+    (tmp_path / ".config/csub/broker.toml").write_text(f'[broker]\nallowed_roots = ["{share}"]\n')
+    block = f"{{url: 'https://gateway.example.org', key_file: {key}, claude_code: {program}}}"
+    return SimpleNamespace(stack=make_stack(tmp_path, gateway=block), share=share, key=key, program=program)
+
+
+def problems(gated, listed=lambda gateway: MODELS):
+    return services.gateway_problems(gated.stack, listed)
+
+
+def test_a_sound_gateway_has_no_problem(gated):
+    assert problems(gated) == []
+    assert services.gateway_problems(make_stack(gated.stack.manifest.path.parent)) == []  # and none without one
+
+
+def _linked(gated):
+    gated.key.rename(gated.share / "elsewhere")
+    gated.key.symlink_to(gated.share / "elsewhere")
+
+
+def _policy(gated, more):
+    base = gated.stack.manifest.csub.base_policy
+    base.write_text(base.read_text() + more)
+
+
+@pytest.mark.parametrize(
+    ("broken", "said"),
+    [
+        (lambda g: g.key.chmod(0o644), "mode 644"),
+        (lambda g: g.key.unlink(), "key_file"),
+        (_linked, "regular file"),
+        (lambda g: g.key.parent.chmod(0o750), "mode 750"),
+        (lambda g: (g.key.parent / "note").write_text("x"), "nothing but the key"),
+        (lambda g: g.program.unlink(), "claude_code"),
+        (lambda g: g.program.chmod(0o644), "executable"),
+        (lambda g: (g.program.parent / "other").write_text("x"), "nothing but the program"),
+        (lambda g: (g.share / ".git").write_text("gitdir: elsewhere"), "checkout"),
+        (lambda g: _policy(g, '\n[agents]\nclaude = ["api.anthropic.com"]\n'), "[agents]"),
+        (lambda g: _policy(g, "\n[queues.big]\nnode_slots = 48\n"), "node_slots"),
+        (lambda g: g.stack.manifest.csub.base_policy.write_text('[broker]\nallowed_roots = ["/elsewhere"]\n'), "allowed_roots"),
+    ],
+)  # fmt: skip
+def test_what_mia_up_refuses_about_a_gateway(gated, broken, said):
+    broken(gated)
+    found = problems(gated)
+    assert found and any(said in problem for problem in found), found
+
+
+def test_a_key_directory_that_hands_its_group_to_new_files_is_closed_all_the_same(gated):
+    """A shared file system makes every new directory setgid, so `mkdir` under `umask 077` gives mode 2700:
+    nobody but the owner gets in."""
+    gated.key.parent.chmod(0o2700)
+    assert problems(gated) == []
+
+
+def test_a_gateway_directory_under_home_is_refused(gated, monkeypatch):
+    monkeypatch.setenv("HOME", str(gated.share))
+    assert any("home" in problem for problem in problems(gated))
+
+
+def test_a_gateway_directory_inside_a_directory_jobs_are_given_is_refused(tmp_path, tmp_path_factory, fake):
+    work = tmp_path / "w" / "gateway-key"
+    work.mkdir(parents=True)
+    block = f"{{url: 'https://gateway.example.org', key_file: {work}/key, claude_code: /programs/cc/claude}}"
+    found = services.gateway_problems(make_stack(tmp_path, gateway=block), lambda gateway: MODELS)
+    assert any("work_root" in problem for problem in found), found
+
+
+def test_a_model_the_gateway_does_not_list_is_refused_by_its_setting(gated):
+    found = problems(gated, lambda gateway: ["opus"])
+    assert all("agent.model 'sonnet'" in problem for problem in found), found
+    # every service that runs a job on it: the buffers worker's agent runs on the judge's model
+    assert [problem.split(":")[0] for problem in found] == ["autodev", "snippets", "mia-data"]
+
+
+def test_a_named_judges_model_is_one_the_gateway_lists():
+    from mia_core.config import JudgeCfg
+
+    judge = JudgeCfg(model="opus", judges={"astra": {"model": "vendor/gpt"}, "second": {"model": "opus"}})
+    cfg = SimpleNamespace(agent=SimpleNamespace(model="opus"), judge=judge)
+    service = SimpleNamespace(name="mia-data", app=SimpleNamespace(package="mia_data"), cfg=cfg)
+    found = services._model_problems(SimpleNamespace(services={"mia-data": service}), ["opus"])
+    assert found == ["mia-data: judge.judges.astra.model 'vendor/gpt' is not a model the gateway lists"]
+
+
+def test_a_key_the_gateway_refuses_stops_mia_up_and_a_gateway_that_is_down_does_not(gated, capsys):
+    def refuses(gateway):
+        raise GatewayRefused("gateway.example.org answered 401")
+
+    def down(gateway):
+        raise GatewayDown("gateway.example.org gave no model list (URLError)")
+
+    assert any("answered 401" in problem for problem in problems(gated, refuses))
+    assert problems(gated, down) == [] and "no model list" in capsys.readouterr().err
+
+
+def test_the_gateway_is_not_asked_while_its_key_file_is_unsound(gated):
+    gated.key.chmod(0o644)
+    assert problems(gated, lambda gateway: pytest.fail("asked")) != []
+
+
+def test_up_stops_on_a_gateway_problem_before_anything_starts(gated, fake):
+    gated.key.chmod(0o644)
+    with pytest.raises(SystemExit, match="mode 644"):
+        services.service_up(gated.stack.service("mia-data"), gated.stack, Temporal(gated.stack))
+    assert tmux_calls(fake, "new-session") == []
+
+
+def test_only_the_buffers_worker_is_given_the_key_and_the_gateways_host(gated, fake, monkeypatch):
+    monkeypatch.setattr(services, "models", lambda gateway: MODELS)
+    for name in ("mia-buffers", "mia-data"):
+        assert services.service_up(gated.stack.service(name), gated.stack, Temporal(gated.stack)) == 0
+    given = f"--ro {gated.key.parent}"
+    assert given in worker_command(fake, "mia-buffers") and "--allow gateway.example.org" in worker_command(
+        fake, "mia-buffers"
+    )
+    assert given not in worker_command(fake, "mia-data") and "gateway.example.org" not in worker_command(
+        fake, "mia-data"
+    )
+
+
+def test_up_puts_the_gateways_host_into_the_policy(tmp_path, fake):
+    stack = make_stack(tmp_path, gateway=GATEWAY)
+    assert all(svc.cfg.gateway.host == "gateway.example.org" for svc in stack.services.values())
+    assert allowed_patterns(services.ensure_policy(stack).parent)[-1] == "gateway.example.org"
+
+
+def test_up_refuses_a_base_policy_that_opens_a_model_host(tmp_path, fake):
+    (tmp_path / ".config/csub/broker.toml").write_text('[broker]\nallowed_hosts = ["api.anthropic.com"]\n')
+    with pytest.raises(SystemExit, match=r"csub\.base_policy.*api\.anthropic\.com"):
+        services.ensure_policy(make_stack(tmp_path, gateway=GATEWAY))

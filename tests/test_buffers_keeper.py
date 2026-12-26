@@ -48,6 +48,33 @@ def test_raw_eviction_spares_a_record_with_a_round_open():
     assert plan_evictions(rows, quota_bytes=5, headroom_bytes=0, hold_s=0, now=100, in_round={"rec"}, kind="raw") == []
 
 
+def test_raw_data_is_free_as_soon_as_its_record_has_a_pyramid():
+    """A round filled the raw cache within a day: every download was used lately, and staging waited on the quota."""
+    now = 10_000.0
+    rows = [
+        {"key": "staged", "data": {"state": "ready", "bytes": 40, "last_used": now - 10}, "refs": []},
+        {"key": "older", "data": {"state": "ready", "bytes": 40, "last_used": now - 20}, "refs": []},
+        {"key": "not-staged", "data": {"state": "ready", "bytes": 40, "last_used": now - 30}, "refs": []},
+    ]
+    rules = {"hold_s": 3600, "now": now, "in_round": set(), "kind": "raw"}
+    assert free_assets(rows, **rules) == []
+    assert [row["key"] for row in free_assets(rows, staged={"staged", "older"}, **rules)] == ["older", "staged"]
+    picked = plan_evictions(rows, quota_bytes=100, headroom_bytes=0, staged={"staged", "older"}, **rules)
+    assert [row["key"] for row in picked] == ["older"]  # 120 live → 80: the one used last stays
+    assert free_assets(rows, staged={"staged"}, **{**rules, "in_round": {"staged"}}) == []  # its round is open
+    assert free_assets(rows, staged={"staged"}, **{**rules, "kind": "staged"}) == []  # a pyramid is held as before
+
+
+def test_raw_data_a_person_placed_is_never_evicted():
+    placed = {"manual://rec/a.tif": {"size": 10, "source": "manual"}, "https://h/b.tif": {"source": "download"}}
+    rows = [
+        {"key": "rec", "data": {"state": "ready", "bytes": 10, "last_used": 0, "files": placed}, "refs": []},
+        {"key": "other", "data": {"state": "ready", "bytes": 10, "last_used": 0, "files": {"u": {"source": "x"}}}},
+    ]
+    rules = {"hold_s": 0, "now": 1e9, "in_round": set(), "kind": "raw", "staged": {"rec", "other"}}
+    assert [row["key"] for row in plan_evictions(rows, quota_bytes=5, headroom_bytes=0, **rules)] == ["other"]
+
+
 def test_evict_refuses_paths_outside_the_roots(tmp_path):
     inside, outside = tmp_path / "raw" / "rec", tmp_path / "elsewhere"
     inside.mkdir(parents=True)

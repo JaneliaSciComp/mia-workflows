@@ -91,6 +91,14 @@ member). Only a file taken whole lands in the raw cache, where later jobs find i
 record; and a dataset whose files a person placed by hand is staged from the cache with no network. The path of
 one record, the caps and what a rebuild reads: the Reference, Sourcing on demand.
 
+**A buffer keeps trying for its data.** A stage job that gives up on a host that did not answer (a dropped
+connection, a timeout, a server error, a rate limit that outlasts the job) does not fail its dataset. The round
+stages the dataset again by itself: after an hour, then 6 hours, a day, 3 days, and every 7 days from then on, for
+as long as the version lives. Each attempt goes on from the blocks the last one read. The version is approved and
+serves meanwhile, and the dataset joins it when it lands. A host whose jobs keep giving up on it rests: it gets
+one job at a time until a job is served again. A dataset that failed for another reason is staged again from the
+page (*Try again*) once the cause is over. The Reference, A dataset that is staged again.
+
 **A crop has a size along every axis of its data.** The catalog's dimensionalities are 2D, 2D+t, 3D and 3D+t, and
 a spec names a patch block for each it selects: `3D: {z: 32, y: 256, x: 256}` gives crops 32 planes deep,
 `3D+t: {t: 8, z: 32, y: 256, x: 256}` crops of 8 consecutive frames, and a block that names neither gives planes,
@@ -101,7 +109,7 @@ one range per split, along the axis with the most room (runs of frames of a long
 stack, bands of rows of a single image), so no two splits share a voxel. A buffer may hold several
 dimensionalities; every sample has the buffer's axes, a shallower crop being one voxel along the axis it lacks,
 and a trainer draws one dimensionality at a time. What each dimensionality stages, as a table: the Developer
-guide, Follow a buffer.
+guide, Storage layout and performance.
 
 **A stage reads and writes little.** Crops are placed at random, each by itself, and a stage job reads from the
 source the box of each crop at each level and no more; a staged chunk (one plane of patch × patch voxels) holds the
@@ -162,11 +170,18 @@ Agents are untrusted code driven by text from issues, so they never run on the h
 - The **orchestrator** (Temporal dev server and worker) runs inside [agentic-sandbox](https://github.com/JaneliaSciComp/agentic-sandbox),
   which gives it read-only access to the code and config, read-write access only to its own state and work
   directories, and a network allowlist (GitHub and Temporal only).
-- Each agent round is submitted to LSF as a job through [csub](https://github.com/krokicki/csub) (`csub submit --claude`).
-  The job runs Claude Code in its own sandbox, bound read-write to just its round directory, with a network allowlist
-  limited to Anthropic and package hosts. It never gets a GitHub credential or the worker's token.
+- Each agent round is submitted to LSF as a job through [csub](https://github.com/saalfeldlab/csub). The job runs
+  Claude Code in its own sandbox, bound read-write to just its round directory, with a network allowlist limited
+  to the model's host and the hosts the round was given. It never gets a GitHub credential or the worker's token.
+- An agent job reaches its **model** in one of two ways, which the installation chooses. On the account's Claude
+  Code login (`csub submit --agent claude`), csub binds the login into the job and lets it reach Anthropic's
+  hosts. Through a **model gateway** (the `gateway` block of `mia.yaml`), a server that holds the vendors' keys
+  and answers for a key of its own, the job holds nothing of the login: it reads the gateway's key from a file in
+  a read-only directory and reaches the gateway's host and no vendor's. The key is in no job request, no
+  environment a job is submitted with and no command line. Setting one up: the Administrator guide, Run agents on
+  a gateway's key.
 - A **csub broker** on the host, running with the user's policy (`broker.toml`: allowed hosts, allowed roots,
-  `allow_claude`), is what actually submits the jobs. The sandboxed worker can only ask it. `mia up` starts each
+  the agent modes it permits), is what actually submits the jobs. The sandboxed worker can only ask it. `mia up` starts each
   broker on a policy it generates (`csub.policy_dir/broker.toml`): the operator's file plus every host approved in
   buffer-api's ledger (the operator's file is never written). A host is approved for one dataset or for all
   datasets, on the page or, where the installation turns it on, automatically for one dataset; a dataset's jobs

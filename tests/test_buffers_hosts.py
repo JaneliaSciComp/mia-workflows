@@ -3,12 +3,13 @@ import re
 import socket
 import subprocess
 import sys
+from dataclasses import replace
 
 import pytest
 import yaml
 
 from mia_buffers.hosts import RAW_GITHUB, HostCheck, upgrade_rows
-from mia_core.hosts import generate_policy
+from mia_core.hosts import VENDOR_HOSTS, generate_policy
 from mia_data.config import NetworkCfg
 from tests.test_buffers_config import make_cfg
 from tests.test_core_hosts import SHORTHAND_IPS
@@ -404,3 +405,49 @@ def test_the_upgrade_gives_a_dataset_no_name_its_jobs_were_not_given():
     named = {"rec-c": ["z.dl.example.org", "*.dl.example.org"], "rec-d": ["y.dl.example.org", "*.dl.example.org"]}
     rows = upgrade_rows(lines, {}, needed, lambda kind, number: ["rec-a"], {"rec-c", "rec-d"}, named=named)
     assert [(row["host"], row["record"]) for row in rows] == [("y.dl.example.org", "rec-d")]
+
+
+def gated(plain: HostCheck) -> HostCheck:
+    """The check of an installation whose agents go through a gateway at gateway.example.org."""
+    return replace(plain, gateway="gateway.example.org")
+
+
+def test_the_gateways_host_and_the_vendors_are_never_approved(tmp_path):
+    plain = check(tmp_path)
+    hosts = gated(plain)
+    assert hosts.never_approved("gateway.example.org") == "is the model gateway's host"
+    assert hosts.never_approved("*.example.org") == "covers the model gateway's host"
+    assert hosts.never_approved("example.org") == "covers the model gateway's host"
+    assert hosts.never_approved("api.openai.com") == "is a model vendor's host"
+    assert hosts.never_approved("*.anthropic.com") == "covers a model vendor's host"
+    assert hosts.never_approved("data.example.org") is None  # beside the gateway, not above it
+    for host in ("gateway.example.org", "api.openai.com", "example.org"):
+        assert plain.never_approved(host) is None  # an installation with no gateway
+
+
+def test_no_row_makes_the_gateways_host_usable_for_a_dataset(tmp_path):
+    plain = check(tmp_path)
+    hosts = gated(plain)
+    base = hosts.base_patterns()
+    for rows in ([row("gateway.example.org", "")], [row("*.example.org", "")], [row("gateway.example.org", "rec")]):
+        assert hosts.usable("rec", ["gateway.example.org"], rows, base) == []
+    # a name that would be given as a pattern over the gateway's host is not given either
+    assert hosts.usable("rec", ["data.example.org"], [row("*.example.org", "")], base) == []
+    assert hosts.usable("rec", ["data.example.org"], [row("data.example.org", "")], base) == ["data.example.org"]
+    assert plain.usable("rec", ["gateway.example.org"], [row("gateway.example.org", "")], base) == [
+        "gateway.example.org"
+    ]
+
+
+def test_the_gateways_host_is_missing_for_nobody(tmp_path):
+    hosts = gated(check(tmp_path))
+    assert hosts.missing({"gateway.example.org": ["rec"], "data.example.org": ["rec"]}, []) == {
+        "data.example.org": ["rec"]
+    }
+
+
+def test_from_config_closes_the_model_hosts_only_with_a_gateway(tmp_path):
+    gateway = {"url": "https://gateway.example.org", "key_file": "/keys/mia/key", "claude_code": "/programs/cc/claude"}
+    closed = HostCheck.from_config(make_cfg(tmp_path, gateway=gateway)).closed_hosts
+    assert closed == ("gateway.example.org", *VENDOR_HOSTS)
+    assert HostCheck.from_config(make_cfg(tmp_path)).closed_hosts == ()

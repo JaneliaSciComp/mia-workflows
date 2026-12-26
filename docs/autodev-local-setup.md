@@ -35,6 +35,9 @@ Run these from a Janelia cluster submit host.
    Check with `csub probe`.
 5. **Claude login** for your account: `claude auth login`. Check:
    `csub submit --agent claude --walltime 5 --wait -- claude -p "Reply OK" --model sonnet` prints `OK`.
+   An installation can run its agent jobs on a model gateway's key in place of the login (a `gateway` block in
+   `mia.yaml`; the policy's `[agents]` table is then empty): the Administrator guide in the page's Docs tab, Run
+   agents on a gateway's key.
 6. **A GitHub repo** you can write to, to hold test issues. The default in the example config is this repo.
 
 ## Steps
@@ -125,6 +128,5 @@ Logs: worker logs are in `<state_dir>/logs`, the broker log in `<state_dir>-host
   hosts need to be in `agent.allow_hosts`. Nothing installs them for you.
 - **The Temporal dev server is unauthenticated.** Anyone with a login on the host can signal or terminate
   workflows, so don't run this on a shared host.
-- **`agent.api_key_env` is refused** by `mia up` for now. Use a Claude login.
 - **No cancel command.** `temporal workflow terminate -w <id>` stops a workflow but leaves its job running. Also
   run `csub kill <job>`.

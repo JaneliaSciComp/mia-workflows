@@ -77,6 +77,12 @@ def test_a_fix_may_not_add_a_comment_or_a_second_document():
     assert refusal("a: [unclosed\n") == "the fixed record is not one YAML mapping"
 
 
+def test_a_fix_may_not_add_what_has_the_shape_of_a_credential():
+    """The catalog is public and the fixed record is committed as the debugger wrote it."""
+    keyed = fixed(URL_LINE, f"download_url: {NEW_URL}?token=sk-TESTKEY0000000000000000")
+    assert refusal(keyed) == "the fixed record adds what has the shape of a credential"
+
+
 def test_a_link_with_a_fragment_is_no_comment():
     check_fix(SOURCE, fixed(URL_LINE, f"download_url: {NEW_URL}#files"), LINK)
 

@@ -6,7 +6,7 @@ from __future__ import annotations
 import logging
 import shutil
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from pathlib import Path
 
 log = logging.getLogger(__name__)
@@ -34,19 +34,36 @@ def _quarantined(data: dict, quarantine_s: float, now: float) -> bool:
     return bool(data.get("quarantined")) and _bytes(data, "quarantined_at") + quarantine_s > now
 
 
+def _placed(data: dict) -> bool:
+    """Whether a raw row holds a file a person placed: it exists nowhere else, so no quota removes it."""
+    files = data.get("files")
+    return isinstance(files, dict) and any(
+        isinstance(entry, dict) and entry.get("source") == "manual" for entry in files.values()
+    )
+
+
 def free_assets(
-    assets: list[dict], *, hold_s: float, now: float, in_round: set[str], kind: str, quarantine_s: float = 0
+    assets: list[dict],
+    *,
+    hold_s: float,
+    now: float,
+    in_round: set[str],
+    kind: str,
+    quarantine_s: float = 0,
+    staged: Collection[str] = (),
 ) -> list[dict]:
-    """The rows nothing needs: no buffer references them, they are `ready`, unused for `hold_s`, not under
-    quarantine, and (raw) their record has no round open (`in_round`). Least recently used first."""
+    """The rows nothing needs: no buffer references them, they are `ready`, unused for `hold_s` and not under
+    quarantine. A raw row is a record's download, which only a stage reads: it is free as soon as the record has
+    a pyramid (`staged`), however lately it was used, and never while its record has a round open (`in_round`)
+    or it holds a file a person placed. Least recently used first."""
     free = [
         row
         for row in assets
         if not row.get("refs")
         and (data := row.get("data") or {}).get("state") == "ready"
-        and _last_used(data) + hold_s < now
+        and (_last_used(data) + hold_s < now or (kind == "raw" and row.get("key") in staged))
         and not _quarantined(data, quarantine_s, now)
-        and not (kind == "raw" and row.get("key") in in_round)
+        and not (kind == "raw" and (row.get("key") in in_round or _placed(data)))
     ]
     return sorted(free, key=lambda row: _last_used(row["data"]))
 
@@ -61,13 +78,16 @@ def plan_evictions(
     in_round: set[str],
     kind: str,
     quarantine_s: float = 0,
+    staged: Collection[str] = (),
 ) -> list[dict]:
     """The free rows to evict, oldest first, until the kind is under its quota minus the headroom; none when the
     quota is 0 (unlimited)."""
     if quota_bytes <= 0:
         return []
     remaining, target, picked = live_bytes(assets), quota_bytes - headroom_bytes, []
-    free = free_assets(assets, hold_s=hold_s, now=now, in_round=in_round, kind=kind, quarantine_s=quarantine_s)
+    free = free_assets(
+        assets, hold_s=hold_s, now=now, in_round=in_round, kind=kind, quarantine_s=quarantine_s, staged=staged
+    )
     for row in free:
         if remaining <= target:
             break
@@ -97,6 +117,22 @@ def evict_path(path: Path, roots: tuple[Path, ...]) -> bool:
     resolved.rename(aside)
     shutil.rmtree(aside)
     return True
+
+
+BLOCK_DAYS = 30  # how long the blocks kept for a dataset's next attempt stay after a job was last given them
+
+
+def kept_blocks(held: Path) -> list[tuple[Path, int, float]]:
+    """(directory, bytes, when a job was last given it) of each dataset's kept blocks under `held`, a round's
+    blocks directory (`Layout.blocks`); none when the round kept no blocks."""
+    if not held.is_dir():
+        return []
+    found = []
+    for entry in sorted(held.iterdir()):
+        if entry.is_dir():
+            size = sum(path.stat().st_size for path in entry.rglob("*") if path.is_file())
+            found.append((entry, size, entry.stat().st_mtime))
+    return found
 
 
 def stale_builds(assets: list[dict], finished: Callable[[str], bool]) -> list[tuple[str, str, str]]:

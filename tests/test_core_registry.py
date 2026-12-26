@@ -136,7 +136,7 @@ def test_buffer_lifecycle_calls():
     assert seen[0].method == "GET" and seen[0].url.path == "/records" and seen[0].url.params["ref"] == "f" * 40
     reg.put_buffer_dataset("b 1", "rec/x", "fetching", job="j1")
     assert seen[1].method == "PUT" and seen[1].url.raw_path == b"/buffers/b%201/datasets/rec%2Fx"
-    assert json.loads(seen[1].read()) == {"status": "fetching", "reason": "", "job": "j1", "at": None}
+    assert json.loads(seen[1].read()) == {"status": "fetching", "reason": "", "job": "j1", "at": None, "host": ""}
     reg.event("b", "serving", issue=2, detail="2 of 2")
     assert seen[2].method == "POST" and seen[2].url.path == "/buffers/b/events"
     assert json.loads(seen[2].read()) == {"kind": "serving", "issue": 2, "detail": "2 of 2"}
@@ -178,7 +178,11 @@ def test_put_keeper():
 
 def test_assessment_budget_and_volume_paths():
     seen = []
-    reg = Registry("http://svc", "t", transport=transport(seen, body={"ok": True, "assessments": [], "volumes": []}))
+    reg = Registry(
+        "http://svc",
+        "t",
+        transport=transport(seen, body={"ok": True, "assessments": [], "volumes": [], "hosts": [], "state": "open"}),
+    )
     reg.put_assessment({"id": "a1", "gate": "crops"})
     reg.assessments(subject_kind="artifact", subject_ref="art1")
     reg.assessments(by="judge", before="a0", limit=5)
@@ -191,6 +195,12 @@ def test_assessment_budget_and_volume_paths():
         {"job-2": ["files.example.org"]},
         waiter=("data-ns", "data/7"),
     )
+    waits = [{"reservation": "job-2", "hosts": ["files.example.org"], "weight": 2.0, "record": "r/stage"}]
+    reg.open_turns("o/r#7", "round-1", 3, waits, left=["job-1"], whole=True)
+    reg.turn("o/r#7", "round-1", 3, {"max_concurrent_jobs": 20}, skip=["job-9"])
+    reg.turn_started("o/r#7", "round-1", "job-2")
+    reg.release("o/r#7", "job-2")
+    reg.reservation("o/r#7", "job-2")
     reg.delete_volume("b", "rec/v0.zarr")
     reg.volumes("b")
     assert [(r.method, r.url.raw_path.decode()) for r in seen] == [
@@ -200,6 +210,11 @@ def test_assessment_budget_and_volume_paths():
         ("POST", "/budgets/o%2Fr%237/reserve"),
         ("POST", "/budgets/o%2Fr%237/settle"),
         ("POST", "/budgets/o%2Fr%237/room"),
+        ("POST", "/budgets/o%2Fr%237/turns"),
+        ("POST", "/budgets/o%2Fr%237/turn"),
+        ("POST", "/budgets/o%2Fr%237/started"),
+        ("POST", "/budgets/o%2Fr%237/release"),
+        ("POST", "/budgets/o%2Fr%237/reservation"),
         ("DELETE", "/buffers/b/volumes/rec%2Fv0.zarr"),
         ("GET", "/buffers/b/volumes"),
     ]

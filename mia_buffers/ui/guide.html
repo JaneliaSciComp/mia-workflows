@@ -193,6 +193,11 @@ what they need. <b>Check again</b> refreshes the request without starting work.<
   crop set.
 </p>
 <p>
+  The crop judge is an agent that reads a crop set's pictures and records with tools. An installation that runs
+  its models through a gateway can name another judge for the crops: one request to a model, which holds the
+  question and every file of the set. An assessment names the model that gave it.
+</p>
+<p>
   Some sources need a new or corrected reader. The system can ask the autodev workflow to propose changes in the
   snippets repository. It may still need a person to review or resolve a problem. The dataset timeline explains what
   is waiting.
@@ -585,6 +590,24 @@ and record the shortfall. Meeting a percentage alone does not establish scientif
   as unfinished.
 </p>
 <p>
+  A dataset whose host did not answer is <b>staged again</b>, by itself. Its row reads
+  <code>waiting-retry</code> with the attempt, the host and the time of the next attempt, or
+  <code>waiting-host</code> while its host rests. The waits grow from an hour to a week and never end, each
+  attempt goes on from what the last one fetched, and the dataset joins the version when it lands, before or
+  after your approval. Such rows count on neither side, and you do not have to act on them.
+</p>
+<p>
+  A dataset that <b>failed</b> for another reason stays failed. Its row links the job, which says why. Once
+  the cause is over, <b>Try again</b> beside the job stages the dataset again in a new job, which goes on from
+  what the failed one fetched. The repair agent presses it for you when its diagnosis says that the failure
+  was passing or was the installation's own. A failed row with no job has nothing to try again: the next version
+  of the buffer stages that dataset.
+</p>
+<p>
+  A version stages its datasets again when its round began on a harness that keeps what a job fetched. On an
+  older version, <b>Try again</b> leaves an entry that says so, and a new version stages the dataset.
+</p>
+<p>
   Set <code>ready.finished_weight</code> to 1 to wait until no record is being staged or waiting for a job slot,
   <b>not</b> to require every record. Check the Source rows for any outstanding waits.
 </p>
@@ -776,6 +799,29 @@ Check coverage: a group below its floor can stop serving. To omit a source only 
 <tr><td>Use additional prepared datasets with the same buffer definition.</td><td><b>Plan a new version</b> creates a new buffer plan. Training does not switch IDs automatically. To change the selection rules instead, clone the buffer definition.</td></tr>
 <tr><td>Finish an experiment.</td><td><b>Retire</b> closes every version of the buffer to training jobs and releases their storage references. It works from any state: a round in progress is cancelled first, and a buffer with nothing to release is marked retired. It does not delete files still shared with other buffers.</td></tr>
 </tbody></table>
+<h3 id="guide-where-the-ai-models-run">Where the AI models run</h3>
+<p>
+  Several steps are the work of an AI agent: matching a dataset to a reader, writing a reader, briefing the next
+  round, judging crops and diagnosing a failure. Each agent runs as a job on the cluster, in a sandbox, and asks a
+  model for its answers.
+</p>
+<p>An installation reaches its models in one of two ways:</p>
+<ul>
+  <li><b>On a login.</b> The jobs use the installation's Claude Code login and talk to Anthropic.</li>
+  <li><b>Through a model gateway.</b> A gateway is a server that holds the keys of the model vendors and answers
+  requests for one key of its own. The jobs hold that key alone and talk to the gateway. They reach no vendor
+  directly, and nothing of a personal login is inside a job.</li>
+</ul>
+<p>
+  The page works the same either way. A gateway can offer models of several vendors, which is how an installation
+  can give the crops to another judge. Every assessment and every agent's job record names the model that
+  answered.
+</p>
+<p>
+  If the gateway does not answer, or refuses the installation's key, no agent can work. <a href="#overview">Overview</a>
+  then says so as a problem of the installation, and the repair agent leaves every dataset, request and buffer
+  alone until the gateway answers again. An administrator resolves it; there is nothing to decide on a dataset.
+</p>
 
 
 <h2 id="chapter-guide-8">8. Troubleshooting and reproducibility</h2>
@@ -844,7 +890,7 @@ current versions. On a request this also repeats work for prepared records.</li>
   about ten minutes later. Where the repair agent is set not to act, press <b>Resume</b>.
 </p>
 <p>
-  On <a href="#hosts">Hosts</a>, check the approval scope, recent transfers and failures. Select a host to see
+  On <a href="#hosts">Hosts</a>, check the approval scope, recent transfers and reliability. Select a host to see
   which datasets need it. If automatic approval is enabled, some names still require a decision, including
   patterns and hosts that were withdrawn. Check the
   <a href="#docs/reference/automatic-approval">approval rules and exceptions</a> before acting.
@@ -856,6 +902,24 @@ current versions. On a request this also repeats work for prepared records.</li>
   the host this dataset waits for, and the host's page lists the waiting jobs. Nothing needs to be done: the job
   goes on when another job ends. The host's page also says which limit the host has learned from how long its
   jobs had to wait, and why.
+</p>
+<p>
+  A host whose jobs keep giving up on it <b>rests</b>: it gets one job at a time, with a growing wait between
+  them, until a job is served again. Its jobs cell says so, and the host's page says since when and when the next
+  job may start. Nothing needs to be done: the datasets that read from it wait, and go on when the host answers.
+  A buffer's dataset that waits for such a host reads <code>waiting-host</code> on the Source step, with a link
+  to the host's page.
+</p>
+<p>
+  The <b>reliable</b> column says how a host has answered over the last seven days, as one percentage: the share
+  of the attempts sent to it that it answered. A request that is tried again counts once for each try. An attempt
+  the host dropped, refused, timed out on or answered with a server error counts against it. One it answered with
+  "try again later" or "not found" does not: the host was there. A host with fewer than 20 attempts in the week
+  has no figure. Beside the figure, <b>given up</b> counts the requests of the week that were never served,
+  however often they were tried. The same figure is on the Hosts
+  page, on a host's own page with one figure for each day, in the dialog that asks which hosts to approve, and
+  under a buffer's plan, where the hosts of the plan's datasets are listed with the least reliable first. The
+  figure informs you. Nothing is planned, started or held back by it.
 </p>
 <p>
   Approval is a security decision. Every dataset's jobs can reach a host approved for all datasets, so

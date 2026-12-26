@@ -23,8 +23,8 @@ Trust boundaries:
   the agent's prompt.
 - Agent commits touching `.github/` are refused.
 - Permanent failures stop the round immediately; transient GitHub/csub/git errors retry for up to 6 h.
-- Agent summaries and log tails are posted with secret-shaped strings (`sk-ant-…`, `ghp_…`, JWTs, the worker's
-  own GitHub token) replaced by `[redacted]`; that is a pattern filter, not a guarantee.
+- Agent summaries and log tails are posted with secret-shaped strings (a model key `sk-…`, a GitHub token, a JWT, the
+  worker's own GitHub token) replaced by `[redacted]`; that is a pattern filter, not a guarantee.
 - The Temporal dev server's gRPC port and web UI are unauthenticated: anyone with a login on the host can start,
   signal or terminate workflows. Run autodev on a host you don't share with untrusted users.
 
@@ -86,10 +86,12 @@ systemd on a cluster-attached host) is [`docs/deployment.md`](../docs/deployment
 2. **Broker policy** (`~svc/.config/csub/broker.toml`): `[agents] claude = ["api.anthropic.com", "claude.ai", "platform.claude.com"]`;
    `allowed_hosts` ⊇ `agent.allow_hosts`; `allowed_roots` contains `paths.work_root`; the CPU `[queues.<name>]`
    tables and `cpu_short_queue`/`cpu_default_queue` are named after queues `bqueues` lists (at Janelia `short` and
-   `local`; a made-up name fails every submit with `No such queue`). Config rejects GitHub
-   hosts in `agent.allow_hosts`, and `agent.extra_mounts` must be absolute and end in `:ro`.
-3. **Claude** for the service account: `claude auth login` as that account (a team seat).
-   `agent.api_key_env` is refused by `mia up` for now.
+   `local`; a made-up name fails every submit with `No such queue`). `agent.extra_mounts` must be absolute and
+   end in `:ro`.
+3. **Claude** for the service account: `claude auth login` as that account (a team seat). Or a model gateway:
+   with a `gateway` block in `mia.yaml` every agent job runs on the gateway's key, read from a file, and holds
+   nothing of a login; the policy's `[agents]` table is then empty (the Administrator guide in the page's Docs
+   tab, Run agents on a gateway's key).
 4. **GitHub App** owned by the org, installed on the repo, permissions: Contents RW, Pull requests RW, Issues
    RW, Checks R, Commit statuses R, Metadata R. **Not** Workflows, **not** Administration. Private key at
    `~svc/.config/autodev/app.pem` (mode 600); `github.auth: app`, `app_id`, `installation_id`,
@@ -112,11 +114,11 @@ over the gate's evidence. It earns authority in three steps, per gate, and nothi
    pushed head (a PR comment headed "Review judge", no `/approve` line), mia-data's crop judge after each passing set
    (a comment under the crop table). Both write an assessment `by: judge`; the person's verdict still decides. Watch the
    **Decisions** tab of the buffers page: per gate, how many subjects were judged and whether the newest human verdict
-   agrees. Build an evaluation set from the human-reviewed rounds on disk and score the judge offline:
+   agrees. Build an evaluation set from the judged rounds on disk and run the judge over it, as jobs:
 
    ```
-   pixi run mia exec mia-data collect-judge-set /path/to/eval-crops
-   pixi run mia judge eval crops /path/to/eval-crops            # per category: agree, false approve, false reject, abstain
+   pixi run mia exec mia-data collect-judge-set eval-crops --judged 60
+   pixi run mia exec mia-data judge-compare eval-crops --judge current   # per category: agrees, false approvals, false rejections, abstains
    ```
 
    Twenty live rounds without a false approval, and none on the evaluation set, is the bar the spec sets; no

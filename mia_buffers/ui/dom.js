@@ -24,6 +24,18 @@ export const fmtBytes = b => {
 };
 export const short = (s, n) => (s ? String(s).slice(0, n || 8) : "");
 export const pct = x => (x * 100).toFixed(x && x < 0.001 ? 3 : 1) + "%";
+// How reliable a host is, from the figure buffer-api gives with a host ({attempts, unanswered, percent}: the share
+// of its attempts in seven days that it answered, rounded down; no percent under 20 attempts). The one place the
+// page words it: the figure, and the numbers behind it as a sentence.
+export const reliableWords = figure => (figure?.percent == null ? "—" : `${figure.percent}%`);
+export const reliableHelp = figure =>
+  !figure
+    ? ""
+    : figure.percent == null
+      ? `${plural(figure.attempts, "attempt")} in seven days: too few for a figure`
+      : `${num(figure.unanswered)} of ${plural(figure.attempts, "attempt")} in seven days got no answer`;
+export const RELIABLE_HELP =
+  "The share of its attempts in the last seven days that the host answered, rounded down. An attempt with no complete answer and a 5xx count against it; a 429 and every other status do not. No figure under 20 attempts.";
 export const el = (tag, attrs, ...kids) => {
   const n = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) {
@@ -150,6 +162,10 @@ export const PILL_HELP = {
   "waiting-lock": "Another job holds the dataset's raw-cache lock; this one waits for it.",
   "waiting-slot":
     "A host its stage job reads takes no more jobs right now, its budget runs as many jobs as it may, or the share is short of room (the Cache tab shows it). It holds nothing while it waits.",
+  "waiting-host":
+    "A host its stage job reads rests: its jobs have given up on it, and it takes one job at a time until one ends well. The dataset holds nothing, and the version can be approved and serve without it.",
+  "waiting-retry":
+    "Its stage job gave up on a request its host never served. It is staged again at the time its row names, from the blocks the attempt kept, and joins the version when it lands.",
   "blocked":
     "The raw cache is over its quota; the dataset is staged once the keeper frees space or the quota is raised.",
   "servable": "Its volumes are registered and the service can draw crops from them.",
@@ -332,6 +348,8 @@ export const kv = pairs =>
   );
 export const code = (v, n) => (v ? el("code", { title: String(v) }, n ? short(v, n) : String(v)) : null);
 export const bufferLink = id => el("a", { href: "#buffers/" + encodeURIComponent(id) }, id);
+// a host's name, linked to its page (`#hosts/<host>`)
+export const hostLink = host => el("a", { class: "mono", href: "#hosts/" + encodeURIComponent(host) }, host);
 // a prepared dataset's first crop overlay, served by buffer-api from the dataset folder (`previews` lists the crops that have one); hover enlarges, click opens
 export const cropPng = (d, id, name) => `/crops/${encodeURIComponent(d.folder)}/${encodeURIComponent(id)}/${name}.png`;
 export const thumb = d => {

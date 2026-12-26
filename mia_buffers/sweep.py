@@ -28,6 +28,7 @@ from autodev.jobs import STATUS_IDS
 from mia_core import autonomy
 from mia_core.checkout import code_digest
 from mia_core.config import manifest_path
+from mia_core.gateway import GatewayDown, GatewayRefused, models
 from mia_core.jobrecord import JOB_ID_RE, job_link, open_records, read_record, round_records
 from mia_core.judge.evidence import read_claude_json
 from mia_core.registry import RegistryError
@@ -204,7 +205,24 @@ class Sweep:
         schedules = await self._ask(registry.schedules)
         checkout = await asyncio.to_thread(code_digest)
         pause = await asyncio.to_thread(autonomy.paused, manifest_path())
-        return service_findings(health, workers, schedules, checkout, pause, queue_kinds, self.now)
+        gateway = await self._gateway_problem()
+        return service_findings(health, workers, schedules, checkout, pause, queue_kinds, self.now, gateway)
+
+    async def _gateway_problem(self) -> str | None:
+        """What the model gateway does not do for the installation, or None: it is asked for its models with the
+        installation's key, read from its file now. A job's own word that its key was refused is never this: a
+        job's output is untrusted. None too for an installation whose agents run on the login."""
+        if self.cfg.gateway is None:
+            return None
+        try:
+            await asyncio.to_thread(models, self.cfg.gateway)
+        except GatewayRefused as error:
+            log.warning("repair agent: the model gateway: %s", error)
+            return "the model gateway refuses the installation's key"
+        except GatewayDown as error:
+            log.warning("repair agent: the model gateway: %s", error)
+            return "the model gateway does not answer"
+        return None
 
     # --- evidence ----------------------------------------------------------------------------------------------
 
@@ -326,7 +344,7 @@ class Sweep:
                 if not record and not (held.get("record") and self.now - held["at"] >= SLOT_NEVER_S):
                     continue
                 cost = (record.get("agent") or {}).get("cost_usd") if ended else None if record else 0.0
-                paid = None if cost is None else cost * self.cfg.autonomy.price_factor
+                paid = self.cfg.autonomy.booked(cost)
                 await self._ask(self.registry.settle, budget["root"], key, usd=paid)
                 why = "has ended" if ended else "the cluster no longer knows" if record else "was never submitted"
                 self.report["did"].append(f"{budget['root']}: closed the job slot of `{key}`, whose job {why}")
@@ -914,9 +932,12 @@ class Sweep:
     async def _do(self, case: dict, step: dict, timeline: dict | None) -> str | None:
         """Carry one step out: what was done, or None when it is not possible yet. Refused: it never will be."""
         do = step["do"]
-        if case["rule"] == STAGE_FAILED and (do == "go" or (do == "diagnose" and "diagnosis_job" not in case["data"])):
+        first = do == "diagnose" and "diagnosis_job" not in case["data"]
+        if case["rule"] == STAGE_FAILED and (do in ("go", "retry") or first):
             if not await self._row_stands(case):
                 raise Refused("the round it failed in is over")
+        if do == "retry":
+            return await self._retry(case)
         if do in ACTIONS:
             assert timeline is not None
             return await self._act(case, step, timeline)
@@ -997,6 +1018,27 @@ class Sweep:
         data["went"] = {"revision": subject["revision"], "at": self.now}  # the outcome is judged once it moved
         return f"action {action['id']}"
 
+    async def _retry(self, case: dict) -> str:
+        """Ask the buffer of a failed stage's case to stage the dataset again: a `retry` as `repair`, with the
+        buffer's revision as just read, that names the record and the job the case is about. buffer-api refuses
+        it once the row is another job's, so a diagnosis never sends back a failure the dataset has left
+        behind."""
+        data = case["data"]
+        spec = VERSION_RE.fullmatch(data["buffer"])
+        assert spec is not None  # a case is opened about a version's row
+        buffer = (await self._ask(self.registry.timeline, "buffer", int(spec.group(1))))["subject"]
+        fields = {"key": f"repair/{case['id']}/{len(data['steps'])}", "actor": REPAIR, "revision": buffer["revision"]}
+        path = ACTION_PATHS["buffer"].format(key=buffer["key"])
+        try:
+            action = await self._ask(
+                self.registry.send_action, path, "retry", record=case["key"], job=data["job"], **fields
+            )
+        except RegistryError as error:
+            if error.status in (409, 422):
+                raise Refused(error.message) from None
+            raise
+        return f"action {action['id']}"
+
     async def _diagnose(self, case: dict, timeline: dict) -> str | None:
         """The diagnosis of one case (spec §4.6), over two or more passes: reserve its cost against the day's
         budget, write the evidence and submit the job; once the job is over, read its answer, keep the steps
@@ -1014,7 +1056,7 @@ class Sweep:
             attempt = len(data["steps"])
             root = f"repair-{datetime.fromtimestamp(self.now, UTC).date().isoformat()}"
             reservation = f"case-{case['id']}-{attempt}"
-            usd = self.cfg.judge.max_budget_usd * self.cfg.autonomy.price_factor  # what its cap costs here
+            usd = self.cfg.autonomy.booked(self.cfg.judge.max_budget_usd)  # what its cap costs here
             caps = {"max_usd": self.rules.max_usd_per_day}
             held = await self._ask(self.registry.reserve, root, reservation, "diagnose", usd, caps)
             if not held.get("ok"):
@@ -1043,7 +1085,7 @@ class Sweep:
             return None
         await jobs.wait(job["id"], job["workspace"], lambda state: None)  # it is over: this writes its record
         answer, cost, _ = read_claude_json(Path(job["workspace"]))
-        paid = None if cost is None else cost * self.cfg.autonomy.price_factor
+        paid = self.cfg.autonomy.booked(cost)
         await self._ask(self.registry.settle, job["root"], job["reservation"], usd=paid)
         del data["diagnosis_job"]
         outcome = parse_outcome(answer)
@@ -1057,11 +1099,13 @@ class Sweep:
         text = kept["needs"] or "the diagnosis proposes no remedy"
         said = f"Diagnosis ({kept['cause']}): {kept['diagnosis']}"
         needs: list[dict] = []
-        if stage_case:  # a go with its note, or the dataset left as it is (spec stage-failure-repair §5.4)
+        if stage_case:  # a go with its note, the stage run again, or the dataset left as it is
+            leave = {"do": "leave", "state": "resolved", "text": kept["diagnosis"]}  # the diagnosis is its note
             if plan:
                 said += " Doing: run it again from the beginning."
-            elif kept["cause"] in ("passing", "definition"):
-                leave = {"do": "leave", "state": "resolved", "text": kept["diagnosis"]}  # the diagnosis is its note
+            elif kept["cause"] in ("passing", "service"):  # the same job may pass now: its buffer stages it again
+                plan, said = [{"do": "retry"}, leave], said + " Doing: stage it again in its buffer."
+            elif kept["cause"] == "definition":
                 plan, said = [leave], said + " Nothing is run."
             else:
                 plan, said = [{"do": "leave", "state": "dropped", "text": text}], f"{said} What it would take: {text}"

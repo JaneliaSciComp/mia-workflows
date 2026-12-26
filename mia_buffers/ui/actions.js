@@ -1,7 +1,7 @@
 // Asking the service for something: what each button says and does, the dialogs before a send, a subject's
 // action bar, and the Prepare button.
 import { toPrepYaml } from "./spec.js";
-import { el, num, toEpoch } from "./dom.js";
+import { el, num, reliableHelp, reliableWords, toEpoch } from "./dom.js";
 import { api, banner, JSON_HEADERS, newKey, S } from "./api.js";
 
 // ---- a subject's actions (spec webapp-actions §8). The server decides what a stage accepts (`subject.actions`)
@@ -22,6 +22,8 @@ export const BUTTON_HELP = {
   clone: "Open New buffer on a copy of this buffer's definition. Saving there makes a buffer of its own.",
   dropped:
     "Tell the round that this dataset's files are in its incoming/ folder. Press it once the copy has finished: the worker checks them and moves them into the cache.",
+  tryAgain:
+    "Stage this dataset again now, in a new job that goes on from what the failed one fetched. Use it once what made the job fail is over.",
   revokeTicked:
     "Quarantine the staged pyramids of the checked datasets. Every version that shares them loses those samples. Nothing is deleted.",
   retry: "Send the same action again. It carries the same key, so it cannot run twice.",
@@ -40,6 +42,7 @@ export const BUTTON_HELP = {
   startUnapproved:
     "Start with the policy as it is. A dataset on one of these hosts stops and needs a human; a buffer waits for that dataset's files to be copied in by hand, or refuses its job.",
   cancelHosts: "Close this without starting anything.",
+  cancelSure: "Close this without doing anything.",
   toDefinition: "Back to step 1: the definition and the datasets it takes.",
   nextPrepare: "Go on to step 2: prepare the datasets.",
   checkUnprepared:
@@ -297,6 +300,43 @@ function askNote(subject, dialog, send) {
   document.body.append(box);
   box.showModal();
 }
+// An action that ends or drops something asks first. `ask.text` opens with its question, which is the dialog's
+// heading; each line after it is a paragraph. `ask.word` and `ask.help` are the button that goes on (`ask.look`
+// its class, a warning unless given), `ask.stay` the word of the one that does not. That one has the focus, so
+// Enter and Escape both close the dialog and `go` is not called.
+export function askSure(ask, go) {
+  const cut = ask.text.indexOf("?") + 1;
+  const box = el(
+    "dialog",
+    { class: "ask sure", "aria-labelledby": "askTitle" },
+    el(
+      "form",
+      { method: "dialog" },
+      el("h2", { id: "askTitle" }, ask.text.slice(0, cut)),
+      ...ask.text
+        .slice(cut)
+        .split("\n")
+        .filter(line => line.trim())
+        .map(line => el("p", {}, line.trim())),
+      el(
+        "div",
+        { class: "actions" },
+        el(
+          "button",
+          { type: "submit", class: "btn", value: "stay", title: BUTTON_HELP.cancelSure, autofocus: true },
+          ask.stay || "Cancel",
+        ),
+        el("button", { type: "submit", class: ask.look || "btn danger", value: "go", title: ask.help }, ask.word),
+      ),
+    ),
+  );
+  box.addEventListener("close", () => {
+    box.remove();
+    if (box.returnValue === "go") go();
+  });
+  document.body.append(box);
+  box.showModal();
+}
 // Before a run starts, the service says which hosts it needs that the csub policy lacks (`run`: {records}, {prep} or
 // {spec}). `send(hosts, approveFor)` is called once: [] when nothing is missing or the person starts without approving,
 // the checked hosts on "Approve and start", with whom they are approved for (`datasets`: those that need them, or
@@ -343,7 +383,12 @@ export async function askHosts(run, send) {
       " ",
       el("span", { class: "mono" }, m.host),
       " ",
-      el("span", { class: "small" }, `${m.records.length} ${m.records.length === 1 ? "dataset" : "datasets"}`),
+      el(
+        "span",
+        { class: "small", title: reliableHelp(m.reliability) || null },
+        `${m.records.length} ${m.records.length === 1 ? "dataset" : "datasets"}` +
+          (m.reliability?.percent == null ? "" : ` · ${reliableWords(m.reliability)} reliable`),
+      ),
     ),
   );
   const box = el(
@@ -467,8 +512,11 @@ export function actionBar(subject, after, skip) {
               });
             };
             if (dialog) return askNote(subject, dialog, note => start({ note }));
-            if (ACTION_CONFIRM[action] && !confirm(actionConfirm(subject, action))) return;
-            start({});
+            if (!ACTION_CONFIRM[action]) return start({});
+            const stay = action === "cancel" ? "Keep the round" : "Cancel";
+            askSure({ text: actionConfirm(subject, action), word, help: actionHelp(subject, action), stay }, () =>
+              start({}),
+            );
           },
         },
         asked && asked.action === action ? sending : word,

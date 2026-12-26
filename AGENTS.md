@@ -74,7 +74,8 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   `mia_buffers/config.py`) says which actions a stage accepts and whether a round is in progress there.
   buffer-api refuses any other action and the page offers only these; a round in progress accepts only `cancel`
   and, for a run that cannot answer one, `stop` (a dataset at `debugging` also the `go` of its next round; a
-  buffer's also `retire`, which ends the round as a cancel does). A
+  buffer's also `retire`, which ends the round as a cancel does, and what is about one dataset of the round:
+  `dropped` and `retry`). A
   dataset's verdict names its `set`, and buffer-api refuses one for a set the stage does not let it be about
   (`_names_its_set`: at `review` the set under review, at `done` a `reject` of the saved set). Any
   action may name the `revision` it was decided at and is refused once the subject moved. A buffer's `edit`
@@ -217,8 +218,9 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   them: a request gets a case only for its own run (none, frozen, an activity that keeps failing) or for
   datasets it has not noticed, never for what a dataset waits for. Its diagnosing agent is read-only and proposes;
   `reduce_outcome` keeps only steps of the menu. A failed stage job of a prepared dataset at rest is a case about the
-  dataset (`stage_sighting`): always diagnosed, answered only by a `go` with a note for the cause `data`, and never a
-  `needs human` on a dataset at `done`. A new remedy is a rule with a test named after its incident.
+  dataset (`stage_sighting`): always diagnosed, answered by a `go` with a note for the cause `data` or by a
+  `retry` to its buffer for the causes `passing` and `service`, and never a `needs human` on a dataset at `done`.
+  A new remedy is a rule with a test named after its incident.
 - **A round writes the registry, never its issue.** Stages, comments and refusals are timeline entries
   (`Activities._post`): nothing opens or writes an issue of a dataset, a buffer or a request.
 - **Nothing reads a data or buffers issue.** No label, comment, body, close or reopen is input: nothing polls
@@ -227,39 +229,103 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
 - **One writer per raw cache.** No job writes a record's raw cache unless its worker holds
   `<local_root>/locks/raw/<record>` (`mia_core.locks`; TTL 900 s, heartbeat with every `await_job` poll). A wait
   whose heartbeat finds the lock gone kills its job (`csub kill`) and fails the round; a stale lease is never
-  evidence that its writer stopped. A buffer round's dataset tries the lock once, with its stage slot in hand, and
-  gives the slot back when another owner holds it: it waits for neither while it holds the other
-  (`_source_slot_first` in `mia_buffers/workflows.py`). Hand-run harness commands bypass it.
-- **A job takes a slot on each host it reads, last, and waits with nothing in hand.** buffer-api counts one slot
+  evidence that its writer stopped. A buffer round's dataset takes the lock once, when its job starts and with its
+  reservation in hand, and gives the reservation back when another owner holds it: it waits with neither
+  (`start_stage` in `mia_buffers/activities.py`). Hand-run harness commands bypass it.
+- **A job takes a slot on each host it reads and waits with nothing in hand.** buffer-api counts one slot
   per job and host over every round (`host_slots` in the ledger), and a reservation names the job's hosts and the
   address of its record (`Registry.reserve`): the budget and every slot are taken together or not at all. A root
   gets no slot on a host while another root waits there that holds fewer, or as many and was given its last
-  one earlier, and the look answers what the reservation would (`Ledger._slots_for`, the one place that decides who may have a slot). A known
-  reservation id answers `ok` and takes nothing, so the reservation is the last thing a job takes and is only
-  settled after that. A job that is told to wait holds no lock and no stage slot: a dataset round gives the record's
-  lock back (`_crop` in `mia_data/workflows.py`), a buffer round's dataset its lock and its stage slot
-  (`_source_slot_first`) and is `waiting-slot` from then on, which has no job and is unfinished weight in play
-  at the staged gate (`_outside` in `mia_buffers/workflows.py`), and
-  a snippet round submits nothing (`JobRef.waits`). A round looks for room before it asks
-  again (`POST /budgets/<root>/room`, after five minutes and then less often, up to every twenty: `slot_wait`
-  in `mia_core/temporal.py`, which keeps a wait of weeks within the round's history; a buffer round looks once
-  for all its datasets), and
-  each look says which jobs wait for which hosts, which the ledger notes as waiting (a buffer round names a job
-  once and then keeps its round's notes by their prefix): the repair
-  agent reads those notes, and a round with a fresh one waits and is not quiet. A note also names the round
-  that wrote it (`this_round` in `mia_core/temporal.py`), and whatever changes who may take a slot on a host (a
-  settle that frees one, a reservation that takes one, a wait that is given up) tells the round that comes next
-  there to look now (`_wake` in `mia_buffers/api.py`, the rounds' signal `slot_freed`): the slot is not kept
-  for it, and the timed look stays for a wake that is lost. A round that stops waiting gives up its wait (a
-  cancelled dataset round settles the job it never started, a buffer round's pass names its waiters `gone`). A
-  job is given no host its
-  reservation holds no slot on (`JobArgs.slot_hosts`). A host's limit is `network.host_slots.start` until `adaptive` is on; the learned
-  limit (`mia_buffers/hostlimits.py`) is computed from the slots and the transfers and stored nowhere. The repair
-  agent closes a reservation left open by the record it names, and one whose record has no end once the cluster
-  no longer knows its job (`_left_slots`). Anything new that submits a job
-  which reads a host reserves with the job's hosts as the last thing before the submit, and anything new that
-  waits for a slot names its round in the wait, looks when it is told `slot_freed`, and gives up the wait when
-  it stops.
+  one earlier, and the look answers what the reservation would (`Ledger._slots_for`, the one place that decides
+  who may have a slot). A job is given no host its reservation holds no slot on (`JobArgs.slot_hosts`). A host's
+  limit is `network.host_slots.start` until `adaptive` is on; the learned limit (`mia_buffers/hostlimits.py`) is
+  computed from the slots and the transfers and stored nowhere. So is a host's rest (`mia_buffers/hostrest.py`):
+  a host whose three newest jobs that asked it each gave up on it takes one job at a time and none before a
+  wait, with `adaptive` on or off, and the refusal says the rest as data (`rest`, a turn's `rests`), which is
+  what a round tells such a wait by. Anything new that holds a host's jobs back goes into `_slots_for` and
+  says itself as data in the refusal. The repair agent closes a reservation left open
+  by the record it names, and one whose record has no end once the cluster no longer knows its job
+  (`_left_slots`).
+- **A dataset round and a snippet round reserve last, look before they ask again, and are woken.** A known
+  reservation id answers `ok` and takes nothing, so the reservation is the last thing such a job takes and is only
+  settled after that. A job that is told to wait holds no lock: a dataset round gives the record's lock back
+  (`_crop` in `mia_data/workflows.py`), and a snippet round submits nothing (`JobRef.waits`). The round looks for
+  room before it asks again (`POST /budgets/<root>/room`, after five minutes and then less often, up to every
+  twenty: `slot_wait` in `mia_core/temporal.py`, which keeps a wait of weeks within the round's history), and
+  each look says which jobs wait for which hosts, which the ledger notes as waiting: the repair agent reads those
+  notes, and a round with a fresh one waits and is not quiet. A note also names the round that wrote it
+  (`this_round` in `mia_core/temporal.py`), and whatever changes who may take a slot on a host (a settle that
+  frees one, a reservation that takes one, a wait that is given up) tells the round that comes next there to look
+  now (`_wake` in `mia_buffers/api.py`, the rounds' signal `slot_freed`): the slot is not kept for it, and the
+  timed look stays for a wake that is lost. A round that stops waiting gives up its wait (a cancelled dataset
+  round settles the job it never started). Anything new of this kind that submits a job which reads a host
+  reserves with the job's hosts as the last thing before the submit, names its round in the wait, looks when it
+  is told `slot_freed`, and gives up the wait when it stops.
+- **A buffer round's dataset waits on a list in the ledger and takes its reservation first.** The round writes
+  the datasets it has to stage to its waiting list (`open_turns`, `POST /budgets/<root>/turns`) and one activity
+  asks for the round's turn every 30 seconds (`await_turn`, on the worker's turns queue): buffer-api gives the
+  list's jobs their reservations heaviest first, each as `reserve` would, and notes the rest as waiting, which
+  the repair agent reads. A dataset whose lock is held or whose stage the quota keeps is not asked for. A dataset
+  that waits holds nothing and is `waiting-slot`, `waiting-lock` or `blocked`; one that waits for a slot has no
+  job and is unfinished weight in play at the staged gate (`_outside` in `mia_buffers/workflows.py`). A list has
+  a generation the workflow raises with every write: the ledger answers a lower one `stale` and gives it
+  nothing, so the workflow never cancels an `await_turn`, and a pass that ends closes its list, which releases
+  what was given and never started. `start_stage` looks for a job under the dataset's key before it checks
+  anything, then that the reservation is open, then the pause, the lock, the binding and the quota; kept, it
+  releases the lock and gives the reservation back as never used (`Registry.release`), and the dataset joins the
+  list under its next try. A wait in a buffer round adds no activity, timer or signal to the workflow's history:
+  anything new that makes a dataset of a buffer round wait is a reason `await_turn` skips it or the ledger
+  refuses it, never a loop in the workflow.
+- **A dataset whose host did not answer is staged again, and waits outside the round.** A stage job that failed on a
+  request its host never served (`StageResult.unserved`) is followed by another attempt, in a round whose pinned
+  harness keeps blocks (`BufferState.retries`, from the recorded pin: no patch asks it). The dataset then holds
+  nothing and its row is `waiting-retry` (due at a time: `RETRY_WAITS`, an hour to a week, with no last attempt) or
+  `waiting-host` (its host rests), the two words of `PARKED`. They are outside the staged gate, the day limit spares
+  them (`spared` on the row), the serving loop works them as it works a rebuild, and a retire, a cancel and a new go
+  abandon them. The time is the waiting list's (`Waiter.due`, passed over by `Ledger.turn`): a wait is no timer and no
+  activity of the workflow. An attempt (`DatasetStatus.attempts`, never set back in a round) names its job key, its
+  reservation, its workspace, its build directory and its entry (`job_key`, `turn_key`, `_stage_workspace`,
+  `failed_marker`), and stages only the binding the round read (`REBOUND`). A cap that ends a root's work does not
+  fail a row with an attempt behind it (`_wait_out`). A board row names the host its dataset waits for (`host`): the
+  page links it from there. A failed dataset is sent back by the buffer's `retry` action (the page's *Try again*, the
+  repair agent for the causes `passing` and `service`), which names the record and the job that failed: buffer-api and
+  the workflow (`_send_back`) both refuse one whose job is not the failed row's, since a board row does not move the
+  buffer's revision. Anything new that fails a stage decides in `_stage_failed` whether another attempt could pass;
+  anything new that names a stage job takes the attempt; a new place where a round waits or ends says what becomes of
+  the parked rows.
+- **A buffer round's progress is its state, and a run holds one round.** Temporal ends a run whose history holds
+  51,200 events. A dataset's row (`DatasetStatus.step`, `tries`, `job_id`) says what it holds, and the next step
+  follows from the row alone (`_step` in `mia_buffers/workflows.py`): `read_bindings`, `reuse_stages`,
+  `await_turn`, `start_stage`, `await_job`, `finish_stage`, each of which can run again as a whole and writes
+  the board row and the entry of what it changed. A run hands its round to a new run at 10,000 events or 10 MB
+  (`_hand_due`, `_hand_over`), wherever a round waits and without waiting for a job, and the new run works each
+  dataset from its row. Every `go` begins its round in a new run (`own_go`), and the actions a run has read and
+  not answered go on in its state (`_hand_on`, the one place a `MiaBuffer` run continues as new). So a new step
+  of a round is an activity that can run twice, records what the dataset holds on its row before the next is
+  issued, and is parked while a run hands over (`_unless_handing`); a new queue or flag a round needs across a
+  handover is a field of `BufferState`, and a new place where a round waits asks `_hand_due`. A patch that a
+  later round of the same run must be asked anew names the round in its id (`round-steps <round id>`): Temporal
+  answers a patch once for a run. The state is one payload whose size follows the number of datasets and
+  nothing a round does: the plan refuses a pool over `MAX_POOL` datasets, and a row says what comes next and
+  holds no text and no history. The board's row has the reason and the job (a whole-board write names statuses
+  only, and buffer-api keeps the reason and job of a row that has the status), the timeline every entry, and
+  what the round decides by is the typed `DatasetStatus.why`, never the words of a reason. A row names its one
+  job until the result of its pass linked it (`in_pass`). Anything new
+  that a row would keep per job, try or rebuild goes to the board or the timeline. A round that reads its pool
+  from its plan (`write_plan`, `read_pool`) names no dataset where its state leaves the workflow (`_out`: a
+  handover, a stage write, the status query): the rows are numbers by position (`pack`, `unpack`), only a
+  dataset that holds a reservation or a job is there in full, and a run that takes the round over watches
+  those jobs before it reads the pool (`_load`). A new field of a row gets a number at the end of the row, a
+  new word the next number of its table, and anything new the state names datasets or groups by is a list of
+  positions. Such a round's activities take and answer positions wherever a call can name more than a page of
+  datasets (`mark_positions`, `write_turns`, `await_turns`, `assess_pool`, `fail_positions`, `revoke_positions`,
+  `missing_places`), and a text about many datasets or groups names the first 20 and counts the rest
+  (`status.listed`). Every collection that crosses Temporal (a field of the state, an argument or an answer of
+  an activity the round calls, a signal, the query) is in the list of `tests/test_buffers_state.py` with what
+  bounds it and is held under 1 MiB for 10,000 datasets: a new one is added there, by position or by page, and
+  an activity that a round from before still calls keeps its shape while the new shape gets a new name. A round
+  that holds no
+  version retires the versions a lost run left at `sourcing` or `staged` before it plans.
 - **A buffer reads what its crops touch.** No job of a buffer round downloads a record or a file ahead of its reads: the
   stage job is online and its readers decide (`io.open` by range, `io.fetch` whole), within `limits.job_bytes`: what
   writing a kept crop reads is read when the crop is kept, so a stage that reaches the cap writes the crops it kept and
@@ -293,7 +359,11 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   directory nothing else can name. A round registers a pyramid, one it staged or one it found on disk, under the
   same lock (`_stage_held`), and `register_dataset` renews the lease before and after it writes: a pyramid is
   never evicted between a round's look and its reference. Anything new that references a staged artifact holds
-  the record's lock while it does.
+  the record's lock while it does. A buffer references the pyramids it serves from and never a record's raw
+  cache: only a stage reads one, so it is free for the keeper as soon as its record has a pyramid, however
+  lately it was used (`free_assets` in `mia_buffers/keeper.py`), and a later stage reads the source again. A
+  raw cache that holds a file a person placed is never evicted. Anything new that needs a record's download to
+  stay takes the record's lock or keeps a round open on it: it adds no reference.
 - **A copy that jobs read is given out by the function that makes it.** The snippets, their catalog, the harness
   and the dataset catalog are extracted once per commit (`Layout.copies()` names the four directories). The
   functions that return one (`snapshot`, `snippets.catalog`, `harness_snapshot`, `catalog_snapshot`) note the use
@@ -399,6 +469,15 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   `mia_buffers/__init__.py` and `mia_buffers/client.py` alone, with the harness (`mia-harness`) as its
   dependency: neither module imports another of this repository, and what a trainer's environment needs is a
   dependency there, never one of the server's. `pixi run pypi-build` and `pixi run pypi-upload` publish it.
+- **A model key is a file in a directory of its own, never a job's environment.** An installation with a
+  `gateway` block gives its agent jobs every model through the gateway: the job runner alone adds the key's
+  directory and Claude Code's, read-only, and the gateway's host, last in the request (`through_gateway` in
+  `autodev/jobs.py`), and the job's command reads the key from the file. csub writes a request's `env` onto
+  command lines that every account on a node can list, so no secret goes there. No other job is given the key
+  or the gateway's host, no job is given a vendor's host, and the policy permits no agent mode
+  (`mia up` checks all of it: `gateway_problems`, and the policy it generates refuses a base policy that opens
+  such a host). Anything new that needs a model is an agent job and gets it
+  this way; anything new that needs another secret gets a file in a directory of its own.
 - **Output of sandboxed jobs is untrusted.** Read it with `read_untrusted`, reduce it to a small typed result,
   `neutralize` it before posting to GitHub.
 - **The harness keeps promises to every dataset; a snippet knows one source** (mia-snippets SPEC §0). No agent can

@@ -326,3 +326,72 @@ def test_max_suspect_in_a_config_is_refused_with_a_sentence():
     with pytest.raises(ValidationError, match="max_suspect is gone"):
         GateCfg.model_validate({"mode": "active", "max_suspect": 3})
     assert GateCfg.model_validate({"mode": "active", "max_reworks": 3}).max_reworks == 3
+
+
+GATEWAY = {"url": "https://gateway.example.org", "key_file": "~/k/key", "claude_code": "/opt/cc/claude"}
+
+
+def test_gateway_block():
+    from mia_core.config import GatewayCfg
+
+    cfg = GatewayCfg(**GATEWAY)
+    assert cfg.host == "gateway.example.org"
+    assert cfg.key_file.is_absolute() and "~" not in str(cfg.key_file)
+    assert GatewayCfg(**{**GATEWAY, "url": "https://Gateway.Example.org:8443/"}).host == "gateway.example.org"
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"url": "http://gateway.example.org"},  # not https
+        {"url": "https://gateway.example.org/v1"},  # a path: the routes are appended by their users
+        {"url": "https://10.0.0.5"},  # an IP address
+        {"claude_code": "/opt/cc/claude-2.1"},  # the file is named `claude`: its directory joins PATH
+    ],
+)
+def test_gateway_block_refused(bad):
+    from mia_core.config import GatewayCfg
+
+    with pytest.raises(ValueError):
+        GatewayCfg(**{**GATEWAY, **bad})
+
+
+def test_a_service_cannot_set_a_gateway_of_its_own():
+    """`mia up` checks the installation's gateway: its key file, its program, the models it lists. A worker
+    with another one would run on what nobody checked."""
+    manifest = {"gateway": GATEWAY, "services": {"mia-data": {"app": "mia-data", "gateway": {"url": "https://x.org"}}}}
+    with pytest.raises(ValueError, match=r"services\.mia-data\.gateway"):
+        service_config(manifest, "mia-data")
+    del manifest["services"]["mia-data"]["gateway"]
+    assert service_config(manifest, "mia-data")["gateway"] == GATEWAY
+
+
+def test_booked():
+    from mia_core.config import AutonomyCfg
+
+    autonomy = AutonomyCfg(price_factor=0.5)
+    assert autonomy.booked(None) is None and autonomy.booked(2.0) == 1.0
+
+
+def test_only_the_config_multiplies_by_the_price_factor():
+    from mia_core.config import PROJECT_DIR
+
+    for module in ("mia_data/activities.py", "mia_buffers/sweep.py", "autodev/activities.py"):
+        assert ".price_factor" not in (PROJECT_DIR / module).read_text(), module
+
+
+def test_named_judges_and_who_judges_the_crops():
+    from mia_core.config import JudgeCfg
+
+    cfg = JudgeCfg(judges={"astra": {"model": "vendor/gpt"}}, crops={"mode": "shadow", "by": "astra"})
+    assert cfg.judges["astra"].model == "vendor/gpt" and cfg.crops.by == "astra"
+    assert JudgeCfg().judges == {} and JudgeCfg().crops.by is None
+    with pytest.raises(ValueError, match="judge.crops.by 'astra' is not one of judge.judges"):
+        JudgeCfg(crops={"by": "astra"})
+    with pytest.raises(ValueError, match="judge.review.by"):  # the review judge reads a checkout: a Claude Code job
+        JudgeCfg(judges={"astra": {"model": "vendor/gpt"}}, review={"by": "astra"})
+    with pytest.raises(ValueError):  # an entry sets the model and nothing else
+        JudgeCfg(judges={"astra": {"model": "vendor/gpt", "max_budget_usd": 9}})
+    for name in ("current", "Astra", "a b", ""):  # `current` names the judge of the block itself
+        with pytest.raises(ValueError, match="judge.judges"):
+            JudgeCfg(judges={name: {"model": "vendor/gpt"}})

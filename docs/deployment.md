@@ -286,7 +286,6 @@ What a prod installation run as a service account still needs, none of it touchi
   uses, with the socket dir under `$XDG_RUNTIME_DIR` once `loginctl enable-linger` is set.
 - Temporal outside the host (Kubernetes), `temporal.managed: false`, TLS or an API key on `TemporalCfg`, namespaces
   created by an operator and only checked by `ensure_namespace`.
-- Agent billing from a file (`agent.api_key_file` bound read-only into the job) instead of an interactive login.
 - A GitHub App identity (`github.auth: app`) per the runbook.
 - `paths.state_root` on backed-up storage and a backup of the Temporal database.
 - The ssh key to the submit host bound to a forced command, as above.

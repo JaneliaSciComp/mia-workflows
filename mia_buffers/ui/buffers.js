@@ -14,6 +14,7 @@ import {
   folderLink,
   ghIcon,
   helpLink,
+  hostLink,
   hoverable,
   kv,
   lifecycle,
@@ -29,6 +30,7 @@ import {
   when,
 } from "./dom.js";
 import { load, S } from "./api.js";
+import { BUTTON_HELP } from "./actions.js";
 import { pagedTable, pageOf, reloadTables, searching } from "./table.js";
 
 // ---- buffers
@@ -117,9 +119,26 @@ export function viewBuffers(id, refresh) {
     }),
   );
 }
+// The button of a failed row: one click sends the dataset back, and the row's change is the answer.
+const tryAgain = (row, again) =>
+  el(
+    "button",
+    {
+      type: "button",
+      class: "btn",
+      title: BUTTON_HELP.tryAgain,
+      onclick: e => {
+        e.target.disabled = true;
+        again(row);
+      },
+    },
+    "Try again",
+  );
 // A version's datasets, one row each: on disk (`servable`), staging, blocked by quota, waiting for its files,
 // failed with the reason; a row that is on disk or failed links the record of the dataset's last job. `levelsKey`: the folder of its staged pyramids (jobspec.levels_key).
-export const poolTable = (id, levelsKey) =>
+// `again`: what sends a failed dataset back to be staged again (its row; the round's `retry`), where the version
+// shown is the one a round works on: a failed row whose job left a record then has the button beside the job.
+export const poolTable = (id, levelsKey, again) =>
   pagedTable("buffer-pool:" + id, {
     source: pageOf(`/buffers/${encodeURIComponent(id)}/datasets`, "datasets"),
     sort: "dataset",
@@ -144,12 +163,20 @@ export const poolTable = (id, levelsKey) =>
         title: "Where the dataset stands in this version's sourcing. Hover a status for what it means.",
         cell: x => statePill(x.status),
       },
-      { label: "reason", wrap: true, cell: x => x.reason || "" },
+      {
+        label: "reason",
+        wrap: true,
+        title: "Why the dataset is where it is. A row that waits for a host links the host's page.",
+        cell: x => (x.host ? el("span", {}, x.reason, " · ", hostLink(x.host)) : x.reason || ""),
+      },
       {
         key: "job",
         label: "job",
         title: "The record of the last job the dataset ran for this version, once it is on disk or failed.",
-        cell: x => (x.job ? el("a", { href: "#job/" + x.job }, x.job.replace(/^.*\//, "")) : ""),
+        cell: x => {
+          const job = x.job ? el("a", { href: "#job/" + x.job }, x.job.replace(/^.*\//, "")) : "";
+          return again && x.job && x.status === "failed" ? el("span", {}, job, " ", tryAgain(x, again)) : job;
+        },
       },
       { key: "updated", label: "updated", cell: x => when(x.updated_at) },
     ],

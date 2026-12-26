@@ -38,13 +38,18 @@ from mia_core.assets import raw_asset
 from mia_core.config import manifest_path
 from mia_core.hosts import covered, csub_hosts, is_host_or_pattern, missing_hosts
 from mia_core.jobrecord import job_link, transferred_bytes
+from mia_core.judge.evidence import (
+    PROGRAM_FILE,
+    PROGRAM_SOURCE,
+    evidence_digest,
+    named_judge,
+    read_claude_json,
+    read_verdict,
+)
 from mia_core.judge.evidence import build as build_evidence
-from mia_core.judge.evidence import evidence_digest, read_claude_json
 from mia_core.judge.policy import POLICY_VERSION, authorized, new_assessment
 from mia_core.judge.schema import (
-    Verdict,
     effective_verdict,
-    parse_verdict,
     prompt_text,
     prompt_version,
     worst_finding,
@@ -53,8 +58,8 @@ from mia_core.layout import Layout
 from mia_core.locks import LockLost, heartbeat_through, release_or_log, take_or_holder
 from mia_core.registry import Registry, RegistryError, best_effort
 from mia_core.temporal import heartbeats, this_round
+from mia_core.untrusted import SECRET_RE, neutralize, read_untrusted
 from mia_core.untrusted import loads as _loads
-from mia_core.untrusted import neutralize, read_untrusted
 from mia_core.untrusted import text as _text
 from mia_core.untrusted import texts as _texts
 from mia_core.untrusted import write_atomic as write_atomic
@@ -68,7 +73,7 @@ from .fix import BRANCH as FIX_BRANCH
 from .fix import FIX_BYTES, FixRefused, NothingChanged, check_fix, pr_body, pr_title
 from .fix import FIXED_FILE as FIX_FILE
 from .fix import SOURCE_FILE as FIX_SOURCE
-from .gallery import crop_facts, crop_json, crop_record, gallery_files
+from .gallery import crop_evidence, crop_json, gallery_files
 from .jobspec import (
     ADVICE_FILE,
     SHA_RE,
@@ -225,6 +230,16 @@ def mia_permanent_errors[Fn: Callable[..., Awaitable]](fn: Fn) -> Fn:
             raise ApplicationError(str(error), *details, type=type(error).__name__, non_retryable=True) from error
 
     return cast(Fn, wrapper)
+
+
+def installation_words(cfg: Config) -> list[str]:
+    """The names of this installation's directories and hosts: what nothing sent outside it may hold."""
+    paths, service = cfg.paths, cfg.service
+    places = [*paths.directories().values(), cfg.harness.dir]
+    urls = [getattr(paths, f"{root}_url") for root in paths.ROOTS]
+    urls += [service.url, service.public_url] if service else []
+    hosts = [urlsplit(url).hostname for url in urls if url]
+    return [str(name) for name in (*places, Path.home(), *hosts, socket.gethostname()) if name]
 
 
 def _small_dict(value: Any, limit: int = 16384) -> dict | None:
@@ -692,29 +707,24 @@ class Activities:
         """Make the crop judge's workspace, `<round workspace>/judge-crops[-<tag>]-<attempt>` (`tag`: the tested
         commit, so every head of a round keeps its own evidence), with its evidence directory: the question, which
         lists every verified crop with the raw entry it was cut from, where, how it was placed and the raw values
-        it holds (`crop_facts`), each crop's raw.png, overlay.png and crop.json, verify.json, the binding without
-        the author's `reasons`, and the record. Nothing from the match agent's workspace. Returns the workspace
-        path."""
+        it holds, each crop's raw.png, overlay.png and crop.json, verify.json, the binding without the author's
+        `reasons`, and the record (`crop_evidence`, which names no directory or host of this installation).
+        Nothing from the match agent's workspace. Where the gate is given to a named judge (`judge.crops.by`) the
+        judge program is copied beside the evidence. Returns the workspace path."""
         if gate != "crops":
             raise ValueError(f"prepare_judge knows the crops gate, not {gate!r}")
         workspace = self._make_workspace(issue, round_id, f"judge-{gate}" + (f"-{tag}" if tag else ""), attempt)
         crop_dir = self._job_workspace(issue, round_id, crop_workspace)
         verify_dir = self._job_workspace(issue, round_id, verify_workspace)
-        files = await asyncio.to_thread(gallery_files, crop_dir, verify_dir, verified)
-        binding = yaml.safe_load(files.pop("binding.yaml")) or {}
-        if isinstance(binding, dict):
-            binding.pop("reasons", None)  # the author arguing its case is not evidence (spec §4)
-        items: dict[str, bytes | Path] = {
-            **files,
-            "binding.yaml": yaml.safe_dump(binding, sort_keys=False).encode(),
-            "record.yaml": self._round_dir(round_id) / "record.yaml",
-        }
-        for crop in verified:  # everything the crop job recorded about the crop, beside its images (ids: checked)
-            items[f"{crop['crop_id']}/crop.json"] = await asyncio.to_thread(crop_record, crop_dir, crop)
-        crops = await asyncio.to_thread(crop_facts, crop_dir, verified)
-        question = f"{prompt_text(gate)}\n# The crops in this set\n\n{crops}\n"
+        record_file = self._round_dir(round_id) / "record.yaml"
+        crops, items = await asyncio.to_thread(
+            crop_evidence, crop_dir, verify_dir, verified, record_file, installation_words(self.cfg)
+        )
+        question = f"{prompt_text(gate)}\n{crops}"
         author = self._round_workspace(issue, round_id) / "match-1"
         await asyncio.to_thread(build_evidence, workspace, question, items, author_workspace=author)
+        if self.cfg.judge.crops.by is not None:  # a named judge: its program runs in the workspace, beside the evidence
+            await asyncio.to_thread(shutil.copyfile, PROGRAM_SOURCE, workspace / PROGRAM_FILE)
         return str(workspace)
 
     @activity.defn(name="read_judge")
@@ -725,13 +735,11 @@ class Activities:
         """Read the judge's claude.json, apply policy (serious issues only, the confidence floor), write the
         assessment `by: judge` to the registry and `verdict.json` beside the evidence, and render the comment.
         A missing or unreadable verdict is an `escalate` on record, never an error: shadow must not block.
-        At an active gate an approve the policy takes is `authorized` (see _granted)."""
+        So is a crop verdict whose findings are not exactly the set's crops, one each (`uncovered`): what the
+        judge did say is kept as its findings. At an active gate an approve the policy takes is `authorized`
+        (see _granted)."""
         path = self._job_workspace(issue, round_id, workspace)
-        text, cost, model = read_claude_json(path)
-        try:
-            verdict = parse_verdict(text)
-        except ValueError as error:
-            verdict = Verdict("escalate", 0.0, (), f"unreadable verdict: {_text(str(error), 400)}")
+        verdict, cost, model = await asyncio.to_thread(read_verdict, path, gate == "crops")
         effective, why = effective_verdict(verdict, self.cfg.judge.min_confidence, suspect_rejects=gate == "crops")
         findings = [
             {"item": self._clean(f.item), "severity": f.severity, "note": self._clean(f.note)} for f in verdict.findings
@@ -748,7 +756,11 @@ class Activities:
             findings=findings,
             confidence=verdict.confidence,
             evidence_digest=evidence_digest(path),
-            checks={"verify": self._pins(round_id).harness_commit, "why": why},
+            checks={
+                "verify": self._pins(round_id).harness_commit,
+                "why": why,
+                **({"judge": name} if (name := named_judge(path)) else {}),  # what ran, as its program wrote it
+            },
             model=model or self.cfg.judge.model,
             prompt_version=prompt_version(gate),
         )
@@ -825,14 +837,14 @@ class Activities:
         self, root: str, reservation_id: str, kind: str, usd: float, args: JobArgs | None = None
     ) -> Reservation:
         """Charge a job to its root before it launches; a refusal names the cap. `usd` is the most Claude Code
-        may count for the job, booked as what that costs here (`autonomy.price_factor`). With the job's `args`
+        may count for the job, booked as what that costs here (`autonomy.booked`). With the job's `args`
         the reservation also takes the job's slot on each host it is given (`_slot_hosts`) and names the address
         its record will have; a host with no slot free refuses with `wait` and is named. The answer names the
         hosts the reservation holds a slot on, which `submit` keeps the job to. Without a root there is no budget
         to check."""
         if not root:
             return Reservation(True, "no budget")
-        caps, paid = self.cfg.autonomy.caps(), usd * self.cfg.autonomy.price_factor
+        caps, paid = self.cfg.autonomy.caps(), self.cfg.autonomy.booked(usd)
         given = await self._slot_hosts(kind, args) if args else []
         record = (self.cfg.paths.address(args.workspace) or "") if args else ""
         asked = (root, reservation_id, kind, paid, caps, given, record, this_round())
@@ -854,11 +866,11 @@ class Activities:
     @activity.defn(name="settle")
     async def settle(self, root: str, reservation_id: str, usd: float | None = None, fetched_bytes: int = 0) -> None:
         """Close the job's reservation with what it cost and moved: `usd` is Claude Code's count, booked as what
-        that costs here (`autonomy.price_factor`); with None the reservation stands as the cost. An accounting
+        that costs here (`autonomy.booked`); with None the reservation stands as the cost. An accounting
         write never fails a round."""
         if not root:
             return
-        registry, paid = self.registry, None if usd is None else usd * self.cfg.autonomy.price_factor
+        registry, paid = self.registry, self.cfg.autonomy.booked(usd)
         await asyncio.to_thread(
             best_effort,
             lambda: registry.settle(root, reservation_id, usd=paid, fetched_bytes=fetched_bytes),
@@ -1244,12 +1256,7 @@ class Activities:
 
     def _private(self, round_id: str) -> list[str]:
         """What a public pull request may not name: this installation's directories, its hosts and the round."""
-        paths, service = self.cfg.paths, self.cfg.service
-        places = [*paths.directories().values(), self.cfg.harness.dir]
-        urls = [getattr(paths, f"{root}_url") for root in paths.ROOTS]
-        urls += [service.url, service.public_url] if service else []
-        hosts = [urlsplit(url).hostname for url in urls if url]
-        return [str(name) for name in (*places, Path.home(), *hosts, socket.gethostname(), round_id) if name]
+        return [*installation_words(self.cfg), round_id]
 
     @activity.defn(name="propose_fix")
     @mia_permanent_errors
@@ -1536,9 +1543,17 @@ class Activities:
             return MatchResult("needs_snippet", draft=draft or {"what_fails": "(the agent's draft was too large)"})
         if kind != "matched":  # size is the buffer plan's call, not ours: no outcome says a dataset is too small
             return MatchResult("failed", f"unknown match outcome {_text(kind, 100)!r}")
-        binding, errors = await self._check_binding(
-            read_untrusted(path, "binding.yaml", 1 << 20), round_id, pins, pins.snippets_commit
-        )
+        # a binding is what later jobs act on, so it is read as written and none of its values is replaced
+        written = read_untrusted(path, "binding.yaml", 1 << 20, binary=True)
+        binding_text = None if written is None else written.decode(errors="replace")
+        if binding_text and (found := SECRET_RE.search(binding_text)):
+            return MatchResult(
+                "failed",
+                f"binding check failed: binding.yaml line {binding_text.count(chr(10), 0, found.start()) + 1} holds "
+                "what has the shape of a credential (a long word that starts `sk-`, a GitHub token or a JWT), and "
+                "no binding is kept that holds one",
+            )
+        binding, errors = await self._check_binding(binding_text, round_id, pins, pins.snippets_commit)
         if errors:
             return MatchResult("failed", _text("binding check failed: " + "; ".join(errors)))
         binding_path, digest = self._store_binding(
