@@ -1592,3 +1592,11 @@ def test_a_ledger_made_before_a_job_had_a_time_gives_its_waiting_lists_the_colum
     led = Ledger(path)
     led.open_turns("r#1", "round-1", 1, joined=[_entry("job-new", [], 2.0)], now=1.0)
     assert _turn(led, 100.0)[1] == {"job-new": "open", "job-old": "open"}
+
+
+def test_a_ledger_that_stored_a_buffers_reference_to_a_download_opens_without_it(tmp_path):
+    led = Ledger(tmp_path / "l.sqlite")
+    led.add_ref("buf-1", "staged", "/s/p256/u937")
+    led.add_ref("buf-1", "raw", "u937")
+    again = Ledger(tmp_path / "l.sqlite")
+    assert again.refs("raw", "u937") == [] and again.refs("staged", "/s/p256/u937") == ["buf-1"]

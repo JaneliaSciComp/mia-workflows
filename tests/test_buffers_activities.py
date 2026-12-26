@@ -2045,6 +2045,29 @@ async def test_keep_spares_a_raw_cache_whose_lock_a_job_holds(acts, keeper_serve
     assert registry.asset("raw", "rec")["state"] == "evicted" and locks.holder("raw", "rec") is None
 
 
+async def test_keep_evicts_a_download_used_a_minute_ago_once_its_record_has_a_pyramid(acts, keeper_server):
+    """Dev, 2026-12-26: a round of 710 datasets filled the raw cache, the buffer's versions held every download
+    and each had been used within two days, so the keeper evicted nothing and 94 datasets waited on the quota."""
+    import time
+
+    registry = keeper_server
+    catalog_not_due(acts)
+    cache = acts.cfg.paths.raw_root / "rec"
+    cache.mkdir()
+    (cache / "a.tif").write_bytes(b"x" * 100)
+    registry.put_asset("raw", "rec", {"last_used": time.time() - 60})
+    acts.cfg.quota.raw_bytes, acts.cfg.quota.headroom_bytes = 1, 0
+    report = await acts.keep()
+    assert report.evicted == [] and report.over_quota["raw"] > 0 and cache.is_dir()  # no pyramid yet: held
+
+    staged_artifact(acts, "art", 10)
+    referenced(registry, "art")  # a buffer serves the record's crops, and holds the pyramid alone
+    assert registry.asset("raw", "rec")["state"] == "ready"
+    report = await acts.keep()
+    assert report.errors == [] and report.evicted == ["raw rec"] and not cache.exists()
+    assert registry.asset("raw", "rec")["state"] == "evicted" and report.over_quota == {}
+
+
 async def test_keep_marks_a_half_removed_artifact_missing(acts, keeper_server, monkeypatch):
     import time
 

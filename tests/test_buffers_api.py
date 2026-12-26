@@ -382,7 +382,7 @@ def test_descriptor_carries_normalize(tmp_path):
 
 def test_assets_registry_and_refs_from_registered_volumes(tmp_path):
     """`PUT/GET assets/<kind>/<key>` keep what exists on disk; registering a volume references its staged
-    directory and its record's raw cache for the buffer, so a retire can count what is still in use."""
+    directory for the buffer, so a retire can count what is still in use, and never its record's raw cache."""
     from urllib.parse import quote
 
     s = svc(tmp_path)
@@ -400,7 +400,7 @@ def test_assets_registry_and_refs_from_registered_volumes(tmp_path):
     assert call(s, "PUT", "/buffers/b", payload=CFG)[0] == 200
     assert call(s, "PUT", "/buffers/b/volumes/a", payload=body())[0] == 200  # path /staged/a/v0.zarr, record rec
     assert call(s, "GET", f"/assets/staged/{key}")[1]["refs"] == ["b"]
-    assert call(s, "GET", "/assets/raw/rec")[1] == {"kind": "raw", "key": "rec", "data": None, "refs": ["b"]}
+    assert call(s, "GET", "/assets/raw/rec")[0] == 404
     assert call(s, "GET", "/assets/staged")[1] == {
         "kind": "staged",
         "assets": [{"key": "/staged/a", "data": {"record": "rec", "ok": True}, "refs": ["b"]}],
@@ -830,7 +830,7 @@ def test_retire_route_archives_and_frees_refs(tmp_path):
     assert call(s, "DELETE", "/buffers/b/refs")[0] == 401
     status, out, _ = worker(s, "DELETE", "/buffers/b/refs")
     archive = tmp_path / "archive" / "b.draws.jsonl.gz"
-    assert status == 200 and out == {"refs": 2, "draws": 3, "archive": str(archive)}
+    assert status == 200 and out == {"refs": 1, "draws": 3, "archive": str(archive)}
     with gzip.open(archive, "rt") as fh:
         assert [json.loads(line)["seq"] for line in fh] == [1, 2, 3]
     assert call(s, "GET", "/assets/staged/art1")[0] == 404  # no row and no reference left

@@ -2880,11 +2880,19 @@ class Activities:
             return
         rows = (await asyncio.to_thread(registry.assets, kind))["assets"]
         in_round: set[str] = set()
+        staged: set[str] = set()
         if (
             kind == "raw"
         ):  # a job of an open round may be reading the record's raw cache; a rejected set is made again from it
             datasets = await asyncio.to_thread(registry.datasets)
             in_round = {row["id"] for row in datasets if round_open(row.get("data_stage"))}
+            # a record that has a pyramid needs its download no longer: the pyramid holds its crops
+            pyramids = (await asyncio.to_thread(registry.assets, "staged"))["assets"]
+            staged = {
+                str(data["record"])
+                for row in pyramids
+                if (data := row.get("data") or {}).get("state") == "ready" and data.get("record")
+            }
         quarantine_s = self.cfg.autonomy.quarantine_days * 86400  # a revoked artifact is evidence for this long
         rules: dict[str, Any] = {
             "hold_s": hold_s,
@@ -2892,6 +2900,7 @@ class Activities:
             "in_round": in_round,
             "kind": kind,
             "quarantine_s": quarantine_s,
+            "staged": staged,
         }
         locks = lock_dir(self.cfg)
 

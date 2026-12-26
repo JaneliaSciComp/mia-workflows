@@ -345,12 +345,17 @@ directory, and it drops the row of one it had.</p></li>
 <li><p>It evicts per root until usage is under <code>quota.&lt;kind&gt;_bytes - quota.headroom_bytes</code>. It takes
 the oldest <code>last_used</code> first, and free assets only. A free asset meets every one of these conditions:</p>
 <ul>
-<li>it has no refs;</li>
+<li>no buffer version references it. A version references the pyramids it serves from, never a raw cache;</li>
 <li>it is <code>ready</code>;</li>
-<li>it is unused for <code>hold_hours</code>;</li>
+<li>it is unused for <code>hold_hours</code>, or it is a raw cache whose record has a staged pyramid;</li>
 <li>it is not within its quarantine hold;</li>
-<li>for raw, no mia-data round is in progress on the record, and nobody holds the record's lock.</li>
+<li>for raw, no mia-data round is in progress on the record, nobody holds the record's lock, and the cache holds
+no file a person placed.</li>
 </ul>
+<p>A raw cache is only read by a stage. Once the record has a pyramid, the pyramid holds its crops, and a stage
+that comes later reads the source again. So a round that fills the raw cache goes on staging: each keeper pass
+frees the downloads of the datasets that were staged. A file a person placed exists nowhere else, and no quota
+removes it.</p>
 <p>An evicted row keeps <code>state: evicted</code>, <code>bytes: 0</code>. The keeper renames a directory to
 <code>.building-evicted-*</code> before it removes it, so a half-removed artifact is never reused.</p></li>
 <li><p>It removes the copies jobs read that no job was given for 30 days. A copy holds one commit of the snippets,

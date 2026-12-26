@@ -1,7 +1,7 @@
 """The buffer ledger: one SQLite file holding buffers, their volumes, consumers, every draw and the frozen lists,
 plus the registry: what exists on disk (`assets`, by kind and key: a staged directory, a record's raw cache) and
-which buffers reference it (`refs`), so a buffer can reuse what an earlier round staged and a retire can count
-what is still in use. The registry is an index over the on-disk manifests (stage.json, files.json), rebuildable
+which buffers reference a staged directory (`refs`), so a buffer can reuse what an earlier round staged and a
+retire can count what is still in use. The registry is an index over the on-disk manifests (stage.json, files.json), rebuildable
 from them; the files stay the source of truth. The subjects (datasets, buffer specs, preparation requests)
 with their timelines and actions, the shelved table, the assessments and the budgets are recorded here alone.
 
@@ -214,6 +214,8 @@ class Ledger:
         # a board row names the host its dataset waits for
         if "host" not in {column[1] for column in self._db.execute("PRAGMA table_info(buffer_datasets)")}:
             self._db.execute("ALTER TABLE buffer_datasets ADD COLUMN host TEXT DEFAULT ''")
+        # a buffer references the pyramids it serves from, and no record's download
+        self._db.execute("DELETE FROM refs WHERE kind = 'raw'")
         # a case stored as `needs-person` ended with the repair agent giving up
         self._db.execute("UPDATE cases SET state = 'gave-up' WHERE state = 'needs-person'")
         # a stage and a version's event stored as `needs-human` (spec overview §3.3): a buffer's or a request's

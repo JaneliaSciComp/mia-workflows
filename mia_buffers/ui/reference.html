@@ -1981,7 +1981,8 @@ the remedy.</li>
 is not a ceiling.</p>
 <p>A stage job writes the raw cache only when a reader takes a file whole. So jobs that passed the check together can
 each take the cache past the quota by up to <code>limits.job_bytes</code>. So can mia-data's crop jobs, which ask
-nothing. The keeper brings the cache back under the quota on its next pass, as far as rows are free.</p></li>
+nothing. The keeper brings the cache back under the quota on its next pass, as far as rows are free. A record's
+raw cache is free as soon as the record has a staged pyramid.</p></li>
 <li><p><b>The round's budget: <code>max_fetch_bytes</code></b> of its root. The budget counts what stage jobs asked
 their hosts for: the <code>bytes_fetched</code> a job reported less its <code>bytes_kept</code>, which it read from
 blocks an earlier job kept. A failed stage's report counts too. A job that left no report counts as 0.</p></li>
@@ -2384,7 +2385,9 @@ waits for a host that rests, the second for the time of its next attempt. The da
 does not wait for it and the day limit does not drop it
 (<a href="#reference-a-dataset-that-is-staged-again">A dataset that is staged again</a>).</p>
 <p>A blocked dataset reads &quot;raw cache over its quota by N bytes&quot;. It waits on what the cache holds, never on
-the record's size upstream. It stays blocked while too little of the cache is free to evict.</p>
+the record's size upstream. It stays blocked while too little of the cache is free to evict. The raw cache of a
+record that has a staged pyramid is free, however lately it was used, so a round that fills the cache goes on after
+the keeper's next pass.</p>
 <h3 id="reference-asset-rows">Asset rows</h3>
 <p>The registry keeps an asset row for each raw cache and for each staged artifact.</p>
 <p>A staged row's <code>state</code> is one of <code>staging</code>, <code>ready</code>, <code>partial</code> (a
@@ -2435,7 +2438,7 @@ round left serving.</p>
 refuses its consumers.</p>
 <p>Retire calls <code>DELETE /buffers/&lt;id&gt;/refs</code>, which does two things:</p>
 <ul>
-<li>It releases the buffer's refs. The keeper may evict the data once the quota asks.</li>
+<li>It releases the buffer's refs, which name its pyramids. The keeper may evict them once the quota asks.</li>
 <li>It gzips the buffer's draws to <code>&lt;state_dir&gt;/archive/&lt;buffer&gt;.draws.jsonl.gz</code>, from a
 read-only connection outside the service's lock. It then deletes them up to the last seq seen at the start, so a draw
 recorded meanwhile stays for the next retire.</li>
