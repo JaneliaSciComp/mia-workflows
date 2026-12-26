@@ -165,8 +165,9 @@ service:
   token_file: ~/.config/mia/service-token
 
 # Per disk root: how much the shared caches may hold. The buffers worker's keeper evicts free assets (unreferenced,
-# unused for `hold_hours`) until a root is under its quota minus `headroom_bytes`; 0 = unlimited. `raw_bytes` is
-# paths.raw_root, `staged_bytes` is paths.staged_root. Older .building-* directories are removed on the same pass.
+# unused for `hold_hours`; a raw cache also as soon as its record has a staged pyramid) until a root is under its
+# quota minus `headroom_bytes`; 0 = unlimited. `raw_bytes` is paths.raw_root, `staged_bytes` is paths.staged_root.
+# Older .building-* directories are removed on the same pass.
 # `headroom_bytes` is also the room the share itself keeps: no dataset job and no stage job is started while the
 # filesystem of a root that jobs fill has less free, whatever the quotas are (0 turns this off).
 # The raw quota is where staging waits and the keeper evicts, not a ceiling: a dataset is `blocked` while the raw

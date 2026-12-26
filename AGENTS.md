@@ -359,7 +359,11 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   directory nothing else can name. A round registers a pyramid, one it staged or one it found on disk, under the
   same lock (`_stage_held`), and `register_dataset` renews the lease before and after it writes: a pyramid is
   never evicted between a round's look and its reference. Anything new that references a staged artifact holds
-  the record's lock while it does.
+  the record's lock while it does. A buffer references the pyramids it serves from and never a record's raw
+  cache: only a stage reads one, so it is free for the keeper as soon as its record has a pyramid, however
+  lately it was used (`free_assets` in `mia_buffers/keeper.py`), and a later stage reads the source again. A
+  raw cache that holds a file a person placed is never evicted. Anything new that needs a record's download to
+  stay takes the record's lock or keeps a round open on it: it adds no reference.
 - **A copy that jobs read is given out by the function that makes it.** The snippets, their catalog, the harness
   and the dataset catalog are extracted once per commit (`Layout.copies()` names the four directories). The
   functions that return one (`snapshot`, `snippets.catalog`, `harness_snapshot`, `catalog_snapshot`) note the use
