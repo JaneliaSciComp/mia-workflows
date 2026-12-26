@@ -1019,16 +1019,16 @@ class Sweep:
         return f"action {action['id']}"
 
     async def _retry(self, case: dict) -> str:
-        """Ask the buffer of a failed stage's case to stage the dataset again: a `retry` as `repair` that names
-        the record and the job the case is about. buffer-api refuses it once the row is another job's, so a
-        diagnosis never sends back a failure the dataset has left behind."""
+        """Ask the buffer of a failed stage's case to stage the dataset again: a `retry` as `repair`, with the
+        buffer's revision as just read, that names the record and the job the case is about. buffer-api refuses
+        it once the row is another job's, so a diagnosis never sends back a failure the dataset has left
+        behind."""
         data = case["data"]
-        versions = await self._ask(self.registry.buffers, record=case["key"])
-        spec = next((version["spec"] for version in versions if version["id"] == data["buffer"]), None)
-        if spec is None:
-            raise Refused("the round it failed in is over")
-        fields = {"key": f"repair/{case['id']}/{len(data['steps'])}", "actor": REPAIR}
-        path = ACTION_PATHS["buffer"].format(key=spec)
+        spec = VERSION_RE.fullmatch(data["buffer"])
+        assert spec is not None  # a case is opened about a version's row
+        buffer = (await self._ask(self.registry.timeline, "buffer", int(spec.group(1))))["subject"]
+        fields = {"key": f"repair/{case['id']}/{len(data['steps'])}", "actor": REPAIR, "revision": buffer["revision"]}
+        path = ACTION_PATHS["buffer"].format(key=buffer["key"])
         try:
             action = await self._ask(
                 self.registry.send_action, path, "retry", record=case["key"], job=data["job"], **fields

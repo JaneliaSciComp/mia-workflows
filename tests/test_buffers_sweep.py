@@ -1830,10 +1830,14 @@ def test_a_cause_that_may_be_over_sends_the_buffer_a_retry_for_the_dataset(world
     number = world.failed_row()
     world.sweep()
     world.answer(stage_answer(cause))
+    registry, sent = world.activities.registry, []
+    send = registry.send_action
+    registry.send_action = lambda path, action, **fields: sent.append(fields) or send(path, action, **fields)
     world.sweep()
     (case,) = world.cases()
     assert case["state"] == "resolved" and case["data"]["left"]["state"] == "resolved"
     kind, spec, signal, asked = world.temporal.sent[-1]
+    assert [fields["revision"] for fields in sent] == [world.timeline("buffer", spec)["subject"]["revision"]]
     assert (kind, signal) == ("buffer", "retry") and asked == ["rec-a", case["data"]["job"], case["data"]["buffer"]]
     retry = world.timeline("buffer", spec)["actions"][-1]
     assert (retry["action"], retry["actor"], retry["state"]) == ("retry", "repair", "sent")
