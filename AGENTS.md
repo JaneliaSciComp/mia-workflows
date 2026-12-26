@@ -475,7 +475,8 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   `autodev/jobs.py`), and the job's command reads the key from the file. csub writes a request's `env` onto
   command lines that every account on a node can list, so no secret goes there. No other job is given the key
   or the gateway's host, no job is given a vendor's host, and the policy permits no agent mode
-  (`mia up` checks all of it: `gateway_problems`). Anything new that needs a model is an agent job and gets it
+  (`mia up` checks all of it: `gateway_problems`, and the policy it generates refuses a base policy that opens
+  such a host). Anything new that needs a model is an agent job and gets it
   this way; anything new that needs another secret gets a file in a directory of its own.
 - **Output of sandboxed jobs is untrusted.** Read it with `read_untrusted`, reduce it to a small typed result,
   `neutralize` it before posting to GitHub.

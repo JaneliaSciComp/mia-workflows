@@ -232,7 +232,7 @@ it has no pass open. It writes plain stage entries until its next pass starts.</
 directory by its name or by the id that names it, and no other module joins a name onto a root. A setting that is
 left out has the default of this table.</p>
 <table><thead><tr><th>Setting (<code>paths.</code>)</th><th>Holds</th><th>Default</th></tr></thead><tbody>
-<tr><td><code>work_root</code></td><td>job workspaces: <code>issue-&lt;n&gt;/&lt;round&gt;/&lt;job&gt;/</code>, the blocks a buffer round's stage jobs keep <code>issue-&lt;n&gt;/&lt;round&gt;/blocks/&lt;record&gt;/</code>, <code>repair/case-&lt;id&gt;/&lt;job&gt;/</code>, <code>test-pr/&lt;pr&gt;/&lt;commit&gt;/</code>, the crop judge's evaluation sets <code>judge-sets/&lt;set&gt;/&lt;item&gt;/</code> and their runs <code>judge-runs/&lt;set&gt;/&lt;item&gt;/&lt;judge&gt;/</code>, and autodev's <code>&lt;owner&gt;__&lt;repo&gt;/issue-&lt;n&gt;/&lt;key&gt;/round-&lt;n&gt;/</code></td><td>required</td></tr>
+<tr><td><code>work_root</code></td><td>job workspaces: <code>issue-&lt;n&gt;/&lt;round&gt;/&lt;job&gt;/</code>, the blocks a buffer round's stage jobs keep <code>issue-&lt;n&gt;/&lt;round&gt;/blocks/&lt;record&gt;/</code>, <code>repair/case-&lt;id&gt;/&lt;job&gt;/</code>, <code>test-pr/&lt;pr&gt;/&lt;commit&gt;/</code>, the crop judge's evaluation sets <code>judge-sets/&lt;set&gt;/&lt;item&gt;/</code> and their runs <code>judge-runs/&lt;set&gt;/&lt;item&gt;/&lt;judge&gt;-&lt;run id&gt;/</code>, and autodev's <code>&lt;owner&gt;__&lt;repo&gt;/issue-&lt;n&gt;/&lt;key&gt;/round-&lt;n&gt;/</code></td><td>required</td></tr>
 <tr><td><code>records_root</code></td><td>job records, <code>&lt;address&gt;.json.gz</code></td><td><code>&lt;work_root&gt;/_jobs</code></td></tr>
 <tr><td><code>raw_root</code></td><td>the raw cache, <code>&lt;record&gt;/</code></td><td><code>&lt;work_root&gt;/_cache</code></td></tr>
 <tr><td><code>staged_root</code></td><td>the staged pyramids</td><td>required by mia-buffers</td></tr>
@@ -372,7 +372,7 @@ are removed. While the share is short of room, every count above zero is answere
 <li><code>POST /budgets/&lt;root&gt;/turns</code> is a worker route. It writes, changes or closes a
 <b>waiting list</b>: the jobs of one sourcing pass that wait for their turn. It takes
 <code>{name, generation, joined, left, whole, closed}</code>. Each job of <code>joined</code> is
-<code>{reservation, kind, hosts, weight, record, dataset}</code>; <code>left</code> names reservations that wait
+<code>{reservation, kind, hosts, weight, record, dataset, due, attempt}</code>; <code>left</code> names reservations that wait
 no longer, and one of them that was given and never started is released;
 <code>whole</code> says that <code>joined</code> is the whole list. A list keeps the highest
 <code>generation</code> it was written with: a call with a lower one answers <code>stale</code> and changes
@@ -1181,7 +1181,8 @@ crops touch (see &quot;Sourcing on demand&quot; and &quot;The cache&quot;).</li>
 <li><code>PUT assets/staged/&lt;staged dir&gt;</code>, with the binding hash it was built from;</li>
 <li><code>PUT assets/raw/&lt;record&gt;</code>, from <code>files.json</code>.</li>
 </ul>
-<p>Registering a volume references both for the buffer (<code>refs</code>).</p>
+<p>Registering a volume references the staged artifact for the buffer (<code>refs</code>). A raw cache is never
+referenced.</p>
 <p>Reading a binding asks the registry first. If a pyramid staged earlier under the same artifact id is still on
 disk, the round re-reads it and registers it without a job.</p>
 <p>A dataset with no prepared binding fails with &quot;not prepared&quot;. Each dataset ends <code>servable</code>,
@@ -1283,8 +1284,8 @@ entry for all of them.</li>
 datasets and nothing a round does. The reason of a status is on the board's row and in the dataset's timeline
 entry.</li>
 <li>What the round itself decides by is one word on the row (<code>why</code>): of a dropped dataset the wait it
-was dropped from, of a failed one <code>go</code>, <code>cancelled</code> or <code>retired</code> (the round
-abandoned it) or <code>raw-gone</code>. Nothing reads the words of a reason.</li>
+was dropped from, of a failed one <code>go</code>, <code>cancelled</code>, <code>retired</code> or
+<code>stopped</code> (the round abandoned it) or <code>raw-gone</code>. Nothing reads the words of a reason.</li>
 <li>A row names the dataset's one job while it runs, and until the result of its pass has linked the job's record
 (<code>in_pass</code>). The result's <code>Jobs</code> line is made from those rows.</li>
 <li>A round that stops says how many datasets are in each status, as in "nothing to serve: 3 failed, 1 dropped".</li>
@@ -1295,9 +1296,11 @@ has numbers in their place (<code>pack</code> and <code>unpack</code> in <code>m
 holds for a round that reads its pool from its plan (<code>pool_size</code> in the state).</p>
 <ul>
 <li><code>rows</code> has one list for each position of the pool: status, step, volumes, rebuilds, tries,
-<code>why</code> and <code>in_pass</code>. A word is its place in a table that only grows
+<code>why</code> and <code>in_pass</code>, and for a dataset that was staged again its attempts, the time of its
+next attempt (<code>due</code>) and <code>spared</code>. A word is its place in a table that only grows
 (<code>ROW_STATUSES</code>, <code>ROW_STEPS</code>, <code>ROW_WHYS</code>). Zeros at the end are left out: a
-dataset as the plan left it is an empty list, and a row is at most 25 bytes.</li>
+dataset as the plan left it is an empty list. A row is at most 25 bytes, and 40 for a dataset that was staged
+again.</li>
 <li><code>active</code> holds in full the datasets that have a reservation or a job (step <code>start</code> or
 <code>job</code>). A dataset whose start failed holds neither and names no step, so the list is as long as the
 jobs the root may run at once, never as the pool.</li>
@@ -1349,8 +1352,8 @@ ids; what is beyond them is a signal of its own (<code>SIGNAL_RECORDS</code>).</
 answers the first 200 characters of each reason: the row and the entry have it whole.</li>
 <li>A text that lists datasets or weighting groups names the first 20 and counts the rest (<code>listed</code> in
 <code>mia_buffers/status.py</code>). The staged gate's board and the notice that a buffer serves list as many as
-fit an entry and count the rest. A marker of an entry about many datasets names the round, the first position
-and the count.</li>
+fit an entry and count the rest. The entry of datasets dropped together names the first 50 with their reasons.
+A marker of an entry about many datasets names the round, the first position and the count.</li>
 <li>Every collection that crosses Temporal is in one list in <code>tests/test_buffers_state.py</code>
 (<code>STATE</code>, <code>CROSSES</code>) with what bounds it: every field of the state, every argument and answer
 of an activity the round calls, every signal and the query. The test builds each for 10,000 datasets with names of
@@ -1532,11 +1535,15 @@ and x.</p>
 after the plan.</li>
 </ul>
 <h3 id="reference-one-ticker">One ticker</h3>
-<p>During sourcing a dataset may wait for its record's raw lock, or for the raw cache to come under its quota. The
-ticker is the timer that wakes those waits.</p>
-<p>Lock and quota waits share one timer per round. The timer ticks every <code>poll_minutes</code>. The interval
-doubles while no dataset changes status, to at most 30 minutes. The timer runs only while someone waits. mia-data
-keeps its own backoff.</p>
+<p>The ticker is one timer of a buffer round that wakes the waits the round's waiting list does not hold.</p>
+<p>In a round that works in steps, a dataset that waits for its record's raw lock or for the raw quota before its
+stage is on the waiting list, and the wait for the round's turn looks at it
+(<a href="#reference-a-buffer-rounds-turn">A buffer round's wait for its turn</a>). The ticker wakes
+one wait there: a pyramid on disk whose record's lock another owner holds. <code>reuse_stages</code> is asked for
+it again at the next tick.</p>
+<p>The timer ticks every <code>poll_minutes</code>. The interval doubles while no dataset changes status, to at
+most 30 minutes. The timer runs only while someone waits. A round from before the steps wakes every lock and quota
+wait by it. mia-data keeps its own backoff.</p>
 <h2 id="chapter-reference-4">4. Hosts</h2>
 <p>A host is a server on the network, named as a job reaches it. A dataset's job reaches a host only when the host is
 approved for that dataset. An approval is a row of buffer-api's ledger.</p>
@@ -1579,17 +1586,59 @@ domain the host is.</li>
 <p>The policy holds an approved pattern's domain beside the pattern. A job that gets the pattern names the domain to
 csub. A pattern's row therefore approves its domain for the same datasets.</p>
 <h3 id="reference-the-gateway">The gateway</h3>
-<p>A gateway is a server that holds the vendors' keys and answers model requests for a key of its own. The
-<code>gateway</code> block at the top of <code>mia.yaml</code> names one, for every service. A service's own
-block cannot set another: <code>mia up</code> checks the one gateway. The block holds:</p>
+<p>A gateway is a server that holds the vendors' keys and answers model requests for a key of its own. An
+installation with a gateway runs every agent job on that one key. No job then holds anything of an account's
+Claude Code login, and no job reaches a model vendor.</p>
+<p>The <code>gateway</code> block at the top of <code>mia.yaml</code> names the gateway, for every service. A
+service's own block cannot set another: <code>mia up</code> checks the one gateway. The block holds:</p>
 <ul>
-<li><code>url</code>: the gateway's address. It is <code>https</code>, a host name and nothing after it; an IP
-address is refused.</li>
+<li><code>url</code>: the gateway's address. It is <code>https</code>, a host name and optionally a port, with no
+path; an IP address is refused.</li>
 <li><code>key_file</code>: the file that holds the gateway's key, alone in its directory.</li>
 <li><code>claude_code</code>: Claude Code's program, a file named <code>claude</code>, alone in its directory.</li>
 </ul>
 <p>With a gateway, autodev's <code>agent.max_budget_usd</code> is required. Only an installation with a gateway
 can have <a href="#docs/reference/named-judges">named judges</a>.</p>
+<p><b>What a gateway serves.</b> The installation asks three things of it, each under its address:</p>
+<ul>
+<li>Anthropic's API, which Claude Code speaks. Every agent job uses it.</li>
+<li>The list of its models, at <code>/v1/models</code>. <code>mia up</code> and the repair agent ask for it with
+the installation's key.</li>
+<li>Chat completions with structured output and pictures, at <code>/v1/chat/completions</code>. A named judge
+sends its one request there. The judge's cost is the answer's <code>x-litellm-response-cost</code> header; an
+answer without the header has no cost, and the job's reservation stays as its cost.</li>
+</ul>
+<p><b>How an agent job reaches its model.</b> The job runner changes an agent job as it submits it
+(<code>through_gateway</code> in <code>autodev/jobs.py</code>). The code that builds the job's command knows
+nothing of it.</p>
+<ul>
+<li>The job has no agent mode of csub, so csub binds nothing of a login into it.</li>
+<li>The job gets two directories read-only: the one that holds the key and the one that holds Claude Code's
+program.</li>
+<li>The job gets the gateway's host, as the last host of its request.</li>
+<li>The job's command first reads the key from its file and names the gateway's address to Claude Code. A job
+that reads no key ends at once.</li>
+</ul>
+<p>The key is in no request, no environment a job is submitted with and no command line: csub writes a request's
+environment onto command lines that every account on a node can list. A model's name is the gateway's name for
+it, in <code>agent.model</code>, <code>judge.model</code> and each named judge's <code>model</code>.</p>
+<p><b>What no job gets.</b> No job is given a vendor's host. No job but an agent job is given the gateway's host
+or the key's directory. The generated policy permits no agent mode
+(<a href="#docs/reference/the-policy-file">The policy file</a>).</p>
+<p><b>What watches it.</b></p>
+<ul>
+<li><code>mia up</code> checks the key file, the program, where the two directories lie and the base policy before
+it starts anything, and asks the gateway for its models. A key the gateway refuses, or a configured model it does
+not list, stops the start.</li>
+<li>The repair agent asks the gateway for its models at every pass. A refused key or no answer is the finding
+<code>gateway</code>, which holds every subject
+(<a href="#docs/reference/what-a-pass-does">Repair pass: checks, evidence and remedies</a>).</li>
+<li>A text shaped like a model key is removed wherever a job's words leave the job
+(<a href="#docs/reference/anything-a-sandboxed-job-wrote-is-untrusted">Anything a sandboxed job wrote is
+untrusted</a>).</li>
+</ul>
+<p>An installation with no <code>gateway</code> block submits its agent jobs in csub's Claude mode. csub binds the
+account's Claude Code login into the job and lets it reach Anthropic's hosts.</p>
 <h3 id="reference-hosts-that-are-never-approved">Hosts that are never approved</h3>
 <p>Some hosts stay closed to every dataset. Neither a person, an agent nor automatic approval opens such a host.
 Nothing approves any of these hosts (<code>HostCheck.never_approved</code>):</p>
@@ -2104,8 +2153,8 @@ offline:</p>
 <li>The job gets the raw cache read-only.</li>
 <li>The dataset has no quota wait, since the record adds nothing to the cache.</li>
 </ul>
-<p>The record's files exist nowhere else. So <code>verify_drop</code> marks its drop as just used, and the keeper's
-hold rule spares the drop while the record waits for its slot.</p>
+<p>The record's files exist nowhere else. So <code>verify_drop</code> records each file as placed by a person, and
+the keeper never evicts a raw cache that holds such a file.</p>
 <h3 id="reference-a-rebuild">A rebuild</h3>
 <p>A serving buffer whose pyramid is missing from disk has the record staged again. That is a rebuild.</p>
 <p>A rebuild of a pyramid that vanished (&quot;While it serves&quot;, Degraded) goes the way a round's stage does. It
@@ -2529,7 +2578,7 @@ page sends. It drops an <code>idle</code> where it reads it, and it refuses a <c
 <p>These <code>workflow.patched</code> calls preserve command order for in-flight histories in
 <code>mia_buffers/workflows.py</code>:</p>
 <ul>
-<li>A round asks <code>round-steps &lt;round id&gt;</code> where it begins to source, and works its datasets from
+<li>A round asks <code>round-steps &lt;round id&gt;</code> at its start, before it plans, and works its datasets from
 their rows under it (<a href="#reference-a-round-and-its-runs">A round and its runs</a>). Temporal answers a patch
 once for a run, so the id names the round: a run whose history holds a round from before asks anew for its next
 one. A go asks <code>own-run &lt;action id&gt;</code> the same way before it begins its round in a new run. A
@@ -3004,7 +3053,9 @@ at <code>serving</code>;</li>
 <h3 id="reference-the-diagnosis">The diagnosis</h3>
 <p>A case no rule covers, or whose remedy did not help, gets one diagnosis (<code>mia_buffers/diagnose.py</code>).
 The diagnosis is a read-only agent job over the evidence the worker wrote. The job runs the judge's command with no
-host and no mount but its workspace, <code>&lt;work_root&gt;/repair/case-&lt;id&gt;/diagnose-&lt;n&gt;/</code>.</p>
+host and no mount of its own but its workspace,
+<code>&lt;work_root&gt;/repair/case-&lt;id&gt;/diagnose-&lt;n&gt;/</code>. Like every agent job, it is given what
+it needs to reach its model (<a href="#docs/reference/the-gateway">The gateway</a>).</p>
 <p>The pass reads the job's answer as untrusted text. From that answer, <code>reduce_outcome</code> keeps steps of
 the menu, with the issue and pull request of the case's own evidence. It drops anything else.</p>
 <p>The pass reserves the job's cost against the root <code>repair-&lt;date&gt;</code> under
@@ -3947,7 +3998,7 @@ worker routes.</p>
 <tr><td><code>PUT /buffers/{buffer}</code></td><td>worker</td><td>BufferConfig</td><td>buffer ID</td></tr>
 <tr><td><code>PUT /buffers/{buffer}/volumes/{volume_id}</code></td><td>worker</td><td>VolumeBody</td><td>volume registration and frozen list changes</td></tr>
 <tr><td><code>DELETE /buffers/{buffer}/volumes/{volume_id}</code></td><td>worker</td><td>-</td><td>deleted volume</td></tr>
-<tr><td><code>PUT /buffers/{buffer}/datasets/{record}</code></td><td>worker</td><td>status; reason, job, at</td><td>dataset status</td></tr>
+<tr><td><code>PUT /buffers/{buffer}/datasets/{record}</code></td><td>worker</td><td>status; reason, job, at, host</td><td>dataset status</td></tr>
 <tr><td><code>POST /buffers/{buffer}/events</code></td><td>worker</td><td>kind; issue, event_id, detail</td><td>event</td></tr>
 <tr><td><code>DELETE /buffers/{buffer}/refs</code></td><td>worker</td><td>-</td><td>released references and archive result; separate event required</td></tr>
 </tbody></table>

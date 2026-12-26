@@ -195,7 +195,7 @@ what they need. <b>Check again</b> refreshes the request without starting work.<
 <p>
   The crop judge is an agent that reads a crop set's pictures and records with tools. An installation that runs
   its models through a gateway can name another judge for the crops: one request to a model, which holds the
-  question and every file of the set. An assessment says which judge and which model gave it.
+  question and every file of the set. An assessment names the model that gave it.
 </p>
 <p>
   Some sources need a new or corrected reader. The system can ask the autodev workflow to propose changes in the
@@ -794,6 +794,29 @@ Check coverage: a group below its floor can stop serving. To omit a source only 
 <tr><td>Use additional prepared datasets with the same buffer definition.</td><td><b>Plan a new version</b> creates a new buffer plan. Training does not switch IDs automatically. To change the selection rules instead, clone the buffer definition.</td></tr>
 <tr><td>Finish an experiment.</td><td><b>Retire</b> closes every version of the buffer to training jobs and releases their storage references. It works from any state: a round in progress is cancelled first, and a buffer with nothing to release is marked retired. It does not delete files still shared with other buffers.</td></tr>
 </tbody></table>
+<h3 id="guide-where-the-ai-models-run">Where the AI models run</h3>
+<p>
+  Several steps are the work of an AI agent: matching a dataset to a reader, writing a reader, briefing the next
+  round, judging crops and diagnosing a failure. Each agent runs as a job on the cluster, in a sandbox, and asks a
+  model for its answers.
+</p>
+<p>An installation reaches its models in one of two ways:</p>
+<ul>
+  <li><b>On a login.</b> The jobs use the installation's Claude Code login and talk to Anthropic.</li>
+  <li><b>Through a model gateway.</b> A gateway is a server that holds the keys of the model vendors and answers
+  requests for one key of its own. The jobs hold that key alone and talk to the gateway. They reach no vendor
+  directly, and nothing of a personal login is inside a job.</li>
+</ul>
+<p>
+  The page works the same either way. A gateway can offer models of several vendors, which is how an installation
+  can give the crops to another judge. Every assessment and every agent's job record names the model that
+  answered.
+</p>
+<p>
+  If the gateway does not answer, or refuses the installation's key, no agent can work. <a href="#overview">Overview</a>
+  then says so as a problem of the installation, and the repair agent leaves every dataset, request and buffer
+  alone until the gateway answers again. An administrator resolves it; there is nothing to decide on a dataset.
+</p>
 
 
 <h2 id="chapter-guide-8">8. Troubleshooting and reproducibility</h2>

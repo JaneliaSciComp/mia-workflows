@@ -492,6 +492,48 @@ the round serves them as a buffer version.</p>
 </p>
 <p>For chunk geometry, axis order, shard counts and the trade-offs behind gathering crops by plane or frame,
 see <a href="#docs/architecture/6">Storage layout and performance</a>.</p>
+<h3 id="architecture-when-a-source-host-does-not-answer">When a source host does not answer</h3>
+<p>A buffer reads from hosts all over the internet, and at any time some of them are down, overloaded or limiting
+their visitors. A host that fails today may serve the same request an hour later. So a failure of the host is not
+held against the dataset. The round stages the dataset again, by itself, for as long as the buffer version
+lives.</p>
+<ul>
+  <li><b>What counts as the host's failure.</b> The stage job reports the request that its host never served: a
+  dropped connection, a timeout, a server error, or a rate limit that outlasted the job's patience. Any other
+  failure would end the same way again: a file the host refuses or does not have, or an error of the reader. It
+  leaves the dataset <code>failed</code>.</li>
+  <li><b>The waits grow and never end.</b> The next attempt is due an hour after the first failure, then after 6
+  hours, a day and 3 days, and after 7 days from then on (<code>RETRY_WAITS</code>).</li>
+  <li><b>A waiting dataset holds nothing.</b> It has no lock, no reservation, no host slot and no job. Its row
+  reads <code>waiting-retry</code> with the time of its next attempt, or <code>waiting-host</code> while its host
+  rests.</li>
+  <li><b>An attempt goes on from the last one.</b> A stage job keeps the blocks it read by range in a directory of
+  the round. The next attempt asks the host only for the blocks that are missing, and the round's budget is
+  charged for a block once.</li>
+  <li><b>The round does not wait.</b> The two rows are outside the staged gate and the day limit. After approval,
+  the serving version stages such a dataset as it stages a rebuild, and the dataset joins the version when it
+  lands.</li>
+  <li><b>A person can send a failed dataset back.</b> The buffer's <code>retry</code> action (<i>Try again</i> on
+  the page) stages a <code>failed</code> dataset again in a new job. The action names the record and the job that
+  failed. The repair agent sends it when its diagnosis says that the cause is over.</li>
+</ul>
+<p>
+  A host that is down must not get a job for every dataset that reads it. So buffer-api lets a failing host
+  <b>rest</b>. Once the three newest jobs that asked the host each gave up on it, the host takes one job at a
+  time, with a wait of 15 minutes to 24 hours before the next. The rest ends when a job is served. It holds for
+  every job that reads the host, a dataset round's as well as a buffer round's.
+</p>
+<p>
+  None of this adds a timer or an activity to the workflow. The round's waiting list in the ledger keeps the time
+  of the next attempt. buffer-api computes a host's rest from the host's slot and transfer rows when a job asks
+  for a slot, and stores it nowhere. The workflow decides in one place whether another attempt could pass
+  (<code>_stage_failed</code> in <code>mia_buffers/workflows.py</code>). A round stages again only when the
+  harness it pinned keeps blocks.
+</p>
+<p>The rules are in the reference:
+<a href="#docs/reference/a-dataset-that-is-staged-again">A dataset that is staged again</a>,
+<a href="#docs/reference/the-blocks-a-stage-job-keeps">The blocks a stage job keeps</a> and
+<a href="#docs/reference/a-host-that-rests">A host that rests</a>.</p>
 <h3 id="architecture-register-and-serve">Register and serve</h3>
 <p>
   The API registers staged volumes and serves descriptors for planned samples. It weights training draws and samples
@@ -616,6 +658,7 @@ these interruptions.</p>
 <tr><td>Job accepted but submit result lost</td><td>Retry with the same job key. A wait locates the existing job by ID, even if it has finished.</td><td>One submission per key. A deliberate new attempt gets a fresh key.</td></tr>
 <tr><td>Registry unavailable</td><td>An awaited stage write retries. A lost response to an action can be retried with the same key.</td><td>Do not advance past an unrecorded stage or treat an accepted action as its result. Reuse timeline markers.</td></tr>
 <tr><td>Two rounds need the same record</td><td>The loser releases its slot, waits and rechecks for an artifact after acquiring the lock.</td><td>Hold the lease through registration, even for reuse. A lost lease aborts the writer.</td></tr>
+<tr><td>Source host down during a stage</td><td>The dataset waits and is staged again, from the blocks its last job kept. A host that keeps failing takes one job at a time.</td><td>A waiting dataset holds no lock, slot or job. Each attempt has a job key, reservation, workspace and build directory of its own.</td></tr>
 <tr><td>Saved pyramids disappear</td><td>The keeper signals missing volumes. The workflow rechecks and can rebuild under the original recipe.</td><td>A recipe is not a checksum of drawn samples. Refresh shared candidates and invalidate affected evaluation lists.</td></tr>
 <tr><td>Deployment during a wait</td><td>Replay the old history on the new worker. Preserve prior command ordering behind a patch.</td><td>Add result fields with defaults. A successful fresh run is not proof of compatibility.</td></tr>
 </tbody></table>
@@ -1000,6 +1043,12 @@ such a format asks for every chunk under a box in one call (<code>io.read_many</
 </ul></li>
 <li><b>A job that meets the cap writes the crops it kept.</b> <code>limits.job_bytes</code> ends its draws, and
 <code>stage.json</code> says so.</li>
+<li><p><b>A job that fails keeps what it read.</b> The blocks a stage job read by range stay in a directory of the
+round when the job fails or is killed. The dataset's next job asks its host only for the blocks that are not
+there.</p>
+<p>The job reports those bytes apart (<code>bytes_kept</code>), and the round's budget is not charged for them
+again. A block is kept only of a file whose host says which version it sent, by an ETag or a Last-Modified
+(the reference, <a href="#docs/reference/the-blocks-a-stage-job-keeps">The blocks a stage job keeps</a>).</p></li>
 </ul>
 <h3 id="architecture-writes">Writing the pyramid</h3>
 <ul>
@@ -1017,6 +1066,14 @@ open and close is a round trip.</p></li>
 <li><b>A pyramid on disk under the same artifact id is registered with no job</b> and nothing read from the source
 (The cache, An artifact id is a recipe hash). A harness commit that leaves the staging version alone restages nothing.</li>
 <li><b>A file taken whole is cached once</b> for both pipelines, until the keeper evicts it.</li>
+<li><p><b>A full raw cache does not stop a round.</b> Only a stage reads a record's raw cache, and a buffer
+version references the pyramids it serves from. So a download is free for the keeper as soon as its record has a
+pyramid, however lately it was used.</p>
+<p>A round that fills the cache waits for the keeper's next pass and goes on. A stage that comes later reads the
+source again. A file a person placed exists nowhere else, and the keeper never evicts it
+(<code>free_assets</code> in <code>mia_buffers/keeper.py</code>).</p></li>
+<li><b>A round's plan is written once.</b> A plan activity that runs again answers the stored plan. The round
+gets a receipt with the plan's hash and reads its pool from the plan in pages, under that hash.</li>
 </ul>
 <h3 id="architecture-parallelism">A round's jobs</h3>
 <ul>
@@ -1026,13 +1083,27 @@ datasets first. A dataset that waits for a lock, for quota or for a host holds n
 host full waits with nothing in hand. When a job ends, takes a slot or gives up its wait, buffer-api tells the dataset or snippet round that comes next on its hosts to look for a free slot.</li>
 <li><b>A buffer round's waiting datasets are a list in the ledger.</b> One activity asks buffer-api for the round's turn every 30
 seconds, and buffer-api gives the list's datasets their reservations, heaviest first. Temporal records an activity's start and end and
-nothing between, so a round that waits for weeks writes nothing to its history.</li>
+nothing between, so a round that waits for weeks writes nothing to its history. The activity runs on a queue of its own
+(<code>temporal.max_turns</code>), so a round that waits takes no place from the watcher of a job.</li>
+<li><b>A dataset that waits for its next attempt is an entry of the same list</b>, with the time the attempt is
+due. buffer-api passes it over until then. So a version whose datasets are staged again for months adds nothing to
+its history either (<a href="#docs/architecture/when-a-source-host-does-not-answer">When a source host does not
+answer</a>).</li>
+<li><b>A host that is down gets one job at a time, not one for every dataset.</b> Once its three newest jobs each
+gave up on it, the host rests. The datasets that read it wait with nothing in hand, and the round hears of all of
+them in one answer.</li>
 <li><b>A dataset is a few activities that can each run again as a whole:</b> its binding read with up to 200 others, its start, the
-wait for its job, its report and registration. A pyramid on disk is registered with up to 50 others in one.</li>
+wait for its job, its report and registration. A pyramid on disk is registered with up to 50 others in one. A
+batch that gives up is asked again for each of its datasets alone, so one dataset that cannot be done fails by itself.
+One batch of pyramids is registered at a time: a pool of thousands that is all on disk takes about an hour.</li>
 <li><b>A round's progress is in the workflow's state</b>, one row per dataset that says what the dataset holds: nothing, a
 reservation or a job. So a round goes on in a new Temporal run whenever its history is long, with its jobs running, and every round
 begins in a run of its own. Temporal ends a run at 51,200 events; a round hands over at 10,000. A pool is at most 3,000 datasets:
 the state names a dataset by its position in the round's plan, and a worker replays a run of that many in good time.</li>
+<li><b>What crosses Temporal stays small.</b> A call that can name many datasets names their positions, or takes
+them a page at a time. A text about many datasets names the first 20 and counts the rest. One test lists every
+collection that a round sends through Temporal with what bounds it, and holds each under 1 MiB for 10,000
+datasets (<code>tests/test_buffers_state.py</code>).</li>
 <li><b>The staged gate opens at <code>ready.finished_weight</code></b> of the sampling weight in play, so approval can precede the slowest datasets. They can join later.</li>
 </ul>
 <h3 id="architecture-throughput">A trainer's reads</h3>
@@ -1042,6 +1113,10 @@ the state names a dataset by its position in the round's plan, and a worker repl
 and the training process reads the shards itself.</p>
 <p>In the development check, a draw of 8 crops took about 6 ms even with page traffic.</p>
 </li>
+<li><b>A request draws all its crops from lists made once.</b> buffer-api builds the list of the volumes that can
+be drawn, with their summed weights, once for a request and not once for each crop. So the cost of a draw does not
+grow with the crops a request asks for times the volumes of the buffer (<code>Draws</code> and
+<code>FrozenDraws</code> in <code>mia_buffers/sampler.py</code>).</li>
 <li>
 <p><b>A deep crop is a few files, and the check that its chunks were staged is one read per shard</b> (the index, its
 last 16 KB). It is not a look at the file system per chunk.</p>
