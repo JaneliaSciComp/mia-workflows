@@ -74,7 +74,8 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   `mia_buffers/config.py`) says which actions a stage accepts and whether a round is in progress there.
   buffer-api refuses any other action and the page offers only these; a round in progress accepts only `cancel`
   and, for a run that cannot answer one, `stop` (a dataset at `debugging` also the `go` of its next round; a
-  buffer's also `retire`, which ends the round as a cancel does). A
+  buffer's also `retire`, which ends the round as a cancel does, and what is about one dataset of the round:
+  `dropped` and `retry`). A
   dataset's verdict names its `set`, and buffer-api refuses one for a set the stage does not let it be about
   (`_names_its_set`: at `review` the set under review, at `done` a `reject` of the saved set). Any
   action may name the `revision` it was decided at and is refused once the subject moved. A buffer's `edit`
@@ -217,8 +218,9 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   them: a request gets a case only for its own run (none, frozen, an activity that keeps failing) or for
   datasets it has not noticed, never for what a dataset waits for. Its diagnosing agent is read-only and proposes;
   `reduce_outcome` keeps only steps of the menu. A failed stage job of a prepared dataset at rest is a case about the
-  dataset (`stage_sighting`): always diagnosed, answered only by a `go` with a note for the cause `data`, and never a
-  `needs human` on a dataset at `done`. A new remedy is a rule with a test named after its incident.
+  dataset (`stage_sighting`): always diagnosed, answered by a `go` with a note for the cause `data` or by a
+  `retry` to its buffer for the causes `passing` and `service`, and never a `needs human` on a dataset at `done`.
+  A new remedy is a rule with a test named after its incident.
 - **A round writes the registry, never its issue.** Stages, comments and refusals are timeline entries
   (`Activities._post`): nothing opens or writes an issue of a dataset, a buffer or a request.
 - **Nothing reads a data or buffers issue.** No label, comment, body, close or reopen is input: nothing polls
@@ -237,7 +239,11 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   one earlier, and the look answers what the reservation would (`Ledger._slots_for`, the one place that decides
   who may have a slot). A job is given no host its reservation holds no slot on (`JobArgs.slot_hosts`). A host's
   limit is `network.host_slots.start` until `adaptive` is on; the learned limit (`mia_buffers/hostlimits.py`) is
-  computed from the slots and the transfers and stored nowhere. The repair agent closes a reservation left open
+  computed from the slots and the transfers and stored nowhere. So is a host's rest (`mia_buffers/hostrest.py`):
+  a host whose three newest jobs that asked it each gave up on it takes one job at a time and none before a
+  wait, with `adaptive` on or off, and the refusal says the rest as data (`rest`, a turn's `rests`), which is
+  what a round tells such a wait by. Anything new that holds a host's jobs back goes into `_slots_for` and
+  says itself as data in the refusal. The repair agent closes a reservation left open
   by the record it names, and one whose record has no end once the cluster no longer knows its job
   (`_left_slots`).
 - **A dataset round and a snippet round reserve last, look before they ask again, and are woken.** A known
@@ -270,6 +276,23 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   list under its next try. A wait in a buffer round adds no activity, timer or signal to the workflow's history:
   anything new that makes a dataset of a buffer round wait is a reason `await_turn` skips it or the ledger
   refuses it, never a loop in the workflow.
+- **A dataset whose host did not answer is staged again, and waits outside the round.** A stage job that failed on a
+  request its host never served (`StageResult.unserved`) is followed by another attempt, in a round whose pinned
+  harness keeps blocks (`BufferState.retries`, from the recorded pin: no patch asks it). The dataset then holds
+  nothing and its row is `waiting-retry` (due at a time: `RETRY_WAITS`, an hour to a week, with no last attempt) or
+  `waiting-host` (its host rests), the two words of `PARKED`. They are outside the staged gate, the day limit spares
+  them (`spared` on the row), the serving loop works them as it works a rebuild, and a retire, a cancel and a new go
+  abandon them. The time is the waiting list's (`Waiter.due`, passed over by `Ledger.turn`): a wait is no timer and no
+  activity of the workflow. An attempt (`DatasetStatus.attempts`, never set back in a round) names its job key, its
+  reservation, its workspace, its build directory and its entry (`job_key`, `turn_key`, `_stage_workspace`,
+  `failed_marker`), and stages only the binding the round read (`REBOUND`). A cap that ends a root's work does not
+  fail a row with an attempt behind it (`_wait_out`). A board row names the host its dataset waits for (`host`): the
+  page links it from there. A failed dataset is sent back by the buffer's `retry` action (the page's *Try again*, the
+  repair agent for the causes `passing` and `service`), which names the record and the job that failed: buffer-api and
+  the workflow (`_send_back`) both refuse one whose job is not the failed row's, since a board row does not move the
+  buffer's revision. Anything new that fails a stage decides in `_stage_failed` whether another attempt could pass;
+  anything new that names a stage job takes the attempt; a new place where a round waits or ends says what becomes of
+  the parked rows.
 - **A buffer round's progress is its state, and a run holds one round.** Temporal ends a run whose history holds
   51,200 events. A dataset's row (`DatasetStatus.step`, `tries`, `job_id`) says what it holds, and the next step
   follows from the row alone (`_step` in `mia_buffers/workflows.py`): `read_bindings`, `reuse_stages`,

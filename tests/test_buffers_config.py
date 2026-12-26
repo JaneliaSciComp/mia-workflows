@@ -190,15 +190,23 @@ def test_every_buffer_and_prep_stage_has_a_rule():
     assert set(STAGE_ACTIONS) == set(STAGES) and set(PREP_STAGE_ACTIONS) == {"new", *PREP_STAGES}
     vocabulary = (set(HUMAN_LABELS) - {"plan"}) | {
         "dropped",
+        "retry",
         "stop",
         "cancel",
         "recheck",
         "edit",
         "resume",
-    }  # plan is an option of go (§4.2); edit is settled by buffer-api and is no signal; resume is a request's
+    }  # plan is an option of go (§4.2); edit is settled by buffer-api and is no signal; resume is a request's;
+    # dropped and retry are about one dataset of a round
     for status, actions in [*STAGE_ACTIONS.values(), *PREP_STAGE_ACTIONS.values()]:
         assert status in PHASES and actions <= vocabulary
-    assert STAGE_ACTIONS["serving"] == ("done", frozenset({"go", "revoke", "retire", "dropped", "stop"}))
+    assert STAGE_ACTIONS["serving"] == ("done", frozenset({"go", "revoke", "retire", "dropped", "retry", "stop"}))
+    # a failed dataset is sent back wherever a round's datasets are staged, and nowhere else
+    assert {stage for stage, (_, actions) in STAGE_ACTIONS.items() if "retry" in actions} == {
+        "sourcing",
+        "staged",
+        "serving",
+    }
     assert PREP_STAGE_ACTIONS["requested"] == ("working", frozenset({"cancel", "stop"}))
     # a request is resumed wherever it can be run again (spec resume-restart §5); a buffer takes no resume
     reruns = {stage for stage, (_, actions) in PREP_STAGE_ACTIONS.items() if "go" in actions} - {"new"}
@@ -210,10 +218,11 @@ def test_every_buffer_and_prep_stage_has_a_rule():
     # stop is offered exactly where a round is in progress or the buffer serves
     live = {"planning", "plan-review", "sourcing", "staged", "serving"}
     assert {stage for stage, (_, actions) in STAGE_ACTIONS.items() if "stop" in actions} == live
-    # a round in progress takes cancel and nothing that starts or ends something else; a serving buffer no cancel
+    # a round in progress takes cancel and nothing that starts or ends something else (`dropped` and `retry` are
+    # about one dataset the round stages); a serving buffer no cancel
     assert {stage for stage, (_, actions) in STAGE_ACTIONS.items() if "cancel" in actions} == set(CANCELLABLE)
     for status, actions in STAGE_ACTIONS.values():
-        assert status != "working" or actions <= {"cancel", "dropped", "retire", "stop"}
+        assert status != "working" or actions <= {"cancel", "dropped", "retry", "retire", "stop"}
     # a buffer is retired from wherever it is, and a retired one has nothing left to retire (spec retire-anywhere)
     assert {stage for stage, (_, actions) in STAGE_ACTIONS.items() if "retire" not in actions} == {"retired"}
     # a dataset can wait for its files from sourcing until it lands, which may be after the approve

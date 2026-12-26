@@ -232,7 +232,7 @@ it has no pass open. It writes plain stage entries until its next pass starts.</
 directory by its name or by the id that names it, and no other module joins a name onto a root. A setting that is
 left out has the default of this table.</p>
 <table><thead><tr><th>Setting (<code>paths.</code>)</th><th>Holds</th><th>Default</th></tr></thead><tbody>
-<tr><td><code>work_root</code></td><td>job workspaces: <code>issue-&lt;n&gt;/&lt;round&gt;/&lt;job&gt;/</code>, <code>repair/case-&lt;id&gt;/&lt;job&gt;/</code>, <code>test-pr/&lt;pr&gt;/&lt;commit&gt;/</code>, the crop judge's evaluation sets <code>judge-sets/&lt;set&gt;/&lt;item&gt;/</code> and their runs <code>judge-runs/&lt;set&gt;/&lt;item&gt;/&lt;judge&gt;/</code>, and autodev's <code>&lt;owner&gt;__&lt;repo&gt;/issue-&lt;n&gt;/&lt;key&gt;/round-&lt;n&gt;/</code></td><td>required</td></tr>
+<tr><td><code>work_root</code></td><td>job workspaces: <code>issue-&lt;n&gt;/&lt;round&gt;/&lt;job&gt;/</code>, the blocks a buffer round's stage jobs keep <code>issue-&lt;n&gt;/&lt;round&gt;/blocks/&lt;record&gt;/</code>, <code>repair/case-&lt;id&gt;/&lt;job&gt;/</code>, <code>test-pr/&lt;pr&gt;/&lt;commit&gt;/</code>, the crop judge's evaluation sets <code>judge-sets/&lt;set&gt;/&lt;item&gt;/</code> and their runs <code>judge-runs/&lt;set&gt;/&lt;item&gt;/&lt;judge&gt;/</code>, and autodev's <code>&lt;owner&gt;__&lt;repo&gt;/issue-&lt;n&gt;/&lt;key&gt;/round-&lt;n&gt;/</code></td><td>required</td></tr>
 <tr><td><code>records_root</code></td><td>job records, <code>&lt;address&gt;.json.gz</code></td><td><code>&lt;work_root&gt;/_jobs</code></td></tr>
 <tr><td><code>raw_root</code></td><td>the raw cache, <code>&lt;record&gt;/</code></td><td><code>&lt;work_root&gt;/_cache</code></td></tr>
 <tr><td><code>staged_root</code></td><td>the staged pyramids</td><td>required by mia-buffers</td></tr>
@@ -440,8 +440,9 @@ cannot be read. Each host says:</p>
 <li>its approved and withdrawn rows;</li>
 <li>how many datasets of the newest catalog need it;</li>
 <li>which datasets that were run wait for it, and why;</li>
-<li>its <code>summary</code> over the window: minutes with load, bytes, bytes per second, requests, the answers and
-the last minute seen. A pattern's summary adds up the hosts under its domain;</li>
+<li>its <code>summary</code> over the window: minutes with load, bytes, bytes per second, requests, the answers,
+its <code>reliability</code> (How reliable a host is, below) and the last minute seen. A pattern's summary adds up
+the hosts under its domain;</li>
 <li>its <code>slots</code>: how many jobs hold one now (<code>held</code>), the <code>limit</code> that holds and
 the limit <code>learned</code> (A host's limit, below).</li>
 </ul>
@@ -449,8 +450,9 @@ the limit <code>learned</code> (A host's limit, below).</li>
 <p>A single host has two read routes of its own.</p>
 <p><code>GET /hosts/&lt;host&gt;?days=7</code> gives one host over the same window:</p>
 <ul>
-<li>what the host carried by load level, as <code>levels</code>. For a pattern, the levels add up the hosts under its
-domain;</li>
+<li>what the host carried by load level, as <code>levels</code>, each with its <code>reliability</code>. For a
+pattern, the levels add up the hosts under its domain;</li>
+<li>its <code>reliability</code> over the window, and one figure for each UTC day of it as <code>daily</code>;</li>
 <li>the entry the list has for the host, as <code>approval</code>;</li>
 <li>its <code>slots</code>: <code>held</code>, <code>limit</code>, the limit <code>learned</code> with
 <code>why</code> and <code>levels</code> (A host's limit, below), and <code>waiting</code>, the jobs that were refused
@@ -464,13 +466,42 @@ for that dataset, and the dataset's status.</li>
 <code>from</code> and <code>to</code> are in unix seconds. By default <code>to</code> is now and <code>from</code> is a
 day before <code>to</code>. The span is at most 7 days.</p>
 <p>The three <code>GET</code> routes are read routes. The arithmetic is in <code>mia_buffers/throughput.py</code>.
-The routes compute and label nothing.</p>
+The routes label nothing but the reliability figure.</p>
 <h3 id="reference-load-levels">Load levels</h3>
 <p>A load level says how many connections the installation's jobs hold open to a host during one minute.</p>
 <p>A minute's level is its mean connections open, which is <code>connection_seconds / 60</code>, rounded. So three
 connections open for twenty seconds and one open for the whole minute are both level 1. The <code>peak</code> added
 over jobs is only an upper bound.</p>
 <p>The levels are the loads that rounds ran at.</p>
+<h3 id="reference-how-reliable-a-host-is">How reliable a host is</h3>
+<p>One figure says how a host has answered: the share of the attempts sent to it that it answered, over the last
+seven days. It is for people. Nothing in the system decides by it.</p>
+<p>The figure is read from the <code>answers</code> of the host's transfer rows, where each attempt is counted
+under its outcome:</p>
+<ul>
+<li>not answered: an outcome that is no status (<code>dropped</code>, <code>connect</code>, <code>timeout</code>,
+<code>truncated</code>) and a <code>5xx</code>;</li>
+<li>answered: every other status. A <code>429</code> asks the job to wait, and a <code>403</code>,
+<code>404</code> or <code>416</code> is about the request.</li>
+</ul>
+<p>buffer-api gives it as <code>{attempts, unanswered, percent}</code>. <code>percent</code> is a whole number,
+rounded down, so 100 means that every attempt was answered. It is null under 20 attempts. One function computes
+it (<code>reliability</code> in <code>throughput.py</code>), and <code>unanswered</code> there is the one place
+that says which outcomes count against a host.</p>
+<p>Every summary of a host carries the figure:</p>
+<ul>
+<li><code>GET /hosts</code> and <code>GET /hosts/&lt;host&gt;</code>, over their window, which is seven days unless
+<code>days</code> says otherwise;</li>
+<li>each entry of <code>needs</code> in <code>GET /datasets/&lt;record&gt;/hosts</code>, and each host of
+<code>POST /hosts/missing</code>, over the last seven days;</li>
+<li><code>POST /hosts/pool</code>, which lists the hosts of a pool: each with how many of the pool's datasets name
+it in their catalog record, their share of the pool's sampling weight and its reliability, the least reliable
+first. Its body names a definition's text (<code>definition</code>: the pool <code>POST /plan</code> plans for it)
+or a buffer (<code>spec</code>: the pool of its newest plan under review). The list informs: no plan leaves a
+dataset out for its host.</li>
+</ul>
+<p>A pattern's figure is over the hosts under its domain. The page words the figure in one place
+(<code>reliableWords</code> and <code>reliableHelp</code> in <code>dom.js</code>).</p>
 <h3 id="reference-jobs-that-leave-no-rows">Jobs that leave no rows</h3>
 <p>A host's figures add up the transfer rows that jobs deliver to the ledger. A job that delivers none is missing from
 them.</p>
@@ -574,6 +605,38 @@ each host's learned limit as <code>slots.learned</code>. <code>GET /hosts/&lt;ho
 why (<code>slots.why</code>) and the levels it was read from (<code>slots.levels</code>: per level the minutes of
 evidence, the wait share of the newest 30 or, of a level on trial, the one it was full by, whether it is full,
 which is null under 30 minutes, and as <code>again</code> whether a full level is on trial).</p>
+<h3 id="reference-a-host-that-rests">A host that rests</h3>
+<p>A host whose jobs keep giving up on it is left alone: it takes one job at a time, at growing intervals, until a
+job is served. Without this a host that is down gets a job for every dataset on it, and each fails in turn.</p>
+<p>The rest is read from the same rows as the limit, when it is asked for, and stored nowhere. The arithmetic is in
+<code>mia_buffers/hostrest.py</code>, and it has no setting: it holds with <code>adaptive</code> on or off, for every
+job that reads the host.</p>
+<ul>
+<li><b>Evidence is a job that asked the host and has ended.</b> A job with no transfer row for the host says
+nothing of it: one that failed first on another host, read from the raw cache, was killed, or is an agent that
+never fetched.</li>
+<li><b>A job gave up on a host</b> when its transfer rows for the host count a request that was never served
+(<code>final</code>) under an outcome that is no status, a <code>5xx</code> or a <code>429</code>.</li>
+<li><b>A host rests</b> when its three newest ended jobs that asked it each gave up on it. It stops resting when
+such a job ends that did not give up.</li>
+<li><b>While it rests</b> it takes one job at a time whatever its limit, and none before a wait is over. The wait
+is as long as the host has been failing: from the end of the first job of the run of failures to the end of the
+newest, at least 15 minutes and at most 24 hours. Jobs that give up together are one outage and make a wait of 15
+minutes; each job that gives up after a wait makes the next wait longer.</li>
+<li><b>A job that has held its slot for an hour was served.</b> No host that is down keeps a job that long, so
+the host has its limit again before a long job has ended.</li>
+</ul>
+<p>The rest is part of the one place that decides who may have a slot (<code>Ledger._slots_for</code>). A
+reservation that a resting host refuses is told to wait, with a reason such as "<code>files.example.org</code>
+rests until 14:20: its jobs gave up on it since 11:05. One job at a time." The answer says the same as data
+(<code>rest</code>: the host, <code>since</code> and <code>until</code>), and the answer of a turn names every host
+that made a job wait and rests (<code>rests</code>), so a round tells a wait for a host that rests from a wait for
+a slot without reading a reason. What was kept of a host's limit and rest is dropped when a job of the host ends
+or delivers its transfers, so a rest begins and ends with the job that decides it.</p>
+<p><code>GET /hosts</code>, <code>GET /hosts/&lt;host&gt;</code> and a dataset's <code>needs</code> give a host's
+rest as <code>slots.rest</code> (<code>since</code>, <code>until</code> and the <code>jobs</code> in the run of
+failures, null for a host that does not rest), and <code>POST /hosts/pool</code> as <code>rest</code>. The page
+says it in the host's jobs cell and on the host's page.</p>
 <h3 id="reference-room-on-the-share">Room on the share</h3>
 <p>No job is started while the share has less than <code>quota.headroom_bytes</code> free. buffer-api reads the
 free space of the roots that jobs fill: work, records, raw, staged, storage, inputs and evidence
@@ -683,7 +746,8 @@ with <code>open_turns</code> (<code>POST /budgets/&lt;root&gt;/turns</code>):</p
 <ul>
 <li>An entry is a dataset to stage: the id of its reservation, the hosts its job is given, its weight and its
 record. The id is the job's key and the number of the dataset's try (<code>turn_key</code>), and no id is asked
-for twice.</li>
+for twice. An entry of a dataset that is staged again also holds which attempt it is and the time before which it
+asks for nothing (<a href="#reference-a-dataset-that-is-staged-again">A dataset that is staged again</a>).</li>
 <li>The round sends what changed: the datasets that joined (a binding was read, a person's files arrived, a start
 was kept) and the ones that left (dropped, abandoned). A dataset that is started leaves the list by that.</li>
 <li>Every write raises the list's <b>generation</b>, a number the workflow keeps in its state. The ledger keeps the
@@ -701,12 +765,17 @@ cache's quota. A dataset whose lock another owner holds is <code>waiting-lock</c
 <code>blocked</code>, and neither is asked for (<code>skip</code>).</li>
 <li>buffer-api takes the rest heaviest first and gives each its reservation exactly as <code>reserve</code> would:
 the root's caps and a slot on every host, all or none, in one transaction. A job that gets none is
-<code>waiting-slot</code> and is noted as waiting on its hosts, with the time.</li>
-<li>The activity writes the board row of a dataset whose wait changed, and says that it is alive.</li>
+<code>waiting-slot</code> and is noted as waiting on its hosts, with the time. An entry whose time has not come
+is passed over: it is asked for nothing, notes no wait and meets no cap. On a host that rests, which takes one
+job at a time, the entry with the fewest attempts behind it comes first, then the heaviest.</li>
+<li>The activity writes the board row of a dataset whose wait changed, and says that it is alive. In a round
+whose datasets are staged again, a dataset that a resting host keeps waiting is <code>waiting-host</code>: the
+answer names the hosts that rest (<code>rests</code>), and the row is written when the host starts to rest and
+when it takes jobs again, never at each ask.</li>
 <li>It returns when a reservation is open that the round has not started, when one was closed or is refused by a
 cap that ends work, and when a dataset waits for something other than the round holds it to: that last at its
-first ask, and then once it has run ten minutes. The staged gate opens over a wait for a lock or the quota and
-never over one for a slot, so the round has to know which it is.</li>
+first ask, and then once it has run ten minutes. The staged gate opens over a wait for a lock, the quota, a
+host that rests or a next attempt, and never over one for a slot, so the round has to know which it is.</li>
 <li>The round starts each dataset whose reservation is open (<code>start_stage</code>), gives one whose reservation
 closed its next try, fails one that is refused, and calls <code>await_turn</code> again.</li>
 </ol>
@@ -794,7 +863,9 @@ datasets go on being staged. Approve is offered from then on, and nothing waits 
 <p>A buffer at <code>staged</code> reads <code>working</code> while its round still has datasets to stage
 (<code>Ledger.still_staging</code>). That is read from the status board of the version whose state is
 <code>staged</code>: a row that is <code>pending</code>, <code>staging</code> or <code>waiting-slot</code>.
-The buffer reads <code>needs human</code> once the board holds no such row.</p>
+The buffer reads <code>needs human</code> once the board holds no such row. A row that is
+<code>waiting-host</code> or <code>waiting-retry</code> is no such row: the gate does not wait for it, and the
+version is approved and serves without it.</p>
 <p>The board write that changes the answer is announced on <code>GET /stream</code> for the buffer.</p>
 <h3 id="reference-why-a-person-is-needed">Why a person is needed</h3>
 <p>The page says why a subject has the status <i>needs human</i>.</p>
@@ -1138,7 +1209,8 @@ its status is one of these:</p>
 <li><code>waiting-drop</code>;</li>
 <li><code>blocked</code> (quota);</li>
 <li><code>waiting-lock</code>;</li>
-<li><code>waiting-dataset</code>.</li>
+<li><code>waiting-dataset</code>;</li>
+<li><code>waiting-host</code> or <code>waiting-retry</code>.</li>
 </ul>
 <p>A dataset that is <code>pending</code>, <code>staging</code> or <code>waiting-slot</code> is in play and
 unfinished: the round still has to stage it.</p>
@@ -1173,7 +1245,10 @@ approving 90% leaves the floor at 80%. Approving 60% lowers it to 60% for that g
 Python example and identifies short groups. Approval needs no new staging job, and active jobs continue.</p>
 <p>Outstanding datasets can join later. The timeout for waiting records
 (<code>sourcing.dataset_timeout_days</code>) applies only before approval. If none can serve after
-the timeout drops the remaining waiters, the buffer stops.</p>
+the timeout drops the remaining waiters, the buffer stops. The timeout drops no dataset that waits for a host
+that rests or for its next attempt: such a dataset is staged whenever its host serves it, before or after the
+approval. A round that has nothing servable and only such datasets left at the timeout stops, and their rows
+then read <code>failed</code> with the reason that the version stopped.</p>
 <p>Starting a new round at this gate retires the staged version. The keeper also retires unapproved staged versions
 after <code>retire_after_days</code>.</p>
 <h3 id="reference-a-round-and-its-runs">A round and its runs</h3>
@@ -1301,7 +1376,9 @@ writes the waiting list whole under its next generation, and goes on at the stag
 old wait renews the lock until Temporal tells it of the cancel, and the new one renews it from its first poll.</li>
 <li>The day limit is the round's: the state holds when the round began to source
 (<code>sourcing_since</code>), and that the limit has passed (<code>timed_out</code>). A run that takes the round
-over after the limit spares a dataset that waits for a lock, as the run before did.</li>
+over after the limit spares a dataset that waits for a lock, as the run before did. A dataset that waited for
+a host or for its next attempt when the limit passed is marked on its row (<code>spared</code>): the limit drops
+it at no later wait either, in whichever run.</li>
 <li>A buffer that approves itself is asked at the staged gate by every run that waits there, so a job that ends
 as its run hands over still opens the gate.</li>
 </ul>
@@ -1323,7 +1400,9 @@ events record its stages.</p>
 <p>The workflow writes one row per dataset on every status change. The routes are
 <code>PUT /buffers/&lt;id&gt;/datasets/&lt;record&gt;</code> and <code>GET /buffers/&lt;id&gt;/datasets</code>. A row
 holds the record, its status, the reason in words and the job. The board is where the reason and the job are kept:
-the workflow's own row holds neither once they are written.</p>
+the workflow's own row holds neither once they are written. A row of a dataset that waits for a host also names
+the host (<code>host</code>), and the page links the host's page from that, never from the words of the
+reason.</p>
 <p>A row that is <code>servable</code>, <code>failed</code> or <code>dropped</code> has in <code>job</code> the address
 of the record of the dataset's last job.</p>
 <p>The row's <code>at</code> is when the workflow scheduled the write. The board keeps the row scheduled last, since
@@ -1837,10 +1916,12 @@ pyramid in the meantime, the round registers that pyramid as it is.</p>
 <p>Once the round has the lock, it keeps the lock until the volumes are registered.</p></li>
 <li><p><b>Stage job.</b> The job runs <code>harness stage</code>, then <code>harness check-stage</code>. It gets the
 binding's hosts and the record's raw cache, read-write. The job opens the binding's arrays and reads the planned
-regions. Each read goes where its reader sends it (the table below).</p></li>
+regions. Each read goes where its reader sends it (the table below).</p>
+<p>In a round whose harness keeps blocks, the job also gets the dataset's blocks directory, read-write
+(<a href="#reference-the-blocks-a-stage-job-keeps">The blocks a stage job keeps</a>).</p></li>
 <li><p><b>Report.</b> <code>finish_stage</code> saves the pyramid by rename (<code>read_stage</code>). It writes the
-raw row from the cache as the job left it, and settles the job's reservation with the <code>bytes_fetched</code> of
-the job's <code>stage.json</code>.</p></li>
+raw row from the cache as the job left it, and settles the job's reservation with what the job asked its hosts
+for: the <code>bytes_fetched</code> of the job's <code>stage.json</code> less its <code>bytes_kept</code>.</p></li>
 <li><p><b>Register</b>, in the same activity, then release the lock. The registration renews the lease before and
 after it writes the volumes (<code>register_dataset</code>). If it finds the lock gone, or held by another owner, it
 registers nothing. The pyramid is saved by then, so the round registers it as one that is on disk
@@ -1901,9 +1982,117 @@ is not a ceiling.</p>
 <p>A stage job writes the raw cache only when a reader takes a file whole. So jobs that passed the check together can
 each take the cache past the quota by up to <code>limits.job_bytes</code>. So can mia-data's crop jobs, which ask
 nothing. The keeper brings the cache back under the quota on its next pass, as far as rows are free.</p></li>
-<li><p><b>The round's budget: <code>max_fetch_bytes</code></b> of its root. The budget counts what stage jobs reported
-as <code>bytes_fetched</code>, and a failed stage's report counts too. A job that left no report counts as 0.</p></li>
+<li><p><b>The round's budget: <code>max_fetch_bytes</code></b> of its root. The budget counts what stage jobs asked
+their hosts for: the <code>bytes_fetched</code> a job reported less its <code>bytes_kept</code>, which it read from
+blocks an earlier job kept. A failed stage's report counts too. A job that left no report counts as 0.</p></li>
 </ul>
+<h3 id="reference-the-blocks-a-stage-job-keeps">The blocks a stage job keeps</h3>
+<p>A stage job reads a file by range in blocks of 1 MiB. A job that fails after it read for hours would lose them
+all. So a stage job keeps its blocks in a directory that outlasts it, and the dataset's next job in the round
+finds them there.</p>
+<ul>
+<li>The directory is <code>&lt;work root&gt;/issue-&lt;buffer&gt;/&lt;round&gt;/blocks/&lt;record&gt;/</code>
+(<code>Layout.blocks</code>). It is the same for every stage job of the record in the round, and the job is given
+it as <code>harness stage --blocks</code>.</li>
+<li><code>harness stage</code> removes the directory when it ends well. It leaves the directory when it fails or
+is killed.</li>
+<li>A later job asks its host only for the blocks that are not there. A block that is there counts toward the
+job's byte cap as a fetched one, so the job draws the crops a first job would have drawn. The job reports such
+bytes as <code>bytes_kept</code>, and the root is not charged for them again.</li>
+<li>Only blocks of a file whose host sent an ETag or a Last-Modified are kept. Any other file is read from its
+start by every job.</li>
+<li>A file its reader takes whole is in the raw cache, as for any job.</li>
+<li>A round keeps blocks only when the harness it pinned does (<code>BufferPins.retries</code>, from the
+harness's <code>STAGE_ATTEMPTS</code> file).</li>
+<li>The keeper removes the blocks of a version that is retired, and a dataset's blocks once no job was given
+them for 30 days. The Cache tab says how much stays.</li>
+<li>The blocks are under no quota.</li>
+</ul>
+<p>A stage job that fails also says what ended it. When the command ended on a request that its host never
+served, <code>stage.json</code> names the host and the outcome of the last attempt
+(<code>unserved</code>): a dropped connection, a timeout, a <code>5xx</code>, or a <code>429</code> after the
+patience for a rate limit ran out. A <code>403</code>, a <code>404</code>, a host that is not allowed and a
+reader's own error name none.</p>
+<h3 id="reference-a-dataset-that-is-staged-again">A dataset that is staged again</h3>
+<p>A stage job that gave up on a host says nothing against its dataset: the host was down, and it may serve the
+same request an hour later. So the round stages such a dataset again, by itself, for as long as the version
+lives. A person does nothing, and the version does not wait.</p>
+<p><b>Which rounds.</b> A round whose pinned harness keeps blocks (<code>BufferPins.retries</code>) and that
+works in steps. The workflow's state says so (<code>BufferState.retries</code>), and a round from before fails
+such a dataset as it always did.</p>
+<p><b>Which failures.</b> A stage job that ran, failed and names a request its host never served
+(<code>unserved</code> in <code>stage.json</code>). Every other failure fails the dataset: the next job would
+end the same way.</p>
+<p><b>What the dataset holds while it waits.</b> Nothing: no lock, no reservation, no slot and no job. Its row
+is one of two words, and each names its host (<code>host</code>):</p>
+<ul>
+<li><code>waiting-retry</code>: its job gave up, and the next attempt is due at a time. The reason says how
+often it was tried, the host, what ended the attempt and when the next is due: "attempt 2 gave up on
+<code>files.example.org</code> (503); attempt 3 is due 2026-12-25 14:20 UTC".</li>
+<li><code>waiting-host</code>: it would start, and a host its job reads rests
+(<a href="#reference-a-host-that-rests">A host that rests</a>). The reason names the host and since when its
+jobs give up on it.</li>
+</ul>
+<p><b>The waits.</b> An hour after the first attempt that failed, then 6 hours, a day, 3 days, and 7 days after
+the fifth and after every later one (<code>RETRY_WAITS</code> in <code>mia_buffers/models.py</code>). There is no
+last attempt. The workflow counts the attempts on the dataset's row and computes the time from its own clock, in
+whole minutes since the round began to source. The waiting list keeps the time, so a wait is no timer and no
+activity of the workflow: a version whose datasets wait adds nothing to its history.</p>
+<p><b>An attempt is a job of its own.</b> The attempt names five things, so that no two attempts share one:</p>
+<ul>
+<li>the job's key (<code>job_key</code>: <code>stagea2</code> for the third attempt, <code>stage1a2</code> for
+that of a first rebuild);</li>
+<li>the reservation (<code>turn_key</code>);</li>
+<li>the workspace, <code>stage-&lt;record&gt;-a&lt;n&gt;</code>, and with it the job's record;</li>
+<li>the build directory, which is named after the job's key;</li>
+<li>the timeline entry. An attempt that is followed by another has the entry
+<code>dataset &lt;round&gt; &lt;record&gt; attempt &lt;n&gt;</code>, which links its job. One that fails the
+dataset has <code>dataset &lt;round&gt; &lt;record&gt; failed a&lt;n&gt;</code>.</li>
+</ul>
+<p>The attempts of a dataset are counted through the round, across its rebuilds, and are never set back. Every
+attempt is given the dataset's kept blocks
+(<a href="#reference-the-blocks-a-stage-job-keeps">The blocks a stage job keeps</a>), so it asks its host only
+for what the attempts before it did not get.</p>
+<p><b>An attempt stages the binding the round read.</b> The artifact id, the plan and the hosts of the round are
+those of the first attempt. A dataset that was bound again while it waited is not staged by a later attempt:
+<code>start_stage</code> compares the binding under the record's lock and fails the dataset with the reason that
+the buffer's next round stages it.</p>
+<p><b>Where the round is.</b> The two words are outside the round's gates and limits:</p>
+<ul>
+<li>The staged gate opens over them, as over a wait for a lock.</li>
+<li>The day limit drops neither.</li>
+<li>After the approval the serving loop works them as it works a rebuild: a dataset whose time has come, or
+whose host takes jobs again, is staged beside the serving and joins the version when it lands.</li>
+<li>A dataset that was never servable stops no version. One that fails for good on a later attempt is
+<code>failed</code>, and the version serves on.</li>
+<li>A <code>retire</code>, a <code>cancel</code> and a new <code>go</code> abandon them, as they abandon every
+dataset that waits.</li>
+</ul>
+<p><b>A failed dataset is sent back with <code>retry</code>.</b> A stage job that failed for another reason
+leaves its dataset <code>failed</code>, and no attempt follows by itself. The action <code>retry</code> of the
+buffer stages such a dataset again, at <code>sourcing</code>, <code>staged</code> and <code>serving</code>:</p>
+<ul>
+<li>It names the dataset (<code>record</code>) and the job that failed (<code>job</code>, the address of the
+job's record, as the board's row has it).</li>
+<li>buffer-api refuses a retry for a row that is not <code>failed</code> on the board of the buffer's round, and
+one that names another job than the row's. A diagnosis of one attempt may arrive after a person sent the
+dataset back and its next attempt failed for another reason, and a board row does not move the buffer's
+revision: the job says which failure is meant.</li>
+<li>The workflow makes the row <code>waiting-retry</code> under its next attempt, due at once
+(<code>_send_back</code>), and the dataset is worked like any that waits for an attempt. It checks the same
+again on its own row, and a retry it does not carry out gets a timeline entry that says why. A round that
+stages no dataset again says so.</li>
+<li>The page offers it as <i>Try again</i> beside the job of a failed row, on the version the round works on.
+The repair agent sends it for a failed stage whose cause may be over
+(<a href="#reference-a-failed-stage">A failed stage</a>).</li>
+</ul>
+<p><b>A cap of the root.</b> A cap that ends a root's work (<code>max_jobs</code>, <code>max_fetch_bytes</code>,
+<code>max_days</code>) fails a dataset on its first attempt. It does not fail one that has an attempt behind it:
+that dataset stays <code>waiting-retry</code>, its reason names the cap, and it asks again after its next wait.
+A version is staged again for months, so <code>max_jobs</code> and <code>max_fetch_bytes</code> are set for a
+round and its later attempts.</p>
+<p><b>Many datasets at once.</b> A host that rests may keep a thousand datasets of a pool waiting. The round
+hears of them in one answer by position, and writes their rows with one board write for each reason.</p>
 <h3 id="reference-a-record-whose-files-a-person-dropped">A record whose files a person dropped</h3>
 <p>No job may download the files of some records. A person places them for the worker, which moves them into the
 record's raw cache. That is a drop.</p>
@@ -2008,7 +2197,8 @@ where, is under <a href="#docs/reference/5">Sourcing on demand</a>.</p>
 touch. The Zarr's attributes record the pyramid's derivation. <code>check-stage</code> verifies the pyramid against
 the 0.6 schemas.</p>
 <p>The round settles the job's reservation once, after it reads the job's report. It settles with the report's
-<code>bytes_fetched</code>, and with a failed report's too. When there is no report, it settles with 0.</p>
+<code>bytes_fetched</code> less its <code>bytes_kept</code>, and with a failed report's too. When there is no
+report, it settles with 0.</p>
 <h3 id="reference-the-byte-cap-of-a-stage-job">The byte cap of a stage job</h3>
 <p>A stage job may transfer only a limited number of bytes from the source.</p>
 <p>One byte cap reaches the job. It is <code>MIA_HARNESS_JOB_BYTES</code> (<code>limits.job_bytes</code>). The cap is
@@ -2177,8 +2367,9 @@ finds the final directory, it reuses the directory.</p>
 <p>While a buffer round sources, it gives each of its datasets a status. These are the round's own words, apart from
 the status of a dataset as a subject.</p>
 <p>During sourcing a dataset's status is one of <code>pending</code>, <code>waiting-dataset</code>,
-<code>waiting-lock</code>, <code>waiting-slot</code>, <code>staging</code>, <code>blocked</code> (quota),
-<code>waiting-drop</code>, <code>servable</code>, <code>failed</code> and <code>dropped</code>.</p>
+<code>waiting-lock</code>, <code>waiting-slot</code>, <code>waiting-host</code>, <code>waiting-retry</code>,
+<code>staging</code>, <code>blocked</code> (quota), <code>waiting-drop</code>, <code>servable</code>,
+<code>failed</code> and <code>dropped</code>.</p>
 <p><code>pending</code> is a dataset the round has not come to yet: its binding is not read, or it joined the
 waiting list and no ask has said what it waits for.
 <code>waiting-slot</code> is one that waits for a slot on a host its stage job reads, under its root's
@@ -2188,6 +2379,10 @@ unfinished at the staged gate, as a <code>pending</code> one is.</p>
 <p>The round drops a <code>blocked</code>, <code>waiting-drop</code> or <code>waiting-slot</code> dataset at
 <code>sourcing.dataset_timeout_days</code>, and a new go abandons one. It does not drop a
 <code>waiting-lock</code> dataset.</p>
+<p><code>waiting-host</code> and <code>waiting-retry</code> are a dataset whose stage job is run again: the first
+waits for a host that rests, the second for the time of its next attempt. The dataset holds nothing, the gate
+does not wait for it and the day limit does not drop it
+(<a href="#reference-a-dataset-that-is-staged-again">A dataset that is staged again</a>).</p>
 <p>A blocked dataset reads &quot;raw cache over its quota by N bytes&quot;. It waits on what the cache holds, never on
 the record's size upstream. It stays blocked while too little of the cache is free to evict.</p>
 <h3 id="reference-asset-rows">Asset rows</h3>
@@ -2837,11 +3032,20 @@ the artifact was left (<code>left</code>) with a cause other than <code>passing<
 <p>A case that ended before it had a diagnosis does not keep the pass from looking at a new failed job of the
 artifact.</p>
 <p>The agent always diagnoses the case (<code>STAGE_QUESTION</code>, <code>write_stage_evidence</code>,
-<code>reduce_stage_outcome</code>). It reads the board again before the diagnosis and before a <code>go</code>. It
-sends a <code>go</code> only for the cause <code>data</code>, with a note.</p>
-<p>The <code>leave</code> step ends a case that runs nothing. The case ends <code>resolved</code> for the causes
-<code>passing</code> and <code>definition</code>, else <code>dropped</code>. So a dataset at <code>done</code>
-never reads <code>needs human</code> for it.</p>
+<code>reduce_stage_outcome</code>). It reads the board again before the diagnosis and before a <code>go</code> or
+a <code>retry</code>. What follows the diagnosis depends on its cause:</p>
+<ul>
+<li><code>data</code>, with a note: a <code>go</code> to the dataset, which is reworked.</li>
+<li><code>passing</code> or <code>service</code>: the same job may pass now. The agent sends the dataset's buffer a
+<code>retry</code> that names the record and the job the case is about (<a
+href="#reference-a-dataset-that-is-staged-again">A dataset that is staged again</a>), and the case ends
+<code>resolved</code>. The retry is a step that starts work, so the limit of remedies a dataset in seven days
+counts it.</li>
+<li><code>definition</code>: nothing is run, and the case ends <code>resolved</code>.</li>
+<li>any other: nothing is run, and the case ends <code>dropped</code>.</li>
+</ul>
+<p>The <code>leave</code> step ends a case that asks nothing of the dataset. So a dataset at <code>done</code>
+never reads <code>needs human</code> for a failed stage.</p>
 <p>A <code>go</code> nothing took up in 2 h drops the case. A <code>go</code> whose round started and stopped ends
 the case <code>gave-up</code>.</p>
 <p>The round that <code>go</code> starts is the rework. Its debugger finds the repair agent's entry in the timeline.
@@ -3079,7 +3283,7 @@ being served;</li>
 <li>the newest.</li>
 </ol>
 <p>Only the version the stage is about carries the round's buttons: <i>Run: stage</i>, <i>Approve and serve</i>, the
-cancel, <i>Files are in place</i>, <i>Revoke</i> and <i>Plan a new version</i>.</p>
+cancel, <i>Files are in place</i>, <i>Try again</i>, <i>Revoke</i> and <i>Plan a new version</i>.</p>
 <p>Any other version opens as far as its own state reached (<code>versionReach</code>). That is Serve when it
 serves, Source when it was registered, else Plan.</p>
 <h3 id="reference-the-define-step-of-a-buffers-page">The Define step of a buffer's page</h3>
@@ -3136,7 +3340,8 @@ shows.</p>
 (<code>restLine</code>). That line stands over a bar of the datasets on disk and, in the warning colour, the
 failed ones.</p>
 <p>The step then lists the version's datasets (<code>poolTable</code>), as the version's page does too. A settled
-row links its job's record. The step offers <i>Files are in place</i>.</p>
+row links its job's record. The step offers <i>Files are in place</i>, and <i>Try again</i> beside the job of a
+failed row.</p>
 <p><i>Serve</i> shows its buttons, then the version's id, the line a training script pastes and the version's
 included datasets (<code>includedCard</code>).</p>
 <p>The included datasets come from <code>/buffers/&lt;id&gt;/datasets?included=1</code>. They are the rows that are
@@ -3558,15 +3763,16 @@ saved set revokes it and starts rework.</p>
 <li><i>Continue</i>, <i>Plan a new version</i> and <i>Stage again</i> send go.</li>
 <li><i>Run: stage</i> and <i>Approve and serve</i> both send approve, at different stages.</li>
 <li><i>Files are in place</i> sends dropped.</li>
+<li><i>Try again</i>, on a failed dataset's row, sends retry.</li>
 <li><i>Retire</i> ends all versions.</li>
 </ul>
 <table data-stages="buffer"><thead><tr><th>Stage</th><th>Phase</th><th>Base actions</th></tr></thead><tbody>
 <tr><td>new</td><td>not started</td><td>edit, go, retire</td></tr>
 <tr><td>planning</td><td>working</td><td>cancel, retire, stop</td></tr>
 <tr><td>plan-review</td><td>waiting</td><td>approve, cancel, go, retire, stop</td></tr>
-<tr><td>sourcing</td><td>working</td><td>cancel, dropped, retire, stop</td></tr>
-<tr><td>staged</td><td>waiting</td><td>approve, cancel, dropped, go, retire, stop</td></tr>
-<tr><td>serving</td><td>done</td><td>dropped, go, retire, revoke, stop</td></tr>
+<tr><td>sourcing</td><td>working</td><td>cancel, dropped, retire, retry, stop</td></tr>
+<tr><td>staged</td><td>waiting</td><td>approve, cancel, dropped, go, retire, retry, stop</td></tr>
+<tr><td>serving</td><td>done</td><td>dropped, go, retire, retry, revoke, stop</td></tr>
 <tr><td>retired</td><td>done</td><td>edit, go</td></tr>
 <tr><td>stopped</td><td>stopped</td><td>edit, go, retire</td></tr>
 <tr><td>cancelled</td><td>done</td><td>edit, go, retire</td></tr>
@@ -3807,7 +4013,8 @@ assessments of its gates.</p>
 <p>Jobs read source data from hosts that must be approved, and they record what each host answered. These routes
 approve and withdraw hosts, tell a worker which hosts a dataset's jobs may use, and show a host's load.</p>
 <table class="routes"><thead><tr><th>Route</th><th>Access</th><th>Input</th><th>Returns</th></tr></thead><tbody>
-<tr><td><code>POST /hosts/missing</code></td><td>read</td><td>records, prep number or spec key</td><td>hosts awaiting approval</td></tr>
+<tr><td><code>POST /hosts/missing</code></td><td>read</td><td>records, prep number or spec key</td><td>hosts awaiting approval, each with its reliability</td></tr>
+<tr><td><code>POST /hosts/pool</code></td><td>read</td><td>a definition's text or a spec key</td><td>the hosts of the pool: datasets, weight share, reliability</td></tr>
 <tr><td><code>POST /hosts/actions</code></td><td>action</td><td>action, hosts and records or all</td><td>approved or withdrawn</td></tr>
 <tr><td><code>GET /datasets/{record}/hosts</code></td><td>read</td><td>?ask (comma separated)</td><td>hosts, approved, usable, needs</td></tr>
 <tr><td><code>PUT /datasets/{record}/hosts</code></td><td>worker</td><td>hosts; optional round</td><td>refusals and usable hosts</td></tr>

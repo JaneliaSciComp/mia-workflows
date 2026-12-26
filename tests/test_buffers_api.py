@@ -804,6 +804,8 @@ def test_a_buffer_at_the_staged_gate_reads_working_while_datasets_are_still_to_b
     worker(s, "PUT", "/buffers/i9-e2", CFG)  # an earlier round's version, ended with a job on its board
     worker(s, "POST", "/buffers/i9-e2/events", {"kind": "retired", "issue": 9})
     worker(s, "PUT", "/buffers/i9-e2/datasets/a", {"status": "staging"})
+    for outside in ("waiting-host", "waiting-retry"):  # a host that rests, an attempt that waits for its time
+        worker(s, "PUT", f"/buffers/i9-e4/datasets/{outside}", {"status": outside})
     assert call(s, "GET", "/subjects/buffer/pool")[1]["status"] == "needs human"
     for unfinished in ("pending", "staging", "waiting-slot"):
         worker(s, "PUT", "/buffers/i9-e4/datasets/b", {"status": unfinished})
@@ -1541,6 +1543,65 @@ def _settle(s, name, root="o/buffers#7"):
     return worker(s, "POST", f"/budgets/{quote(root, safe='')}/settle", {"reservation_id": name})
 
 
+def _gave_up(s, name, host="files.example.org", final=None):
+    """A stage job that took a slot on the host, asked it, gave up on a request the host answered 503 (or ended
+    as `final` says) and ended: its reservation settled and its transfers delivered."""
+    assert _reserve_on(s, name, [host], f"r/{name}")[1]["ok"], name
+    row = {**ROW, "host": host, "minute": int(time.time() // 60), "answers": {"503": 6}}
+    row["final"] = {"503": 1} if final is None else final
+    assert worker(s, "PUT", f"/transfers/r/{name}", {"service": "mia-buffers", "rows": [row]})[0] == 200
+    assert _settle(s, name)[0] == 200
+
+
+def test_a_host_whose_jobs_keep_giving_up_takes_no_job_and_then_one_at_a_time(tmp_path, monkeypatch):
+    """Incident 2026-12-23 (spec stage-retries §5.3): six jobs were started on a host that answered nothing but
+    503, each failed, and the pool held 13 datasets on it. After three jobs gave up the host rests: the next job
+    waits, the refusal says the rest in words and as data, and once the wait is over one job is given a slot and
+    a second one none. A job that ends without giving up ends the rest. No setting turns it on."""
+    s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t")
+    for name in ("job-1", "job-2", "job-3"):
+        _gave_up(s, name)
+    refused = _reserve_on(s, "job-4", ["files.example.org"])[1]
+    assert (refused["ok"], refused["wait"], refused["host"]) == (False, True, "files.example.org")
+    assert refused["reason"].startswith("files.example.org rests until ")
+    assert "its jobs gave up on it since " in refused["reason"] and refused["reason"].endswith("One job at a time.")
+    rest = refused["rest"]
+    assert rest["host"] == "files.example.org" and rest["jobs"] == 3
+    assert rest["until"] - rest["since"] == pytest.approx(900, abs=5)  # one outage: 15 minutes, not a day
+    assert _reserve_on(s, "elsewhere", ["other.example.org"])[1]["ok"]  # no other host is held back
+    shown = call(s, "GET", "/hosts/files.example.org")[1]["slots"]["rest"]  # the host's page says it too
+    assert shown == {key: rest[key] for key in ("since", "until", "jobs")}
+    # the wait is over: one job at a time
+    clock = time.time
+    monkeypatch.setattr(time, "time", lambda: clock() + 901)
+    assert _reserve_on(s, "job-4", ["files.example.org"], "r/job-4")[1]["ok"]
+    second = _reserve_on(s, "job-5", ["files.example.org"])[1]
+    assert second["wait"] and second["rest"]["host"] == "files.example.org"
+    assert second["reason"].endswith("One job at a time, and one holds its slot.")
+    # the one job is served: the host has its limit again
+    row = {**ROW, "host": "files.example.org", "minute": int(time.time() // 60)}
+    assert worker(s, "PUT", "/transfers/r/job-4", {"service": "mia-buffers", "rows": [row]})[0] == 200
+    assert _settle(s, "job-4")[0] == 200
+    for name in ("job-5", "job-6", "job-7"):
+        assert (got := _reserve_on(s, name, ["files.example.org"])[1])["ok"], (name, got["reason"])
+    assert _reserve_on(s, "job-8", ["files.example.org"])[1]["rest"] is None  # full, as any host is
+
+
+def test_a_waiting_lists_jobs_on_a_host_that_rests_wait_and_the_turn_says_which_host_rests(tmp_path):
+    """Spec stage-retries §5.3, §5.9: a round tells a wait for a host that rests from a wait for a slot by the
+    turn's `rests`, never by a reason's words, and a thousand datasets on the host are one answer."""
+    s = BufferService(Ledger(tmp_path / "l.sqlite"), token="t")
+    for name in ("job-1", "job-2", "job-3"):
+        _gave_up(s, name)
+    jobs = [_waiting_job(f"w-{n}", float(n)) for n in range(1000)]
+    jobs.append(_waiting_job("fine", 0.5, hosts=("other.example.org",)))
+    assert not _listed(s, jobs)["stale"]
+    answer, states = _turn_of(s)
+    assert states["fine"] == "open" and {states[f"w-{n}"] for n in range(1000)} == {"waiting"}
+    assert list(answer["rests"]) == ["files.example.org"] and answer["rests"]["files.example.org"]["jobs"] == 3
+    assert {answer["jobs"][f"w-{n}"]["host"] for n in range(1000)} == {"files.example.org"}
+
+
 def test_a_settle_wakes_the_round_that_comes_next_on_the_host_it_freed(tmp_path):
     """Spec host-slots §5.3: a waiting round looked every 5 to 20 minutes, and on dev a third of a host's slots
     stood empty while jobs waited. buffer-api frees the slot and knows who waits, so it tells that round."""
@@ -1787,7 +1848,7 @@ def test_the_hosts_routes_say_slots_held_and_the_limit(tmp_path):
     _reserve_on(s, "job-4", ["files.example.org"])
     listed = {entry["host"]: entry for entry in call(s, "GET", "/hosts")[1]["hosts"]}
     # listed though it carried nothing yet
-    assert listed["files.example.org"]["slots"] == {"held": 3, "limit": 3, "learned": 3}
+    assert listed["files.example.org"]["slots"] == {"held": 3, "limit": 3, "learned": 3, "rest": None}
     one = call(s, "GET", "/hosts/files.example.org")[1]
     assert (one["slots"]["held"], one["slots"]["limit"]) == (3, 3)
     assert [(wait["reservation"], wait["root"]) for wait in one["slots"]["waiting"]] == [("job-4", "o/buffers#7")]
@@ -1822,7 +1883,7 @@ def test_the_learned_limit_is_shown_and_holds_only_where_limits_are_adaptive(tmp
     level = {"level": 3, "minutes": 30, "wait_share": pytest.approx(0.1), "full": False, "again": False}
     assert slots["levels"] == [level]
     listed = {entry["host"]: entry["slots"] for entry in call(s, "GET", "/hosts")[1]["hosts"]}
-    assert listed[host] == {"held": 3, "limit": 3, "learned": 4}
+    assert listed[host] == {"held": 3, "limit": 3, "learned": 4, "rest": None}
     monkeypatch.setattr(s, "_host_slots", lambda: HostSlotsCfg(adaptive=True))
     assert _reserve_on(s, "job-4", [host])[1]["ok"]
     assert call(s, "GET", f"/hosts/{host}")[1]["slots"]["limit"] == 4
@@ -3170,6 +3231,47 @@ def test_files_are_in_place_is_refused_while_a_copy_is_still_writing(tmp_path):
     assert act(s, SPEC_ACTIONS, {"action": "dropped", "record": "../x"})[0] == 422
 
 
+def test_a_retry_names_a_failed_dataset_of_the_round_and_the_job_that_failed(tmp_path):
+    """Spec stage-retries §5.5: `retry` is accepted where a round's datasets are staged and sends one dataset
+    back. It names the dataset and the job that failed; buffer-api refuses one for a row that is not `failed`
+    and one that names another job than the row's: a diagnosis of the first attempt may arrive after the
+    dataset was sent back and failed again, and a board row does not move the buffer's revision."""
+    s, gateway = _acting(tmp_path)
+    number = act(s, "/specs", {"spec": SPEC_TEXT})[1]["subject"]["number"]
+    go = act(s, SPEC_ACTIONS, {"action": "go"})[1]
+    buffer, job = f"i{number}-e{go['id']}", f"issue-{number}/round/stage-rec-a"
+    retry = {"action": "retry", "record": "rec-a", "job": job}
+    _stage(s, "buffer", number, "plan-review")
+    assert act(s, SPEC_ACTIONS, retry)[0] == 409  # nothing is staged there
+    _stage(s, "buffer", number, "staged")
+    assert act(s, SPEC_ACTIONS, {"action": "retry", "record": "rec-a"})[0] == 422  # which job?
+    assert act(s, SPEC_ACTIONS, {"action": "retry", "job": job})[0] == 422  # which dataset?
+    status, out, _ = act(s, SPEC_ACTIONS, retry)
+    assert status == 409 and "not in the pool" in out["error"]
+    s.ledger.put_buffer_dataset(buffer, "rec-a", "servable", job=job)
+    status, out, _ = act(s, SPEC_ACTIONS, retry)
+    assert status == 409 and "`rec-a` is `servable`" in out["error"] and "only a failed dataset" in out["error"]
+    s.ledger.put_buffer_dataset(buffer, "rec-a", "failed", "raw 0: the reader raised", job=job + "-a1")
+    status, out, _ = act(s, SPEC_ACTIONS, retry)
+    assert status == 409 and "failed again since, in another job" in out["error"]
+    sent = len(gateway.sent)
+    again = {**retry, "job": job + "-a1", "key": "page/1"}
+    status, action, _ = act(s, SPEC_ACTIONS, again)
+    asked = {"record": "rec-a", "job": job + "-a1", "buffer": buffer}
+    assert status == 202 and action["payload"] == asked and action["actor"] == "page"
+    assert gateway.sent[sent:] == [("buffer", number, "retry", ["rec-a", job + "-a1", buffer])]
+    s.ledger.put_buffer_dataset(buffer, "rec-a", "waiting-retry", "sent back")  # the workflow's answer
+    assert act(s, SPEC_ACTIONS, again)[0] == 202 and len(gateway.sent) == sent + 1  # the same click, sent once
+    assert s._asking("buffer", number) is None  # the dataset's row is its answer: nothing stays asked
+    for stage in ("sourcing", "serving"):
+        _stage(s, "buffer", number, stage)
+        s.ledger.put_buffer_dataset(buffer, "rec-a", "failed", "boom", job=job + stage)
+        assert act(s, SPEC_ACTIONS, {**retry, "job": job + stage})[0] == 202, stage
+    gateway.running = False
+    s.ledger.put_buffer_dataset(buffer, "rec-a", "failed", "boom", job=job)
+    assert act(s, SPEC_ACTIONS, retry)[0] == 503  # no workflow runs: nothing would stage it
+
+
 def test_stop_terminates_the_run_retires_the_subjects_buffers_and_says_what_it_leaves(tmp_path):
     s, gateway = _acting(tmp_path)
     number = act(s, "/specs", {"spec": SPEC_TEXT})[1]["subject"]["number"]
@@ -3762,6 +3864,7 @@ def test_a_buffers_events_pool_volumes_and_consumers_paged(tmp_path):
         "reason",
         "job",
         "updated_at",
+        "host",
         "weight",
     }
     out = call(s, "GET", "/buffers/b/datasets", {"limit": "5", "sort": "dataset"})[1]
@@ -3911,6 +4014,9 @@ def _checking(tmp_path, auto=False):
     return s
 
 
+NO_FIGURE = {"attempts": 0, "unanswered": 0, "percent": None}  # the reliability of a host nothing was read from
+
+
 def _missing(s, payload):
     return act(s, "/hosts/missing", payload)
 
@@ -3918,7 +4024,10 @@ def _missing(s, payload):
 def test_hosts_missing_lists_what_the_named_records_need_and_the_policy_lacks(tmp_path, _home):
     s = _checking(tmp_path)
     status, out, _ = _missing(s, {"records": ["rec-a", "rec-b"]})
-    assert (status, out) == (200, {"hosts": [{"host": "data.example.org", "records": ["rec-a"]}]})
+    assert (status, out) == (
+        200,
+        {"hosts": [{"host": "data.example.org", "records": ["rec-a"], "reliability": NO_FIGURE}]},
+    )
     assert _missing(s, {"records": ["rec-b"]})[:2] == (200, {"hosts": []})
     assert _missing(s, {"records": ["nope"]})[0] == 404
     assert _missing(s, {})[0] == 422
@@ -3929,7 +4038,10 @@ def test_hosts_missing_for_a_request_reads_its_records(tmp_path, _home):
     s = _checking(tmp_path)
     number = s.ledger.create_subject("prep", None, data={"spec": PREP_TEXT})["number"]
     status, out, _ = _missing(s, {"prep": number})
-    assert (status, out) == (200, {"hosts": [{"host": "data.example.org", "records": ["rec-a"]}]})
+    assert (status, out) == (
+        200,
+        {"hosts": [{"host": "data.example.org", "records": ["rec-a"], "reliability": NO_FIGURE}]},
+    )
     assert _missing(s, {"prep": 5})[0] == 404
 
 
@@ -3946,7 +4058,10 @@ def test_hosts_missing_for_a_buffer_reads_the_rounds_plan_and_its_bindings(tmp_p
     folder.mkdir(parents=True)
     (folder / "binding.yaml").write_text(yaml.safe_dump({"raw": [{"urls": ["https://data.example.org/x"]}]}))
     status, out, _ = _missing(s, {"spec": "spec-x"})
-    assert (status, out) == (200, {"hosts": [{"host": "data.example.org", "records": ["rec-a"]}]})
+    assert (status, out) == (
+        200,
+        {"hosts": [{"host": "data.example.org", "records": ["rec-a"], "reliability": NO_FIGURE}]},
+    )
     plan.unlink()
     assert _missing(s, {"spec": "spec-x"})[0] == 409
     assert _missing(s, {"spec": "other"})[0] == 404
@@ -3957,7 +4072,10 @@ def test_hosts_missing_for_a_request_skips_a_record_no_synced_catalog_holds(tmp_
     text = PREP_TEXT.replace("- rec-a", "- rec-a\n- rec-gone")
     number = s.ledger.create_subject("prep", None, data={"spec": text})["number"]
     status, out, _ = _missing(s, {"prep": number})
-    assert (status, out) == (200, {"hosts": [{"host": "data.example.org", "records": ["rec-a"]}]})
+    assert (status, out) == (
+        200,
+        {"hosts": [{"host": "data.example.org", "records": ["rec-a"], "reliability": NO_FIGURE}]},
+    )
     assert _missing(s, {"records": ["rec-a", "rec-gone"]})[0] == 404
     s.dispatcher = Gateway()
     go = {"action": "go", "approve_hosts": ["data.example.org"]}
@@ -3979,7 +4097,7 @@ def test_hosts_missing_for_a_buffer_reads_the_newest_plan_review_round(tmp_path,
     s.hosts.base_policy.write_text("[broker]\nallowed_hosts = []\n")
     generate_policy(s.hosts.base_policy, s.hosts.policy_dir)
     status, out, _ = _missing(s, {"spec": SPEC_NAME})
-    assert (status, out) == (200, {"hosts": [{"host": "zenodo.org", "records": ["rec-b"]}]})
+    assert (status, out) == (200, {"hosts": [{"host": "zenodo.org", "records": ["rec-b"], "reliability": NO_FIGURE}]})
 
 
 @pytest.mark.parametrize("policy", [None, "not = = toml"])
@@ -4073,7 +4191,9 @@ def test_a_host_a_datasets_job_was_refused_is_offered_at_its_next_start(tmp_path
     out = call(s, "GET", "/datasets/rec-b/hosts")[1]
     assert (out["hosts"], out["approved"], out["usable"]) == (["cdn.example.net"], [], [])
     assert s.handle("PUT", "/datasets/rec-b/hosts", {}, b'{"hosts": ["x.example.net"]}', JSON)[0] == 401  # no token
-    assert _missing(s, {"records": ["rec-b"]})[1] == {"hosts": [{"host": "cdn.example.net", "records": ["rec-b"]}]}
+    assert _missing(s, {"records": ["rec-b"]})[1] == {
+        "hosts": [{"host": "cdn.example.net", "records": ["rec-b"], "reliability": NO_FIGURE}]
+    }
     assert act(s, "/datasets/rec-b/actions", {"action": "go", "approve_hosts": ["cdn.example.net"]})[0] == 202
     assert _missing(s, {"records": ["rec-b"]})[1] == {"hosts": []} and len(gateway.sent) == 1
     worker(s, "PUT", "/datasets/rec-b/hosts", {"hosts": ["files.example.net"]})
@@ -4113,7 +4233,9 @@ def test_a_host_family_is_asked_for_and_approved_once(tmp_path, _home):
     _note(s, [UC1])
     _note(s, [UC2, PATTERN])  # the debugger's `blocked` answer
     worker(s, "POST", f"/timeline/dataset/{number}", {"stage": "blocked"})
-    assert _missing(s, {"records": ["rec-b"]})[1] == {"hosts": [{"host": PATTERN, "records": ["rec-b"]}]}
+    assert _missing(s, {"records": ["rec-b"]})[1] == {
+        "hosts": [{"host": PATTERN, "records": ["rec-b"], "reliability": NO_FIGURE}]
+    }
     view = call(s, "GET", "/subjects/dataset/rec-b")[1]
     assert (view["hosts"], view["hosts_approved"]) == ([PATTERN], [])  # the names wait with their pattern
     wide = {"action": "go", "approve_hosts": ["*.dropboxusercontent.com"]}
@@ -4311,7 +4433,7 @@ def test_a_buffers_hosts_are_those_its_bindings_name_that_its_catalog_records_al
     (tmp_path / "storage" / "rec-z" / "binding.yaml").write_text(yaml.safe_dump(binding))
     assert _missing(s, {"spec": SPEC_NAME})[:2] == (
         200,
-        {"hosts": [{"host": "data.example.org", "records": ["rec-a"]}]},
+        {"hosts": [{"host": "data.example.org", "records": ["rec-a"], "reliability": NO_FIGURE}]},
     )
     revision = s.ledger.subject("buffer", SPEC_NAME)["revision"]
     status, out, _ = act(
@@ -4344,7 +4466,7 @@ def test_an_ip_literal_and_the_deployments_own_hosts_are_never_offered_or_approv
     assert worker(s, "PUT", f"/records/{REF_A}", {"records": [{"path": "rec-x.yaml", "record": record}]})[0] == 200
     assert _missing(s, {"records": ["rec-x"]})[:2] == (
         200,
-        {"hosts": [{"host": "x.example.org", "records": ["rec-x"]}]},
+        {"hosts": [{"host": "x.example.org", "records": ["rec-x"], "reliability": NO_FIGURE}]},
     )
     status, out, _ = act(s, "/datasets/rec-x/actions", {"action": "go", "approve_hosts": [host]})
     assert status == 422 and host in out["error"]
@@ -4358,7 +4480,7 @@ def test_a_host_that_cannot_be_approved_is_never_offered(tmp_path, _home, host):
     assert worker(s, "PUT", f"/records/{REF_A}", {"records": [{"path": "rec-x.yaml", "record": record}]})[0] == 200
     assert _missing(s, {"records": ["rec-x"]})[:2] == (
         200,
-        {"hosts": [{"host": "x.example.org", "records": ["rec-x"]}]},
+        {"hosts": [{"host": "x.example.org", "records": ["rec-x"], "reliability": NO_FIGURE}]},
     )
 
 
@@ -4419,7 +4541,9 @@ def test_a_host_approved_at_a_start_is_approved_for_the_runs_datasets(tmp_path, 
     s, _ = _sharing(tmp_path)
     status, action, _ = act(s, "/datasets/rec-a/actions", {"action": "go", "approve_hosts": ["data.example.org"]})
     assert status == 202 and _pairs(s) == [("data.example.org", "rec-a")]
-    assert _missing(s, {"records": ["rec-b"]})[1] == {"hosts": [{"host": "data.example.org", "records": ["rec-b"]}]}
+    assert _missing(s, {"records": ["rec-b"]})[1] == {
+        "hosts": [{"host": "data.example.org", "records": ["rec-b"], "reliability": NO_FIGURE}]
+    }
     assert "data.example.org" in allowed_patterns(s.hosts.policy_dir)
     s.ledger.create_subject("dataset", "rec-b")
     worker(s, "PUT", "/datasets/rec-b/hosts", {"hosts": ["data.example.org"]})
@@ -4479,11 +4603,11 @@ def test_a_datasets_hosts_say_slots_and_whether_it_waits(tmp_path, _home):
     for name in ("job-1", "job-2", "job-3"):
         _reserve_on(s, name, ["data.example.org"])
     slots = lambda record: call(s, "GET", f"/datasets/{record}/hosts")[1]["needs"][0]["slots"]  # noqa: E731
-    assert slots("rec-a") == {"held": 3, "limit": 3, "waiting": False}
+    assert slots("rec-a") == {"held": 3, "limit": 3, "waiting": False, "rest": None}
     assert _reserve_on(s, job_key(number, f"i{number}-e1", "crop", 1), ["data.example.org"])[1]["wait"]
     assert slots("rec-a")["waiting"] and not slots("rec-b")["waiting"]
     assert _reserve_on(s, stage_key(7, "i7-e2", "rec-b"), ["data.example.org"])[1]["wait"]
-    assert slots("rec-b") == {"held": 3, "limit": 3, "waiting": True}
+    assert slots("rec-b") == {"held": 3, "limit": 3, "waiting": True, "rest": None}
     waits = call(s, "GET", "/hosts/data.example.org")[1]["slots"]["waiting"]
     assert [wait["number"] for wait in waits] == [number, 7]  # the dataset, and the buffer whose round stages rec-b
 
@@ -4504,7 +4628,7 @@ def test_a_datasets_host_under_an_approved_pattern_says_the_patterns_slots(tmp_p
     assert _reserve_on(s, job_key(number, f"i{number}-e1", "crop", 1), given)[1]["wait"]
     needs = call(s, "GET", "/datasets/rec-a/hosts")[1]["needs"]
     (entry,) = [entry for entry in needs if entry["host"] == "abc.dl.files.example"]
-    assert entry["slots"] == {"held": 3, "limit": 3, "waiting": True}
+    assert entry["slots"] == {"held": 3, "limit": 3, "waiting": True, "rest": None}
 
 
 @pytest.mark.parametrize(
@@ -5160,6 +5284,57 @@ def test_the_hosts_list_says_how_each_host_is_approved_and_what_it_carried(tmp_p
     assert "a.fam.example.org" not in hosts
 
 
+def test_every_summary_of_a_host_says_how_reliable_it_is(tmp_path, _home):
+    """Spec stage-retries §5.6: the Hosts list, a host's page (in total and for each day), a dataset's Hosts card
+    and the dialog of a start carry one figure, over the last seven days; a pattern's is over the hosts under it."""
+    s, _ = _sharing(tmp_path)
+    s.ledger.create_subject("dataset", "rec-g")
+    _carried(s, "zenodo.org", 6000, {"200": 30, "429": 60, "503": 10})
+    _carried(s, "a.fam.example.org", 100, {"200": 10})
+    _carried(s, "b.fam.example.org", 50, {"dropped": 10})
+    _carried(s, "g.example.org", 1, {"200": 19})
+    assert _hosts_action(s, {"action": "approve", "hosts": ["*.fam.example.org"], "all": True})[0] == 200
+    hosts = {entry["host"]: entry for entry in call(s, "GET", "/hosts")[1]["hosts"]}
+    assert hosts["zenodo.org"]["summary"]["reliability"] == {"attempts": 100, "unanswered": 10, "percent": 90}
+    assert hosts["*.fam.example.org"]["summary"]["reliability"]["percent"] == 50
+    page = call(s, "GET", "/hosts/zenodo.org")[1]
+    assert page["reliability"]["percent"] == 90 and [day["percent"] for day in page["daily"]] == [90]
+    needs = {entry["host"]: entry for entry in call(s, "GET", "/datasets/rec-g/hosts")[1]["needs"]}
+    assert needs["g.example.org"]["reliability"] == {"attempts": 19, "unanswered": 0, "percent": None}
+    asked = {entry["host"]: entry for entry in _missing(s, {"records": ["rec-g"]})[1]["hosts"]}
+    assert asked["g.example.org"]["reliability"]["attempts"] == 19
+
+
+def test_the_hosts_of_a_pool_are_listed_least_reliable_first(tmp_path, _home, monkeypatch):
+    """Spec stage-retries §5.7: where a buffer is defined and where its plan waits for the approve, each host of
+    the pool with its datasets, their share of the sampling weight and its reliability."""
+    s = _checking(tmp_path)
+    _carried(s, "zenodo.org", 1, {"200": 99, "503": 1})
+    _carried(s, "data.example.org", 1, {"200": 10, "timeout": 30})
+    number = s.ledger.create_subject("buffer", "spec-x", data={"spec": SPEC_TEXT})["number"]
+    assert act(s, "/hosts/pool", {"spec": "spec-x"})[0] == 409
+    s.ledger.append_entry("buffer", number, body="plan", marker="m1", round_id="i7-e1", stage="plan-review")
+    plan = tmp_path / "rounds" / "i7-e1" / "plan.json"
+    plan.parent.mkdir(parents=True)
+    rows = [{"id": name, "admitted": True, "fit": {"ok": True}, "weight": weight}
+            for name, weight in (("rec-a", 0.25), ("rec-b", 0.75))]  # fmt: skip
+    plan.write_text(json.dumps({"rows": rows}))
+    status, out, _ = act(s, "/hosts/pool", {"spec": "spec-x"})
+    assert status == 200 and [
+        (e["host"], e["datasets"], e["share"], e["reliability"]["percent"]) for e in out["hosts"]
+    ] == [
+        ("data.example.org", 1, 0.25, 25),
+        ("zenodo.org", 1, 0.75, 99),
+    ]
+    assert act(s, "/hosts/pool", {})[0] == 422 and act(s, "/hosts/pool", {"spec": "other"})[0] == 404
+    assert act(s, "/hosts/pool", {"definition": "not: a spec"})[0] == 422
+    # a definition's pool is the one `POST /plan` plans for its text
+    monkeypatch.setattr(
+        s, "_plan", lambda *, query, body: (200, {"rows": [*rows, {"id": "rec-c", "admitted": False}]}, {})
+    )
+    assert act(s, "/hosts/pool", {"definition": "the text"})[1] == out
+
+
 def test_a_host_is_checked_against_the_rows_that_can_approve_it(tmp_path, _home, monkeypatch):
     """Spec page-responsiveness §5.5: a row approves a host for all datasets or for its own, so a check about a
     dataset is given those rows and no other dataset's, and a check about all datasets the rows for all."""
@@ -5528,7 +5703,12 @@ def test_the_turn_routes_give_a_waiting_lists_jobs_their_reservations_within_a_h
         "hosts": [],
     }
     assert _listed(s, [], generation=2, left=["job-3"])["generation"] == 2
-    assert _turn_of(s, generation=1)[0] == {"stale": True, "jobs": {}, "hosts": []}  # the run that handed over
+    assert _turn_of(s, generation=1)[0] == {
+        "stale": True,
+        "jobs": {},
+        "hosts": [],
+        "rests": {},
+    }  # the run that handed over
     # job-4 was started and is the list's no longer; it still holds its slot
     assert _turn_of(s, generation=2)[1] == {"job-2": "open", "job-1": "open", "job-0": "waiting"}
 

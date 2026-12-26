@@ -4,7 +4,7 @@ import json
 from datetime import UTC, datetime
 
 from mia_buffers.config import RepairCfg
-from mia_buffers.models import MAX_POLL_MINUTES
+from mia_buffers.models import MAX_POLL_MINUTES, PARKED
 from mia_buffers.repair import (
     ALL_KINDS,
     SNIPPETS,
@@ -739,6 +739,12 @@ def test_a_row_that_failed_for_another_reason_than_its_job_is_not_sighted():
     assert sighted(job={"outcome": {"state": "EXIT", "exit_code": None}}) is None
     assert sighted(job=None) is None
     assert sighted(row={"status": "servable"}) is None
+
+
+def test_a_dataset_that_waits_for_a_host_or_for_its_next_attempt_is_not_sighted():
+    """The row of a dataset that is staged again links the job that gave up, and calls for nobody."""
+    for status in PARKED:
+        assert sighted(row={"status": status}) is None
 
 
 def test_only_the_newest_version_is_read_once_it_went_on():

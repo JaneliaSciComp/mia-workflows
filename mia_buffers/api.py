@@ -22,7 +22,7 @@ import shutil
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from functools import lru_cache, partial
@@ -58,7 +58,7 @@ from mia_core.untrusted import neutralize, read_untrusted
 from mia_data import config as mia_data_config
 from mia_data.models import LabelEvent
 
-from . import hostlimits
+from . import hostlimits, hostrest
 from .config import PREP_STAGE_ACTIONS, STAGE_ACTIONS, Config, stage_word
 from .dispatch import DispatchError, dispatcher_for
 from .explore import (
@@ -89,10 +89,10 @@ from .repair import CATALOG, WORK_DIR
 from .sampler import Draws, FrozenDraws, Level, Volume, capacity, draw, fits, misplaced, of_dims, servable
 from .spec import DIMS, SpecError, load_prep_text, load_spec_text, shape_errors, spec_text_hash
 from .specmap import facts
-from .status import counted
+from .status import _in_pool, counted
 from .stream import Changes
 from .sync import scan_assets, scan_storage
-from .throughput import by_level, by_minute, summary
+from .throughput import by_day, by_level, by_minute, reliability, summary
 
 RETRY_AFTER_S = 30
 DISK_READ_S = 30  # the share's free space is read this often at most
@@ -261,6 +261,13 @@ class MissingBody(_Strict):
     spec: str | None = None  # a buffer spec's key
 
 
+class PoolHostsBody(_Strict):
+    """The pool whose hosts are asked for: a definition's (its YAML text) or that of a buffer's plan under review."""
+
+    definition: str | None = None
+    spec: str | None = None  # a buffer spec's key
+
+
 class HostsActionBody(_Strict):
     """Approve or withdraw hosts for datasets (`records`) or for all of them (`all`) without starting a run."""
 
@@ -283,6 +290,7 @@ class BoardBody(_Strict):
     reason: str | None = ""  # None: the row keeps its reason and its job while its status is the one written
     job: str | None = None
     at: float | None = None  # when the writer decided the status: the board keeps the row decided last
+    host: str = ""  # the host the dataset waits for, where it waits for one
 
 
 class EventBody(_Strict):
@@ -357,6 +365,7 @@ class ActionBody(_Strict):
         "revoke",
         "retire",
         "dropped",
+        "retry",
         "cancel",
         "stop",
         "shelve",
@@ -376,7 +385,8 @@ class ActionBody(_Strict):
     spec: str | None = None
     plan_first: bool = False  # a buffer's go: stop at the plan and wait for an approve before staging anything
     records: list[str] = []  # a buffer's revoke: the records that leave it
-    record: str | None = None  # dropped: the dataset whose files are in place
+    record: str | None = None  # dropped: the dataset whose files are in place; retry: the one to stage again
+    job: str | None = None  # retry: the address of the record of the stage job that failed
     approve_hosts: list[str] = []  # a start action: hosts the run needs that the person checked (spec host-approval §5)
     approve_for: Literal["datasets", "all"] = "datasets"  # approve_hosts: for the run's datasets that need them, or all
 
@@ -458,6 +468,15 @@ def status_of(phase: str, shelved: bool, repair: dict | None, acting: bool, busy
 REPAIR_REPORT = "repair"  # the ledger's key of the repair agent's last sweep (`PUT /repair`)
 REPORT_STALE = 3  # a sweep's report is overdue once this many of its periods passed with none after it
 REPORT_EVERY_S = 600.0  # the period of a report that names none
+
+
+RELIABLE_DAYS = 7  # a host's reliability figure is over this many days
+
+
+def _least_reliable(figure: dict) -> int:
+    """The place of a reliability figure in a list that names the least reliable host first: one with no figure
+    is last."""
+    return 101 if figure["percent"] is None else figure["percent"]
 
 
 def _under(name: str, host: str) -> bool:
@@ -586,6 +605,8 @@ class TurnJob(_Strict):
     weight: float = 0.0  # its dataset's weight: the heaviest is given its reservation first
     record: str = ""  # the address the job's record will have
     dataset: str = ""  # the dataset it stages
+    due: float = 0.0  # the time before which it asks for nothing: its dataset's next attempt is not due
+    attempt: int = 0  # the jobs of its dataset that failed before it
 
 
 class TurnsBody(_Strict):
@@ -838,6 +859,7 @@ ROUTES = [
     ("GET", re.compile(r"^/health$"), "health", "read"),
     ("GET", re.compile(r"^/run/([a-z]+)/(\d+)$"), "run_status", "read"),
     ("POST", re.compile(r"^/hosts/missing$"), "hosts_missing", "read"),
+    ("POST", re.compile(r"^/hosts/pool$"), "pool_hosts", "read"),  # a POST only to carry a definition's text
     ("POST", re.compile(r"^/hosts/actions$"), "hosts_action", "action"),
     ("GET", re.compile(r"^/hosts$"), "host_summaries", "read"),
     ("GET", re.compile(r"^/hosts/([^/]+)/minutes$"), "host_minutes", "read"),
@@ -1119,6 +1141,15 @@ class BufferService:
         until = int(time.time() // 60)
         return days, until - int(days * 1440), until
 
+    def _reliable(self) -> Callable[[str], dict]:
+        """How reliable each host was over the last RELIABLE_DAYS (`throughput.reliability`), read once: the
+        answer gives a host's figure, a pattern's over the hosts under its domain."""
+        until = int(time.time() // 60)
+        answers = {
+            host: [counted] for host, counted in self.ledger.host_answers(until - RELIABLE_DAYS * 1440, until).items()
+        }
+        return lambda host: reliability(*_held_under(answers, host))
+
     def _host_facts(self) -> HostFacts:
         """What every host's entry is read from: the approval rows, the base policy, which datasets of the newest
         catalog need each host, and the datasets that have been run."""
@@ -1194,6 +1225,7 @@ class BufferService:
                 "held": held.get(host, 0),
                 "limit": self._slot_limit(host),
                 "learned": self._learned(host)["learned"],
+                "rest": self._learned(host)["rest"],
             },
         }
 
@@ -1251,8 +1283,10 @@ class BufferService:
             }
             for record in sorted(records)
         ]
-        levels = by_level(by_minute(transfers))
+        minutes = by_minute(transfers)
+        levels = by_level(minutes)
         answer = {"host": host, "days": days, "levels": levels, "approval": approval, "datasets": datasets}
+        answer |= {"reliability": reliability(*(minute["answers"] for minute in minutes)), "daily": by_day(minutes)}
         answer["slots"] = slots
         return 200, {**answer, "base_read": facts.base is not None}, {}
 
@@ -1292,7 +1326,9 @@ class BufferService:
             if row is None:
                 raise HttpError(422, "a row is not a transfer row")
             rows.append(row)
-        return 200, {"job": job, "rows": self.ledger.put_transfers(job, data["service"], rows)}, {}
+        stored = self.ledger.put_transfers(job, data["service"], rows)
+        self._forget_limits({row["host"] for row in rows})  # what the job met may begin or end a host's rest
+        return 200, {"job": job, "rows": stored}, {}
 
     def _records(self, *, query: dict[str, str], body: bytes) -> Response:
         ref = query.get("ref") or self.ledger.latest_catalog()
@@ -1384,6 +1420,9 @@ class BufferService:
                 needs = self.hosts.needs(record, record_hosts, refused, rows, base)
         if needs:
             self._with_slots(record, needs, rows)
+            reliable = self._reliable()
+            for entry in needs:
+                entry["reliability"] = reliable(entry["host"])
         return 200, {"hosts": refused, "approved": approved, "usable": usable, "needs": needs}, {}
 
     def _with_slots(self, record: str, needs: list[dict], rows: list[dict]) -> None:
@@ -1404,6 +1443,7 @@ class BufferService:
             over = sorted((name for name in patterns if covered(entry["host"], name)), key=len)
             host = over[0] if over else entry["host"]  # the widest: a pattern under another takes the other's slot
             entry["slots"] = {"held": held.get(host, 0), "limit": self._slot_limit(host), "waiting": host in waits}
+            entry["slots"]["rest"] = self._learned(host)["rest"]
 
     def _auto_hosts(self, record: str) -> list[str]:
         """The hosts automatic approval would approve for the dataset now (`HostCheck.auto_hosts`): none with the
@@ -1820,9 +1860,8 @@ class BufferService:
             elif is_now == status or waits:  # a buffer may wait for files while working
                 view = self._subject_view(row, holds, repairs)
                 if "dropped" in view["actions"]:
-                    # the round's buffer has the id of the go that started it
-                    gos = [a for a in self.ledger.actions("buffer", view["number"]) if a["action"] == "go"]
-                    board = self.ledger.buffer_datasets(f"i{view['number']}-e{gos[-1]['id']}") if gos else []
+                    buffer = self._round_buffer(view["number"])
+                    board = self.ledger.buffer_datasets(buffer) if buffer else []
                     if drops := [row["record"] for row in board if row["status"] == "waiting-drop"]:
                         view = {**view, "drops": drops}
                 if view["status"] == status or view.get("drops"):
@@ -2014,7 +2053,51 @@ class BufferService:
         auto = {record: self._auto_hosts(record) for record in {record for ids in absent.values() for record in ids}}
         absent = {host: [record for record in ids if host not in auto[record]] for host, ids in absent.items()}
         absent = {host: ids for host, ids in absent.items() if ids}
-        return 200, {"hosts": [{"host": host, "records": ids} for host, ids in absent.items()]}, {}
+        reliable = self._reliable()
+        hosts = [{"host": host, "records": ids, "reliability": reliable(host)} for host, ids in absent.items()]
+        return 200, {"hosts": hosts}, {}
+
+    def _pool_hosts(self, *, query: dict[str, str], body: bytes) -> Response:
+        """The hosts a pool reads: each with how many of the pool's datasets name it in their catalog record,
+        their share of the pool's sampling weight and its reliability, least reliable first (a host with no
+        figure last). The pool is a definition's as `POST /plan` plans it, or that of a buffer's newest plan
+        under review. It informs: no plan leaves a dataset out for its host."""
+        parsed = _parse(PoolHostsBody, body)
+        if (parsed.definition is None) == (parsed.spec is None):
+            raise HttpError(422, "give exactly one of definition or spec")
+        if self.hosts is None:
+            raise HttpError(503, "this service has no csub policy to check hosts against")
+        if parsed.definition is not None:
+            plan = self._plan(query={}, body=json.dumps({"spec": parsed.definition}).encode())[1]
+            assert isinstance(plan, dict)
+            weights: dict[str, float] = {row["id"]: row["weight"] for row in plan["rows"] if _in_pool(row)}
+        elif parsed.spec is not None:
+            subject = self.ledger.subject("buffer", parsed.spec)
+            if subject is None:
+                raise HttpError(404, f"no buffer {parsed.spec!r}")
+            rounds = [
+                entry["round"]
+                for entry in self.ledger.timeline("buffer", subject["number"])
+                if entry["stage"] == "plan-review" and entry["round"]
+            ]
+            try:
+                if not rounds:
+                    raise ValueError("no round at plan-review")
+                weights = {record: row.get("weight") or 0.0 for record, row in self.hosts.plan_rows(rounds[-1]).items()}
+            except (OSError, ValueError):
+                raise HttpError(409, f"buffer {parsed.spec!r} has no plan to read") from None
+        total, reliable = sum(weights.values()), self._reliable()
+        found = [
+            (reliable(host), sum(weights[record] for record in records) / total if total else 0.0, host, len(records))
+            for host, records in self.hosts.for_records(self._catalog_records(list(weights))).items()
+        ]
+        found.sort(key=lambda entry: (_least_reliable(entry[0]), -entry[1], entry[2]))
+        hosts = [
+            {"host": host, "datasets": datasets, "share": share, "reliability": figure}
+            | {"rest": self._learned(host)["rest"]}
+            for figure, share, host, datasets in found
+        ]
+        return 200, {"hosts": hosts}, {}
 
     def _hosts_action(self, *, query: dict[str, str], body: bytes, headers: dict[str, str]) -> Response:
         """Approve or withdraw hosts for the named datasets or for all, starting nothing. The page's buttons call
@@ -2265,7 +2348,41 @@ class BufferService:
             payload = {"records": parsed.records}
         if parsed.action == "dropped":
             payload = {"record": self._dropped_record(subject, parsed)}
+        if parsed.action == "retry":
+            payload = self._retried(subject, parsed)
         return self._act_on(subject, parsed, actor, payload, needed)
+
+    def _round_buffer(self, number: int) -> str | None:
+        """The id of the version the buffer's newest round made: a round's buffer has the id of the go that
+        started it."""
+        gos = [action for action in self.ledger.actions("buffer", number) if action["action"] == "go"]
+        return f"i{number}-e{gos[-1]['id']}" if gos else None
+
+    def _retried(self, subject: dict, parsed: ActionBody) -> dict:
+        """What a `retry` names: a dataset whose row on the board of the buffer's round is `failed`, and the
+        job that failed, by the address of its record. A diagnosis of one attempt may arrive after a person
+        sent the dataset back and its next attempt failed for another reason, and a board row does not move
+        the buffer's revision: so the job says which failure is meant, and a retry that names another than
+        the row's is refused."""
+        record, job = parsed.record or "", parsed.job or ""
+        if not RECORD_ID_RE.fullmatch(record) or not job:
+            raise HttpError(422, "`retry` names the dataset to stage again and the job that failed: `record`, `job`")
+        self._accepts(subject, parsed)
+        buffer = self._round_buffer(subject["number"])
+        if parsed.key and (seen := self.ledger.action_by_key(parsed.key)) is not None and seen["state"] == "sent":
+            return seen["payload"]  # the same retry again: its row has moved on since
+        board = self.ledger.buffer_datasets(buffer) if buffer else []
+        row = next((row for row in board if row["record"] == record), None)
+        if row is None or row["status"] != "failed":
+            status = f"`{row['status']}`" if row else "not in the pool"
+            raise HttpError(
+                409, f"`{record}` is {status} in {buffer or 'this buffer'}: only a failed dataset is tried again"
+            )
+        if row["job"] != job:
+            raise HttpError(
+                409, f"`{record}` failed again since, in another job: this retry is about one it has left behind"
+            )
+        return {"record": record, "job": job, "buffer": buffer}
 
     def _edit(self, subject: dict, parsed: ActionBody, actor: str) -> Response:
         """An `edit`: the buffer's definition becomes the `spec` sent with it, and its name the name in that text.
@@ -2617,6 +2734,10 @@ class BufferService:
             elif parsed.action == "dropped":  # the workflow's plain `dropped(record)`
                 if not self.dispatcher.signal_running(kind, number, "dropped", payload["record"]):
                     raise DispatchError("no workflow is running for it")
+            elif parsed.action == "retry":  # the workflow's `retry([record, job, buffer])`
+                asked = [payload["record"], payload["job"], payload["buffer"]]
+                if not self.dispatcher.signal_running(kind, number, "retry", asked):
+                    raise DispatchError("no workflow is running for it")
             elif parsed.action == "stop":  # a terminate needs no replay: it also ends a run nondeterminism froze
                 reason = f"stopped from the page (action {action['id']})"
                 running = self.dispatcher.terminate(kind, number, reason, parsed.run)
@@ -2643,8 +2764,9 @@ class BufferService:
             self.changes.announce(kind, number)
             return 503, {"error": f"not delivered: {error}", "action": failed}, {}
         sent = self.ledger.settle_action(action["id"], "sent", entry=_action_entry(action))
-        if parsed.action == "stop" or not running:
-            self._asked.pop((kind, number), None)  # the service answers these itself, just below
+        if parsed.action in ("stop", "retry") or not running:
+            # the service answers these itself, just below; a retry is answered by the dataset's row
+            self._asked.pop((kind, number), None)
         if parsed.action == "stop":
             self._stop(subject, action, running)
         elif not running:
@@ -2939,10 +3061,25 @@ class BufferService:
         slots = self._host_slots()
         return self._learned(host)["learned"] if slots.adaptive else slots.start
 
+    def _forget_limits(self, hosts: Iterable[str]) -> None:
+        """Drop what was kept of `_learned` for the hosts and for every pattern over one of them: a job of theirs
+        ended or delivered its transfers, which is what a rest is read from."""
+        names = set(hosts)
+        for kept in [kept for kept in self._limits if any(_under(name, kept) for name in names)]:
+            self._limits.pop(kept, None)
+
+    def _rests(self, hosts: Iterable[str]) -> dict[str, dict]:
+        """Of `hosts`, those that rest, each with its rest (`hostrest.rest`: since, until, jobs): what the
+        ledger's slot decision is given beside the limits. It holds with `network.host_slots.adaptive` on or
+        off."""
+        return {host: rest for host in hosts if (rest := self._learned(host)["rest"]) is not None}
+
     def _learned(self, host: str) -> dict:
-        """The limit the host's slots and transfers of the last seven days give it (`hostlimits`): {learned, why,
-        levels}. It is computed when asked for and written nowhere; an answer is kept for the minute it was
-        computed in. A pattern's transfers are those of the hosts under its domain."""
+        """The limit the host's slots and transfers of the last seven days give it (`hostlimits`) and whether
+        those say that it rests (`hostrest`): {learned, why, levels, rest}. It is computed when asked for and
+        written nowhere; an answer is kept for the minute it was computed in, and until a job that read the host
+        delivers its transfers (`_put_transfers`). A pattern's transfers are those of the hosts under its
+        domain."""
         now = time.time()
         minute = int(now // 60)
         kept = self._limits.get(host)
@@ -2957,7 +3094,8 @@ class BufferService:
         found = hostlimits.levels(slots, rows, now)
         cfg = self._host_slots()
         limit, why = hostlimits.learned(found, cfg.start, cfg.max)
-        self._limits[host] = (minute, {"learned": limit, "why": why, "levels": found})
+        rest = hostrest.rest(slots, rows, now)
+        self._limits[host] = (minute, {"learned": limit, "why": why, "levels": found, "rest": rest})
         return self._limits[host][1]
 
     def _disk(self) -> Room:
@@ -2992,13 +3130,16 @@ class BufferService:
         share is short of room nothing is free: a reservation would be told to wait."""
         parsed = _parse(RoomBody, body)
         limits = {host: self._slot_limit(host) for host in sorted({host.lower() for host in parsed.hosts})}
+        rests = self._rests(limits)
         waiting = {
             name: [host.lower() for host in hosts if is_host_or_pattern(host.lower())]
             for name, hosts in parsed.waiting.items()
         }
         waiter = (parsed.namespace, parsed.workflow)
         left = self.ledger.waited_hosts(root, parsed.gone)
-        free = self.ledger.room(root, parsed.caps, limits, waiting, renew=parsed.renew, gone=parsed.gone, waiter=waiter)
+        free = self.ledger.room(
+            root, parsed.caps, limits, waiting, renew=parsed.renew, gone=parsed.gone, waiter=waiter, rests=rests
+        )
         self._wake(left)
         if self._short():
             free = {
@@ -3024,6 +3165,7 @@ class BufferService:
             limits=limits,
             short=self._short(parsed.kind),
             waiter=(parsed.namespace, parsed.workflow),
+            rests=self._rests(limits),
         )
         self._wake(answer["hosts"])
         return 200, answer, {}
@@ -3072,6 +3214,7 @@ class BufferService:
             skip=parsed.skip,
             give=parsed.give,
             short=self._short("stage"),
+            rests=self._rests(limits),
         )
         self._wake(answer["hosts"])
         return 200, answer, {}
@@ -3124,11 +3267,13 @@ class BufferService:
         other; nothing is kept for it. Choosing the round reads the ledger alone, never the share, and the
         signal is sent apart from the request. A wake that fails is logged: the round's timed look finds the
         slot."""
+        self._forget_limits(hosts)
         if self.dispatcher is None or not hosts:
             return
         try:
             for host in hosts:
-                if rounds := self.ledger.next_waiters(host, self._slot_limit(host)):
+                rest = self._learned(host)["rest"]
+                if rounds := self.ledger.next_waiters(host, self._slot_limit(host), rest=rest):
                     self.dispatcher.wake(rounds, SLOT_FREED)
         except Exception as error:  # the request is an accounting write: it never fails for a wake
             log.warning("no wake on %s: %s", ", ".join(hosts), error, exc_info=True)
@@ -3332,7 +3477,7 @@ class BufferService:
             raise HttpError(422, f"status must be one of {list(BOARD_STATUSES)}, got {row.status!r}")
         number = _round_of(buffer)[0]
         was_staging = self.ledger.still_staging(number)
-        held = self.ledger.put_buffer_dataset(buffer, record, row.status, row.reason, row.job, row.at)
+        held = self.ledger.put_buffer_dataset(buffer, record, row.status, row.reason, row.job, row.at, row.host)
         if self.ledger.still_staging(number) != was_staging:  # the buffer's status changed with the row (`_busy`)
             self._changed("buffer", number)
         return 200, held, {}

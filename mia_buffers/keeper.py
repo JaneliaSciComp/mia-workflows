@@ -99,6 +99,22 @@ def evict_path(path: Path, roots: tuple[Path, ...]) -> bool:
     return True
 
 
+BLOCK_DAYS = 30  # how long the blocks kept for a dataset's next attempt stay after a job was last given them
+
+
+def kept_blocks(held: Path) -> list[tuple[Path, int, float]]:
+    """(directory, bytes, when a job was last given it) of each dataset's kept blocks under `held`, a round's
+    blocks directory (`Layout.blocks`); none when the round kept no blocks."""
+    if not held.is_dir():
+        return []
+    found = []
+    for entry in sorted(held.iterdir()):
+        if entry.is_dir():
+            size = sum(path.stat().st_size for path in entry.rglob("*") if path.is_file())
+            found.append((entry, size, entry.stat().st_mtime))
+    return found
+
+
 def stale_builds(assets: list[dict], finished: Callable[[str], bool]) -> list[tuple[str, str, str]]:
     """(kind, key, `missing`) for each row still `staging` under a job that has ended."""
     return [

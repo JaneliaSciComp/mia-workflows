@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import re
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 
 from mia_data.models import LabelEvent, dataset_prefix
 
@@ -24,6 +25,37 @@ LOCK_HELD = "raw cache held by {holder}"
 OVER_QUOTA_BY = "raw cache over its quota by {over_by} bytes"
 LOCK_LAPSED = "the record's lock lapsed before the volumes were registered"
 REUSED = " The pyramid was staged earlier for this binding and reused."
+REBOUND = "the dataset was bound again while it waited for its next attempt: it is staged by the buffer's next round"
+RETRY_WAITS = (60, 360, 1440, 4320, 10080)  # minutes before a dataset's next attempt, by the attempts that failed
+
+
+HOST_RESTS = "{host} rests: its jobs have given up on it since {since}"
+GAVE_UP = "attempt {tried} gave up on {host} ({outcome}); attempt {next} is due {due}"
+CAP_WAITS = "root budget: {cap}; attempt {next} is due {due}"
+SENT_BACK = "sent back to be staged again: attempt {next} is due now"
+# why a round does not stage a dataset again that a `retry` names
+NO_RETRIES = "the round of this version began before the harness kept a job's blocks, and stages no dataset again"
+NOT_FAILED = "the dataset is not `failed` in this version"
+OTHER_JOB = "another job of the dataset has failed since the one that was named"
+
+
+def clock(epoch_s: float) -> str:
+    """A time as a dataset's row says it, to the minute."""
+    return datetime.fromtimestamp(epoch_s, UTC).strftime("%Y-%m-%d %H:%M UTC")
+
+
+def failed_marker(round_id: str, record: str, attempt: int = 0) -> str:
+    """The marker of the entry that says a dataset failed in a round, and of which attempt where it is not
+    the first: a dataset that was sent back and failed again has an entry for each."""
+    return f"dataset {round_id} {record} failed" + (f" a{attempt}" if attempt else "")
+
+
+def retry_minutes(attempts: int) -> int:
+    """How long a dataset whose stage job gave up on a host waits for its next attempt, in minutes: an hour
+    after the first that failed, then 6 hours, a day and 3 days, and 7 days after the fifth and every later."""
+    return RETRY_WAITS[min(max(attempts, 1), len(RETRY_WAITS)) - 1]
+
+
 BACK_ON_DISK = " The pyramid is back on disk and reused."
 
 
@@ -39,6 +71,9 @@ class BufferPins:
     stage_version: str = ""  # what the pinned harness names its staged output; "" when it names none
     axes: str = ""  # the axes a reader may present to the pinned harness (`jobspec.harness_axes`); "" in a pin without
     reads_scales: bool = False  # whether the pinned harness reads a coarse level from a scale of the source
+    # whether the pinned harness keeps the blocks of a stage that failed and says what ended it
+    # (`jobspec.keeps_blocks`): only such a round runs a failed stage job again
+    retries: bool = False
 
 
 @dataclass
@@ -151,6 +186,8 @@ class StageJobArgs:
     voxel_size_nm: dict[str, float] | None = None
     cache_writable: bool = True  # False: a stage of files a person dropped reads the raw cache only
     rebuild: int = 0  # the dataset's rebuilds: a re-stage of a degraded pyramid gets its own job key and build dir
+    blocks: str = ""  # where the job keeps the blocks it reads by range for the dataset's next attempt; "": nowhere
+    attempt: int = 0  # the dataset's attempts that failed before this job: it names the job's key and build dir too
 
 
 @dataclass
@@ -181,6 +218,9 @@ class KeeperReport:
     locked: list[str] = field(default_factory=list)  # "<kind> <key> (<lock owner>)": free, but a job holds its raw lock
     signalled: list[str] = field(default_factory=list)  # "<signal> <buffer>[ <records>]" sent to a buffer's workflow
     removed_copies: list[str] = field(default_factory=list)  # "<kind> <commit>": copies jobs read, long unused
+    # "<buffer> <record>": blocks kept for a dataset's next attempt, of a retired version or long unused
+    removed_blocks: list[str] = field(default_factory=list)
+    kept_blocks: dict[str, int] = field(default_factory=dict)  # {bytes, datasets}: the blocks that stay
 
 
 @dataclass
@@ -192,6 +232,9 @@ class StageResult:
     errors: list[str] = field(default_factory=list)
     bytes_fetched: int = 0
     host_not_allowed: str | None = None
+    # [host, outcome] of the request the command ended on, when its host never served it; else empty
+    unserved: list[str] = field(default_factory=list)
+    bytes_kept: int = 0  # of bytes_fetched, what the job read from blocks an earlier attempt kept: no host was asked
 
 
 @dataclass
@@ -243,11 +286,12 @@ class DatasetIssue:
 class DatasetStatus:
     """Where one dataset of the pool is in sourcing:
     pending | waiting-dataset | waiting-drop | waiting-lock | waiting-slot | blocked | staging | servable | failed |
-    dropped.
+    dropped | waiting-host | waiting-retry.
     `waiting-dataset`: no approved binding yet, mia-data is working on `issue` (spec §3 step 1); `waiting-lock`:
     another job holds the record's raw-cache lock; `waiting-slot`: a host its stage job reads, or its root's
     budget, has no slot free, and the dataset holds nothing; `blocked`: the raw cache is over its quota, the
-    stage waits;
+    stage waits; `waiting-host`: a host its stage job reads rests (`hostrest`); `waiting-retry`: its stage job
+    gave up on a host, and its next attempt has a time (`PARKED`: both hold nothing, and neither is in play);
     `dropped`: left out of the plan (still waiting at the timeout) and of the ready denominator. `manual` is
     in recorded histories and nothing reads it."""
 
@@ -282,6 +326,14 @@ class DatasetStatus:
     # the dataset's place in the pool of its round's plan, from 0, in a round that reads its pool from the plan
     # (`BufferState.pool_size`); -1 in a round that got its pool with the plan's answer
     position: int = -1
+    # In a round whose datasets retry (`BufferState.retries`): the stage jobs of the dataset that failed and
+    # were followed by another, which is the number of its next or running job's attempt (it names the job
+    # beside `rebuilds`, and is never reset in a round); when a dataset at `waiting-retry` asks for its turn
+    # again, in whole minutes from the moment the round began to source (0: at once); and whether the dataset
+    # ever waited for a host or a retry, which the round's day limit then spares whatever it waits for next.
+    attempts: int = 0
+    due: int = 0
+    spared: bool = False
 
 
 # What a row is written as where the state leaves the workflow (`pack`): the place of each word in its table.
@@ -297,17 +349,27 @@ ROW_STATUSES = (
     "servable",
     "failed",
     "dropped",
+    "waiting-host",
+    "waiting-retry",
 )
 ROW_STEPS = ("", "drop", "reuse", "wait", "start", "job")
-ROW_WHYS = ("", "go", "cancelled", "retired", "raw-gone", *ROW_STATUSES[:7])
+ROW_WHYS = ("", "go", "cancelled", "retired", "raw-gone", *ROW_STATUSES[:7], "stopped")
 HOLDING = ("start", "job")  # the steps at which a dataset holds a reservation or a job
+# The waits of a dataset that will be staged later, whenever that is: for a host that rests, or for the time
+# of its next attempt. Such a dataset is outside its round at the staged gate, the round's day limit spares
+# it, and a version that serves works it beside the serving.
+PARKED = ("waiting-host", "waiting-retry")
+
+
+ROW_NUMBERS = 10  # the numbers of a packed row
 
 
 def pack(rows: list[DatasetStatus]) -> list[list[int]]:
     """The rows of a round that reads its pool from its plan, as they leave the workflow: for each position
-    the numbers of what happened since the plan (status, step, volumes, rebuilds, tries, `why`, `in_pass`),
-    with the zeros at the end left out. A dataset as the plan left it is an empty list. What a row names
-    beyond these (its record, group and weight) is the plan's, and its job is in `BufferState.active`."""
+    the numbers of what happened since the plan (status, step, volumes, rebuilds, tries, `why`, `in_pass`,
+    attempts, `due`, `spared`), with the zeros at the end left out. A dataset as the plan left it is an empty
+    list, and one that never failed has none of the last three. What a row names beyond these (its record,
+    group and weight) is the plan's, and its job is in `BufferState.active`."""
     packed = []
     for row in rows:
         numbers = [
@@ -318,6 +380,9 @@ def pack(rows: list[DatasetStatus]) -> list[list[int]]:
             row.tries,
             ROW_WHYS.index(row.why),
             int(row.in_pass),
+            row.attempts,
+            row.due,
+            int(row.spared),
         ]
         while numbers and not numbers[-1]:
             numbers.pop()
@@ -329,9 +394,11 @@ def unpack(packed: list[list[int]], rows: list[DatasetStatus]) -> list[DatasetSt
     """`rows`, the pool as the plan left it, each with what `packed` says of its position. A row that lacks a
     number at its end has that number's default: `unpack(pack(rows), <the pool>)` is `rows`."""
     for numbers, row in zip(packed, rows, strict=True):
-        status, step, volumes, rebuilds, tries, why, in_pass = [*numbers, 0, 0, 0, 0, 0, 0, 0][:7]
+        filled = [*numbers, *([0] * ROW_NUMBERS)][:ROW_NUMBERS]
+        status, step, volumes, rebuilds, tries, why, in_pass, attempts, due, spared = filled
         row.status, row.step, row.why = ROW_STATUSES[status], ROW_STEPS[step], ROW_WHYS[why]
         row.volumes, row.rebuilds, row.tries, row.in_pass = volumes, rebuilds, tries, bool(in_pass)
+        row.attempts, row.due, row.spared = attempts, due, bool(spared)
     return rows
 
 
@@ -342,12 +409,13 @@ NAMED = 20  # the datasets or groups a text about many names: the rest are count
 class BoardRows:
     """Rows of a buffer's board the workflow decided, by position (`mark_positions`): the datasets at
     `positions` have `status`, for `reason` (None: the board's own reason and job stay). `rebuild`: a settled
-    row links the record's stage job of that rebuild; -1, none."""
+    row links the record's stage job of that rebuild and `attempt`; -1, none."""
 
     positions: list[int]
     status: str
     reason: str | None = None
     rebuild: int = -1
+    attempt: int = 0
 
 
 @dataclass
@@ -428,6 +496,10 @@ class BufferState:
     # waits, and after the pass), `lists` how many lists the round has named, `generation` the number its
     # last write of a list carried, `sourcing_since` when it began to source: its day limit counts from then.
     steps: bool = False
+    # Whether such a round's datasets retry (spec stage-retries §5.5), decided where the round is pinned and
+    # the round's in every run: its harness keeps the blocks of a stage that failed and says what ended it
+    # (`BufferPins.retries`). Only such a round knows the waits of `PARKED`.
+    retries: bool = False
     turns: str = ""
     lists: int = 0
     generation: int = 0
@@ -560,13 +632,16 @@ class Reused:
 
 @dataclass
 class Waiter:
-    """A dataset that joins its round's waiting list. Its try and its rebuild name its reservation
-    (`turn_key`)."""
+    """A dataset that joins its round's waiting list. Its try, its rebuild and its attempt name its
+    reservation (`turn_key`). `due`: the time before which it asks for nothing, in seconds of the epoch (0: it
+    asks at once)."""
 
     record: str
     weight: float = 0.0
     tries: int = 0
     rebuild: int = 0
+    attempt: int = 0
+    due: int = 0
 
 
 @dataclass
@@ -609,7 +684,9 @@ class Turns:
 @dataclass
 class StageOf:
     """Which dataset's stage `start_stage` and `finish_stage` are about: the round, its buffer, its waiting
-    list (`turns`), the dataset, and the rebuild and the try that name its job and its reservation."""
+    list (`turns`), the dataset, and the rebuild, the attempt and the try that name its job and its
+    reservation. `retries`: the round's datasets retry, so a job that gave up on a host is followed by
+    another."""
 
     issue: int
     round_id: str
@@ -618,6 +695,8 @@ class StageOf:
     record: str
     rebuild: int = 0
     tries: int = 0
+    attempt: int = 0
+    retries: bool = False
 
 
 @dataclass
@@ -638,9 +717,10 @@ class Started:
 
 @dataclass
 class Finished:
-    """How a dataset's stage ended. `status`: `servable` (`volumes` registered), `failed`, or `lost` (the
-    record's lock was not the round's when the volumes were registered: what is on disk is looked at again);
-    `reason` is the row's. The reservation is settled and the lock released."""
+    """How a dataset's stage ended. `status`: `servable` (`volumes` registered), `failed`, `lost` (the
+    record's lock was not the round's when the volumes were registered: what is on disk is looked at again)
+    or, in a round whose datasets retry, `waiting-retry` (the job gave up on a host: the dataset is staged
+    again by its next attempt); `reason` is the row's. The reservation is settled and the lock released."""
 
     status: str = "failed"
     reason: str = ""
@@ -657,16 +737,29 @@ def _key_end(record: str) -> str:
     return f"-{record[:40]}-{hashlib.sha256(record.encode()).hexdigest()[:8]}"
 
 
-def job_key(issue: int, round_id: str, record: str, rebuild: int = 0) -> str:
-    """csub job key of a dataset's stage job: unique per round, record and rebuild, within csub's 120 characters."""
-    stage = f"stage{rebuild}" if rebuild else "stage"
-    return f"{round_prefix(issue, round_id)}{stage}{_key_end(record)}"
+def stage_name(rebuild: int = 0, attempt: int = 0) -> str:
+    """What names one stage job of a dataset among its round's: `stage`, with the rebuild and the attempt it
+    is, where it is one (`stage1`, `stagea2`, `stage1a2`)."""
+    return "stage" + (str(rebuild) if rebuild else "") + (f"a{attempt}" if attempt else "")
 
 
-def turn_key(issue: int, round_id: str, record: str, rebuild: int = 0, tries: int = 0) -> str:
+def stage_dir(record: str, rebuild: int = 0, attempt: int = 0) -> str:
+    """The name of the workspace of one stage job of a dataset among its round's: a rebuild has its own, and so
+    has each attempt after the first (`stage-<record>-r<n>-a<m>`). The address of the job's record ends with
+    it."""
+    return f"stage-{record}" + (f"-r{rebuild}" if rebuild else "") + (f"-a{attempt}" if attempt else "")
+
+
+def job_key(issue: int, round_id: str, record: str, rebuild: int = 0, attempt: int = 0) -> str:
+    """csub job key of a dataset's stage job: unique per round, record, rebuild and attempt, within csub's 120
+    characters."""
+    return f"{round_prefix(issue, round_id)}{stage_name(rebuild, attempt)}{_key_end(record)}"
+
+
+def turn_key(issue: int, round_id: str, record: str, rebuild: int = 0, tries: int = 0, attempt: int = 0) -> str:
     """The reservation of a dataset's stage job in a round whose jobs wait for their turn: the job's key, and
     from the second try on one that names the try. It begins and ends as the job's key does."""
-    stage = (f"stage{rebuild}" if rebuild else "stage") + (f"t{tries}" if tries else "")
+    stage = stage_name(rebuild, attempt) + (f"t{tries}" if tries else "")
     return f"{round_prefix(issue, round_id)}{stage}{_key_end(record)}"
 
 

@@ -2,7 +2,7 @@
 
 import pytest
 
-from mia_buffers.throughput import by_level, by_minute, failed, level, summary
+from mia_buffers.throughput import by_day, by_level, by_minute, failed, level, reliability, summary
 
 
 def row(minute, job, connection_seconds, bytes_, answers, host="a.org", **more):
@@ -79,3 +79,31 @@ def test_levels_round_to_the_nearest_and_nothing_divides_by_zero():
     idle = by_level(by_minute([row(100, "j1", 0, 0, {}, asked_wait_seconds=30.0)]))[0]
     assert idle["failed_share"] is None and idle["bytes_per_connection_second"] is None
     assert failed("403") and failed("timeout") and not failed("206") and not failed("302")
+
+
+def test_a_host_that_asks_us_to_wait_or_refuses_a_request_answered():
+    """`429` and `404` count as answered; `503` and an attempt with no complete answer do not."""
+    figure = reliability({"206": 60, "429": 30, "404": 5, "503": 3, "dropped": 1, "truncated": 1})
+    assert figure == {"attempts": 100, "unanswered": 5, "percent": 95}
+
+
+def test_nineteen_attempts_give_no_figure_and_the_figure_is_rounded_down():
+    assert reliability({"200": 19})["percent"] is None
+    assert reliability({"200": 20})["percent"] == 100
+    assert reliability({"200": 9996, "connect": 4})["percent"] == 99  # 99.96%: 100 means every attempt answered
+
+
+def test_every_summary_of_a_host_carries_the_figure_and_a_day_has_its_own():
+    minutes = by_minute(
+        [
+            row(10, "j1", 60, 1, {"200": 30}),
+            row(1440 + 5, "j1", 60, 1, {"200": 10, "503": 10}),
+            row(1441, "j2", 60, 1, {}),
+        ]
+    )
+    assert summary(minutes)["reliability"] == {"attempts": 50, "unanswered": 10, "percent": 80}
+    assert [level["reliability"]["percent"] for level in by_level(minutes)] == [80]
+    assert by_day(minutes) == [
+        {"day": 0, "attempts": 30, "unanswered": 0, "percent": 100},
+        {"day": 1440, "attempts": 20, "unanswered": 10, "percent": 50},
+    ]

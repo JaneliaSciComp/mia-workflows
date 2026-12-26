@@ -82,6 +82,12 @@ class Layout(BaseModel):
     def round(self, number: int, round_id: str) -> Path:
         return self.subject(number) / round_id
 
+    def blocks(self, number: int, round_id: str, record: str = "") -> Path:
+        """Where the stage jobs of a buffer round keep the blocks they read by range from the record's files,
+        for the record's next attempt; with no record, the directory that holds every dataset's."""
+        held = self.round(number, round_id) / "blocks"
+        return held / record if record else held
+
     def subject_address(self, number: int, round_id: str) -> str:
         """The address of a round's directory: what the addresses of its jobs' records start with."""
         return f"issue-{int(number)}/{round_id}"

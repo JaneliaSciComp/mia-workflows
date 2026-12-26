@@ -204,3 +204,22 @@ def test_a_levels_key_names_the_sizes_above_one():
     assert rule_levels_key({"patch": 256, "levels": [1, 2]}) == "p256-l1-2"
     # a round pinned to a harness that names no staging version, or the first, is a plane round
     assert plane_round("") and plane_round("1") and not plane_round("2")
+
+
+def test_a_stage_job_keeps_its_blocks_in_the_directory_it_is_given(tmp_path):
+    from mia_buffers.jobspec import keeps_blocks
+
+    cfg = _cfg(tmp_path)
+    out = cfg.paths.staged_root / "p256-l1-2-4" / "rec"
+    args = _args(cfg, cfg.paths.work_root / "issue-1" / "i1-e2" / "stage-rec", ["zenodo.org"], str(out))
+    assert "--blocks" not in stage_job(cfg, args, tmp_path / "snap").command
+    args.blocks = str(cfg.paths.blocks(1, "i1-e2", "rec"))
+    assert args.blocks == str(cfg.paths.work_root / "issue-1" / "i1-e2" / "blocks" / "rec")
+    spec = stage_job(cfg, args, tmp_path / "snap")
+    assert f"--out {out} --blocks {args.blocks} && harness check-stage {out}\n" in spec.command
+    assert args.blocks in spec.rw_mounts
+    assert not keeps_blocks(tmp_path / "snap")  # a harness from before it kept blocks: its round is given none
+    named = tmp_path / "snap" / "src" / "mia_harness" / "STAGE_ATTEMPTS"
+    named.parent.mkdir(parents=True)
+    named.write_text("1\n")
+    assert keeps_blocks(tmp_path / "snap")

@@ -2001,7 +2001,8 @@ def test_a_lifecycle_marks_the_step_a_round_is_working_at() -> None:
 
 def test_every_button_that_asks_for_something_says_what_it_does() -> None:
     """A button's tooltip says what pressing it does. Every action a stage table offers has one (a buffer's go,
-    edit, revoke and dropped have controls of their own, which carry theirs), and so has every other such button."""
+    edit, revoke, dropped and retry have controls of their own, which carry theirs), and so has every other such
+    button."""
     from mia_buffers.config import PREP_STAGE_ACTIONS
     from mia_buffers.config import STAGE_ACTIONS as BUFFER_ACTIONS
     from mia_data.config import STAGE_ACTIONS as DATASET_ACTIONS
@@ -2011,12 +2012,13 @@ def test_every_button_that_asks_for_something_says_what_it_does() -> None:
         " Object.keys(BUTTON_HELP)]);",
         {"actions.js": "ACTION_HELP, BUTTON_HELP"},
     )
-    own_control = {"buffer": {"go", "revoke", "dropped", "edit"}}
+    own_control = {"buffer": {"go", "revoke", "dropped", "retry", "edit"}}
     for kind, table in (("dataset", DATASET_ACTIONS), ("buffer", BUFFER_ACTIONS), ("prep", PREP_STAGE_ACTIONS)):
         offered = set().union(*(actions for _, actions in table.values())) - own_control.get(kind, set())
         assert offered <= set(covered[kind]), (kind, offered - set(covered[kind]))
     assert has("title: actionHelp(subject, action)")
-    assert {"save", "saveChanges", "plan", "dropped", "revokeTicked", "retry", "prepare", "sendReject"} <= set(keys)
+    wanted = {"save", "saveChanges", "plan", "dropped", "tryAgain", "revokeTicked", "retry", "prepare", "sendReject"}
+    assert wanted <= set(keys)
     for key in keys:
         assert has(f"title: BUTTON_HELP.{key}"), key
 
@@ -2422,22 +2424,33 @@ def test_the_source_step_counts_every_dataset_that_is_not_on_disk() -> None:
     to the version's datasets, and names the stage jobs a round runs at once where datasets wait for one. A job
     on a dataset's row links its record."""
     statuses = ["servable"] * 2 + ["staging"] * 2 + ["pending"] * 6 + ["waiting-lock", "blocked", "failed"]
-    statuses += ["waiting-slot"] * 3
+    statuses += ["waiting-slot"] * 3 + ["waiting-host"] * 4 + ["waiting-retry"]
     board = [{"status": status} for status in statuses]
     body = "print([restLine(input, { parallel: 8 }), restLine(input), restLine(input.slice(0, 2))]);"
     limits, bare, none = run_js(body, {"flow.js": "restLine"}, board)
     assert limits == (
         " 2 being staged, 6 waiting for their turn (8 jobs at once in a round), "
-        "3 waiting for a slot on their host, 1 waiting for a lock on the raw cache, 1 waiting for room in the raw cache, 1 failed."
+        "3 waiting for a slot on their host, 4 waiting for a host that rests, 1 waiting for their next attempt, "
+        "1 waiting for a lock on the raw cache, 1 waiting for room in the raw cache, 1 failed."
     )
+    # a row that waits for a host names it as data, and the page links the host's page from that
+    pool = squeezed(FILES["buffers.js"])
+    assert has('cell: x => (x.host ? el("span", {}, x.reason, " · ", hostLink(x.host)) : x.reason || "")', pool)
+    # a failed row of the round's own version whose job left a record can be sent back: the retry names both
+    assert has('again && x.job && x.status === "failed" ? el("span", {}, job, " ", tryAgain(x, again)) : job', pool)
+    flow = squeezed(FILES["flow.js"])
+    assert has('shown.live && subject.actions.includes("retry")', flow)
+    assert has('{ action: "retry", record: row.record, job: row.job, key: newKey() }', flow)
+    assert not has("poolTable(id, levelsKey, ", pool)  # a version's own page shows the rows and offers nothing
     assert "6 waiting for their turn, 3 waiting" in bare and none == ""
 
 
 def test_the_source_step_says_what_an_approve_at_a_gate_with_jobs_running_serves() -> None:
     """At `staged` with datasets still to be staged the step says how the version's sampling weight is split,
     each share with what it is a share of: on disk, failed, still to be staged (a dataset with a job, or waiting
-    for a stage slot or a slot on its host) and waiting for something outside the round. The shares are of the
-    whole version and add up; a few datasets may hold most of the weight, so the sentence never puts a count
+    for a stage slot or a slot on its host), waiting for something outside the round, and waiting for a host
+    that rests or for its next attempt, which the version serves without. The shares are of the whole version
+    and add up; a few datasets may hold most of the weight, so the sentence never puts a count
     beside a share. With nothing left to stage the step says so."""
     board = [
         {"status": "servable", "weight": 0.44},
@@ -2445,14 +2458,17 @@ def test_the_source_step_says_what_an_approve_at_a_gate_with_jobs_running_serves
         {"status": "staging", "weight": 0.02},
         {"status": "pending", "weight": 0.005},
         {"status": "waiting-slot", "weight": 0.005},
-        {"status": "blocked", "weight": 0.5},
+        {"status": "blocked", "weight": 0.4},
+        {"status": "waiting-host", "weight": 0.08},
+        {"status": "waiting-retry", "weight": 0.02},
     ]
     body = "print([gateLine(input), joinLater(input), gateLine(input.slice(0, 2)), joinLater(input.slice(0, 2)),"
     body += " gateLine(input.map(d => ({ status: d.status }))), gateLine(input.slice(0, 3))]);"
     line, later, quiet, none, bare, single = run_js(body, {"flow.js": "gateLine, joinLater"}, board)
     assert line == (
         " By sampling weight: 44% is on disk, 3% failed, 3% is still to be staged,"
-        " 50% waits for files, a lock or room in the raw cache."
+        " 40% waits for files, a lock or room in the raw cache,"
+        " 10% waits for a host that rests or for its next attempt."
         " The 3 datasets still to be staged join the buffer as they land."
     )
     assert later == " 3 datasets join later." and none == ""
@@ -3651,6 +3667,7 @@ HOSTS_ANSWER = {
                 "minutes": 10,
                 "bytes": 6e9,
                 "answers": {"200": 999, "503": 1},
+                "reliability": {"attempts": 1000, "unanswered": 1, "percent": 99},
                 "final": {},
                 "last_minute": 29000000,
             },
@@ -3696,13 +3713,50 @@ def test_the_hosts_page_sorts_hosts_into_four_tables() -> None:
     }
 
 
-def test_speed_and_failures_are_computed_from_the_counts() -> None:
+def test_speed_is_computed_from_the_counts_and_a_figure_is_worded_in_one_place() -> None:
+    """Spec stage-retries §5.6: the page formats the service's reliability figure in one place; under 20
+    attempts there is no figure, and the page says how many there were."""
+    figures = [
+        {"attempts": 922000, "unanswered": 63800, "percent": 93},
+        {"attempts": 19, "unanswered": 0, "percent": None},
+    ]
     out = run_js(
-        "print([speed({ bytes: 6e9, minutes: 10 }), failedShare({ answers: { 200: 98, 503: 1, timeout: 1 } }),"
-        " speed(null), failedShare(null), failedShare({ answers: {} })]);",
-        {"hosts.js": "speed, failedShare"},
+        "print([speed({ bytes: 6e9, minutes: 10 }), speed(null), ...input.map(reliableWords),"
+        " ...input.map(reliableHelp), reliableWords(undefined), reliableHelp(undefined)]);",
+        {"hosts.js": "speed", "dom.js": "reliableWords, reliableHelp"},
+        figures,
     )
-    assert out == [1e7, 0.02, None, None, None]
+    assert out == [
+        1e7,
+        None,
+        "93%",
+        "—",
+        "63,800 of 922,000 attempts in seven days got no answer",
+        "19 attempts in seven days: too few for a figure",
+        "—",
+        "",
+    ]
+
+
+def test_the_hosts_of_a_pool_are_a_table_with_each_hosts_figure() -> None:
+    """Spec stage-retries §5.7: where a buffer is defined and where its plan waits, the pool's hosts with their
+    datasets, weight share and reliability; a pool that names no host says so."""
+    hosts = [
+        {"host": "ftp.example.org", "datasets": 20, "share": 0.25, "reliability": {"attempts": 100, "unanswered": 7, "percent": 93},
+         "rest": {"since": 1000, "until": 2000, "jobs": 3}},
+        {"host": "zenodo.org", "datasets": 3, "share": 0.75, "reliability": {"attempts": 0, "unanswered": 0, "percent": None}},
+    ]  # fmt: skip
+    out = run_js(
+        """
+        const made = poolHosts({ hosts: input });
+        print({ rows: walk(made).filter(n => n.tag === "tr").map(textOf), none: textOf(poolHosts(null)),
+                links: walk(made).filter(n => n.tag === "a").map(a => a.attrs.href) });
+        """,
+        {"hosts.js": "poolHosts"},
+        hosts,
+    )
+    assert out["rows"][1:] == ["ftp.example.org · rests, one job at a time2025.0%93%", "zenodo.org375.0%—"]
+    assert out["links"] == ["#hosts/ftp.example.org", "#hosts/zenodo.org"] and out["none"] == "No host to list."
 
 
 def test_the_page_has_a_hosts_tab() -> None:
@@ -3764,7 +3818,7 @@ def test_the_hosts_pages_buttons_post_what_each_row_is_for() -> None:
     )
     assert "Hosts a dataset needs are approved automatically for that dataset." in out["text"]
     for words in ("Waiting for approval", "Approved for all datasets", "Approved for single datasets", "Withdrawn",
-                  "Approve a host for all datasets", "base policy", "6.0 GB", "10.0 MB/s", "0.1%"):  # fmt: skip
+                  "Approve a host for all datasets", "base policy", "6.0 GB", "10.0 MB/s", "99%", "reliable"):  # fmt: skip
         assert words in out["text"], words
     assert "#hosts/objectstore.example.nl" in out["links"] and "#datasets/rec-c" in out["links"]
     assert out["posts"] == [
@@ -3856,8 +3910,11 @@ def test_a_hosts_page_shows_its_approval_its_window_and_its_datasets() -> None:
                 "final": {"503": 1},
                 "jobs_per_minute": 1.0,
                 "failed_share": 0.25,
+                "reliability": {"attempts": 4, "unanswered": 1, "percent": None},
             },  # fmt: skip
         ],
+        "reliability": {"attempts": 40, "unanswered": 10, "percent": 75},
+        "daily": [{"day": 28800, "attempts": 40, "unanswered": 10, "percent": 75}],
         "approval": {k: v for k, v in HOSTS_ANSWER["hosts"][3].items() if k != "summary"},
         "datasets": [
             {"record": "rec-a", "why": ["refused"], "state": "waiting", "status": "needs human"},
@@ -3867,7 +3924,8 @@ def test_a_hosts_page_shows_its_approval_its_window_and_its_datasets() -> None:
     out = hosts_page("objectstore.example.nl", answer, False, [[None, "For its datasets"]])
     assert out["gets"][0] == "/hosts/objectstore.example.nl"
     assert "The csub base policy cannot be read." in out["text"]
-    for words in ("1.2 KB", "25.0%", "1 given up", "refused by job", "needs human", "for this dataset"):
+    for words in ("1.2 KB", "1 given up", "refused by job", "needs human", "for this dataset",
+                  "75% reliable: 10 of 40 attempts in seven days got no answer.", "By day: 01-21 75%."):  # fmt: skip
         assert words in out["text"], words
     assert "#datasets/rec-a" in out["links"] and "#datasets/rec-z" in out["links"] and "#hosts" in out["links"]
     assert out["posts"] == [{"action": "approve", "hosts": ["objectstore.example.nl"], "records": ["rec-a", "rec-b"]}]
@@ -3926,6 +3984,31 @@ def test_a_hosts_page_gives_the_learned_limit_its_reason_and_its_levels() -> Non
     held = hosts_page("zenodo.org", {**answer, "slots": {**slots, "limit": 7, "levels": [], "waiting": []}}, False, [])
     assert "The limit that holds" not in held["text"] and "3 of 7 jobs hold a slot now." in held["text"]
     assert "No minute of the last seven days says how the host took its jobs." in held["text"]
+
+
+def test_a_host_that_rests_says_so_where_its_jobs_are_counted() -> None:
+    """Spec stage-retries §5.7: a host that rests says so in its jobs cell, and its page says since when, why and
+    when its next job may start."""
+    rest = {"since": 1_000_000.0, "until": 4_000_000_000.0, "jobs": 3}
+    slots = {
+        "held": 0,
+        "limit": 3,
+        "learned": 3,
+        "why": "3: no host gets more",
+        "levels": [],
+        "waiting": [],
+        "rest": rest,
+    }
+    entry = {k: v for k, v in HOSTS_ANSWER["hosts"][0].items() if k != "summary"}
+    answer = {"host": "zenodo.org", "days": 7.0, "base_read": True, "levels": [], "approval": entry, "datasets": []}
+    page = hosts_page("zenodo.org", {**answer, "slots": slots}, False, [])["text"]
+    assert "This host rests: its last 3 jobs that asked it gave up on it, the first of them " in page
+    assert "It takes one job at a time until a job is served, and the next may start in " in page
+    over = hosts_page("zenodo.org", {**answer, "slots": {**slots, "rest": {**rest, "until": 2_000_000.0}}}, False, [])
+    assert "It takes one job at a time until a job is served." in over["text"]
+    listed = {**HOSTS_ANSWER, "hosts": [{**HOSTS_ANSWER["hosts"][0], "slots": {"held": 0, "limit": 3, "rest": rest}}]}
+    (row,) = [row for row in hosts_page("", listed, False, [])["rows"] if row.startswith("zenodo.org")]
+    assert "0 of 3 · rests, next job in " in row
 
 
 def test_the_hosts_card_says_which_host_the_dataset_waits_for() -> None:

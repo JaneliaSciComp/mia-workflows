@@ -34,8 +34,8 @@ RUN = {"status": "RUNNING", "run_id": "run-1", "task": None, "activities": []}
 
 
 class Temporal(Gateway):
-    """The gateway stand-in with what the repair agent reads: each subject's run (`runs`, by number; none listed means
-    no open run), the open runs of every type and each queue's worker."""
+    """The gateway stand-in with what the repair agent reads: each subject's run (`runs`, by number, or by kind
+    and number; none listed means no open run), the open runs of every type and each queue's worker."""
 
     def __init__(self):
         super().__init__(running=False)
@@ -45,10 +45,10 @@ class Temporal(Gateway):
         return {"temporal": True, "queues": dict(self.queues)}
 
     def run(self, kind, number):
-        return self.runs.get(number)
+        return self.runs.get((kind, number), self.runs.get(number))
 
     def run_status(self, kind, number):
-        return "RUNNING" if number in self.runs else None
+        return "RUNNING" if self.run(kind, number) else None
 
     def open_runs(self):
         return list(self.open)
@@ -57,7 +57,7 @@ class Temporal(Gateway):
         return []
 
     def signal_running(self, kind, number, signal, *args):
-        self.running = number in self.runs
+        self.running = self.run(kind, number) is not None
         return super().signal_running(kind, number, signal, *args)
 
     def terminate(self, kind, number, reason, run_id=None):
@@ -312,19 +312,25 @@ class World:
         self.csub.alive.add(job_id)
 
     def failed_row(self, record="rec-a", version_state="staged", outcome=None, held=None):
-        """A prepared dataset at `done` (its number, returned), a buffer spec with one version whose newest event is
-        `version_state`, a `failed` row of that version's board naming a finished stage job, and what the worker's
-        round files hold about the row (`held`; by default the dataset's binding hash, artifact `a1` and a report)."""
+        """A prepared dataset at `done` (its number, returned), a buffer whose round a go began and whose workflow
+        runs, with the round's version at `version_state`, a `failed` row of that version's board naming a
+        finished stage job, and what the worker's round files hold about the row (`held`; by default the dataset's
+        binding hash, artifact `a1` and a report)."""
         work_root = self.cfg.paths.work_root
         status, subject, _ = call(self.service, "GET", f"/subjects/dataset/{record}")
         number = subject["number"] if status == 200 else self.dataset(record, stage="done", run=False)
         assert (
             worker(self.service, "PUT", f"/datasets/{record}", {"state": "prepared", "binding_hash": BINDING})[0] == 200
         )
-        spec = act(self.service, "/specs", {"spec": SPEC_TEXT})[1]["subject"]["number"]
-        version = f"i{spec}-e1"
+        buffer = act(self.service, "/specs", {"spec": SPEC_TEXT})[1]["subject"]
+        spec = buffer["number"]
+        self.temporal.runs["buffer", spec] = dict(RUN)
+        status, go, _ = act(self.service, f"/specs/{buffer['key']}/actions", {"action": "go"})
+        assert status == 202
+        version = f"i{spec}-e{go['id']}"
         assert worker(self.service, "PUT", f"/buffers/{version}", CFG)[0] == 200
         assert worker(self.service, "POST", f"/buffers/{version}/events", {"kind": version_state})[0] == 200
+        assert worker(self.service, "POST", f"/timeline/buffer/{spec}", {"stage": version_state})[0] == 200
         workspace = work_root / f"issue-{spec}" / version / f"stage-{record}"
         workspace.mkdir(parents=True)
         key = f"stage-{record}-1"
@@ -1802,17 +1808,58 @@ def test_a_binding_at_fault_is_run_again_with_the_diagnosis_as_its_note(world):
     assert world.cases()[0]["state"] == "waiting"
 
 
-@pytest.mark.parametrize("cause", ["passing", "definition"])
-def test_a_passing_cause_runs_nothing_and_resolves_the_case(world, cause):
+def test_a_cause_in_the_definition_runs_nothing_and_resolves_the_case(world):
     number = world.failed_row()
     world.sweep()
-    world.answer(stage_answer(cause))
+    world.answer(stage_answer("definition"))
     world.sweep()
     (case,) = world.cases()
     assert case["state"] == "resolved" and case["data"]["left"]["state"] == "resolved"
     assert repair_actions(world, number) == [] and dataset_status(world) == "done"
-    assert "Nothing is run." in repair_entries(world, number)[-1]
-    assert case["data"]["left"]["text"] == case["data"]["note"] == f"the stage failed ({cause})"  # the diagnosis
+    assert "Nothing is run." in repair_entries(world, number)[-1] and world.temporal.sent[-1][2] != "retry"
+    assert case["data"]["left"]["text"] == case["data"]["note"] == "the stage failed (definition)"  # the diagnosis
+
+
+@pytest.mark.parametrize("cause", ["passing", "service"])
+def test_a_cause_that_may_be_over_sends_the_buffer_a_retry_for_the_dataset(world, cause):
+    """Spec stage-retries §5.5: the same job may pass now, so the buffer stages the dataset again. The retry
+    names the dataset and the job the case is about, goes to the buffer as `repair`, and is a step that starts
+    work; nothing is asked of the dataset, which stays prepared and at `done`."""
+    from mia_buffers.repair import STARTS_WORK
+
+    number = world.failed_row()
+    world.sweep()
+    world.answer(stage_answer(cause))
+    registry, sent = world.activities.registry, []
+    send = registry.send_action
+    registry.send_action = lambda path, action, **fields: sent.append(fields) or send(path, action, **fields)
+    world.sweep()
+    (case,) = world.cases()
+    assert case["state"] == "resolved" and case["data"]["left"]["state"] == "resolved"
+    kind, spec, signal, asked = world.temporal.sent[-1]
+    assert [fields["revision"] for fields in sent] == [world.timeline("buffer", spec)["subject"]["revision"]]
+    assert (kind, signal) == ("buffer", "retry") and asked == ["rec-a", case["data"]["job"], case["data"]["buffer"]]
+    retry = world.timeline("buffer", spec)["actions"][-1]
+    assert (retry["action"], retry["actor"], retry["state"]) == ("retry", "repair", "sent")
+    assert repair_actions(world, number) == [] and dataset_status(world) == "done"
+    assert "Doing: stage it again in its buffer." in repair_entries(world, number)[-1]
+    assert [step["do"] for step in case["data"]["steps"]] == ["diagnose", "retry", "leave"] and "retry" in STARTS_WORK
+    assert case["data"]["left"]["text"] == f"the stage failed ({cause})"
+
+
+def test_a_retry_about_a_job_the_dataset_has_left_behind_is_not_sent(world):
+    """While the diagnosis ran, a person sent the dataset back and its next attempt failed for another reason.
+    The diagnosis is about the first job: the row is another job's now, and nothing is sent."""
+    number = world.failed_row()
+    world.sweep()
+    world.answer(stage_answer("passing"))
+    first = world.cases()[0]
+    row = {"status": "failed", "reason": "raw 0: voxel size unknown", "job": first["data"]["job"] + "-a1"}
+    assert worker(world.service, "PUT", f"/buffers/{first['data']['buffer']}/datasets/rec-a", row)[0] == 200
+    world.sweep()
+    states = {case["id"]: case["state"] for case in world.cases()}
+    assert states[first["id"]] == "dropped" and "retry" not in [sent[2] for sent in world.temporal.sent]
+    assert "Nothing was run: the round it failed in is over." in repair_entries(world, number)[-1]
 
 
 def test_a_diagnosis_that_needs_a_person_drops_the_case_and_the_dataset_stays_done(world):

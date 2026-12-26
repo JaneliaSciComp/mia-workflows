@@ -16,6 +16,7 @@ from mia_buffers import activities, workflows
 from mia_buffers.activities import REASON_MAX, Activities
 from mia_buffers.models import (
     NAMED,
+    PARKED,
     POOL_PAGE,
     ROW_STATUSES,
     ROW_STEPS,
@@ -43,18 +44,22 @@ def pool(count: int) -> list[DatasetStatus]:
 
 
 def test_rows_come_back_from_their_numbers_whatever_they_hold():
-    """`unpack(pack(rows))` is the rows, for rows in every status, step and `why`; a row is at most 25 bytes of
-    the state whatever it holds, and a dataset as the plan left it is an empty list."""
+    """`unpack(pack(rows))` is the rows, for rows in every status, step and `why`; a row is at most 40 bytes of
+    the state whatever it holds, 25 when its dataset never waited for a host or a retry, and a dataset as the
+    plan left it is an empty list."""
     rng = random.Random(7)
     rows = pool(2000)
     for row in rows[:1900]:
         row.status, row.step, row.why = rng.choice(ROW_STATUSES), rng.choice(ROW_STEPS), rng.choice(ROW_WHYS)
         row.volumes, row.rebuilds, row.tries = rng.randrange(100_000), rng.randrange(100), rng.randrange(1000)
         row.in_pass = rng.random() < 0.5
+    for row in rows[:1000]:  # those that were staged again: their attempts, the next one's time in minutes
+        row.attempts, row.due, row.spared = rng.randrange(100), rng.randrange(1_000_000), rng.random() < 0.5
     packed = pack(rows)
     assert unpack(packed, pool(2000)) == rows
     assert packed[1900:] == [[]] * 100
-    assert max(len(json.dumps(numbers, separators=(",", ":"))) + 1 for numbers in packed) <= 25
+    assert max(len(json.dumps(numbers, separators=(",", ":"))) + 1 for numbers in packed) <= 40
+    assert max(len(json.dumps(numbers, separators=(",", ":"))) + 1 for numbers in packed[1000:]) <= 25
 
 
 def test_a_row_that_lacks_its_last_numbers_has_their_defaults():
@@ -68,11 +73,13 @@ def test_every_word_a_round_puts_on_a_row_has_a_number_that_stays():
     """A number keeps its meaning: the tables begin as they were first written, and hold every status a row
     can have and every `why` the round writes."""
     statuses = ("pending", "waiting-dataset", "waiting-drop", "waiting-lock", "waiting-slot", "blocked")
-    assert ROW_STATUSES[:10] == (*statuses, "staging", "servable", "failed", "dropped")
+    assert ROW_STATUSES[:12] == (*statuses, "staging", "servable", "failed", "dropped", *PARKED)
+    assert PARKED == ("waiting-host", "waiting-retry")
     assert ROW_STEPS[:6] == ("", "drop", "reuse", "wait", "start", "job")
-    assert ROW_WHYS[:12] == ("", "go", "cancelled", "retired", "raw-gone", *statuses, "staging")
+    assert ROW_WHYS[:13] == ("", "go", "cancelled", "retired", "raw-gone", *statuses, "staging", "stopped")
     assert {*workflows.SETTLED, *workflows.GATE_WAITING} <= set(ROW_STATUSES)
-    assert {*workflows.WHYS.values(), *workflows.GATE_WAITING} <= set(ROW_WHYS)
+    # a `why` names the wait a dataset was dropped from: the day limit drops none that waits for a host or a retry
+    assert {*workflows.WHYS.values(), *workflows.GATE_WAITING} - set(PARKED) <= set(ROW_WHYS)
 
 
 # --- every collection that crosses Temporal is in one list (spec round-state-from-the-plan §4.5) ---------------
@@ -83,7 +90,10 @@ NAMES = [f"{at:05d}".ljust(80, "r") for at in range(POOL)]  # a dataset's name; 
 PLACES = list(range(POOL))
 WORDS = "🙂" * REASON_MAX  # the longest reason: twelve bytes a character as Temporal writes it
 
-ONE = "one dataset's own, or a fixed few: a lock, its hosts, its volumes, its files, a buffer's versions"
+ONE = (
+    "one dataset's own, or a fixed few: a lock, its hosts, its volumes, its files, the host its job gave up on, "
+    "a buffer's versions"
+)
 BY_NAME = "only a round that got its pool with its plan's answer names datasets here: planned at 1,000 or fewer"
 EMPTY = "empty where it leaves a round that names positions"
 THE_STATE = "the state: `largest_state`"
@@ -96,14 +106,16 @@ def event(number: int) -> LabelEvent:
 
 def largest_state() -> BufferState:
     """The state of a round of `POOL` datasets where it leaves the workflow, every field at its largest: every
-    row different and at its widest, a hundred datasets held in full, a floor for each group, a rebuild and
-    dropped files of every dataset, and both keeper signals queued for every dataset."""
+    row different and at its widest (each dataset waits for an attempt that is due in two years, after 99
+    that failed), a hundred datasets held in full, a floor for each group, a rebuild and dropped files of
+    every dataset, and both keeper signals queued for every dataset."""
     rng = random.Random(11)
     rows = pool(POOL)
     for row in rows:
         row.status, row.step, row.why = "dropped", "job", "staging"
         row.volumes, row.rebuilds, row.tries = rng.randrange(10_000, 100_000), rng.randrange(10, 100), 999
         row.in_pass = True
+        row.attempts, row.due, row.spared = 99, rng.randrange(100_000, 1_000_000), True
     held = [
         DatasetStatus(
             NAMES[at], NAMES[at], False, "staging", weight=1 / 3, rebuilds=99, jobs=["/".ljust(250, "w")],
@@ -127,6 +139,7 @@ def largest_state() -> BufferState:
         pass_stage="sourcing",
         result=WORDS,
         steps=True,
+        retries=True,
         turns=round_id,
         plan_hash="p" * 64,
         pool_size=POOL,
@@ -156,7 +169,7 @@ STATE = {
     **dict.fromkeys(("finished_weight", "timeout_days", "patch", "idle_since", "retired", "idle_hours"), SCALAR),
     **dict.fromkeys(("retire_after_days", "auto_approve", "staged_at", "approved_by", "pass_stage"), SCALAR),
     **dict.fromkeys(("result", "steps", "turns", "lists", "generation", "sourcing_since", "timed_out"), SCALAR),
-    **dict.fromkeys(("plan_hash", "pool_size", "rebuild_reason", "own_go"), SCALAR),
+    **dict.fromkeys(("plan_hash", "pool_size", "rebuild_reason", "own_go", "retries"), SCALAR),
     "handled": "the last fifty actions",
     "levels": "the definition's levels",
     "superseded": "the last twenty versions a go left serving",
@@ -166,7 +179,7 @@ STATE = {
     "pass_jobs": EMPTY,
     "rebuilding": EMPTY,
     "queued_drops": EMPTY,
-    "rows": "a few numbers a dataset: at most 25 bytes each",
+    "rows": "a few numbers a dataset: at most 40 bytes each, 25 for one that never waited for a host or a retry",
     "active": "the datasets that hold a reservation or a job: as many as the root runs jobs at once",
     "floors": "a number a weighting group, and a group is at most a dataset",
     "rebuilding_at": "positions",
@@ -206,29 +219,32 @@ CROSSES: dict[str, Any] = {
     "comment_plan_at.dropped": lambda: {"waiting-dataset": PLACES},
     "fail_positions.positions": lambda: PLACES,
     "mark_positions.rows": lambda: [
-        BoardRows(PLACES[number::50], "waiting-dataset", WORDS, 99) for number in range(50)
+        BoardRows(PLACES[number::50], "waiting-dataset", WORDS, 99, 99) for number in range(50)
     ],
     "missing_places.return": lambda: PLACES,
     "revoke_places.return": lambda: PLACES,
     "revoke_positions.positions": lambda: PLACES,
     "revoke_positions.return.positions": lambda: PLACES,
-    "write_turns.joined": lambda: [[at, 999, 99] for at in PLACES],
-    "write_turns.left": lambda: [[at, 999, 99] for at in PLACES],
+    "write_turns.joined": lambda: [[at, 999, 99, 99, 2_000_000_000] for at in PLACES],
+    "write_turns.left": lambda: [[at, 999, 99, 99] for at in PLACES],
     # by page
     "read_pool.return.records": lambda: NAMES[:POOL_PAGE],
     "read_pool.return.groups": lambda: [name[::-1] for name in NAMES[:POOL_PAGE]],
     "read_pool.return.weights": lambda: [1 / 3] * POOL_PAGE,
     "read_bindings.records": lambda: NAMES[: workflows.READ_AT_ONCE],
+    "read_bindings.attempts": lambda: dict.fromkeys(NAMES[: workflows.READ_AT_ONCE], 99),
     "read_bindings.return": lambda: [
         Bound(name, "failed", "a" * 64, WORDS[: activities.SAID]) for name in NAMES[: workflows.READ_AT_ONCE]
     ],
     "reuse_stages.records": lambda: NAMES[: workflows.REUSED_AT_ONCE],
     "reuse_stages.rebuilds": lambda: [99] * workflows.REUSED_AT_ONCE,
+    "reuse_stages.attempts": lambda: dict.fromkeys(NAMES[: workflows.REUSED_AT_ONCE], 99),
     "reuse_stages.return": lambda: [Reused(name, "failed", WORDS, 99_999) for name in NAMES[: workflows.REUSED_AT_ONCE]],
     "fail_superseded.records": lambda: NAMES[:SIGNAL_RECORDS],
     "degraded.signal.records": lambda: NAMES[:SIGNAL_RECORDS],
     "revoked.signal.records": lambda: NAMES[:SIGNAL_RECORDS],
     "revoked.signal.volumes": "the keeper names none",
+    "retry.asked": "three names: a dataset, a job's address and a version",
     # cut to fit
     "staged_summary.return.reasons": summary_reasons,
     "staged_summary.return.waiting": "empty in the answer: the workflow fills it",
@@ -239,7 +255,8 @@ CROSSES: dict[str, Any] = {
         (
             "await_job.lock", "comment.jobs", "comment_drop.missing", "live_buffers.states", "live_buffers.return",
             "read_binding.return.hosts", "read_binding.return.manual", "read_binding.return.errors",
-            "read_binding.return.sources", "read_stage.return.errors", "register_dataset.lock",
+            "read_binding.return.sources", "read_stage.return.errors", "read_stage.return.unserved",
+            "register_dataset.lock",
             "register_dataset.return.registered", "register_dataset.return.refused", "reserve.hosts",
             "reserve.return.hosts", "staged_summary.return.servable", "staged_summary.return.shares",
             "submit.args.hosts", "submit.args.levels", "submit.args.voxel_size_nm", "unregister_volumes.return",
@@ -324,6 +341,7 @@ def test_every_collection_that_crosses_temporal_is_listed_and_stays_under_a_mib_
             assert value, field.name  # the largest state holds it
     assert size(state) < MIB
     assert unpack(state.rows, pool(POOL))[POOL - 1].tries == 999
+    assert all(row.attempts == 99 and row.spared for row in unpack(state.rows, pool(POOL)))
 
     assert crossing() == set(CROSSES)
     sizes: dict[str, int] = {}

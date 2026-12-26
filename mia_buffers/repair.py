@@ -45,7 +45,7 @@ STAGE_READ = ("staged", "serving")  # the states of a newest version whose board
 ACTIVE = ("open", "working", "waiting")  # the states of a case that is not over
 CASE_DAYS = 30  # how far back a subject's earlier cases are read
 RUNS = ("go", "resume")  # the two that run a subject again: from scratch, or what is left of its round
-STARTS_WORK = (*RUNS, "snippets_go", "revise")  # steps the weekly limit counts
+STARTS_WORK = (*RUNS, "snippets_go", "revise", "retry")  # steps the weekly limit counts
 OUTSIDE_STEPS = ("await_fix", "await_download")  # steps that wait for the catalog: nobody in MIA has to act
 CATALOG = "catalog"  # what a case's `awaits` says while its next step is one of them
 SEEN_CHARS = 600  # how much of a stop's own words a case quotes
@@ -73,6 +73,7 @@ STEP_WORDS = {
     "leave": "leave the dataset as it is",
     "go": "run it again from the beginning",
     "resume": "resume it",
+    "retry": "stage it again in its buffer",
     "recheck": "tell the request to look at its datasets again",
     "terminate": "terminate the run",
     "kill_job": "kill the job",

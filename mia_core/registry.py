@@ -227,12 +227,15 @@ class Registry:
         reason: str | None = "",
         job: str | None = None,
         at: float | None = None,
+        host: str = "",
     ) -> dict:
         """Put the record's row on the buffer's board; `at`: when the status was decided (now, when None). The
-        board keeps the row decided last and returns the one it holds. `reason` None: the writer knows the
-        status alone, and a row that has it keeps its reason and its job."""
+        board keeps the row decided last and returns the one it holds. `host`: the host the dataset waits for,
+        where it waits for one. `reason` None: the writer knows the status alone, and a row that has it keeps
+        its reason, its job and its host."""
         path = f"/buffers/{quote(buffer, safe='')}/datasets/{quote(record, safe='')}"
-        return self.request("PUT", path, json={"status": status, "reason": reason, "job": job, "at": at})
+        row = {"status": status, "reason": reason, "job": job, "at": at, "host": host}
+        return self.request("PUT", path, json=row)
 
     def buffer_datasets(self, buffer: str) -> list[dict]:
         return self.request("GET", f"/buffers/{quote(buffer, safe='')}/datasets")["datasets"]
@@ -422,7 +425,8 @@ class Registry:
         closed: bool = False,
     ) -> dict:
         """Write, change or close the waiting list `name` of a round: {stale, generation, released, hosts}.
-        `joined` are the jobs that wait from now on, each {reservation, kind, hosts, weight, record, dataset}; `left` the
+        `joined` are the jobs that wait from now on, each {reservation, kind, hosts, weight, record, dataset,
+        due, attempt}; `left` the
         reservations that wait no longer; `whole` says `joined` is the list; `closed` ends it for good and
         releases what it gave and nobody started. A generation below the list's is `stale`."""
         body = {"name": name, "generation": generation, "joined": [dict(job) for job in joined], "left": list(left)}
@@ -432,8 +436,10 @@ class Registry:
     def turn(
         self, root: str, name: str, generation: int, caps: dict[str, float], skip: Sequence[str] = (), give: bool = True
     ) -> dict:
-        """Ask for the turn of the waiting list's jobs: {stale, jobs, hosts}. `jobs` says of each its `state`
-        (`open`, `waiting`, `closed`, `refused`) with the `reason` and the `host` of a wait, its `dataset` and whether it is `online`.
+        """Ask for the turn of the waiting list's jobs: {stale, jobs, hosts, rests}. `jobs` says of each its `state`
+        (`open`, `waiting`, `closed`, `refused`) with the `reason` and the `host` of a wait, its `dataset`,
+        whether it is `online`, and the time it is `due` when that is still ahead; `rests` are the hosts
+        that made a job wait and rest.
         `skip` are the jobs that could not start now whatever is free; an ask that does not `give` only says
         what the list holds."""
         body = {"name": name, "generation": generation, "caps": caps, "skip": list(skip), "give": give}
