@@ -450,3 +450,35 @@ design of §4.
 
 The review asked to leave alone 10,000 datasets, scheduling state in the ledger, the sampler and stage
 retries. They are as §11 and §14 leave them.
+
+## 16. The check on dev
+
+Run on the dev installation on 2026-12-25, after the merge onto `dev` and a restart: one buffer over a pool of
+710 prepared datasets, taken through three rounds.
+
+**The first round** staged the pool and stopped at the gate with 616 datasets servable, 27 failed and 67
+`blocked`: the raw cache of that installation holds 200 GB, and those 67 waited for room in it.
+
+- The round ran in six runs of 4,102, 3,281, 1,608, 1,707, 1,869 and 1,337 events: about 13,900 events for
+  710 datasets, against the 51,200 at which Temporal ends a run.
+- Each run handed the round over by itself. The next run's first activity began 0.2 to 0.5 s after the last
+  of the run before, and no job, lock or reservation was lost across a handover.
+- No workflow task scheduled more than 11 activities.
+
+**A `go` at the gate** began the second round in a run of its own. It registered 615 pyramids that were on
+disk without a job, in 418 events and 64 activities, and stood at the gate again after 12 minutes. An
+approve there served the version.
+
+**A `go` at `serving`** began the third round in a third run, which reached the gate in 251 events.
+
+**What the check found beside that.**
+
+- While the gate is open, each dataset that lands has the board written again through the workflow: a
+  `staged_summary` answer of about 53 kB and a `comment` of about 80 kB. So a run at the gate reaches the
+  10 MB at which it hands over after about 30 datasets, and the second to fifth run of the first round each
+  ended by size, not by events. The handovers are cheap and nothing is lost in one, so nothing was changed;
+  a board entry that names only what changed would make them rare.
+- The 67 `blocked` datasets were a property of the installation's quota, not of the round: they waited, held
+  nothing, and the gate opened over them.
+- The page's board was not opened in a browser at this size (§14 leaves that to this check). It is still to
+  be looked at.
