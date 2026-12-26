@@ -804,6 +804,8 @@ def test_a_buffer_at_the_staged_gate_reads_working_while_datasets_are_still_to_b
     worker(s, "PUT", "/buffers/i9-e2", CFG)  # an earlier round's version, ended with a job on its board
     worker(s, "POST", "/buffers/i9-e2/events", {"kind": "retired", "issue": 9})
     worker(s, "PUT", "/buffers/i9-e2/datasets/a", {"status": "staging"})
+    for outside in ("waiting-host", "waiting-retry"):  # a host that rests, an attempt that waits for its time
+        worker(s, "PUT", f"/buffers/i9-e4/datasets/{outside}", {"status": outside})
     assert call(s, "GET", "/subjects/buffer/pool")[1]["status"] == "needs human"
     for unfinished in ("pending", "staging", "waiting-slot"):
         worker(s, "PUT", "/buffers/i9-e4/datasets/b", {"status": unfinished})
@@ -3821,6 +3823,7 @@ def test_a_buffers_events_pool_volumes_and_consumers_paged(tmp_path):
         "reason",
         "job",
         "updated_at",
+        "host",
         "weight",
     }
     out = call(s, "GET", "/buffers/b/datasets", {"limit": "5", "sort": "dataset"})[1]

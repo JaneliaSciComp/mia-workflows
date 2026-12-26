@@ -33,10 +33,12 @@ from mia_buffers.hosts import HostCheck
 from mia_buffers.jobspec import artifact_id, plane_round
 from mia_buffers.ledger import Ledger
 from mia_buffers.models import (
+    HOST_RESTS,
     LOCK_LAPSED,
     NO_HOST_SLOT,
     NOT_PREPARED,
     PAUSED,
+    REBOUND,
     REUSED,
     BoardRows,
     Bound,
@@ -62,6 +64,8 @@ from mia_buffers.models import (
     Turns,
     TurnsAt,
     Waiter,
+    clock,
+    failed_marker,
     job_key,
     lock_owner,
     pack,
@@ -3472,3 +3476,161 @@ async def test_keep_removes_the_blocks_of_a_retired_version_and_those_no_job_was
     assert report.errors == [] and report.removed_blocks == named
     assert report.kept_blocks == {"bytes": 100, "datasets": 1}
     assert young.is_dir() and not old.exists() and not retired.exists()
+
+
+# --- datasets that are staged again (spec stage-retries §5.4, §5.5) ---------------------------------------------
+
+GAVE_UP = {"ok": False, "errors": ["HTTPStatusError: 503"], "unserved": {"host": "zenodo.org", "outcome": "503"}}
+
+
+def test_an_attempt_names_its_job_its_reservation_its_workspace_and_its_failure(acts):
+    """Five places name a stage job, and the ledger keeps one body for a marker: an attempt after the first
+    is in each name, and a first attempt is named as a job always was."""
+    plain, again = acts._stage_workspace(7, ROUND, U937), acts._stage_workspace(7, ROUND, U937, 1, 2)
+    assert (plain.name, again.name) == (f"stage-{U937}", f"stage-{U937}-r1-a2")
+    jobs = [job_key(7, ROUND, U937, rebuild, attempt) for rebuild in (0, 1) for attempt in (0, 2)]
+    turns = [turn_key(7, ROUND, U937, 0, tries, attempt) for tries in (0, 1) for attempt in (0, 1)]
+    assert len(set(jobs)) == 4 and len(set(turns)) == 4 and jobs[0] == job_key(7, ROUND, U937)
+    assert turns[0] == turn_key(7, ROUND, U937) == jobs[0]
+    assert failed_marker(ROUND, U937) == f"dataset {ROUND} {U937} failed"
+    assert failed_marker(ROUND, U937, 2) == f"dataset {ROUND} {U937} failed a2"
+
+
+async def test_a_job_that_gave_up_on_a_host_leaves_its_dataset_waiting_and_its_next_attempt_is_a_job_of_its_own(
+    acts, server, monkeypatch, tmp_path
+):
+    """Incident 2026-12-23: a dataset whose job ended on a request its host never served was `failed`. In a
+    round whose datasets retry it is `waiting-retry` with nothing in hand; the attempt has an entry of its
+    own, and its row says how often it was tried and links the job. Until the time of its next attempt the
+    waiting list asks for nothing and notes no wait on its host; then it is given its turn, and the attempt
+    runs under its own key in its own workspace."""
+    fake, root = await stepping(acts, monkeypatch, tmp_path)
+    await acts.read_bindings(7, ROUND, ROUND, [U937])
+    await given(acts, root)
+    first = await acts.start_stage(step_of(retries=True))
+    staged_into(acts._building_dir(ROUND, U937), **GAVE_UP)
+    done = await acts.finish_stage(step_of(retries=True), first.job_id, "EXIT", 1)
+    assert done.status == "waiting-retry"
+    assert done.reason.startswith("attempt 1 gave up on zenodo.org (503); attempt 2 is due ")
+    row = next(row for row in acts.registry.buffer_datasets(ROUND) if row["record"] == U937)
+    assert (row["status"], row["reason"]) == ("waiting-retry", done.reason) and row["job"].endswith(f"stage-{U937}")
+    assert row["host"] == "zenodo.org"  # the page links the host from the row, never from the words of the reason
+    assert lock_dir(acts.cfg).holder("raw", U937) is None and acts.registry.budget(root)["open"] == {}
+    assert f"`{U937}`: attempt 1 failed" in posted(acts)[-1] and "attempt 2 is due" in posted(acts)[-1]
+
+    later = int(time.time()) + 3600
+    await acts.open_turns(root, TURNS, 2, 7, ROUND, [Waiter(U937, 1.0, 0, 0, 1, later)])
+    told = await acts.await_turn(root, TURNS, 2, ROUND, ROUND, {}, [], True)
+    assert told == Turns(waits={U937: ["waiting-retry", ""]})  # what the round holds it to be, said once
+    asking = asyncio.create_task(acts.await_turn(root, TURNS, 2, ROUND, ROUND, {U937: "waiting-retry"}, [], True))
+    await asyncio.sleep(0.1)
+    assert not asking.done() and board(acts)[U937] == ("waiting-retry", done.reason)  # its row stays
+    assert server.service.ledger.host_waits("zenodo.org") == [] and acts.registry.budget(root)["open"] == {}
+    due = [Waiter(U937, 1.0, 0, 0, 1, int(time.time()) - 1)]
+    await acts.open_turns(root, TURNS, 3, 7, ROUND, due, [], True)
+    assert await asyncio.wait_for(asking, 5) == Turns(stale=True)
+    assert await acts.await_turn(root, TURNS, 3, ROUND, ROUND, {U937: "waiting-retry"}, [], True) == Turns(open=[U937])
+
+    second = await acts.start_stage(step_of(attempt=1, retries=True))
+    assert second.workspace == first.workspace + "-a1" and len(fake.submitted) == 2
+    assert acts.registry.reservation(root, turn_key(7, ROUND, U937, 0, 0, 1)) == "open"
+    staged_into(acts._building_dir(ROUND, U937, 0, 1), artifact_id=acts._artifact(ROUND, U937))
+    served = await acts.finish_stage(step_of(attempt=1, retries=True), second.job_id, "DONE", 0)
+    assert served == Finished("servable", volumes=1) and board(acts)[U937] == ("servable", "")
+    assert acts.registry.budget(root)["jobs"] == 2 and acts.registry.budget(root)["open"] == {}
+    assert acts._building_dir(ROUND, U937).exists()  # the build that failed stays for the keeper
+    said = [text for text in posted(acts) if f"`{U937}`" in text]
+    assert ["attempt 1 failed" in text for text in said[-2:]] == [True, False] and "is servable" in said[-1]
+
+
+async def test_two_attempts_that_fail_leave_two_entries_and_the_last_fails_the_dataset(
+    acts, server, monkeypatch, tmp_path
+):
+    """Each attempt that fails writes one entry under a marker of its own. One that fails for another
+    reason than its host fails the dataset, as in any round."""
+    _, root = await stepping(acts, monkeypatch, tmp_path)
+    await acts.read_bindings(7, ROUND, ROUND, [U937])
+    before = len(posted(acts))
+    for attempt, report in enumerate([GAVE_UP, GAVE_UP, {"ok": False, "errors": ["raw 0: voxel size unknown"]}]):
+        await acts.open_turns(root, TURNS, attempt + 1, 7, ROUND, [Waiter(U937, 1.0, 0, 0, attempt)])
+        assert await acts.await_turn(root, TURNS, attempt + 1, ROUND, ROUND, {}, [], True) == Turns(open=[U937])
+        stage = step_of(attempt=attempt, retries=True)
+        started = await acts.start_stage(stage)
+        staged_into(acts._building_dir(ROUND, U937, 0, attempt), **report)
+        done = await acts.finish_stage(stage, started.job_id, "EXIT", 1)
+        assert done.status == ("waiting-retry" if attempt < 2 else "failed")
+    said = posted(acts)[before:]
+    assert len(said) == 3 and "attempt 1 failed" in said[0] and "attempt 2 failed" in said[1]
+    assert "voxel size unknown" in said[2] and board(acts)[U937][0] == "failed"
+    assert acts.registry.budget(root)["jobs"] == 3
+
+
+async def test_an_attempt_after_the_first_stages_the_binding_its_round_read(acts, server, monkeypatch, tmp_path):
+    """A dataset that was reworked while it waited would be staged into a version that never planned it. A
+    later attempt that finds another binding than its round read fails the dataset with nothing in hand,
+    and the round's copy stays the binding its jobs ran with. A first attempt takes the binding as it is."""
+    fake, root = await stepping(acts, monkeypatch, tmp_path)
+    await acts.read_bindings(7, ROUND, ROUND, [U937])
+    read = acts._binding_path(ROUND, U937).read_bytes()
+    write_binding(acts, U937, ["https://zenodo.org/reworked.tif"])
+    await acts.open_turns(root, TURNS, 1, 7, ROUND, [Waiter(U937, 1.0, 0, 0, 1)])
+    assert await acts.await_turn(root, TURNS, 1, ROUND, ROUND) == Turns(open=[U937])
+    kept = await acts.start_stage(step_of(attempt=1, retries=True))
+    assert kept == Started(kept="failed", reason=REBOUND) and board(acts)[U937] == ("failed", REBOUND)
+    assert acts._binding_path(ROUND, U937).read_bytes() == read
+    assert fake.submitted == [] and lock_dir(acts.cfg).holder("raw", U937) is None
+    assert acts.registry.budget(root)["open"] == {} and acts.registry.budget(root)["jobs"] == 0
+    await acts.open_turns(root, TURNS, 2, 7, ROUND, [Waiter(U937, 1.0, 1)])
+    assert await acts.await_turn(root, TURNS, 2, ROUND, ROUND) == Turns(open=[U937])
+    assert (await acts.start_stage(step_of(tries=1))).job_id and len(fake.submitted) == 1
+    assert acts._binding_path(ROUND, U937).read_bytes() != read
+
+
+async def test_await_turn_says_that_a_dataset_waits_for_a_host_that_rests(acts, server, monkeypatch, tmp_path):
+    """A host whose jobs give up takes one job at a time. A round whose datasets retry is told so as a
+    word, `waiting-host`, so that its gate can open over the dataset; the row says the host and since when
+    it fails, never the time of its next job. Any other round is told a wait for a slot."""
+    _, root = await stepping(acts, monkeypatch, tmp_path)
+    await acts.read_bindings(7, ROUND, ROUND, [U937])
+    rest = {"since": 1766000000.0, "until": time.time() + 900, "jobs": 3}
+    monkeypatch.setattr(type(server.service), "_rests", lambda self, hosts: {"zenodo.org": rest})
+    await acts.open_turns(root, TURNS, 1, 7, ROUND, [Waiter(U937, 1.0)])
+    rests = HOST_RESTS.format(host="zenodo.org", since=clock(rest["since"]))
+    told = await acts.await_turn(root, TURNS, 1, ROUND, ROUND, {}, [], True)
+    assert told == Turns(waits={U937: ["waiting-host", rests]}) and board(acts)[U937] == ("waiting-host", rests)
+    assert "2025-12-17" in rests and acts.registry.reservation(root, job_key(7, ROUND, U937)) == "unknown"
+    assert [row["host"] for row in acts.registry.buffer_datasets(ROUND) if row["record"] == U937] == ["zenodo.org"]
+    asking = asyncio.create_task(acts.await_turn(root, TURNS, 1, ROUND, ROUND))
+    await asyncio.sleep(0.1)
+    assert not asking.done() and board(acts)[U937][0] == "waiting-slot"
+    asking.cancel()
+
+
+async def test_a_waiting_list_by_position_carries_an_attempt_and_its_time(acts, server, monkeypatch, tmp_path):
+    _, root = await stepping(acts, monkeypatch, tmp_path)
+    await acts.read_bindings(7, ROUND, ROUND, [U937])
+    at, later = acts._pool(ROUND).places[U937], int(time.time()) + 3600
+    await acts.write_turns(root, TURNS, 1, 7, ROUND, [[at, 0, 0, 2, later]], [], True, False)
+    key = turn_key(7, ROUND, U937, 0, 0, 2)
+    look = acts.registry.turn(root, TURNS, 1, {}, give=False)
+    assert list(look["jobs"]) == [key] and look["jobs"][key]["due"] == later
+    waits = await acts.await_turns(root, TURNS, 1, ROUND, ROUND, {}, [], True)
+    assert waits == TurnsAt(waits={"waiting-retry": [at]})
+    await acts.write_turns(root, TURNS, 2, 7, ROUND, [], [[at, 0, 0, 2]])
+    assert acts.registry.turn(root, TURNS, 2, {}, give=False)["jobs"] == {}
+
+
+async def test_a_pyramid_on_disk_is_registered_whatever_a_failed_attempt_of_the_round_left(
+    acts, server, monkeypatch, tmp_path
+):
+    """Another owner staged the binding while the dataset waited for its next attempt. The pyramid on disk
+    is read and registered, and the build that failed stays beside it for the keeper."""
+    await stepping(acts, monkeypatch, tmp_path)
+    await acts.read_bindings(7, ROUND, ROUND, [U937])
+    await acts.prepare_stage(7, ROUND, U937)
+    staged_into(acts._building_dir(ROUND, U937), **GAVE_UP)
+    write_stage_json(staged_dir(acts, U937))
+    assert not (await acts.read_stage(ROUND, U937)).ok
+    assert (await acts.read_stage(ROUND, U937, 0, 0, True)).ok and acts._building_dir(ROUND, U937).exists()
+    reused = await acts.reuse_stages(7, ROUND, ROUND, [U937], None, {U937: 1})
+    assert reused == [Reused(U937, "servable", volumes=1)] and board(acts)[U937] == ("servable", "")

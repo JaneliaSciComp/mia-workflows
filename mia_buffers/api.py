@@ -290,6 +290,7 @@ class BoardBody(_Strict):
     reason: str | None = ""  # None: the row keeps its reason and its job while its status is the one written
     job: str | None = None
     at: float | None = None  # when the writer decided the status: the board keeps the row decided last
+    host: str = ""  # the host the dataset waits for, where it waits for one
 
 
 class EventBody(_Strict):
@@ -602,6 +603,8 @@ class TurnJob(_Strict):
     weight: float = 0.0  # its dataset's weight: the heaviest is given its reservation first
     record: str = ""  # the address the job's record will have
     dataset: str = ""  # the dataset it stages
+    due: float = 0.0  # the time before which it asks for nothing: its dataset's next attempt is not due
+    attempt: int = 0  # the jobs of its dataset that failed before it
 
 
 class TurnsBody(_Strict):
@@ -3434,7 +3437,7 @@ class BufferService:
             raise HttpError(422, f"status must be one of {list(BOARD_STATUSES)}, got {row.status!r}")
         number = _round_of(buffer)[0]
         was_staging = self.ledger.still_staging(number)
-        held = self.ledger.put_buffer_dataset(buffer, record, row.status, row.reason, row.job, row.at)
+        held = self.ledger.put_buffer_dataset(buffer, record, row.status, row.reason, row.job, row.at, row.host)
         if self.ledger.still_staging(number) != was_staging:  # the buffer's status changed with the row (`_busy`)
             self._changed("buffer", number)
         return 200, held, {}

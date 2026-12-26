@@ -371,13 +371,15 @@ def test_a_start_leaves_the_board_row_of_a_dataset_under_rebuild(tmp_path):
 
 def test_a_board_write_with_no_reason_keeps_the_rows_words_while_its_status_holds(tmp_path):
     """A round's rows hold no text, so its write of the whole board names statuses only: a row that has the
-    status keeps its reason and its job, a row that has another loses both, and a new row is written bare."""
+    status keeps its reason, its job and its host, a row that has another loses them, and a new row is written
+    bare."""
     ledger = Ledger(tmp_path / "l.sqlite")
-    ledger.put_buffer_dataset("b1", "rec", "failed", "stage failed: boom", job="j1", at=1.0)
+    ledger.put_buffer_dataset("b1", "rec", "failed", "stage failed: boom", job="j1", at=1.0, host="a.example.org")
     kept = ledger.put_buffer_dataset("b1", "rec", "failed", None, at=2.0)
     assert (kept["reason"], kept["job"], kept["updated_at"]) == ("stage failed: boom", "j1", 2.0)
+    assert kept["host"] == "a.example.org"
     moved = ledger.put_buffer_dataset("b1", "rec", "servable", None, at=3.0)
-    assert (moved["status"], moved["reason"], moved["job"]) == ("servable", "", None)
+    assert (moved["status"], moved["reason"], moved["job"], moved["host"]) == ("servable", "", None, "")
     new = ledger.put_buffer_dataset("b1", "other", "pending", None, at=3.0)
     assert (new["reason"], new["job"]) == ("", None)
     # a write that names a reason is the row's own: it replaces what was there
@@ -1527,3 +1529,66 @@ def test_a_cap_that_ends_work_refuses_a_job_for_good(tmp_path):
     assert states == {"job-a": "open", "job-b": "refused"}
     assert answer["jobs"]["job-b"]["reason"] == "root r#1: 1 jobs launched, max_jobs 1"
     assert "job-b" not in led.budget("r#1")["waiting"]
+
+
+def test_a_job_whose_time_has_not_come_is_asked_for_nothing_and_no_cap_is_looked_at_for_it(tmp_path):
+    """A dataset whose stage job gave up waits for its next attempt in the list. Until its time the turn passes
+    over it: it holds its root no turn at a host, and a cap that ends the root's work does not refuse it."""
+    led = Ledger(tmp_path / "l.sqlite")
+    files = "files.example.org"
+    later = {**_entry("job-later", [files], 5.0), "due": 1000.0, "attempt": 2}
+    _listed(led, [later, _entry("job-now", [files], 1.0)])
+    answer, states = _turn(led, 100.0)
+    assert states == {"job-later": "waiting", "job-now": "open"}
+    assert answer["jobs"]["job-later"] == {
+        "state": "waiting",
+        "reason": "",
+        "host": "",
+        "dataset": "job-later",
+        "online": True,
+        "due": 1000.0,
+    }
+    assert led.host_waits(files, now=101.0) == [] and led.budget("r#1")["waiting"] == {"job-later": 100.0}
+    assert _turn(led, 500.0, caps={"max_jobs": 1})[1]["job-later"] == "waiting"  # the cap is the next attempt's
+    led.settle("r#1", "job-now")
+    led.turn_started("r#1", "round-1", "job-now")
+    answer, states = _turn(led, 1000.0)  # its time has come: it asks like any other
+    assert states == {"job-later": "open"} and "due" not in answer["jobs"]["job-later"]
+    look = led.turn("r#1", "round-1", 1, {}, HOSTS, 900.0, give=False)  # a look says the time too
+    assert look["jobs"]["job-later"]["state"] == "open"
+
+
+def test_on_a_resting_host_a_dataset_that_was_never_tried_goes_before_a_heavier_one_on_its_fifth_attempt(tmp_path):
+    led = Ledger(tmp_path / "l.sqlite")
+    files, mirror = "files.example.org", "mirror.example.org"
+    fifth = {**_entry("job-fifth", [files], 9.0), "attempt": 4}
+    second = {**_entry("job-second", [files], 5.0), "attempt": 1}
+    elsewhere = {**_entry("job-elsewhere", [mirror], 0.5), "attempt": 4}  # its host serves: its weight decides
+    _listed(led, [fifth, second, _entry("job-new", [files], 1.0), elsewhere])
+    rests = {files: {"since": 0.0, "until": 50.0, "jobs": 3}}
+    answer = led.turn("r#1", "round-1", 1, {}, {files: 6, mirror: 6}, 100.0, rests=rests)
+    states = {name: job["state"] for name, job in answer["jobs"].items()}
+    assert states == {"job-new": "open", "job-second": "waiting", "job-fifth": "waiting", "job-elsewhere": "open"}
+    assert list(answer["jobs"]) == ["job-new", "job-elsewhere", "job-second", "job-fifth"]
+    assert answer["rests"] == rests
+    led.settle("r#1", "job-new")
+    led.turn_started("r#1", "round-1", "job-new")
+    answer = led.turn("r#1", "round-1", 1, {}, {files: 6, mirror: 6}, 200.0, rests=rests)
+    assert answer["jobs"]["job-second"]["state"] == "open" and answer["jobs"]["job-fifth"]["state"] == "waiting"
+
+
+def test_a_ledger_made_before_a_job_had_a_time_gives_its_waiting_lists_the_columns(tmp_path):
+    import sqlite3
+
+    path = tmp_path / "l.sqlite"
+    with sqlite3.connect(path) as db:
+        db.execute(
+            "CREATE TABLE turn_jobs (root TEXT, name TEXT, reservation TEXT, kind TEXT, hosts TEXT NOT NULL, "
+            "weight REAL, record TEXT, dataset TEXT, given REAL, PRIMARY KEY (root, name, reservation))"
+        )
+        db.execute(
+            "INSERT INTO turn_jobs VALUES ('r#1', 'round-1', 'job-old', 'stage', '[]', 1.0, '', 'job-old', NULL)"
+        )
+    led = Ledger(path)
+    led.open_turns("r#1", "round-1", 1, joined=[_entry("job-new", [], 2.0)], now=1.0)
+    assert _turn(led, 100.0)[1] == {"job-new": "open", "job-old": "open"}

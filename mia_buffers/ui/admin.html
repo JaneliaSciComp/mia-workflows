@@ -108,7 +108,10 @@ Claude Code reports for it (<code>JobDone.cost_usd</code>, list price). Both amo
 <code>autonomy.price_factor</code>. A job whose cost nobody read keeps its reservation as its cost.</p>
 <p>A buffer round's request is its buffer, and it launches a stage job for each dataset it stages. A pool may
 hold 3,000 datasets, so <code>max_jobs</code> and <code>max_fetch_bytes</code> are set for the largest pool the
-installation plans: a round that reaches one of them fails every dataset it has yet to start.</p></li>
+installation plans: a round that reaches one of them fails every dataset it has yet to start. A dataset whose
+host did not answer is staged again for as long as its version lives, and each attempt is a job of the same
+root: leave room for those. A dataset that has an attempt behind it is not failed by a cap. It waits, its row
+names the cap, and it asks again after its next wait, so raising the cap is enough.</p></li>
 <li><p><b>How many jobs read one host at once is in <code>network.host_slots</code>.</b></p>
 <p>Every job that reads a dataset's files holds a slot on each host it is given. <code>start</code> (3) is a host's
 limit, and <code>max</code> (12) is the most any host gets. buffer-api learns a limit for each host from how long

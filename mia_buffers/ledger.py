@@ -43,9 +43,12 @@ BOARD_STATUSES = (
     "servable",
     "failed",
     "dropped",
+    "waiting-host",
+    "waiting-retry",
 )
 # a board row of a dataset its round still has to stage: it has a job, or waits for one of the round's stage slots
-# or for a slot on a host
+# or for a slot on a host. One that waits for a host that rests or for its next attempt is staged whenever that
+# is, and is not among them.
 UNFINISHED = ("pending", "staging", "waiting-slot")
 EVENT_KINDS = VERSION_STATES  # a version's events: the newest one's kind is the version's state
 
@@ -105,7 +108,7 @@ CREATE TABLE IF NOT EXISTS records (ref TEXT, id TEXT, path TEXT NOT NULL, hash 
 CREATE TABLE IF NOT EXISTS record_bodies (hash TEXT PRIMARY KEY, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS datasets (id TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at REAL);
 CREATE TABLE IF NOT EXISTS buffer_datasets (buffer TEXT, record TEXT, status TEXT, reason TEXT, job TEXT,
-                                            updated_at REAL, PRIMARY KEY (buffer, record));
+                                            updated_at REAL, host TEXT DEFAULT '', PRIMARY KEY (buffer, record));
 CREATE TABLE IF NOT EXISTS buffer_events (buffer TEXT, seq INTEGER, kind TEXT, at REAL, issue INTEGER, event_id TEXT,
                                           detail TEXT, PRIMARY KEY (buffer, seq));
 CREATE TABLE IF NOT EXISTS usage (buffer TEXT, day TEXT, draws INTEGER, consumers INTEGER, empty INTEGER,
@@ -141,7 +144,8 @@ CREATE TABLE IF NOT EXISTS host_waits (host TEXT, reservation TEXT, root TEXT, a
 CREATE TABLE IF NOT EXISTS turn_lists (root TEXT, name TEXT, generation INTEGER, closed INTEGER NOT NULL DEFAULT 0,
     updated REAL, PRIMARY KEY (root, name));
 CREATE TABLE IF NOT EXISTS turn_jobs (root TEXT, name TEXT, reservation TEXT, kind TEXT, hosts TEXT NOT NULL,
-    weight REAL, record TEXT, dataset TEXT, given REAL, PRIMARY KEY (root, name, reservation));
+    weight REAL, record TEXT, dataset TEXT, given REAL, due REAL DEFAULT 0, attempt INTEGER DEFAULT 0,
+    PRIMARY KEY (root, name, reservation));
 CREATE TABLE IF NOT EXISTS host_approvals (host TEXT, record TEXT, state TEXT, at TEXT, by TEXT, kind TEXT,
     number INTEGER, round TEXT, PRIMARY KEY (host, record));
 """
@@ -158,7 +162,7 @@ UNSHELVED_BY_RETIRE = "unshelved: the buffer was retired"  # the entry of a hold
 
 SUBJECT_COLUMNS = ("kind", "number", "key", "stage", "revision", "issue", "data", "updated")
 
-BOARD_COLUMNS = ("record", "status", "reason", "job", "updated_at")
+BOARD_COLUMNS = ("record", "status", "reason", "job", "updated_at", "host")
 EVENT_COLUMNS = ("seq", "kind", "at", "issue", "event_id", "detail")
 
 
@@ -203,6 +207,13 @@ class Ledger:
         if "workflow" not in {column[1] for column in self._db.execute("PRAGMA table_info(host_waits)")}:
             self._db.execute("ALTER TABLE host_waits ADD COLUMN namespace TEXT DEFAULT ''")
             self._db.execute("ALTER TABLE host_waits ADD COLUMN workflow TEXT DEFAULT ''")
+        # a job of a waiting list has a time before which it asks for nothing, and the attempt it is
+        if "due" not in {column[1] for column in self._db.execute("PRAGMA table_info(turn_jobs)")}:
+            self._db.execute("ALTER TABLE turn_jobs ADD COLUMN due REAL DEFAULT 0")
+            self._db.execute("ALTER TABLE turn_jobs ADD COLUMN attempt INTEGER DEFAULT 0")
+        # a board row names the host its dataset waits for
+        if "host" not in {column[1] for column in self._db.execute("PRAGMA table_info(buffer_datasets)")}:
+            self._db.execute("ALTER TABLE buffer_datasets ADD COLUMN host TEXT DEFAULT ''")
         # a case stored as `needs-person` ended with the repair agent giving up
         self._db.execute("UPDATE cases SET state = 'gave-up' WHERE state = 'needs-person'")
         # a stage and a version's event stored as `needs-human` (spec overview §3.3): a buffer's or a request's
@@ -367,26 +378,31 @@ class Ledger:
         reason: str | None = "",
         job: str | None = None,
         at: float | None = None,
+        host: str = "",
     ) -> dict:
         """Put the record's row on the buffer's board and return the row the board then holds. `at`: when the
         writer decided the status (now, when it names none). Board writes are not delivered in the order they
-        were decided, so one decided before the row on the board changes nothing. `reason` None: the writer
-        holds the status and no text (a round's whole board, written again): a row that has that status keeps
-        its reason and its job, and one that has another loses both."""
+        were decided, so one decided before the row on the board changes nothing. `host`: the host the reason
+        is about, where a dataset waits for one. `reason` None: the writer holds the status and no text (a
+        round's whole board, written again): a row that has that status keeps its reason, its job and its
+        host, and one that has another loses them."""
         keep = reason is None
-        row = (record, status, reason or "", job, time.time() if at is None else at)
+        row = (record, status, reason or "", job, time.time() if at is None else at, host)
         with self._lock:
             # ponytail: two writes decided at the same instant keep the one delivered last; a counter per row
             # from the writer is the upgrade
             self._db.execute(
-                "INSERT INTO buffer_datasets VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (buffer, record) DO UPDATE SET "
+                "INSERT INTO buffer_datasets (buffer, record, status, reason, job, updated_at, host) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (buffer, record) DO UPDATE SET "
                 "reason = CASE WHEN ? AND buffer_datasets.status = excluded.status "
                 "THEN buffer_datasets.reason ELSE excluded.reason END, "
                 "job = CASE WHEN ? AND buffer_datasets.status = excluded.status "
                 "THEN buffer_datasets.job ELSE excluded.job END, "
+                "host = CASE WHEN ? AND buffer_datasets.status = excluded.status "
+                "THEN buffer_datasets.host ELSE excluded.host END, "
                 "status = excluded.status, "
                 "updated_at = excluded.updated_at WHERE excluded.updated_at >= buffer_datasets.updated_at",
-                (buffer, *row, keep, keep),
+                (buffer, *row, keep, keep, keep),
             )
             held = self._db.execute(
                 f"SELECT {', '.join(BOARD_COLUMNS)} FROM buffer_datasets WHERE buffer = ? AND record = ?",
@@ -1534,7 +1550,9 @@ class Ledger:
     ) -> dict:
         """Write or change the waiting list `name` of `root`, the jobs of one sourcing pass that wait for their
         turn: {stale, generation, released, hosts}. `joined` are jobs that wait from now on, each {reservation,
-        kind, hosts, weight, record, dataset}; `left` the reservations that wait no longer; `whole` says that `joined` is
+        kind, hosts, weight, record, dataset, due, attempt} (`due`: the time before which the job asks for
+        nothing; `attempt`: how many jobs of its dataset failed before it); `left` the reservations that wait no
+        longer; `whole` says that `joined` is
         the list, as a run that takes a round over sends it (a job that was given its reservation keeps it).
         A reservation that was given, never started (`turn_started`) and is named in `left` is released;
         `closed` ends the list for good and releases every such reservation of it. A list holds the highest generation it was written with: a call with a
@@ -1554,8 +1572,9 @@ class Ledger:
                 "DELETE FROM turn_jobs WHERE root = ? AND name = ? AND reservation = ?", [(*mine, job) for job in left]
             )
             entries = [] if closed else joined
+            columns = "root, name, reservation, kind, hosts, weight, record, dataset, due, attempt, given"
             db.executemany(
-                "INSERT OR REPLACE INTO turn_jobs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                f"INSERT OR REPLACE INTO turn_jobs ({columns}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 [(*mine, *self._listed(job), was.get(str(job["reservation"]))) for job in entries],
             )
             still = {
@@ -1582,13 +1601,14 @@ class Ledger:
         return {"stale": False, "generation": generation, "released": released, "hosts": sorted(hosts)}
 
     @staticmethod
-    def _listed(job: Mapping[str, object]) -> tuple[str, str, str, float, str, str]:
+    def _listed(job: Mapping[str, object]) -> tuple[str, str, str, float, str, str, float, int]:
         """A job of a waiting list as its row's values: reservation, kind, hosts (lowercase, sorted, as JSON),
-        weight, record address and the dataset it stages."""
+        weight, record address, the dataset it stages, the time before which it asks for nothing and its
+        attempt."""
         hosts = job.get("hosts") or ()
         assert isinstance(hosts, Sequence)
-        weight = job.get("weight") or 0.0
-        assert isinstance(weight, (int, float))
+        weight, due, attempt = job.get("weight") or 0.0, job.get("due") or 0.0, job.get("attempt") or 0
+        assert isinstance(weight, (int, float)) and isinstance(due, (int, float)) and isinstance(attempt, int)
         named = json.dumps(sorted({str(host).lower() for host in hosts}))
         return (
             str(job["reservation"]),
@@ -1597,6 +1617,8 @@ class Ledger:
             float(weight),
             str(job.get("record") or ""),
             str(job.get("dataset") or ""),
+            float(due),
+            attempt,
         )
 
     def turn_hosts(self, root: str, name: str) -> list[str]:
@@ -1629,10 +1651,14 @@ class Ledger:
     ) -> dict:
         """Give the jobs of the waiting list `name` their reservations, the heaviest dataset's first, each as
         `reserve` would: its place in the root's budget and a slot on each of its hosts, or nothing, all in one
-        transaction. {stale, jobs, hosts, rests}: `jobs` says of each job of the list its `state` (`open`: it holds
+        transaction. Of the jobs that read a host which rests, those of a dataset no job failed for come
+        first, then those with the fewest attempts: the host takes one job at a time, and a dataset on its
+        fifth attempt holds none back. {stale, jobs, hosts, rests}: `jobs` says of each job of the list its `state` (`open`: it holds
         its reservation, given now or before; `waiting`; `closed`: its reservation was given and has ended;
         `refused`: a cap that ends work forbids it), with the `reason` and the `host` of a wait, the `dataset`
-        it stages and whether it is `online` (it takes a slot on a host); `hosts` are
+        it stages and whether it is `online` (it takes a slot on a host). A job whose time has not come
+        (`due`) waits and says the time: it is asked for nothing, no cap is looked at for it, and it holds
+        its root no turn at a host. `hosts` are
         those a slot was taken on now; `rests` are the hosts that made a job wait and rest (`rests` as given:
         host -> its rest), so that a round tells a wait for a host that rests from a wait for a slot by data. A
         job that waits is noted at the time of the ask, as a look notes it,
@@ -1647,8 +1673,13 @@ class Ledger:
             held = db.execute("SELECT generation, closed FROM turn_lists WHERE root = ? AND name = ?", mine).fetchone()
             if held is None or held[1] or generation < held[0]:
                 return {"stale": True, "jobs": {}, "hosts": [], "rests": {}}
-            query = "SELECT reservation, kind, hosts, record, dataset FROM turn_jobs WHERE root = ? AND name = ?"
-            entries = db.execute(f"{query} ORDER BY weight DESC, reservation", mine).fetchall()
+            columns = "reservation, kind, hosts, record, dataset, due, attempt"
+            query = f"SELECT {columns} FROM turn_jobs WHERE root = ? AND name = ? ORDER BY weight DESC, reservation"
+            resting = set(rests or {})
+            entries = sorted(  # stable: the heaviest first among those that come alike
+                db.execute(query, mine).fetchall(),
+                key=lambda entry: entry[6] if resting.intersection(json.loads(entry[2])) else 0,
+            )
             stored = db.execute("SELECT data FROM budgets WHERE root = ?", (root,)).fetchone()
             row = self._epoch(json.loads(stored[0]) if stored else self._fresh_budget(root, now), root, caps, now)
             notes = row.setdefault("waiting", {})
@@ -1658,7 +1689,7 @@ class Ledger:
             # root's jobs at once (or a share short of room) all of them. Nothing frees within the ask.
             all_wait: tuple[str, str] | None = None
             full_hosts: dict[str, str] = {}
-            for reservation_id, kind, hosts, record, dataset in entries:
+            for reservation_id, kind, hosts, record, dataset, due, _ in entries:
                 named = json.loads(hosts)
                 about = {"dataset": dataset or "", "online": bool(named)}
                 if reservation_id in row["open"]:
@@ -1673,7 +1704,9 @@ class Ledger:
                 if reservation_id in row["closed"]:
                     jobs[reservation_id] = {"state": "closed", "reason": "", "host": "", **about}
                     continue
-                if reservation_id in skipped or not give:
+                if due and due > now:
+                    about["due"] = due
+                if "due" in about or reservation_id in skipped or not give:
                     notes[reservation_id] = now
                     db.execute("DELETE FROM host_waits WHERE root = ? AND reservation = ?", (root, reservation_id))
                     jobs[reservation_id] = {"state": "waiting", "reason": "", "host": "", **about}

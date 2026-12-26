@@ -9,6 +9,7 @@ import {
   el,
   fmtBytes,
   helpLink,
+  hostLink,
   KIND_WORDS,
   num,
   pct,
@@ -96,8 +97,6 @@ const madeOn = row =>
       )
     : null;
 const NO_BASE = "The csub base policy cannot be read.";
-// a host's name, linked to its page (`#hosts/<host>`)
-const hostLink = host => el("a", { class: "mono", href: "#hosts/" + encodeURIComponent(host) }, host);
 // "2 of 3": the jobs that hold a slot on a host now and the most that may, from an entry's `slots`
 // A host that rests (`slots.rest`: {since, until, jobs}, unix seconds): until when no job may start, when that is
 // still ahead. It takes one job at a time whatever its limit.

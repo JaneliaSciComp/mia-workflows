@@ -2422,22 +2422,27 @@ def test_the_source_step_counts_every_dataset_that_is_not_on_disk() -> None:
     to the version's datasets, and names the stage jobs a round runs at once where datasets wait for one. A job
     on a dataset's row links its record."""
     statuses = ["servable"] * 2 + ["staging"] * 2 + ["pending"] * 6 + ["waiting-lock", "blocked", "failed"]
-    statuses += ["waiting-slot"] * 3
+    statuses += ["waiting-slot"] * 3 + ["waiting-host"] * 4 + ["waiting-retry"]
     board = [{"status": status} for status in statuses]
     body = "print([restLine(input, { parallel: 8 }), restLine(input), restLine(input.slice(0, 2))]);"
     limits, bare, none = run_js(body, {"flow.js": "restLine"}, board)
     assert limits == (
         " 2 being staged, 6 waiting for their turn (8 jobs at once in a round), "
-        "3 waiting for a slot on their host, 1 waiting for a lock on the raw cache, 1 waiting for room in the raw cache, 1 failed."
+        "3 waiting for a slot on their host, 4 waiting for a host that rests, 1 waiting for their next attempt, "
+        "1 waiting for a lock on the raw cache, 1 waiting for room in the raw cache, 1 failed."
     )
+    # a row that waits for a host names it as data, and the page links the host's page from that
+    pool = squeezed(FILES["buffers.js"])
+    assert has('cell: x => (x.host ? el("span", {}, x.reason, " · ", hostLink(x.host)) : x.reason || "")', pool)
     assert "6 waiting for their turn, 3 waiting" in bare and none == ""
 
 
 def test_the_source_step_says_what_an_approve_at_a_gate_with_jobs_running_serves() -> None:
     """At `staged` with datasets still to be staged the step says how the version's sampling weight is split,
     each share with what it is a share of: on disk, failed, still to be staged (a dataset with a job, or waiting
-    for a stage slot or a slot on its host) and waiting for something outside the round. The shares are of the
-    whole version and add up; a few datasets may hold most of the weight, so the sentence never puts a count
+    for a stage slot or a slot on its host), waiting for something outside the round, and waiting for a host
+    that rests or for its next attempt, which the version serves without. The shares are of the whole version
+    and add up; a few datasets may hold most of the weight, so the sentence never puts a count
     beside a share. With nothing left to stage the step says so."""
     board = [
         {"status": "servable", "weight": 0.44},
@@ -2445,14 +2450,17 @@ def test_the_source_step_says_what_an_approve_at_a_gate_with_jobs_running_serves
         {"status": "staging", "weight": 0.02},
         {"status": "pending", "weight": 0.005},
         {"status": "waiting-slot", "weight": 0.005},
-        {"status": "blocked", "weight": 0.5},
+        {"status": "blocked", "weight": 0.4},
+        {"status": "waiting-host", "weight": 0.08},
+        {"status": "waiting-retry", "weight": 0.02},
     ]
     body = "print([gateLine(input), joinLater(input), gateLine(input.slice(0, 2)), joinLater(input.slice(0, 2)),"
     body += " gateLine(input.map(d => ({ status: d.status }))), gateLine(input.slice(0, 3))]);"
     line, later, quiet, none, bare, single = run_js(body, {"flow.js": "gateLine, joinLater"}, board)
     assert line == (
         " By sampling weight: 44% is on disk, 3% failed, 3% is still to be staged,"
-        " 50% waits for files, a lock or room in the raw cache."
+        " 40% waits for files, a lock or room in the raw cache,"
+        " 10% waits for a host that rests or for its next attempt."
         " The 3 datasets still to be staged join the buffer as they land."
     )
     assert later == " 3 datasets join later." and none == ""

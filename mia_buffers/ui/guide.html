@@ -590,6 +590,13 @@ and record the shortfall. Meeting a percentage alone does not establish scientif
   as unfinished.
 </p>
 <p>
+  A dataset whose host did not answer is <b>staged again</b>, by itself. Its row reads
+  <code>waiting-retry</code> with the attempt, the host and the time of the next attempt, or
+  <code>waiting-host</code> while its host rests. The waits grow from an hour to a week and never end, each
+  attempt goes on from what the last one fetched, and the dataset joins the version when it lands, before or
+  after your approval. Such rows count on neither side, and you do not have to act on them.
+</p>
+<p>
   Set <code>ready.finished_weight</code> to 1 to wait until no record is being staged or waiting for a job slot,
   <b>not</b> to require every record. Check the Source rows for any outstanding waits.
 </p>
@@ -866,6 +873,8 @@ current versions. On a request this also repeats work for prepared records.</li>
   A host whose jobs keep giving up on it <b>rests</b>: it gets one job at a time, with a growing wait between
   them, until a job is served again. Its jobs cell says so, and the host's page says since when and when the next
   job may start. Nothing needs to be done: the datasets that read from it wait, and go on when the host answers.
+  A buffer's dataset that waits for such a host reads <code>waiting-host</code> on the Source step, with a link
+  to the host's page.
 </p>
 <p>
   The <b>reliable</b> column says how a host has answered over the last seven days, as one percentage: the share

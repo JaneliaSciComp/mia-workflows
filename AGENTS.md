@@ -274,6 +274,21 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   list under its next try. A wait in a buffer round adds no activity, timer or signal to the workflow's history:
   anything new that makes a dataset of a buffer round wait is a reason `await_turn` skips it or the ledger
   refuses it, never a loop in the workflow.
+- **A dataset whose host did not answer is staged again, and waits outside the round.** A stage job that
+  failed on a request its host never served (`StageResult.unserved`) is followed by another attempt, in a round
+  whose pinned harness keeps blocks (`BufferState.retries`, from the recorded pin: no patch asks it). The
+  dataset then holds nothing and its row is `waiting-retry` (due at a time: `RETRY_WAITS`, an hour to a week,
+  with no last attempt) or `waiting-host` (its host rests), the two words of `PARKED`. They are outside the
+  staged gate, the day limit spares them (`spared` on the row), the serving loop works them as it works a
+  rebuild, and a retire, a cancel and a new go abandon them. The time is the waiting list's (`Waiter.due`,
+  passed over by `Ledger.turn`): a wait is no timer and no activity of the workflow. An attempt
+  (`DatasetStatus.attempts`, never set back in a round) names its job key, its reservation, its workspace, its
+  build directory and its entry (`job_key`, `turn_key`, `_stage_workspace`, `failed_marker`), and stages only
+  the binding the round read (`REBOUND`). A cap that ends a root's work does not fail a row with an attempt
+  behind it (`_wait_out`). A board row names the host its dataset waits for (`host`): the page links it from
+  there. Anything new that fails a stage decides in `_stage_failed` whether another attempt could pass;
+  anything new that names a stage job takes the attempt; a new place where a round waits or ends says what
+  becomes of the parked rows.
 - **A buffer round's progress is its state, and a run holds one round.** Temporal ends a run whose history holds
   51,200 events. A dataset's row (`DatasetStatus.step`, `tries`, `job_id`) says what it holds, and the next step
   follows from the row alone (`_step` in `mia_buffers/workflows.py`): `read_bindings`, `reuse_stages`,

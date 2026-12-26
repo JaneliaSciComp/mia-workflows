@@ -14,6 +14,7 @@ import {
   folderLink,
   ghIcon,
   helpLink,
+  hostLink,
   hoverable,
   kv,
   lifecycle,
@@ -144,7 +145,12 @@ export const poolTable = (id, levelsKey) =>
         title: "Where the dataset stands in this version's sourcing. Hover a status for what it means.",
         cell: x => statePill(x.status),
       },
-      { label: "reason", wrap: true, cell: x => x.reason || "" },
+      {
+        label: "reason",
+        wrap: true,
+        title: "Why the dataset is where it is. A row that waits for a host links the host's page.",
+        cell: x => (x.host ? el("span", {}, x.reason, " · ", hostLink(x.host)) : x.reason || ""),
+      },
       {
         key: "job",
         label: "job",

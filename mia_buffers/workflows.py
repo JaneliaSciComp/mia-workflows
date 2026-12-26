@@ -41,11 +41,13 @@ with workflow.unsafe.imports_passed_through():
 
     from .config import CANCELLABLE, PREP_STAGE_ACTIONS, stage_pass, stage_word
     from .models import (
+        CAP_WAITS,
         HOLDING,
         MAX_POLL_MINUTES,
         NO_HOST_SLOT,
         NO_JOB_SLOT,
         NOT_PREPARED,
+        PARKED,
         PAUSED,
         POOL_PAGE,
         RAW_GONE,
@@ -84,9 +86,12 @@ with workflow.unsafe.imports_passed_through():
         Turns,
         TurnsAt,
         Waiter,
+        clock,
+        failed_marker,
         job_key,
         lock_owner,
         pack,
+        retry_minutes,
         round_prefix,
         turn_key,
         unpack,
@@ -105,7 +110,9 @@ MAX_ROUNDS_PER_EXECUTION = 20  # roll the history over between rounds at the lat
 # dataset statuses that wait on a human, on mia-data, on quota or on a slot that other rounds' jobs hold: dropped
 # at the timeout, abandoned by a new go
 WAITING = ("waiting-dataset", "waiting-drop", "blocked", "waiting-slot")
-GATE_WAITING = WAITING + ("waiting-lock",)  # no job of its own: a go at the gate abandons these (spec §15)
+# no job of its own: a go at the gate abandons these (spec §15). A dataset that waits for a host that rests
+# or for its next attempt is among them, and is not dropped at the timeout (`PARKED`).
+GATE_WAITING = WAITING + ("waiting-lock",) + PARKED
 SETTLED = ("servable", "failed", "dropped")
 ABANDONED = "abandoned: a new buffer:go started another round"
 CANCELLED = "abandoned: the round was cancelled"
@@ -114,8 +121,9 @@ NO_ROUND = "there is no round in progress to cancel"
 ROUND_ENDED = "the round ended before the cancel reached it"
 CANCEL_PATIENCE = timedelta(minutes=15)  # how long a cancel waits for the activities in flight to answer
 RETIRED_WHILE = "abandoned: the buffer was retired"
+STOPPED_WHILE = "abandoned: the version stopped"  # of a dataset that waited for a host or its next attempt
 # what the row of a dataset the round abandoned says, where a row holds no text (`DatasetStatus.why`)
-ABANDONS = {ABANDONED: "go", CANCELLED: "cancelled", RETIRED_WHILE: "retired"}
+ABANDONS = {ABANDONED: "go", CANCELLED: "cancelled", RETIRED_WHILE: "retired", STOPPED_WHILE: "stopped"}
 # what a row of a round that works in steps keeps of a failure the round decides by (`DatasetStatus.why`)
 WHYS = {**ABANDONS, RAW_GONE: "raw-gone"}
 NO_BUFFER = "this buffer has no serving version"
@@ -751,12 +759,13 @@ class MiaBuffer:
     def _handed_a_round(self) -> bool:
         """Whether the run before handed over a round in steps that still works its datasets: one that
         sources or stands at the staged gate, or one that serves while late datasets of the round stage. A
-        rebuild is not the round's pass: the loop of a buffer that serves takes it up."""
+        rebuild is not the round's pass: the loop of a buffer that serves takes it up, and in a round whose
+        datasets retry it takes up every dataset that is not settled."""
         state = self.state
         if not (state.steps and state.buffer_id):
             return False
         late = any(dataset.status not in SETTLED for dataset in state.datasets) and not self.degraded_records
-        return state.stage in ("sourcing", "staged") or (state.stage == "serving" and late)
+        return state.stage in ("sourcing", "staged") or (state.stage == "serving" and late and not state.retries)
 
     async def _read_pool(self) -> list[DatasetStatus]:
         """A row for each dataset of the round's pool as its plan left it, read from the plan in pages under
@@ -1172,6 +1181,7 @@ class MiaBuffer:
         # Whether the round works in steps is decided here, before it plans, and is the round's in every run:
         # such a round's plan answers no pool, and the round reads it from the plan (`_read_pool`).
         state.steps = self.gate_on and workflow.patched(f"{STEPS} {state.round_id}")
+        state.retries = False
         self.paused_round = False
         if failed and workflow.patched("retire-failed-round"):
             await self._retire_failed(failed)
@@ -1184,6 +1194,9 @@ class MiaBuffer:
             for buffer in lost:
                 await self._retire_failed(buffer, "unfinished")
         state.pins = await self._act("admit", state.issue, event.event_id, seconds=600, result_type=BufferPins)
+        # Whether the round's datasets retry is the round's too: it follows from the harness the round is
+        # pinned to, as the pin's answer recorded it, so every run of the round decides alike.
+        state.retries = state.steps and state.pins.retries
         if workflow.patched("l-budget") and await self._act("paused", result_type=bool):
             return await self._finish("stopped", PAUSED)
         await self._stage("planning")
@@ -1433,6 +1446,12 @@ class MiaBuffer:
     def _gate_open(self, tasks: list[asyncio.Task]) -> bool:
         return self._enough(tasks) and any(dataset.status == "servable" for dataset in self.state.datasets)
 
+    def _all_over(self, tasks: list[asyncio.Task]) -> bool:
+        """Every dataset's task is done, or what is left waits for a host or a retry after the round's day
+        limit: the limit spares those, and a round with nothing else to wait for ends as one whose tasks are
+        done."""
+        return all(task.done() or (self.timed_out and dataset.status in PARKED) for task, dataset in self._pairs(tasks))
+
     async def _source_all_gated(self, limits: SourcingLimits) -> bool:
         """Source every dataset; once enough of the weight in play has finished (`_enough`) and something is
         servable, stop at the staged gate; after the approve, wait for the stragglers. Approves that come before
@@ -1456,6 +1475,9 @@ class MiaBuffer:
             deadline.cancel()
         if not await self._await_stragglers(tasks):
             return False
+        for task, dataset in self._pairs(tasks):  # the loop of a version that serves works these from their rows
+            if not task.done() and dataset.status in PARKED:
+                task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         await self._refuse_queued()
         return True
@@ -1468,7 +1490,7 @@ class MiaBuffer:
             await workflow.wait_condition(
                 lambda: (
                     self._gate_open(tasks)
-                    or all(task.done() for task in tasks)
+                    or self._all_over(tasks)
                     or bool(self.approve_events or self.go_events)
                     or self._lifecycle()
                     or (deadline.done() and not self.timed_out)
@@ -1478,7 +1500,7 @@ class MiaBuffer:
             if self._hand_due():
                 await self._hand_over()
             await self._day_limit(tasks, deadline)
-            if self._gate_open(tasks) or all(task.done() for task in tasks):
+            if self._gate_open(tasks) or self._all_over(tasks):
                 break
             await self._refuse_queued()  # while jobs run: an approve has no gate, a go is busy
             await self._refuse_lifecycle(SOURCING, sum(not task.done() for task in tasks))
@@ -1487,6 +1509,7 @@ class MiaBuffer:
             await asyncio.gather(*tasks, return_exceptions=True)
             raise RoundFailed(PAUSED)
         if not any(dataset.status == "servable" for dataset in datasets):
+            await self._abandon_waiting(tasks, STOPPED_WHILE)  # what the day limit spared: nothing serves
             await asyncio.gather(*tasks, return_exceptions=True)
             await self._finish("stopped", f"nothing to serve: {self._why_not(datasets)}")
             return False
@@ -1663,21 +1686,21 @@ class MiaBuffer:
             self.state.idle_since = None
             self._found(STAYS_SERVING)
             await self._flush()
-        if self.degraded_records and not self.rebuild and self.state.steps:
-            # the run before handed over a rebuild: its datasets go on from their rows
-            limits = await self._limits()
-            self.rebuild_slots = self._slots(limits)
-            self._start_ticker(limits)
-            self.rebuild = [
-                (asyncio.create_task(self._sourced_by(dataset, self.rebuild_slots)), dataset)
-                for dataset in self.state.datasets
-                if dataset.record in self.degraded_records
-            ]
+        # The run before handed over a rebuild, or datasets of the round are to be staged yet (they wait for
+        # a host or for their next attempt, or the run before worked them): each goes on from its row.
+        beside = [
+            dataset
+            for dataset in self.state.datasets
+            if dataset.record in self.degraded_records or (self.state.retries and dataset.status not in SETTLED)
+        ]
+        if beside and not self.rebuild and self.state.steps:
+            self._beside(await self._limits(), beside)
         while True:
             await workflow.wait_condition(
                 lambda: (
                     bool(self.lifecycle or self.go_events or self.approve_events or self.retire_events)
                     or self._rebuilt()
+                    or self._late_done()
                     or (self._roll_due() and not self.rebuild)
                     or (bool(self.rebuild) and self._hand_due())
                 )
@@ -1685,6 +1708,9 @@ class MiaBuffer:
             if self._rebuilt():
                 if not await self._end_rebuild():
                     return
+                continue
+            if self._late_done():  # staged beside the serving: its volumes are registered, and it has said so
+                await self._close_rebuild()
                 continue
             if self.rebuild and self._hand_due():
                 await self._hand_over()
@@ -1849,41 +1875,62 @@ class MiaBuffer:
         for dataset in hit:
             self.degraded_records.add(dataset.record)
             dataset.rebuilds += 1
-            dataset.step, dataset.tries, dataset.job_id = "", 0, ""
+            dataset.step, dataset.tries, dataset.job_id, dataset.due = "", 0, "", 0
             self._set(dataset, "pending")
-            if self.rebuild_slots is None:  # the first of this rebuild: its slots and its ticker
-                # the round's day limit is long past, and so is a pause it met: a quota block waits, not drops
+            self._beside(limits, [dataset])
+        return True if self.rebuild else await self._end_rebuild()
+
+    def _beside(self, limits: SourcingLimits, datasets: list[DatasetStatus]) -> None:
+        """Work these datasets beside the serving, each by the steps of a round from where its row says it
+        stands: a rebuild's, and those that wait for a host or for their next attempt. The first of them
+        bring the stage slots and the ticker."""
+        for dataset in datasets:
+            if self.rebuild_slots is None:
+                # no day limit runs while a version serves, and a pause the round met is long past: a quota
+                # block waits, not drops
                 self.timed_out = False
-                if state.steps:
+                if self.state.steps:
                     self.paused_round = False
                 self.rebuild_slots = self._slots(limits)
                 self._start_ticker(limits)
             self.rebuild.append((asyncio.create_task(self._sourced_by(dataset, self.rebuild_slots)), dataset))
-        return True if self.rebuild else await self._end_rebuild()
 
     def _rebuilt(self) -> bool:
-        return bool(self.rebuild) and all(task.done() for task, _ in self.rebuild)
+        """A rebuild is over: the task of every dataset it stages again is done, or the dataset waits for a
+        host or for its next attempt, which may be days away."""
+        rebuilt = [(task, dataset) for task, dataset in self.rebuild if dataset.record in self.degraded_records]
+        return bool(rebuilt) and all(task.done() or dataset.status in PARKED for task, dataset in rebuilt)
 
-    async def _close_rebuild(self) -> None:
-        """The rebuild's tasks (done or cancelled), ticker and board writes, all ended."""
-        tasks = [task for task, _ in self.rebuild]
-        self.rebuild, self.rebuild_slots = [], None
-        await asyncio.gather(*tasks, return_exceptions=True)
-        await self._stop_ticker()
+    def _late_done(self) -> bool:
+        """A dataset that no rebuild in progress stages was worked beside the serving, and its task is done."""
+        return any(task.done() and dataset.record not in self.degraded_records for task, dataset in self.rebuild)
+
+    async def _close_rebuild(self, every: bool = False) -> None:
+        """The tasks that are done are ended, and the board writes with them. The datasets that are worked
+        yet keep their tasks, the slots and the ticker, unless `every` task was told to stop; with none left
+        the ticker ends, and the waiting list closes."""
+        ended = [task for task, _ in self.rebuild if every or task.done()]
+        self.rebuild = [(task, dataset) for task, dataset in self.rebuild if task not in ended]
+        await asyncio.gather(*ended, return_exceptions=True)
+        if not self.rebuild:
+            self.rebuild_slots = None
+            await self._stop_ticker()
         await self._flush_board()
 
     async def _cancel_rebuild(self, reason: str) -> None:
-        """A go or a retire: abandon the datasets still staging again."""
+        """A go, a retire or a version that stops: abandon the datasets still worked beside the serving."""
         for task, dataset in self.rebuild:
             if not task.done():
                 task.cancel()
                 self._set(dataset, "failed", reason)
-        await self._close_rebuild()
+        await self._close_rebuild(every=True)
         self.degraded_records = set()
 
     async def _end_rebuild(self) -> bool:
-        """Every degraded dataset is servable again or failed: stay while every group is at its floor (say which
-        were rebuilt), else `stopped` counting the records. False: the round is over."""
+        """Every degraded dataset is servable again, failed, or waits for a host or its next attempt: stay
+        while every group is at its floor (say which were rebuilt), else `stopped` counting the records. One
+        that waits counts as one that failed, and goes on waiting while the version serves. False: the round
+        is over."""
         state = self.state
         assert state.round_id
         await self._close_rebuild()
@@ -1897,6 +1944,8 @@ class MiaBuffer:
                 if d.status != "servable" and (d in datasets or d.why in lost or d.reason in lost)
             ]
             records = counted(len(gone))
+            if self.rebuild:  # a version that is stopped stages nothing
+                await self._cancel_rebuild(STOPPED_WHILE)
             await self._finish(
                 "stopped",
                 f"pyramids missing ({self.degraded_reason}): {records}; these weighting groups are now below "
@@ -1923,6 +1972,8 @@ class MiaBuffer:
             self.noted.setdefault(waited[0], [])
         changed = dataset.status != status
         dataset.status = status
+        if status in PARKED:  # the round's day limit passes over it from here on, whatever it waits for next
+            dataset.spared = True
         if self.state.steps:
             dataset.reason, dataset.why = "", why or WHYS.get(reason, "")
         else:
@@ -1985,7 +2036,8 @@ class MiaBuffer:
             groups: dict[tuple[Any, ...], list[int]] = {}
             for record, status, reason, job in rows:
                 dataset = self.state.datasets[self.places[str(record)]]
-                groups.setdefault((status, reason, dataset.rebuilds if job else -1), []).append(dataset.position)
+                linked = (dataset.rebuilds, dataset.attempts) if job else (-1, 0)
+                groups.setdefault((status, reason, *linked), []).append(dataset.position)
             by_place = [BoardRows(places, *said) for said, places in groups.items()]
             written = ("mark_positions", self.state.issue, self.state.round_id, buffer_id, by_place)
         try:
@@ -2142,12 +2194,17 @@ class MiaBuffer:
         def abandonable() -> bool:
             """Every unfinished task is only waiting on a human or mia-data (no job, no registration in flight)."""
             pending = [dataset for task, dataset in pairs if not task.done()]
-            return bool(pending) and all(dataset.status in WAITING for dataset in pending)
+            return bool(pending) and all(dataset.status in WAITING + PARKED for dataset in pending)
 
-        while not all(task.done() for task in tasks):
+        def late() -> int:
+            """The datasets in play that are not done. One that waits for a host or for its next attempt is
+            no straggler: the loop of the version that serves works it."""
+            return sum(not task.done() and dataset.status not in PARKED for task, dataset in pairs)
+
+        while late():
             await workflow.wait_condition(
                 lambda: (
-                    all(task.done() for task in tasks)
+                    not late()
                     or bool(self.approve_events)
                     or bool(self.go_events and (at_once or abandonable()))
                     or self._lifecycle()
@@ -2158,7 +2215,7 @@ class MiaBuffer:
                 await self._hand_over()
             await self._refuse_queued(gos=False)
             # the buffer is ready, but its datasets are still sourcing
-            await self._refuse_lifecycle(SOURCING, sum(not task.done() for task in tasks))
+            await self._refuse_lifecycle(SOURCING, late())
             self.go_events = [go for go in self.go_events if go.event_id not in self.state.handled]
             if self.go_events and abandonable():
                 for task, dataset in pairs:
@@ -2631,7 +2688,8 @@ class MiaBuffer:
         assert state.round_id
         dropped = {}
         for task, dataset in zip(tasks, state.datasets, strict=True):
-            if not task.done() and dataset.status in WAITING:
+            # one that ever waited for a host or a retry is spared, whatever it waits for now (`_set`)
+            if not task.done() and dataset.status in WAITING and not dataset.spared:
                 task.cancel()
                 dropped[dataset.record] = reason.format(status=dataset.status)
                 self._set(dataset, "dropped", dropped[dataset.record], why=dataset.status)
@@ -2682,7 +2740,7 @@ class MiaBuffer:
         try:
             await self._comment(
                 f"`{dataset.record}` failed: {reason}",
-                f"dataset {state.round_id} {dataset.record} failed",
+                failed_marker(state.round_id or "", dataset.record, dataset.attempts),
                 dataset.jobs,
             )
         except ActivityError as error:  # best effort: the board's row has the reason either way
@@ -2839,8 +2897,39 @@ class MiaBuffer:
         state = self.state
         assert state.round_id and state.buffer_id
         return StageOf(
-            state.issue, state.round_id, state.buffer_id, state.turns, dataset.record, dataset.rebuilds, dataset.tries
+            state.issue,
+            state.round_id,
+            state.buffer_id,
+            state.turns,
+            dataset.record,
+            dataset.rebuilds,
+            dataset.tries,
+            dataset.attempts,
+            state.retries,
         )
+
+    def _minutes(self) -> int:
+        """The whole minutes since the round began to source: the clock a row's `due` is read on, in
+        whichever run."""
+        since = _parse_time(self.state.sourcing_since) or workflow.now()
+        return int((workflow.now() - since).total_seconds() // 60)
+
+    def _due_at(self, dataset: DatasetStatus) -> int:
+        """When the dataset asks for its turn again, in seconds of the epoch; 0: at once."""
+        since = _parse_time(self.state.sourcing_since) or workflow.now()
+        return int(since.timestamp()) + dataset.due * 60 if dataset.due else 0
+
+    def _wait_out(self, dataset: DatasetStatus, cap: str) -> None:
+        """A cap that ends the root's work forbids the job of a dataset that has attempts behind it. It does
+        not fail: it stays `waiting-retry`, its row names the cap, and it asks again after its next wait
+        (spec stage-retries §5.10). A version retries for months, and a root that grew old with one job open
+        would fail every dataset that waits."""
+        self._leave(dataset)
+        dataset.tries += 1
+        dataset.due = self._minutes() + retry_minutes(dataset.attempts)
+        self._set(dataset, "waiting-retry", told=True)
+        self._post(dataset, CAP_WAITS.format(cap=cap, next=dataset.attempts + 1, due=clock(self._due_at(dataset))))
+        self._join(dataset)
 
     def _start_steps(self) -> None:
         """Start what a pass in steps runs beside its datasets' tasks: the two activities that take many
@@ -2918,7 +3007,9 @@ class MiaBuffer:
 
     async def _read(self, datasets: list[DatasetStatus]) -> list[Bound]:
         state, records = self.state, [dataset.record for dataset in datasets]
-        asked = (state.issue, state.round_id, state.buffer_id, records, bool(datasets[0].rebuilds))
+        asked: tuple[Any, ...] = (state.issue, state.round_id, state.buffer_id, records, bool(datasets[0].rebuilds))
+        if state.retries:  # a failure's entry names the attempt it is
+            asked += ({dataset.record: dataset.attempts for dataset in datasets if dataset.attempts},)
         return await self._act("read_bindings", *asked, seconds=1800, result_type=list[Bound], beats=True)
 
     async def _reuse_all(self, datasets: list[DatasetStatus]) -> list[Reused]:
@@ -2926,14 +3017,18 @@ class MiaBuffer:
         # thousands that is all on disk takes an hour. Several such activities at once are the upgrade.
         state, records = self.state, [dataset.record for dataset in datasets]
         rebuilds = {dataset.record: dataset.rebuilds for dataset in datasets if dataset.rebuilds}
-        asked = (state.issue, state.round_id, state.buffer_id, records, rebuilds)
+        asked: tuple[Any, ...] = (state.issue, state.round_id, state.buffer_id, records, rebuilds)
+        if state.retries:
+            asked += ({dataset.record: dataset.attempts for dataset in datasets if dataset.attempts},)
         return await self._act("reuse_stages", *asked, seconds=1800, result_type=list[Reused], beats=True)
 
     def _join(self, dataset: DatasetStatus) -> None:
-        """The dataset waits for its turn from now on, under its try."""
+        """The dataset waits for its turn from now on, under its try: one whose job gave up on a host from
+        the time of its next attempt."""
         if self.listed.get(dataset.record) != dataset.tries:
             self.listed[dataset.record] = dataset.tries
-            self.joining.append(Waiter(dataset.record, dataset.weight, dataset.tries, dataset.rebuilds))
+            waits = (dataset.record, dataset.weight, dataset.tries, dataset.rebuilds)
+            self.joining.append(Waiter(*waits, dataset.attempts, self._due_at(dataset)))
 
     def _leave(self, dataset: DatasetStatus) -> None:
         """The dataset waits for its turn no longer: the ledger is told, unless it never heard of the wait."""
@@ -2944,7 +3039,7 @@ class MiaBuffer:
         if unsent:
             self.joining.remove(unsent[0])
         else:
-            self.leaving.append(Waiter(dataset.record, 0.0, tries, dataset.rebuilds))
+            self.leaving.append(Waiter(dataset.record, 0.0, tries, dataset.rebuilds, dataset.attempts))
 
     async def _turn_forever(self) -> None:
         """Keep the pass's waiting list in the ledger and wait for the turn of its datasets: one activity that
@@ -2997,6 +3092,8 @@ class MiaBuffer:
                 for record, status in outside.items():
                     outside_at.setdefault(status, []).append(self.places[record])
                 asked[5:] = [outside_at, [self.places[record] for record in known]]
+            if state.retries:  # the wait says a host that rests, and passes over an attempt that is not due
+                asked.append(True)
             wait = asyncio.ensure_future(
                 workflow.execute_activity(
                     "await_turns" if self.loaded else "await_turn",
@@ -3047,6 +3144,10 @@ class MiaBuffer:
                 and self.listed.get(dataset.record) == dataset.tries
                 and dataset.status not in SETTLED
             ]
+            for dataset in hit:  # one with an attempt behind it waits, and asks again after its next wait
+                if dataset.attempts:
+                    self._wait_out(dataset, reason)
+            hit = [dataset for dataset in hit if not dataset.attempts]
             if not hit:
                 continue
             why = f"root budget: {reason}"
@@ -3068,16 +3169,21 @@ class MiaBuffer:
     ) -> tuple[Any, ...]:
         """The activity that writes the round's waiting list `turns` under the state's generation, with what
         it is given: who joined and who left, each by name and reservation, or in a round that reads its pool
-        from its plan by position, try and rebuild. Every parameter is given: the SDK converts by type hint
-        only then."""
+        from its plan by position, try and rebuild, and where its datasets retry by attempt and its time.
+        Every parameter is given: the SDK converts by type hint only then."""
         state = self.state
         assert state.pins and state.round_id
         head = (state.pins.root, turns, state.generation, state.issue, state.round_id)
         if self.loaded:
             at = self.places
             placed = [[[at[w.record], w.tries, w.rebuild] for w in waiters] for waiters in (joined, left)]
+            if state.retries:
+                placed = [
+                    [[at[w.record], w.tries, w.rebuild, w.attempt, w.due] for w in joined],
+                    [[at[w.record], w.tries, w.rebuild, w.attempt] for w in left],
+                ]
             return ("write_turns", *head, *placed, whole, closed)
-        gone = [turn_key(state.issue, state.round_id, w.record, w.rebuild, w.tries) for w in left]
+        gone = [turn_key(state.issue, state.round_id, w.record, w.rebuild, w.tries, w.attempt) for w in left]
         return ("open_turns", *head, joined, gone, whole, closed)
 
     def _turns_named(self, turns: Turns | TurnsAt) -> Turns:
@@ -3213,8 +3319,9 @@ class MiaBuffer:
                 self._set(dataset, "pending", PAUSED)
                 return False
             # The day limit has dropped the datasets that waited, and nothing would drop this one. One that
-            # waits for a lock is spared as it was then: another buffer stages under that lock.
-            if self.timed_out and dataset.status != "waiting-lock":
+            # waits for a lock is spared as it was then: another buffer stages under that lock. So is one that
+            # ever waited for a host or a retry.
+            if self.timed_out and dataset.status != "waiting-lock" and not dataset.spared:
                 waited = dataset.status if dataset.status in WAITING else "waiting-slot"
                 await self._drop(dataset, f"still {waited} after {state.timeout_days:g} days", waited)
                 return True
@@ -3227,15 +3334,19 @@ class MiaBuffer:
                     or dataset.status in SETTLED
                     or self.paused_round
                     or record in self.refusals
-                    or (self.timed_out and dataset.status in WAITING)  # told what it waits for after the day limit
+                    # told what it waits for after the day limit
+                    or (self.timed_out and dataset.status in WAITING and not dataset.spared)
                     or bool(self.broken)
                 )
             )
             if self.broken and dataset.step == "wait" and dataset.status not in SETTLED:
                 raise PassBroken
             if (refused := self.refusals.pop(record, None)) is not None:
-                self._leave(dataset)
-                await self._fail(dataset, f"root budget: {refused}")
+                if dataset.attempts:
+                    self._wait_out(dataset, refused)
+                else:
+                    self._leave(dataset)
+                    await self._fail(dataset, f"root budget: {refused}")
         elif dataset.step == "start":
             await self._to_its_answer(self._start(dataset))
         else:
@@ -3272,7 +3383,7 @@ class MiaBuffer:
             return await self._end_stage(dataset, None, error_message(error))
         if started.job_id:
             self.listed.pop(dataset.record, None)  # its reservation is its job's from here on
-            dataset.step, dataset.job_id = "job", started.job_id
+            dataset.step, dataset.job_id, dataset.due = "job", started.job_id, 0
             return self._ran(started.workspace, dataset.record)
         if started.kept == "gone":  # the ledger may hold it still, closed
             self._leave(dataset)
@@ -3337,6 +3448,13 @@ class MiaBuffer:
         if finished.status == "lost":  # the lock lapsed before the volumes were registered: what is on disk is
             dataset.step = "reuse"  # registered as a pyramid that is there
             return
+        if finished.status == "waiting-retry":
+            # Its job gave up on a host: the dataset holds nothing, and joins the waiting list under its next
+            # attempt, from that attempt's time. The attempt's own entry links its job, so no pass does.
+            dataset.attempts += 1
+            dataset.due = self._minutes() + retry_minutes(dataset.attempts)
+            dataset.step, dataset.tries, dataset.jobs, dataset.in_pass = "wait", 0, [], False
+            return self._set(dataset, "waiting-retry", told=True)
         dataset.step = ""
         if finished.status == "servable":
             dataset.volumes = finished.volumes

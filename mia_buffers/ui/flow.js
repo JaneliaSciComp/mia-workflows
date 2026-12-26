@@ -817,6 +817,8 @@ const DOING = {
   staging: "being staged",
   pending: "waiting for their turn",
   "waiting-slot": "waiting for a slot on their host",
+  "waiting-host": "waiting for a host that rests",
+  "waiting-retry": "waiting for their next attempt",
   "waiting-lock": "waiting for a lock on the raw cache",
   blocked: "waiting for room in the raw cache",
   "waiting-drop": "waiting for their files",
@@ -838,9 +840,11 @@ export function restLine(board, limits) {
 }
 // At the staged gate a round may still have datasets to stage: enough of the sampling weight in play has
 // finished, and the rest joins the version as it lands. In play is a dataset that waits for nothing outside the
-// round; one that waits for a slot on a host is still to be staged, as one with a job is.
+// round; one that waits for a slot on a host is still to be staged, as one with a job is. One that waits for a
+// host that rests or for its next attempt (`AGAIN`) is outside too, and is staged whatever the round does next.
 const RUNNING = new Set(["staging", "pending", "waiting-slot"]),
-  OUTSIDE = new Set(["blocked", "waiting-lock", "waiting-drop", "waiting-dataset"]);
+  AGAIN = new Set(["waiting-host", "waiting-retry"]),
+  OUTSIDE = new Set(["blocked", "waiting-lock", "waiting-drop", "waiting-dataset", ...AGAIN]);
 const stillRunning = board => board.filter(dataset => RUNNING.has(dataset.status));
 const weightOf = rows => rows.reduce((sum, dataset) => sum + (dataset.weight || 0), 0);
 // `rows`' share of the board's weight in play as a percentage, or "" for a board whose plan gives no weights
@@ -854,7 +858,11 @@ const WEIGHT_PARTS = [
   ["failed", dataset => dataset.status === "failed"],
   ["was left out", dataset => dataset.status === "dropped"],
   ["is still to be staged", dataset => RUNNING.has(dataset.status)],
-  ["waits for files, a lock or room in the raw cache", dataset => OUTSIDE.has(dataset.status)],
+  [
+    "waits for files, a lock or room in the raw cache",
+    dataset => OUTSIDE.has(dataset.status) && !AGAIN.has(dataset.status),
+  ],
+  ["waits for a host that rests or for its next attempt", dataset => AGAIN.has(dataset.status)],
 ];
 // What an approve at the gate serves: how the version's sampling weight is split (a few datasets may hold most
 // of it, so the shares are not those of the counts before them), and how many datasets are still to be staged.
@@ -921,7 +929,7 @@ async function sourceStep(pane, subject, redraw, wanted) {
     version
       ? card(
           "The datasets of this version",
-          "One row per dataset of the plan: on disk (servable), staging, blocked by quota, waiting for its files, or failed with the reason and its job.",
+          "One row per dataset of the plan: on disk (servable), staging, blocked by quota, waiting for its files, its host or its next attempt, or failed with the reason and its job.",
           poolTable(version.id, levelsKeyOf(version)),
         )
       : el("div", { class: "empty" }, "Sourcing has not started."),
