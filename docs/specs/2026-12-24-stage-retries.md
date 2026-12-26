@@ -661,8 +661,8 @@ second that `GET /hosts` takes today.
 
 ## 12. What the build settled
 
-Steps 1 to 6 of §9 are built on the branch `stage-retries` (the harness on the branch of the same name of
-mia-snippets). Step 7, the check on dev, needs the harness on the fork's `main` and this branch on `dev`.
+Steps 1 to 6 of §9 are built and merged onto `dev`, the harness onto the `dev` branch of mia-snippets and the
+fork's `main`. Step 7, the check on dev, is §13.
 
 **The rule of §5.3 over the stored rows (§8).** Run over 978 slot rows and 131,798 transfer rows of 55 hosts,
 2026-12-13 to 2026-12-23:
@@ -724,3 +724,47 @@ mia-snippets). Step 7, the check on dev, needs the harness on the fork's `main` 
 **The checks.** The harness suite: 487 passed. This repository: 202 workflow tests passed and 1 skipped, with
 every existing replay fixture unchanged and one new fixture (`buffer_history_retry.json`); 2,721 other tests
 passed; ruff, mypy and Biome clean.
+
+**What a review of the harness found (2026-12-26).** Three of its four points were taken:
+
+- A kept block of another length than the block's is no block: it is fetched again.
+- A stage that ends well removes the block directories the harness names, and nothing else of the directory
+  it was given.
+- A request whose last attempt met no host (a failure on this side) is not one its host never served,
+  whatever an earlier attempt met.
+- An error raised while a reader handles such a request is still about it: that stands. With the host back
+  the first request is served.
+
+Not taken, and its own issue: a range answer is not compared with the file's version (#146). It is as old as
+range reads, and kept blocks do not widen it: each attempt asks for the version anew.
+
+## 13. The check on dev
+
+On 2026-12-26, on dev, after the merge and a restart. Two buffers: one of 710 datasets whose earlier round
+had left 94 datasets unstaged, and one of four datasets made for the check.
+
+| What | Result |
+| --- | --- |
+| A host that did not answer | Three datasets whose host answered `503` to every attempt, or dropped every connection, read `waiting-retry` after a job of 28 minutes, each with its host and the time of attempt 2, an hour later. |
+| Failures that are about the request | 14 datasets failed on a `404`, a `403`, a host that is not approved, a file that is no zip or a memory error. Each reads `failed` and none is staged again. |
+| The gate | It opened over the three rows that waited, at 692 of 709 datasets servable. Approved, the version serves. |
+| A host that rests | Two hosts rested, each after three jobs since the day before gave up on it. Their datasets read `waiting-host` when attempt 2 was due, and in the second buffer from the round's start, with the host and since when it rests. The third dataset's attempt 2 ran while the version served. |
+| A stage job killed after three minutes | Its row reads `failed` and names the job. Its 180 blocks stayed, 185 MB. |
+| *Try again* for it | Accepted. Attempt 2 ran in a workspace of its own and staged the dataset. Its report counts 3,424 MB read, 185 MB of them from the blocks kept; its transfer rows hold 3,242 MB, which is the rest. The blocks are gone after it. |
+| The figure of each host | Equal to a count made from the ledger's transfer rows, for each of the 104 hosts with an attempt in seven days: attempts, attempts not answered, and the percentage. The 99 other hosts have no figure on either side. |
+
+Not seen: a resting host taking one job at a time. Both rests end the next morning, and each host has one
+dataset that waits.
+
+Found:
+
+- **The directory a stage job is given for its blocks stays, empty, after the stage ends well.** It is where
+  the job's sandbox mounts it, so the job cannot remove it. The keeper removes it with the round's others.
+- **A `go` at `staged` is refused while the round still stages datasets** ("a round is already running"),
+  and the page offers it there. A cancel first, then the `go`, starts the round. As before this build.
+- **The whole suite had one test that depended on the machine's speed** (a host with 1,000 datasets rests
+  and takes jobs again): it skipped a minute where the round's next ask is thirty seconds away. It skips 31
+  seconds now.
+
+The checks at the end, on `dev`: the harness suite, 490 passed; this repository, 2,929 tests passed and 1
+skipped; ruff, mypy and Biome clean.
