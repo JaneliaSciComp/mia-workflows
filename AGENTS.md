@@ -469,6 +469,14 @@ CI runs lint, typecheck and test. Keep them clean; do not add `type: ignore` or 
   `mia_buffers/__init__.py` and `mia_buffers/client.py` alone, with the harness (`mia-harness`) as its
   dependency: neither module imports another of this repository, and what a trainer's environment needs is a
   dependency there, never one of the server's. `pixi run pypi-build` and `pixi run pypi-upload` publish it.
+- **A model key is a file in a directory of its own, never a job's environment.** An installation with a
+  `gateway` block gives its agent jobs every model through the gateway: the job runner alone adds the key's
+  directory and Claude Code's, read-only, and the gateway's host, last in the request (`through_gateway` in
+  `autodev/jobs.py`), and the job's command reads the key from the file. csub writes a request's `env` onto
+  command lines that every account on a node can list, so no secret goes there. No other job is given the key
+  or the gateway's host, no job is given a vendor's host, and the policy permits no agent mode
+  (`mia up` checks all of it: `gateway_problems`). Anything new that needs a model is an agent job and gets it
+  this way; anything new that needs another secret gets a file in a directory of its own.
 - **Output of sandboxed jobs is untrusted.** Read it with `read_untrusted`, reduce it to a small typed result,
   `neutralize` it before posting to GitHub.
 - **The harness keeps promises to every dataset; a snippet knows one source** (mia-snippets SPEC §0). No agent can

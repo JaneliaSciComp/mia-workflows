@@ -1,6 +1,7 @@
 # MIA: models through the institution's gateway, and judges on other models — Spec
 
-**Status:** v0.5 · 2026-12-23 · approved by the user 2026-12-23, built, and tried on dev 2026-12-24 (§12). The request is the user's (2026-12-21): agent jobs stop
+**Status:** v0.5 · 2026-12-23 · approved by the user 2026-12-23, built, and tried on dev 2026-12-24 (§12). The
+first comparison of judges and what the user decided on it are §13. The request is the user's (2026-12-21): agent jobs stop
 using the operator's Claude Code login; a crop judge can be set to another vendor's model and compared with
 the judge of today. v0.1 and v0.2 designed a key gateway of our own; they are in this file's history. v0.3
 is the way the user chose (2026-12-22): every model is reached through the institution's LiteLLM, with one
@@ -578,9 +579,9 @@ installation uses, made by the administrator; dev is set up with it first and ru
   at most its walltime later: the rollout is done when the last such job has ended, which the admin guide's
   checklist says how to see.
 - Rounds open at the restart go on: their next job is submitted the new way.
-- Dev: the `gateway` block and the policy's changes are taken out again, a restart, and the operator
-  deletes dev's key file once the last job that was given its directory has ended.
-- Going back on prod is the same.
+- Dev stays on the gateway until prod has run on it without trouble (the user, 2026-12-26). Going back to the
+  login is then, for dev as for prod: the `gateway` block and the policy's changes are taken out again, a
+  restart, and the operator deletes the key file once the last job that was given its directory has ended.
 
 ## 12. What was tried
 
@@ -645,3 +646,31 @@ Found beside the lines:
   then" is given for rounds from this build on.
 - **`mia-data check` names the queues as unknown on a host that is no LSF host**: `bqueues` is refused
   there. It did so before the build, and the jobs run.
+
+## 13. The first comparison of judges, and what was decided
+
+On 2026-12-24 and 2026-12-25, on dev: 67 crop sets that a person had judged, 61 approved and 6 rejected, each
+given to today's judge (Claude Code through the gateway) and to the other vendor's model through the program.
+134 runs, none abstained.
+
+| | Today's judge | The other vendor's model |
+| --- | ---: | ---: |
+| Sets with the person's verdict | 59 of 67 | 53 of 67 |
+| Sets the person rejected that it approved | 3 of 6 | 3 of 6 |
+| A run, at list price | 0.24 dollars | 0.32 dollars |
+| A run, time | 51 s | 24 s |
+
+- The two judges agree on 56 sets and on 1,044 of 1,062 crops.
+- The other vendor's model rejected four approved sets for ordinary sentences in the record, which the
+  question told a judge to report as instructions. The question was changed for every judge: the deposit's
+  coverage is not judged, it says what an instruction in the evidence is, and findings are about the set's
+  crops alone. `judge-compare` keeps a model's own answer beside the rule's.
+- The same model through the program was run on three sets only (§12, line 8).
+- Six rejected sets decide nothing: the promotion line asks for 30 (§5.6).
+
+The user's decisions, 2026-12-26:
+
+- The live crop judge stays today's judge. No judge is promoted.
+- The comparison is not run again on the changed question.
+- Prod goes onto the gateway with the next release (§11).
+- Dev stays on the gateway until prod has run on it without trouble.
