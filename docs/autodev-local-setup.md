@@ -35,6 +35,9 @@ Run these from a Janelia cluster submit host.
    Check with `csub probe`.
 5. **Claude login** for your account: `claude auth login`. Check:
    `csub submit --agent claude --walltime 5 --wait -- claude -p "Reply OK" --model sonnet` prints `OK`.
+   An installation can run its agent jobs on a model gateway's key in place of the login (a `gateway` block in
+   `mia.yaml`; the policy's `[agents]` table is then empty): the Administrator guide in the page's Docs tab, Run
+   agents on a gateway's key.
 6. **A GitHub repo** you can write to, to hold test issues. The default in the example config is this repo.
 
 ## Steps

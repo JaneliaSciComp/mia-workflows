@@ -22,8 +22,9 @@ sandbox_dir: ../agentic-sandbox/scripts
 # Temporal, the workflow engine. On a dev host `managed: true` makes `mia up` run a local dev server from
 # `state_dir` (SQLite: host-local disk, refused on a network fs; logs/ and bin/temporal live there too). For an
 # external Temporal, omit `managed` and `state_dir`. $TEMPORAL_ADDRESS overrides `address`. Each service names its
-# own namespace under `services`. `poll_minutes` is a round's first wait for a lock or quota someone else holds
-# (it doubles each try, up to 30 minutes) and how often mia-data looks at the snippet pull requests.
+# own namespace under `services`. `poll_minutes` is the first wait of a round's timed looks, such as a dataset round's
+# for a lock someone else holds (it doubles each try, up to 30 minutes), and how often mia-data looks at the snippet
+# pull requests. A dataset of a buffer round that waits for its turn is looked at every 30 seconds.
 temporal:
   managed: true
   state_dir: /scratch/mia/temporal
@@ -146,7 +147,7 @@ csub:
   # run_dir: /scratch/<user>
 
 # A model gateway (LiteLLM or another that speaks Anthropic's API), for agent jobs that run on a key of the gateway
-# and not on the account's Claude login. `url` is https, a host name and nothing after it. `key_file` holds the key
+# and not on the account's Claude login. `url` is https, a host name and optionally a port, with no path. `key_file` holds the key
 # (chmod 600, alone in its directory). `claude_code` is Claude Code's program, a file named `claude`, alone in its
 # directory. Both directories are outside the home directory and under a root csub lets a job mount.
 # gateway:
@@ -224,9 +225,9 @@ judge:
   review: {mode: "off"}
   # With a `gateway` block, a named judge: one request to a model with the whole evidence. `crops.by` gives the
   # crops gate of live rounds to one; left out, the judge above looks at the crops.
-  # crops: {mode: shadow, max_reworks: 1, by: astra}
+  # crops: {mode: shadow, max_reworks: 1, by: candidate}
   # judges:
-  #   astra: {model: <a name the gateway lists>}
+  #   candidate: {model: <a name the gateway lists>}
 
 # Per request, and the operator's switches (autonomous-gates spec). `pause`: `mia pause` and `mia resume` flip it;
 # every worker re-reads it before each job and a paused round stops at its next job. `quarantine_days`: a revoked
@@ -239,7 +240,7 @@ judge:
 autonomy:
   pause: false
   quarantine_days: 30
-  price_factor: 0.1
+  price_factor: 1.0
   root:
     max_usd: 100
     max_fetch_bytes: 500e9
