@@ -1949,7 +1949,38 @@ def test_retire_asks_first_and_says_what_it_does_to_this_buffer() -> None:
     assert said[3] == "Version i7-e11 stops serving." and said[4] == "Its serving version stops serving."
     assert said[5] == said[6] and said[5].startswith("No round is open: this marks the buffer retired")
     assert ["It comes off the shelf." in text for text in texts] == [False] * 5 + [True, False]
-    assert has("retire: retireConfirm,") and has("!confirm(actionConfirm(subject, action))")
+    assert has("retire: retireConfirm,") and has("askSure({ text: actionConfirm(subject, action),")
+
+
+def test_a_confirmation_is_a_dialog_of_the_page() -> None:
+    """What asks first asks in the page's own dialog: its question is the heading, each further line a paragraph,
+    the button that does nothing has the focus, and only the other one goes on. No module calls the browser's."""
+    out = run_js(
+        """
+        const body = document.body, out = [];
+        for (const step of input) {
+            body.kids = [];
+            let went = 0;
+            askSure({ text: "Retire this buffer?\\n\\nIts round ends.\\nIt can be planned again.", word: "Retire", help: "h" }, () => { went += 1; });
+            const box = body.kids[0], focused = walk(box).filter(n => n.attrs.autofocus != null).map(textOf);
+            const texts = tag => walk(box).filter(n => n.tag === tag).map(textOf);
+            box.close(step);
+            out.push({ went, focused, head: texts("h2"), said: texts("p"), buttons: texts("button"), removed: body.kids.length === 0 });
+        }
+        print(out);
+        """,
+        {"actions.js": "askSure"},
+        ["go", "stay", ""],
+    )
+    assert [seen["went"] for seen in out] == [1, 0, 0] and all(seen["removed"] for seen in out)
+    assert out[0]["head"] == ["Retire this buffer?"] and out[0]["said"] == [
+        "Its round ends.",
+        "It can be planned again.",
+    ]
+    assert out[0]["buttons"] == ["Cancel", "Retire"] and out[0]["focused"] == ["Cancel"]
+    for name, text in FILES.items():
+        if name.endswith(".js"):
+            assert not re.search(r"(?<![.\w])(confirm|alert|prompt)\(", text), name
 
 
 def test_shelving_is_offered_for_every_kind_and_asks_for_its_reason() -> None:
@@ -2438,7 +2469,9 @@ def test_steps_four_to_six_are_the_rounds_own_buttons_and_back_is_a_cancel() -> 
     assert has("...(hosts.length ? { approve_hosts: hosts, approve_for: approveFor } : {})", flow)
     assert has('{ action: "approve", revision: subject.revision, key: newKey() }', flow)
     assert has('disabled: subject.stage !== "staged" || !!subject.asked', flow)  # Approve and serve
-    assert has('sendAction(subject, { action: "cancel", key: newKey() }, redraw)', flow) and has("if (!confirm(", flow)
+    assert has('sendAction(subject, { action: "cancel", key: newKey() }, redraw)', flow) and has(
+        'stay: "Keep the round" }, () => {', flow
+    )
     assert has("droppedNotices(subject, board, redraw)", flow) and has("poolTable(version.id", flow)
     # step 4's buttons are drawn above its datasets table, in the pane
     assert has(

@@ -3561,6 +3561,15 @@ groups the subjects by status and the Buffers list shows it. Every other table s
 <p>A button with more to enter ends in an ellipsis. <i>Reject…</i> opens a dialog for the feedback and sends
 nothing until some is typed. The dialog hangs off the body, so a redraw of the view behind it keeps what was
 typed.</p>
+<h3 id="reference-an-action-that-ends-something-asks-first">An action that ends something asks first</h3>
+<p>Retire, Revoke, Cancel the round and Force stop end or drop something, so each asks first, in a dialog of the
+page (<code>askSure</code> in <code>actions.js</code>). So do a buffer's way back from a round in progress and
+<i>Plan a new version</i>.</p>
+<ul>
+<li>The question is the heading, and the text under it says what the action does where the subject stands.</li>
+<li>The button that does nothing has the focus: Enter and Escape close the dialog and send nothing.</li>
+<li>No module calls the browser's <code>confirm</code>, <code>alert</code> or <code>prompt</code>.</li>
+</ul>
 <h3 id="reference-a-datasets-page-lists-every-address-of-its-catalog-record-in-its-links-card">A dataset's page lists every address of its catalog record in its Links card</h3>
 <p>A catalog record names many addresses: the dataset's own page, papers, a download, code and files.</p>
 <p>A dataset's page lists every address of its catalog record in its Links card. The row under the name has only
