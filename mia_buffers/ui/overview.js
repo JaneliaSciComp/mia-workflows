@@ -466,10 +466,11 @@ async function fill(shown, background) {
 let loads = 0, // the loads of the Overview under way
   owed = false; // a background refresh arrived meanwhile: it runs once when they have ended
 export async function viewOverview(arg, refresh) {
-  // `arg`: the kind Needs human is narrowed to (`#overview/dataset`). A refresh keeps the sections and what is
-  // open in them: a table loads its page again unless a fold in it is open (a case under "why", a menu of
-  // actions), and the rest is filled anew. `refresh` "stream" is a background refresh, which nobody asked for
-  // (the stream, the minute): it starts no load while one is under way.
+  // `arg`: the kind Needs human is narrowed to (`#overview/dataset`). A refresh keeps the sections and loads
+  // each table's page again, and the rest is filled anew. `refresh` "stream" is a background refresh, which
+  // nobody asked for (the stream, the minute): it starts no load while one is under way, and it leaves a table
+  // as it is while a fold in it is open (a case under "why"). The redraw after a person's action loads every
+  // table, so the row that was acted on shows what it accepts now.
   const root = $("overviewBody"),
     background = refresh === "stream";
   if (background && loads) {
@@ -484,7 +485,7 @@ export async function viewOverview(arg, refresh) {
   const tables = [...root.querySelectorAll(".paged")];
   const drawn = built
     ? tables.map(box => box.loading)
-    : tables.map(box => !box.querySelector("details[open]") && box.reload());
+    : tables.map(box => !(background && box.querySelector("details[open]")) && box.reload());
   loads += 1;
   try {
     await Promise.all([fill(parts, background), ...drawn]);

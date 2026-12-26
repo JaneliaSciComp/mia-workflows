@@ -3202,7 +3202,8 @@ under way, and runs once after it.</p>
 report grows overdue by time alone, and a new one announces nothing. A refresh the stream asked for uses the cases
 last loaded while they are under a minute old.</p>
 <p>A health check's answer draws <i>System</i> again from what the page holds and asks for nothing.</p>
-<p>A redraw keeps the sections. It leaves a table or a case list alone while a fold in it is open.</p>
+<p>A redraw keeps the sections. It leaves a case list alone while a case in it is open. A refresh nobody asked for
+also leaves a table alone while a fold in it is open; the redraw after an action loads every table again.</p>
 <p>A case is one row until it is opened. Overview builds its detail then, and asks for its job records then.</p>
 <h3 id="reference-datasets">Datasets</h3>
 <p>The Datasets tab lists the catalog's datasets, prepared or not.</p>
