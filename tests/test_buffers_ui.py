@@ -2001,7 +2001,8 @@ def test_a_lifecycle_marks_the_step_a_round_is_working_at() -> None:
 
 def test_every_button_that_asks_for_something_says_what_it_does() -> None:
     """A button's tooltip says what pressing it does. Every action a stage table offers has one (a buffer's go,
-    edit, revoke and dropped have controls of their own, which carry theirs), and so has every other such button."""
+    edit, revoke, dropped and retry have controls of their own, which carry theirs), and so has every other such
+    button."""
     from mia_buffers.config import PREP_STAGE_ACTIONS
     from mia_buffers.config import STAGE_ACTIONS as BUFFER_ACTIONS
     from mia_data.config import STAGE_ACTIONS as DATASET_ACTIONS
@@ -2011,12 +2012,13 @@ def test_every_button_that_asks_for_something_says_what_it_does() -> None:
         " Object.keys(BUTTON_HELP)]);",
         {"actions.js": "ACTION_HELP, BUTTON_HELP"},
     )
-    own_control = {"buffer": {"go", "revoke", "dropped", "edit"}}
+    own_control = {"buffer": {"go", "revoke", "dropped", "retry", "edit"}}
     for kind, table in (("dataset", DATASET_ACTIONS), ("buffer", BUFFER_ACTIONS), ("prep", PREP_STAGE_ACTIONS)):
         offered = set().union(*(actions for _, actions in table.values())) - own_control.get(kind, set())
         assert offered <= set(covered[kind]), (kind, offered - set(covered[kind]))
     assert has("title: actionHelp(subject, action)")
-    assert {"save", "saveChanges", "plan", "dropped", "revokeTicked", "retry", "prepare", "sendReject"} <= set(keys)
+    wanted = {"save", "saveChanges", "plan", "dropped", "tryAgain", "revokeTicked", "retry", "prepare", "sendReject"}
+    assert wanted <= set(keys)
     for key in keys:
         assert has(f"title: BUTTON_HELP.{key}"), key
 
@@ -2434,6 +2436,12 @@ def test_the_source_step_counts_every_dataset_that_is_not_on_disk() -> None:
     # a row that waits for a host names it as data, and the page links the host's page from that
     pool = squeezed(FILES["buffers.js"])
     assert has('cell: x => (x.host ? el("span", {}, x.reason, " · ", hostLink(x.host)) : x.reason || "")', pool)
+    # a failed row of the round's own version whose job left a record can be sent back: the retry names both
+    assert has('again && x.job && x.status === "failed" ? el("span", {}, job, " ", tryAgain(x, again)) : job', pool)
+    flow = squeezed(FILES["flow.js"])
+    assert has('shown.live && subject.actions.includes("retry")', flow)
+    assert has('{ action: "retry", record: row.record, job: row.job, key: newKey() }', flow)
+    assert not has("poolTable(id, levelsKey, ", pool)  # a version's own page shows the rows and offers nothing
     assert "6 waiting for their turn, 3 waiting" in bare and none == ""
 
 

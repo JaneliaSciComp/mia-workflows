@@ -32,6 +32,11 @@ RETRY_WAITS = (60, 360, 1440, 4320, 10080)  # minutes before a dataset's next at
 HOST_RESTS = "{host} rests: its jobs have given up on it since {since}"
 GAVE_UP = "attempt {tried} gave up on {host} ({outcome}); attempt {next} is due {due}"
 CAP_WAITS = "root budget: {cap}; attempt {next} is due {due}"
+SENT_BACK = "sent back to be staged again: attempt {next} is due now"
+# why a round does not stage a dataset again that a `retry` names
+NO_RETRIES = "the round of this version began before the harness kept a job's blocks, and stages no dataset again"
+NOT_FAILED = "the dataset is not `failed` in this version"
+OTHER_JOB = "another job of the dataset has failed since the one that was named"
 
 
 def clock(epoch_s: float) -> str:
@@ -736,6 +741,13 @@ def stage_name(rebuild: int = 0, attempt: int = 0) -> str:
     """What names one stage job of a dataset among its round's: `stage`, with the rebuild and the attempt it
     is, where it is one (`stage1`, `stagea2`, `stage1a2`)."""
     return "stage" + (str(rebuild) if rebuild else "") + (f"a{attempt}" if attempt else "")
+
+
+def stage_dir(record: str, rebuild: int = 0, attempt: int = 0) -> str:
+    """The name of the workspace of one stage job of a dataset among its round's: a rebuild has its own, and so
+    has each attempt after the first (`stage-<record>-r<n>-a<m>`). The address of the job's record ends with
+    it."""
+    return f"stage-{record}" + (f"-r{rebuild}" if rebuild else "") + (f"-a{attempt}" if attempt else "")
 
 
 def job_key(issue: int, round_id: str, record: str, rebuild: int = 0, attempt: int = 0) -> str:

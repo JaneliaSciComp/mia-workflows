@@ -930,7 +930,14 @@ async function sourceStep(pane, subject, redraw, wanted) {
       ? card(
           "The datasets of this version",
           "One row per dataset of the plan: on disk (servable), staging, blocked by quota, waiting for its files, its host or its next attempt, or failed with the reason and its job.",
-          poolTable(version.id, levelsKeyOf(version)),
+          poolTable(
+            version.id,
+            levelsKeyOf(version),
+            // the round's own version: a failed dataset can be sent back to be staged again
+            shown.live && subject.actions.includes("retry")
+              ? row => sendAction(subject, { action: "retry", record: row.record, job: row.job, key: newKey() }, redraw)
+              : null,
+          ),
         )
       : el("div", { class: "empty" }, "Sourcing has not started."),
   );

@@ -244,6 +244,7 @@ CROSSES: dict[str, Any] = {
     "degraded.signal.records": lambda: NAMES[:SIGNAL_RECORDS],
     "revoked.signal.records": lambda: NAMES[:SIGNAL_RECORDS],
     "revoked.signal.volumes": "the keeper names none",
+    "retry.asked": "three names: a dataset, a job's address and a version",
     # cut to fit
     "staged_summary.return.reasons": summary_reasons,
     "staged_summary.return.waiting": "empty in the answer: the workflow fills it",

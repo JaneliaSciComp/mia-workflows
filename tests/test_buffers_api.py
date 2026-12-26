@@ -3231,6 +3231,47 @@ def test_files_are_in_place_is_refused_while_a_copy_is_still_writing(tmp_path):
     assert act(s, SPEC_ACTIONS, {"action": "dropped", "record": "../x"})[0] == 422
 
 
+def test_a_retry_names_a_failed_dataset_of_the_round_and_the_job_that_failed(tmp_path):
+    """Spec stage-retries §5.5: `retry` is accepted where a round's datasets are staged and sends one dataset
+    back. It names the dataset and the job that failed; buffer-api refuses one for a row that is not `failed`
+    and one that names another job than the row's: a diagnosis of the first attempt may arrive after the
+    dataset was sent back and failed again, and a board row does not move the buffer's revision."""
+    s, gateway = _acting(tmp_path)
+    number = act(s, "/specs", {"spec": SPEC_TEXT})[1]["subject"]["number"]
+    go = act(s, SPEC_ACTIONS, {"action": "go"})[1]
+    buffer, job = f"i{number}-e{go['id']}", f"issue-{number}/round/stage-rec-a"
+    retry = {"action": "retry", "record": "rec-a", "job": job}
+    _stage(s, "buffer", number, "plan-review")
+    assert act(s, SPEC_ACTIONS, retry)[0] == 409  # nothing is staged there
+    _stage(s, "buffer", number, "staged")
+    assert act(s, SPEC_ACTIONS, {"action": "retry", "record": "rec-a"})[0] == 422  # which job?
+    assert act(s, SPEC_ACTIONS, {"action": "retry", "job": job})[0] == 422  # which dataset?
+    status, out, _ = act(s, SPEC_ACTIONS, retry)
+    assert status == 409 and "not in the pool" in out["error"]
+    s.ledger.put_buffer_dataset(buffer, "rec-a", "servable", job=job)
+    status, out, _ = act(s, SPEC_ACTIONS, retry)
+    assert status == 409 and "`rec-a` is `servable`" in out["error"] and "only a failed dataset" in out["error"]
+    s.ledger.put_buffer_dataset(buffer, "rec-a", "failed", "raw 0: the reader raised", job=job + "-a1")
+    status, out, _ = act(s, SPEC_ACTIONS, retry)
+    assert status == 409 and "failed again since, in another job" in out["error"]
+    sent = len(gateway.sent)
+    again = {**retry, "job": job + "-a1", "key": "page/1"}
+    status, action, _ = act(s, SPEC_ACTIONS, again)
+    asked = {"record": "rec-a", "job": job + "-a1", "buffer": buffer}
+    assert status == 202 and action["payload"] == asked and action["actor"] == "page"
+    assert gateway.sent[sent:] == [("buffer", number, "retry", ["rec-a", job + "-a1", buffer])]
+    s.ledger.put_buffer_dataset(buffer, "rec-a", "waiting-retry", "sent back")  # the workflow's answer
+    assert act(s, SPEC_ACTIONS, again)[0] == 202 and len(gateway.sent) == sent + 1  # the same click, sent once
+    assert s._asking("buffer", number) is None  # the dataset's row is its answer: nothing stays asked
+    for stage in ("sourcing", "serving"):
+        _stage(s, "buffer", number, stage)
+        s.ledger.put_buffer_dataset(buffer, "rec-a", "failed", "boom", job=job + stage)
+        assert act(s, SPEC_ACTIONS, {**retry, "job": job + stage})[0] == 202, stage
+    gateway.running = False
+    s.ledger.put_buffer_dataset(buffer, "rec-a", "failed", "boom", job=job)
+    assert act(s, SPEC_ACTIONS, retry)[0] == 503  # no workflow runs: nothing would stage it
+
+
 def test_stop_terminates_the_run_retires_the_subjects_buffers_and_says_what_it_leaves(tmp_path):
     s, gateway = _acting(tmp_path)
     number = act(s, "/specs", {"spec": SPEC_TEXT})[1]["subject"]["number"]

@@ -862,7 +862,13 @@ class Mocks(Held):
 
         @activity.defn(name="fail_positions")
         async def fail_positions(
-            issue: int, round_id: str, buffer_id: str, positions: list[int], reason: str, unregister: bool = True
+            issue: int,
+            round_id: str,
+            buffer_id: str,
+            positions: list[int],
+            reason: str,
+            unregister: bool = True,
+            attempt: int = 0,
         ) -> None:
             """By position, as the worker's: recorded as the `unregister_volumes` and the entries it comes to."""
             rec("fail_positions", len(positions), reason)
@@ -872,7 +878,7 @@ class Mocks(Held):
                     await unregister_volumes(buffer_id, record)
                 if reason:
                     self.put_row(record, "failed", reason, None)
-                    await comment(issue, f"`{record}` failed: {reason}", f"dataset {round_id} {record} failed")
+                    await comment(issue, f"`{record}` failed: {reason}", failed_marker(round_id, record, attempt))
 
         @activity.defn(name="fail_superseded")
         async def fail_superseded(buffer_id: str, records: list[str], reason: str) -> None:
@@ -5375,3 +5381,87 @@ async def test_replay_buffer_history_retry(recorder):
             RETRY_HISTORY.write_text(await history_of(recorder, h, h.first_run_id))
     history = WorkflowHistory.from_json("buffers-retry", RETRY_HISTORY.read_text())
     await Replayer(workflows=[MiaBuffer]).replay_workflow(history)
+
+
+BOOM = StageResult(False, 0, ["raw 0: the reader raised"])
+
+
+def fails_once(**more) -> Mocks:
+    """A round whose datasets retry, in which the first stage job of `b` fails for a reason of its own."""
+    return Mocks(
+        plan=TWO, retries=True, states={"stage-b": ("EXIT", 1)}, stage={"b": [BOOM, StageResult(True, 1)]}, **more
+    )
+
+
+async def test_a_retry_sends_a_failed_dataset_of_a_version_that_serves_back_to_be_staged(env):
+    """A stage job that failed for a reason of its own leaves its dataset `failed`: no attempt follows by
+    itself. A `retry` that names the dataset and the job that failed makes its row `waiting-retry` under its
+    next attempt, due at once: it is staged beside the serving, in a job of its own, and joins the version.
+    Revoked later, it fails under an entry of its own, beside the one of the attempt that failed."""
+    m = fails_once()
+    async with started(env, m, signal="go") as h:
+        await ready(h, m)
+        failed = dataset(await h.query(MiaBuffer.status), "b")
+        await h.signal(MiaBuffer.retry, ["b", "buffer/i7-e11/stage-b", "i7-e11"])
+        await row_when(h, "b", lambda row: row.status == "servable")
+        await settled(h, m)
+        await still_serves(h, m, "91")
+        state = await h.query(MiaBuffer.status)
+        await h.signal(MiaBuffer.revoked, RevokedSignal(["b"], ["b/v0.zarr"], "quarantined: b/v0.zarr", "i7-e11"))
+        await row_when(h, "b", lambda row: row.status == "failed")
+        await settled(h, m)
+    assert entries(m, "b") == ["failed", "servable", "failed a1"]
+    assert (failed.status, failed.attempts) == ("failed", 0)
+    assert dataset(state, "b").attempts == 1 and state.stage == "serving"
+    keys = [args[0] for args in m.of("submit") if args[1].record == "b"]
+    assert keys == [job_key(7, "i7-e11", "b"), job_key(7, "i7-e11", "b", 0, 1)]
+    assert not [args for args in m.of("comment") if args[1].startswith("retry ")]
+
+
+async def test_a_retry_at_the_staged_gate_is_worked_by_the_pass_and_a_second_one_for_the_same_job_is_not(env):
+    """At the gate the pass works the dataset that was sent back, in the place of the task that ended when it
+    failed. A diagnosis of the first attempt may arrive after a person sent the dataset back: its retry names
+    a job the dataset has left behind, changes nothing and gets an entry that says so."""
+    m = fails_once()
+    async with started(env, m, signal="go") as h:
+        await idle(h, m, "staged")
+        await h.signal(MiaBuffer.retry, ["b", "buffer/i7-e11/stage-b", "i7-e11"])
+        await row_when(h, "b", lambda row: row.status == "servable")
+        await h.signal(MiaBuffer.retry, ["b", "buffer/i7-e11/stage-b", "i7-e11"])  # the same job, again
+        await settled(h, m)
+        await h.signal(MiaBuffer.retry, ["b", "buffer/i7-e9/stage-b", "i7-e9"])  # of a round that is over
+        await settled(h, m)
+        state = await h.query(MiaBuffer.status)
+    assert statuses(state) == ["servable", "servable"] and dataset(state, "b").attempts == 1
+    assert len([args for args in m.of("submit") if args[1].record == "b"]) == 2
+    said = [args for args in m.of("comment") if args[1].startswith("retry ")]
+    assert [args[1] for args in said] == ["retry b buffer/i7-e11/stage-b"]
+    assert said[0][0] == "`b` is not staged again: the dataset is not `failed` in this version."
+
+
+async def test_a_retry_that_names_another_job_than_the_rows_failed_one_is_not_carried_out(env):
+    """Spec stage-retries §5.5: a dataset that was sent back and failed again, for another reason, is not sent
+    back by a retry about its first job. A round that stages nothing again says that."""
+    m = Mocks(plan=TWO, retries=True, states={"stage-b": ("EXIT", 1), "stage-b-a1": ("EXIT", 1)}, stage={"b": BOOM})
+    async with started(env, m, signal="go") as h:
+        await ready(h, m)
+        await h.signal(MiaBuffer.retry, ["b", "buffer/i7-e11/stage-b", "i7-e11"])
+        await row_when(h, "b", lambda row: row.status == "failed" and row.attempts == 1)
+        await settled(h, m)
+        await h.signal(MiaBuffer.retry, ["b", "buffer/i7-e11/stage-b", "i7-e11"])  # the first job's, late
+        await settled(h, m)
+        state = await h.query(MiaBuffer.status)
+    assert dataset(state, "b").attempts == 1 and entries(m, "b") == ["failed", "failed a1"]
+    said = [args[0] for args in m.of("comment") if args[1].startswith("retry ")]
+    assert said == ["`b` is not staged again: another job of the dataset has failed since the one that was named."]
+    old = Mocks(plan=TWO, states={"stage-b": ("EXIT", 1)}, stage={"b": BOOM})
+    async with started(env, old, signal="go") as h:
+        await ready(h, old)
+        await h.signal(MiaBuffer.retry, ["b", "buffer/i7-e11/stage-b", "i7-e11"])
+        await settled(h, old)
+        state = await h.query(MiaBuffer.status)
+    assert dataset(state, "b").status == "failed" and len(old.of("submit")) == 2
+    assert [args[0] for args in old.of("comment") if args[1].startswith("retry ")] == [
+        "`b` is not staged again: the round of this version began before the harness kept a job's blocks, and "
+        "stages no dataset again."
+    ]

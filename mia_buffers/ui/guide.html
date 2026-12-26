@@ -597,6 +597,12 @@ and record the shortfall. Meeting a percentage alone does not establish scientif
   after your approval. Such rows count on neither side, and you do not have to act on them.
 </p>
 <p>
+  A dataset that <b>failed</b> for another reason stays failed. Its row links the job, which says why. Once
+  the cause is over, <b>Try again</b> beside the job stages the dataset again in a new job, which goes on from
+  what the failed one fetched. The repair agent presses it for you when its diagnosis says that the failure
+  was passing.
+</p>
+<p>
   Set <code>ready.finished_weight</code> to 1 to wait until no record is being staged or waiting for a job slot,
   <b>not</b> to require every record. Check the Source rows for any outstanding waits.
 </p>

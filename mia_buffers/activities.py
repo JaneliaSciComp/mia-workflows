@@ -156,6 +156,7 @@ from .models import (
     job_key,
     lock_owner,
     retry_minutes,
+    stage_dir,
     turn_key,
     unpack,
 )
@@ -423,18 +424,26 @@ class Activities:
     @mia_permanent_errors
     @heartbeats
     async def fail_positions(
-        self, issue: int, round_id: str, buffer_id: str, positions: list[int], reason: str, unregister: bool = True
+        self,
+        issue: int,
+        round_id: str,
+        buffer_id: str,
+        positions: list[int],
+        reason: str,
+        unregister: bool = True,
+        attempt: int = 0,
     ) -> None:
         """The datasets at `positions` leave the buffer's registration, and each fails for `reason` with its
         board row and its entry. Without a reason only the volumes leave: the row and the entry say why
         already. Without `unregister` the volumes stay: the datasets were refused their jobs, and what a
-        buffer holds of them from before is as it was."""
+        buffer holds of them from before is as it was. `attempt`: the attempt each of them was staged on,
+        which its entry names."""
         pool = self._pool(round_id).pool
         records = [pool[at].record for at in positions]
         if unregister:
             await self._unregister(buffer_id, set(records))
         for record in records if reason else []:
-            await self._dataset_failed(StageOf(issue, round_id, buffer_id, "", record), reason)
+            await self._dataset_failed(StageOf(issue, round_id, buffer_id, "", record, attempt=attempt), reason)
 
     @activity.defn(name="fail_superseded")
     @mia_permanent_errors
@@ -710,9 +719,8 @@ class Activities:
 
     def _stage_workspace(self, issue: int, round_id: str, record: str, rebuild: int = 0, attempt: int = 0) -> Path:
         """The workspace of the record's stage job in the round; a rebuild has its own, and so has each
-        attempt after the first (`stage-<record>-r<n>-a<m>`)."""
-        name = f"stage-{record}" + (f"-r{rebuild}" if rebuild else "") + (f"-a{attempt}" if attempt else "")
-        return self._round_workspace(issue, round_id) / name
+        attempt after the first (`stage_dir`)."""
+        return self._round_workspace(issue, round_id) / stage_dir(record, rebuild, attempt)
 
     def _blocks(self, issue: int, round_id: str, record: str) -> str:
         """The directory a stage job of the record keeps its blocks in, the same for every attempt in the

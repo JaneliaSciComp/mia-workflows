@@ -365,6 +365,7 @@ class ActionBody(_Strict):
         "revoke",
         "retire",
         "dropped",
+        "retry",
         "cancel",
         "stop",
         "shelve",
@@ -384,7 +385,8 @@ class ActionBody(_Strict):
     spec: str | None = None
     plan_first: bool = False  # a buffer's go: stop at the plan and wait for an approve before staging anything
     records: list[str] = []  # a buffer's revoke: the records that leave it
-    record: str | None = None  # dropped: the dataset whose files are in place
+    record: str | None = None  # dropped: the dataset whose files are in place; retry: the one to stage again
+    job: str | None = None  # retry: the address of the record of the stage job that failed
     approve_hosts: list[str] = []  # a start action: hosts the run needs that the person checked (spec host-approval §5)
     approve_for: Literal["datasets", "all"] = "datasets"  # approve_hosts: for the run's datasets that need them, or all
 
@@ -1858,9 +1860,8 @@ class BufferService:
             elif is_now == status or waits:  # a buffer may wait for files while working
                 view = self._subject_view(row, holds, repairs)
                 if "dropped" in view["actions"]:
-                    # the round's buffer has the id of the go that started it
-                    gos = [a for a in self.ledger.actions("buffer", view["number"]) if a["action"] == "go"]
-                    board = self.ledger.buffer_datasets(f"i{view['number']}-e{gos[-1]['id']}") if gos else []
+                    buffer = self._round_buffer(view["number"])
+                    board = self.ledger.buffer_datasets(buffer) if buffer else []
                     if drops := [row["record"] for row in board if row["status"] == "waiting-drop"]:
                         view = {**view, "drops": drops}
                 if view["status"] == status or view.get("drops"):
@@ -2347,7 +2348,41 @@ class BufferService:
             payload = {"records": parsed.records}
         if parsed.action == "dropped":
             payload = {"record": self._dropped_record(subject, parsed)}
+        if parsed.action == "retry":
+            payload = self._retried(subject, parsed)
         return self._act_on(subject, parsed, actor, payload, needed)
+
+    def _round_buffer(self, number: int) -> str | None:
+        """The id of the version the buffer's newest round made: a round's buffer has the id of the go that
+        started it."""
+        gos = [action for action in self.ledger.actions("buffer", number) if action["action"] == "go"]
+        return f"i{number}-e{gos[-1]['id']}" if gos else None
+
+    def _retried(self, subject: dict, parsed: ActionBody) -> dict:
+        """What a `retry` names: a dataset whose row on the board of the buffer's round is `failed`, and the
+        job that failed, by the address of its record. A diagnosis of one attempt may arrive after a person
+        sent the dataset back and its next attempt failed for another reason, and a board row does not move
+        the buffer's revision: so the job says which failure is meant, and a retry that names another than
+        the row's is refused."""
+        record, job = parsed.record or "", parsed.job or ""
+        if not RECORD_ID_RE.fullmatch(record) or not job:
+            raise HttpError(422, "`retry` names the dataset to stage again and the job that failed: `record`, `job`")
+        self._accepts(subject, parsed)
+        buffer = self._round_buffer(subject["number"])
+        if parsed.key and (seen := self.ledger.action_by_key(parsed.key)) is not None and seen["state"] == "sent":
+            return seen["payload"]  # the same retry again: its row has moved on since
+        board = self.ledger.buffer_datasets(buffer) if buffer else []
+        row = next((row for row in board if row["record"] == record), None)
+        if row is None or row["status"] != "failed":
+            status = f"`{row['status']}`" if row else "not in the pool"
+            raise HttpError(
+                409, f"`{record}` is {status} in {buffer or 'this buffer'}: only a failed dataset is tried again"
+            )
+        if row["job"] != job:
+            raise HttpError(
+                409, f"`{record}` failed again since, in another job: this retry is about one it has left behind"
+            )
+        return {"record": record, "job": job, "buffer": buffer}
 
     def _edit(self, subject: dict, parsed: ActionBody, actor: str) -> Response:
         """An `edit`: the buffer's definition becomes the `spec` sent with it, and its name the name in that text.
@@ -2699,6 +2734,10 @@ class BufferService:
             elif parsed.action == "dropped":  # the workflow's plain `dropped(record)`
                 if not self.dispatcher.signal_running(kind, number, "dropped", payload["record"]):
                     raise DispatchError("no workflow is running for it")
+            elif parsed.action == "retry":  # the workflow's `retry([record, job, buffer])`
+                asked = [payload["record"], payload["job"], payload["buffer"]]
+                if not self.dispatcher.signal_running(kind, number, "retry", asked):
+                    raise DispatchError("no workflow is running for it")
             elif parsed.action == "stop":  # a terminate needs no replay: it also ends a run nondeterminism froze
                 reason = f"stopped from the page (action {action['id']})"
                 running = self.dispatcher.terminate(kind, number, reason, parsed.run)
@@ -2725,8 +2764,9 @@ class BufferService:
             self.changes.announce(kind, number)
             return 503, {"error": f"not delivered: {error}", "action": failed}, {}
         sent = self.ledger.settle_action(action["id"], "sent", entry=_action_entry(action))
-        if parsed.action == "stop" or not running:
-            self._asked.pop((kind, number), None)  # the service answers these itself, just below
+        if parsed.action in ("stop", "retry") or not running:
+            # the service answers these itself, just below; a retry is answered by the dataset's row
+            self._asked.pop((kind, number), None)
         if parsed.action == "stop":
             self._stop(subject, action, running)
         elif not running:

@@ -2068,6 +2068,24 @@ whose host takes jobs again, is staged beside the serving and joins the version 
 <li>A <code>retire</code>, a <code>cancel</code> and a new <code>go</code> abandon them, as they abandon every
 dataset that waits.</li>
 </ul>
+<p><b>A failed dataset is sent back with <code>retry</code>.</b> A stage job that failed for another reason
+leaves its dataset <code>failed</code>, and no attempt follows by itself. The action <code>retry</code> of the
+buffer stages such a dataset again, at <code>sourcing</code>, <code>staged</code> and <code>serving</code>:</p>
+<ul>
+<li>It names the dataset (<code>record</code>) and the job that failed (<code>job</code>, the address of the
+job's record, as the board's row has it).</li>
+<li>buffer-api refuses a retry for a row that is not <code>failed</code> on the board of the buffer's round, and
+one that names another job than the row's. A diagnosis of one attempt may arrive after a person sent the
+dataset back and its next attempt failed for another reason, and a board row does not move the buffer's
+revision: the job says which failure is meant.</li>
+<li>The workflow makes the row <code>waiting-retry</code> under its next attempt, due at once
+(<code>_send_back</code>), and the dataset is worked like any that waits for an attempt. It checks the same
+again on its own row, and a retry it does not carry out gets a timeline entry that says why. A round that
+stages no dataset again says so.</li>
+<li>The page offers it as <i>Try again</i> beside the job of a failed row, on the version the round works on.
+The repair agent sends it for a failed stage whose cause may be over
+(<a href="#reference-a-failed-stage">A failed stage</a>).</li>
+</ul>
 <p><b>A cap of the root.</b> A cap that ends a root's work (<code>max_jobs</code>, <code>max_fetch_bytes</code>,
 <code>max_days</code>) fails a dataset on its first attempt. It does not fail one that has an attempt behind it:
 that dataset stays <code>waiting-retry</code>, its reason names the cap, and it asks again after its next wait.
@@ -3014,11 +3032,20 @@ the artifact was left (<code>left</code>) with a cause other than <code>passing<
 <p>A case that ended before it had a diagnosis does not keep the pass from looking at a new failed job of the
 artifact.</p>
 <p>The agent always diagnoses the case (<code>STAGE_QUESTION</code>, <code>write_stage_evidence</code>,
-<code>reduce_stage_outcome</code>). It reads the board again before the diagnosis and before a <code>go</code>. It
-sends a <code>go</code> only for the cause <code>data</code>, with a note.</p>
-<p>The <code>leave</code> step ends a case that runs nothing. The case ends <code>resolved</code> for the causes
-<code>passing</code> and <code>definition</code>, else <code>dropped</code>. So a dataset at <code>done</code>
-never reads <code>needs human</code> for it.</p>
+<code>reduce_stage_outcome</code>). It reads the board again before the diagnosis and before a <code>go</code> or
+a <code>retry</code>. What follows the diagnosis depends on its cause:</p>
+<ul>
+<li><code>data</code>, with a note: a <code>go</code> to the dataset, which is reworked.</li>
+<li><code>passing</code> or <code>service</code>: the same job may pass now. The agent sends the dataset's buffer a
+<code>retry</code> that names the record and the job the case is about (<a
+href="#reference-a-dataset-that-is-staged-again">A dataset that is staged again</a>), and the case ends
+<code>resolved</code>. The retry is a step that starts work, so the limit of remedies a dataset in seven days
+counts it.</li>
+<li><code>definition</code>: nothing is run, and the case ends <code>resolved</code>.</li>
+<li>any other: nothing is run, and the case ends <code>dropped</code>.</li>
+</ul>
+<p>The <code>leave</code> step ends a case that asks nothing of the dataset. So a dataset at <code>done</code>
+never reads <code>needs human</code> for a failed stage.</p>
 <p>A <code>go</code> nothing took up in 2 h drops the case. A <code>go</code> whose round started and stopped ends
 the case <code>gave-up</code>.</p>
 <p>The round that <code>go</code> starts is the rework. Its debugger finds the repair agent's entry in the timeline.
@@ -3256,7 +3283,7 @@ being served;</li>
 <li>the newest.</li>
 </ol>
 <p>Only the version the stage is about carries the round's buttons: <i>Run: stage</i>, <i>Approve and serve</i>, the
-cancel, <i>Files are in place</i>, <i>Revoke</i> and <i>Plan a new version</i>.</p>
+cancel, <i>Files are in place</i>, <i>Try again</i>, <i>Revoke</i> and <i>Plan a new version</i>.</p>
 <p>Any other version opens as far as its own state reached (<code>versionReach</code>). That is Serve when it
 serves, Source when it was registered, else Plan.</p>
 <h3 id="reference-the-define-step-of-a-buffers-page">The Define step of a buffer's page</h3>
@@ -3313,7 +3340,8 @@ shows.</p>
 (<code>restLine</code>). That line stands over a bar of the datasets on disk and, in the warning colour, the
 failed ones.</p>
 <p>The step then lists the version's datasets (<code>poolTable</code>), as the version's page does too. A settled
-row links its job's record. The step offers <i>Files are in place</i>.</p>
+row links its job's record. The step offers <i>Files are in place</i>, and <i>Try again</i> beside the job of a
+failed row.</p>
 <p><i>Serve</i> shows its buttons, then the version's id, the line a training script pastes and the version's
 included datasets (<code>includedCard</code>).</p>
 <p>The included datasets come from <code>/buffers/&lt;id&gt;/datasets?included=1</code>. They are the rows that are
@@ -3735,15 +3763,16 @@ saved set revokes it and starts rework.</p>
 <li><i>Continue</i>, <i>Plan a new version</i> and <i>Stage again</i> send go.</li>
 <li><i>Run: stage</i> and <i>Approve and serve</i> both send approve, at different stages.</li>
 <li><i>Files are in place</i> sends dropped.</li>
+<li><i>Try again</i>, on a failed dataset's row, sends retry.</li>
 <li><i>Retire</i> ends all versions.</li>
 </ul>
 <table data-stages="buffer"><thead><tr><th>Stage</th><th>Phase</th><th>Base actions</th></tr></thead><tbody>
 <tr><td>new</td><td>not started</td><td>edit, go, retire</td></tr>
 <tr><td>planning</td><td>working</td><td>cancel, retire, stop</td></tr>
 <tr><td>plan-review</td><td>waiting</td><td>approve, cancel, go, retire, stop</td></tr>
-<tr><td>sourcing</td><td>working</td><td>cancel, dropped, retire, stop</td></tr>
-<tr><td>staged</td><td>waiting</td><td>approve, cancel, dropped, go, retire, stop</td></tr>
-<tr><td>serving</td><td>done</td><td>dropped, go, retire, revoke, stop</td></tr>
+<tr><td>sourcing</td><td>working</td><td>cancel, dropped, retire, retry, stop</td></tr>
+<tr><td>staged</td><td>waiting</td><td>approve, cancel, dropped, go, retire, retry, stop</td></tr>
+<tr><td>serving</td><td>done</td><td>dropped, go, retire, retry, revoke, stop</td></tr>
 <tr><td>retired</td><td>done</td><td>edit, go</td></tr>
 <tr><td>stopped</td><td>stopped</td><td>edit, go, retire</td></tr>
 <tr><td>cancelled</td><td>done</td><td>edit, go, retire</td></tr>

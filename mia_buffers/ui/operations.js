@@ -245,6 +245,7 @@ export const STEP_WORDS = {
   kill_jobs: "end the round's cluster jobs",
   go: "run it again from the beginning",
   resume: "resume it",
+  retry: "stage it again in its buffer",
   leave: "leave the dataset as it is",
   recheck: "tell the request to look at its datasets again",
   terminate: "terminate the run",

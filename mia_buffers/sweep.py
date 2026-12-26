@@ -932,9 +932,12 @@ class Sweep:
     async def _do(self, case: dict, step: dict, timeline: dict | None) -> str | None:
         """Carry one step out: what was done, or None when it is not possible yet. Refused: it never will be."""
         do = step["do"]
-        if case["rule"] == STAGE_FAILED and (do == "go" or (do == "diagnose" and "diagnosis_job" not in case["data"])):
+        first = do == "diagnose" and "diagnosis_job" not in case["data"]
+        if case["rule"] == STAGE_FAILED and (do in ("go", "retry") or first):
             if not await self._row_stands(case):
                 raise Refused("the round it failed in is over")
+        if do == "retry":
+            return await self._retry(case)
         if do in ACTIONS:
             assert timeline is not None
             return await self._act(case, step, timeline)
@@ -1015,6 +1018,27 @@ class Sweep:
         data["went"] = {"revision": subject["revision"], "at": self.now}  # the outcome is judged once it moved
         return f"action {action['id']}"
 
+    async def _retry(self, case: dict) -> str:
+        """Ask the buffer of a failed stage's case to stage the dataset again: a `retry` as `repair` that names
+        the record and the job the case is about. buffer-api refuses it once the row is another job's, so a
+        diagnosis never sends back a failure the dataset has left behind."""
+        data = case["data"]
+        versions = await self._ask(self.registry.buffers, record=case["key"])
+        spec = next((version["spec"] for version in versions if version["id"] == data["buffer"]), None)
+        if spec is None:
+            raise Refused("the round it failed in is over")
+        fields = {"key": f"repair/{case['id']}/{len(data['steps'])}", "actor": REPAIR}
+        path = ACTION_PATHS["buffer"].format(key=spec)
+        try:
+            action = await self._ask(
+                self.registry.send_action, path, "retry", record=case["key"], job=data["job"], **fields
+            )
+        except RegistryError as error:
+            if error.status in (409, 422):
+                raise Refused(error.message) from None
+            raise
+        return f"action {action['id']}"
+
     async def _diagnose(self, case: dict, timeline: dict) -> str | None:
         """The diagnosis of one case (spec §4.6), over two or more passes: reserve its cost against the day's
         budget, write the evidence and submit the job; once the job is over, read its answer, keep the steps
@@ -1075,11 +1099,13 @@ class Sweep:
         text = kept["needs"] or "the diagnosis proposes no remedy"
         said = f"Diagnosis ({kept['cause']}): {kept['diagnosis']}"
         needs: list[dict] = []
-        if stage_case:  # a go with its note, or the dataset left as it is (spec stage-failure-repair §5.4)
+        if stage_case:  # a go with its note, the stage run again, or the dataset left as it is
+            leave = {"do": "leave", "state": "resolved", "text": kept["diagnosis"]}  # the diagnosis is its note
             if plan:
                 said += " Doing: run it again from the beginning."
-            elif kept["cause"] in ("passing", "definition"):
-                leave = {"do": "leave", "state": "resolved", "text": kept["diagnosis"]}  # the diagnosis is its note
+            elif kept["cause"] in ("passing", "service"):  # the same job may pass now: its buffer stages it again
+                plan, said = [{"do": "retry"}, leave], said + " Doing: stage it again in its buffer."
+            elif kept["cause"] == "definition":
                 plan, said = [leave], said + " Nothing is run."
             else:
                 plan, said = [{"do": "leave", "state": "dropped", "text": text}], f"{said} What it would take: {text}"
