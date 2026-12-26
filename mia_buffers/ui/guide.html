@@ -600,7 +600,12 @@ and record the shortfall. Meeting a percentage alone does not establish scientif
   A dataset that <b>failed</b> for another reason stays failed. Its row links the job, which says why. Once
   the cause is over, <b>Try again</b> beside the job stages the dataset again in a new job, which goes on from
   what the failed one fetched. The repair agent presses it for you when its diagnosis says that the failure
-  was passing.
+  was passing or was the installation's own. A failed row with no job has nothing to try again: the next version
+  of the buffer stages that dataset.
+</p>
+<p>
+  A version stages its datasets again when its round began on a harness that keeps what a job fetched. On an
+  older version, <b>Try again</b> leaves an entry that says so, and a new version stages the dataset.
 </p>
 <p>
   Set <code>ready.finished_weight</code> to 1 to wait until no record is being staged or waiting for a job slot,
@@ -907,9 +912,11 @@ current versions. On a request this also repeats work for prepared records.</li>
 </p>
 <p>
   The <b>reliable</b> column says how a host has answered over the last seven days, as one percentage: the share
-  of the requests sent to it that it answered. A request the host dropped, refused, timed out on or answered with
-  a server error counts against it. A request it answered with "try again later" or "not found" does not: the
-  host was there. A host with fewer than 20 requests in the week has no figure. The same figure is on the Hosts
+  of the attempts sent to it that it answered. A request that is tried again counts once for each try. An attempt
+  the host dropped, refused, timed out on or answered with a server error counts against it. One it answered with
+  "try again later" or "not found" does not: the host was there. A host with fewer than 20 attempts in the week
+  has no figure. Beside the figure, <b>given up</b> counts the requests of the week that were never served,
+  however often they were tried. The same figure is on the Hosts
   page, on a host's own page with one figure for each day, in the dialog that asks which hosts to approve, and
   under a buffer's plan, where the hosts of the plan's datasets are listed with the least reliable first. The
   figure informs you. Nothing is planned, started or held back by it.

@@ -1009,8 +1009,9 @@ and <code>P</code> for the patch:</p>
 throughput guarantees. Compare like-for-like crops, channels, labels, cache contents and concurrency.</p>
 <h3 id="architecture-reads">Reading the source</h3>
 <ul>
-<li><p><b>Nothing is transferred ahead of a read.</b> A reader reads by range, in 1 MiB blocks kept in the job's
-workspace. It takes a file whole only where ranges will not do.</p>
+<li><p><b>Nothing is transferred ahead of a read.</b> A reader reads by range, in 1 MiB blocks. A stage job keeps
+them in a directory of its round for the dataset's next attempt, and any other job in its workspace. A reader
+takes a file whole only where ranges will not do.</p>
 <p>Only a file taken whole lands in the raw cache. mia-data's crop jobs and the stage jobs share that cache (the chapter
 Sourcing on demand).</p></li>
 <li><p><b>A stage reads its crops' own voxels</b>: the box of each crop at each level and no more. A crop placed at

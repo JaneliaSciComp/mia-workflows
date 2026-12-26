@@ -119,7 +119,8 @@ names the cap, and it asks again after its next wait, so raising the cap is enou
 <p>Every job that reads a dataset's files holds a slot on each host it is given. <code>start</code> (3) is a host's
 limit, and <code>max</code> (12) is the most any host gets. buffer-api learns a limit for each host from how long
 its jobs waited at each number of jobs, and shows it on the host's page. The learned limit holds only with
-<code>adaptive: true</code>. Until then every host's limit is <code>start</code>. The Reference says how slots are
+<code>adaptive: true</code>. Until then every host's limit is <code>start</code>. A host whose jobs keep giving up
+on it rests and takes one job at a time, with <code>adaptive</code> on or off. No setting changes that. The Reference says how slots are
 taken (Host slots) and how a limit is learned (A host's limit).</p></li>
 <li><p><b>What a data host sees of the installation is in <code>network.user_agent</code>.</b></p>
 <p>It is the whole <code>User-Agent</code> of every request a job sends to a data host, exactly as written. Hosts
@@ -298,6 +299,12 @@ registered and the lock is released.</td></tr>
 waiting for an approval. An error from the host itself is an upstream problem that no approval fixes. Before
 approving a host for the dataset, check that it is where the dataset's files are.</td><td>The host is usable for the
 dataset, and the next attempt gets past the download.</td></tr>
+<tr><td>Datasets at <code>waiting-retry</code> or <code>waiting-host</code></td><td>Nothing is wrong with the
+installation. A source host did not answer, and the buffer stages those datasets again by itself: after an hour,
+then at growing waits up to a week. A host whose jobs keep giving up rests and takes one job at a time. The host's
+page on Hosts says since when and when its next job may start. The Cache tab says how much the stage jobs kept for
+the next attempts (Reference, A dataset that is staged again).</td><td>The row leaves the state when its attempt
+lands. The version serves meanwhile.</td></tr>
 <tr><td>Page slow</td><td>Look for <code>slow</code> lines in the API log. If there are none, check the listener
 queue and the proxy with the
 <a href="https://github.com/JaneliaSciComp/mia-workflows/blob/main/docs/deployment.md#when-the-page-is-slow">latency procedure</a>.</td><td>The same view loads quickly under a comparable load.</td></tr>
